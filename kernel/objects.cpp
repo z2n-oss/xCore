@@ -1,3 +1,4 @@
+#include "trace.hpp"
 #include "core.hpp"
 
 namespace kernel {
@@ -8,6 +9,7 @@ Slots<max_processes> available_ports;
 
 Handle install(Process &process, Object type, u32 badge, Rights rights, void *object) {
     const auto i = process.vacant.take();
+    trace::record(trace::Op::handle, 0, i, max_handles);
     if (i == max_handles)
         return {};
     auto &cap = process.handles[i];

@@ -1,3 +1,4 @@
+#include "trace.hpp"
 #include "loader.hpp"
 
 namespace kernel {
@@ -39,6 +40,7 @@ i64 prepare(Process &p, Process *parent, const Launch &spec) {
         return result(Status::denied);
     if (!p.space.create(p.supervisor || spec.listen || spec.archive))
         return result(Status::no_memory);
+    trace::record(trace::Op::open, p.space.root(), p.image);
     u64 entry{};
     auto load = load_program(p, volume, !parent || spec.archive, start, entry);
     if (load != Status::ok)
@@ -230,7 +232,9 @@ i64 fork_process(Thread &caller) {
         start.pid = child.id;
         // Keep user pointers, thread-local state and the calling stack valid.
         // Queue contents and kernel reply credits belong to the parent.
-        if (!child.space.create(false) || !parent.space.clone_into(child.space) ||
+        if (child.space.create(false))
+            trace::record(trace::Op::open, child.space.root(), child.image);
+        if (!child.space.root() || !parent.space.clone_into(child.space) ||
             !publish(child, start) || !t->install_rings(caller.queue_base)) {
             t->process = nullptr;
             child.reset();

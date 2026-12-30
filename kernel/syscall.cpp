@@ -1,3 +1,4 @@
+#include "trace.hpp"
 #include "core.hpp"
 
 namespace kernel {
@@ -116,6 +117,7 @@ i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
         if (!p.authorized(Handle{u32(a)}, Rights::power))
             return result(Status::denied);
         log("xCore: shutdown\n");
+        trace::dump();
         arch::shutdown();
         return result(Status::unsupported);
     case Call::thread_create:

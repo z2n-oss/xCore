@@ -81,12 +81,17 @@ host_tool("runtime-contracts", "tests/runtime.cpp")
     add_tests("elf")
 target_end()
 
-elf("kernel", "kernel/arch/x86_64/kernel.ld")
-    set_policy("build.fence", true)
-    add_files("common/memory.cpp", "kernel/*.cpp", "kernel/arch/x86_64/*.cpp", "kernel/arch/x86_64/*.S")
-    add_includedirs("kernel")
-    add_cxxflags("-mcmodel=kernel", "-mgeneral-regs-only", {force = true})
-target_end()
+for _, name in ipairs({"kernel", "profile-kernel"}) do
+    elf(name, "kernel/arch/x86_64/kernel.ld")
+        set_policy("build.fence", true)
+        add_files("common/memory.cpp", "kernel/*.cpp", "kernel/arch/x86_64/*.cpp", "kernel/arch/x86_64/*.S")
+        add_includedirs("kernel")
+        add_cxxflags("-mcmodel=kernel", "-mgeneral-regs-only", {force = true})
+        if name == "profile-kernel" then
+            add_defines("XCORE_PROFILE")
+        end
+    target_end()
+end
 
 -- Both adapters link the same freestanding code with different resource objects.
 freestanding("adapter", "x86_64-pc-windows-msvc")
@@ -238,13 +243,18 @@ host_tool("system", "tests/system.cpp")
     end)
 target_end()
 
+host_tool("profile", "bench/profile.cpp")
+    add_deps("profile-kernel", "mkimage", "uefi", "archive", {inherit = false})
+    on_run("tools.run")
+target_end()
+
 task("lint")
     set_menu {usage = "xmake lint", description = "Check formatting and run clang-tidy."}
     on_run(function ()
         import("lib.detect.find_tool")
         assert(find_tool("clang-tidy") and find_tool("clang-format"), "LLVM tools required")
         local files = {}
-        for _, dir in ipairs({"boot", "common", "include", "kernel", "tests", "tools", "user"}) do
+        for _, dir in ipairs({"boot", "common", "include", "kernel", "tests", "tools", "user", "bench"}) do
             table.join2(files, os.files(dir .. "/**.cpp"), os.files(dir .. "/**.hpp"))
         end
         os.vrunv("clang-format", table.join({"--dry-run", "--Werror"}, files))

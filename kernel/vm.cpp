@@ -1,3 +1,4 @@
+#include "trace.hpp"
 #include "vm.hpp"
 #include <xc/memory.hpp>
 
@@ -38,6 +39,8 @@ bool Space::create(bool system) {
 }
 
 void Space::destroy() {
+    if (root())
+        trace::record(trace::Op::close, root());
     pages_.destroy();
     while (head_) {
         auto *old = head_;
@@ -49,6 +52,7 @@ void Space::destroy() {
 }
 
 const Area *Space::lookup(u64 va) {
+    trace::record(trace::Op::lookup, root(), va);
     if (recent_ && va >= recent_->begin && va < recent_->end)
         return recent_;
     for (auto *area = head_; area && area->begin <= va; area = area->next) {
@@ -63,6 +67,7 @@ const Area *Space::lookup(u64 va) {
 u64 Space::find(u64 length, u64 alignment, u64 phase, u64 minimum) const {
     if (!valid_alignment(alignment, phase) || !valid_range(user_min, length) || minimum >= user_end)
         return 0;
+    trace::record(trace::Op::gap, root(), length, alignment, phase, minimum);
     const auto aligned = [&](u64 cursor) { return cursor + ((phase - cursor) & (alignment - 1)); };
     u64 cursor = aligned(max(minimum, user_min));
     for (auto *area = head_; area; area = area->next) {
@@ -78,6 +83,7 @@ Status Space::insert(Area area) {
     if (!valid_range(area.begin, area.end - area.begin) || !valid_access(area.access) ||
         !allows(area.maximum, area.access))
         return Status::invalid;
+    trace::record(trace::Op::lower, root(), area.begin);
     auto **link = &head_;
     while (*link && (*link)->end <= area.begin)
         link = &(*link)->next;
@@ -93,6 +99,7 @@ Status Space::insert(Area area) {
     area.next = *link;
     *node = area;
     *link = node;
+    trace::record(trace::Op::insert, root(), area.begin, area.end);
     return Status::ok;
 }
 
@@ -133,6 +140,8 @@ void Space::coalesce() {
             (!left->object || left->offset + left->end - left->begin == right->offset) &&
             left->bytes.data == right->bytes.data && left->bytes.size == right->bytes.size &&
             left->data_address == right->data_address) {
+            trace::record(trace::Op::erase, root(), right->begin);
+            trace::record(trace::Op::resize, root(), left->begin, right->end);
             left->end = right->end;
             left->next = right->next;
             drop(right);
@@ -146,6 +155,7 @@ Status Space::change(u64 base, u64 length, Access access, bool erase, bool inter
     if (!valid_range(base, length) || !valid_access(access))
         return Status::invalid;
     const auto end = base + length;
+    trace::record(trace::Op::lower, root(), base);
     auto **link = &head_;
     while (*link && (*link)->end <= base)
         link = &(*link)->next;
@@ -175,16 +185,22 @@ Status Space::change(u64 base, u64 length, Access access, bool erase, bool inter
     recent_ = nullptr;
     if (prefix) {
         split(*first, prefix, base);
+        trace::record(trace::Op::resize, root(), first->begin, base);
+        trace::record(trace::Op::insert, root(), prefix->begin, prefix->end);
         link = &first->next;
         if (last == first)
             last = prefix;
     }
-    if (suffix)
+    if (suffix) {
         split(*last, suffix, end);
+        trace::record(trace::Op::resize, root(), last->begin, end);
+        trace::record(trace::Op::insert, root(), suffix->begin, suffix->end);
+    }
     pages_.change(base, end, access, erase);
     while (*link && (*link)->begin < end) {
         auto *node = *link;
         if (erase) {
+            trace::record(trace::Op::erase, root(), node->begin);
             *link = node->next;
             drop(node);
         } else {

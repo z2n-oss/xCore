@@ -1,3 +1,4 @@
+#include "trace.hpp"
 #include "core.hpp"
 #include "arch/x86_64/instructions.hpp"
 
@@ -28,6 +29,17 @@ void unlock() {
 
 Thread *pick(unsigned cpu) {
     Thread *best = nullptr;
+#ifdef XCORE_PROFILE
+    u32 eligible = 0, runnable = 0;
+    for (const auto &t : threads) {
+        if (t.phase == Phase::runnable && t.process->life == Life::running) {
+            ++runnable;
+            if (t.affinity & (1ull << cpu))
+                ++eligible;
+        }
+    }
+    trace::record(trace::Op::schedule, 0, cpu, runnable, eligible, arch::cpu_count());
+#endif
     for (auto &t : threads) {
         if (t.phase != Phase::runnable || !(t.affinity & (1ull << cpu)) ||
             t.process->life != Life::running)

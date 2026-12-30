@@ -1,3 +1,4 @@
+#include "trace.hpp"
 #include "vm.hpp"
 #include "log.hpp"
 
@@ -52,6 +53,7 @@ void Region::drop() {
 }
 
 u64 Region::frame(u64 offset, bool allow_allocation) {
+    trace::record(trace::Op::page, 0, offset / page_size, length / page_size);
     if (offset >= length)
         return 0;
     auto **link = &chunks;

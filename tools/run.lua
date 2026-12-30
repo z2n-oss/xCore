@@ -18,18 +18,23 @@ end
 
 function main(target, opt)
     local testing = target:name() == "system"
+    local profiling = target:name() == "profile"
     local mode = testing and opt.runargs[1] or target:name()
-    local cpus = testing and opt.runargs[2] or os.getenv("XCORE_CPUS") or "2"
+    local cpus = testing and opt.runargs[2] or os.getenv("XCORE_CPUS") or (profiling and "4" or "2")
     assert(cpus:match("^[2-8]$"), "use between 2 and 8 CPUs")
     local accel = accelerator()
     local firmware = os.getenv("XCORE_OVMF") or "/usr/share/edk2/x64/OVMF.4m.fd"
     assert(os.isfile(firmware), "set XCORE_OVMF to an x86-64 OVMF firmware file")
     local dir = path.absolute(target:targetdir())
-    local logs = testing and path.join(dir, "checks") or dir
+    local logs = (testing or profiling) and path.join(dir, "checks") or dir
     os.mkdir(logs)
-    local tag = testing and (mode .. "-" .. accel) or (mode == "efi" and "efi" or "image")
+    local tag = (testing or profiling) and (mode .. "-" .. accel) or (mode == "efi" and "efi" or "image")
     local drive = path.join(dir, "xcore.img")
-    if mode == "efi" then
+    if profiling then
+        drive = path.join(logs, tag .. ".img")
+        os.vrunv(target:dep("mkimage"):targetfile(), {"volume", drive, target:dep("uefi"):targetfile(),
+            target:dep("profile-kernel"):targetfile(), target:dep("archive"):targetfile(), "boot/xcore.cfg"})
+    elseif mode == "efi" then
         -- Present just the standalone application to firmware. Keep the
         -- transport volume out of the two distributable artifact paths.
         local stage = path.absolute(target:autogendir())
@@ -44,7 +49,9 @@ function main(target, opt)
         "-nic", "none", "-display", "none", "-monitor", "none", "-serial", "stdio",
         "-bios", path.absolute(firmware), "-drive", "if=virtio,format=raw,readonly=on,file=" .. drive,
         "-debugcon", "file:" .. path.join(logs, tag .. ".log"), "-no-reboot"}
-    if testing then
+    if profiling then
+        os.execv(target:targetfile(), table.join({mode, cpus, accel, dir}, args))
+    elseif testing then
         opt.runargs = table.join({mode, cpus, accel, dir, path.absolute("boot/xcore.cfg")}, args)
     else
         print("xCore | q35 | " .. accel .. " | " .. cpus .. " CPUs | serial stdio")

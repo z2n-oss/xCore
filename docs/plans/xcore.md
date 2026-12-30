@@ -80,6 +80,7 @@ results at each layer.
 | KVM service integration | Seven checks passed. The service fixture also passed six consecutive KVM runs. Reconfiguring the manifest left the kernel and init artifacts unchanged. Lint passed 47 entries. |
 | Software fallback | One service test lost input after successive driver and shell restarts. Rearmed the UART with its source disabled, coalesced pending input and repeated the previously failing case successfully. |
 | Pre-index release measurements, two KVM vCPUs | Three samples had median p50 of 11,684 TSC ticks, 219,648 single and 724,480 batched calls per guest second, and 1,963 ticks per dispatch. |
+| Separate profiling kernel | KVM recorded 10,477 events on four vCPUs for tuning and 15,179 on eight vCPUs as a holdout. The recorder is compiled out of the normal target. |
 
 ## Agent handoff
 
