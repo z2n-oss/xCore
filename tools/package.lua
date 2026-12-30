@@ -13,6 +13,7 @@ function main(target, opt)
         table.insert(args, name and name .. "=" .. file or file)
     end
     if target:name() == "archive" then
+        input("boot/welcome.txt", "welcome.txt")
         for _, name in ipairs(table.wrap(target:values("programs"))) do
             input(target:dep(name):targetfile(), name)
         end

@@ -91,7 +91,7 @@ i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
         }
         return result(Status::missing);
     case Call::make_port:
-        return make_port(p);
+        return make_port(p, a != 0);
     case Call::close:
         return result(p.close(Handle{u32(a)}));
     case Call::shutdown:

@@ -12,3 +12,4 @@
 - A standalone xCore EFI application embeds the native kernel and boot archive and uses the same boot protocol as the FAT16 image.
 - Independent, incremental image targets and an `xmake lint` task for clang-format and clang-tidy.
 - Native static ELF programs, user threads, CPU affinity, address-based waits, shared pages, per-thread IPC rings and a freestanding C++ runtime.
+- A user-mode serial shell with native applications, process control, crash diagnostics and a supervised tmpfs that retains files across service restarts within a boot.

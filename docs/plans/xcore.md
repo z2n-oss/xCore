@@ -14,8 +14,8 @@ and verify it with C++23, assembly, Clang/LLVM, xmake and headless QEMU.
 - [x] Boot a freestanding kernel through OVMF under TCG.
 - [ ] Bring up private address spaces, traps, timer preemption and at least
       two processors executing user code.
-- [ ] Deliver capability-authorized asynchronous IPC and user service supervision.
-- [ ] Start the serial driver, file system, shell and standalone programs.
+- [x] Deliver capability-authorized asynchronous IPC and user service supervision.
+- [x] Start the serial driver, file system, shell and standalone programs.
 - [ ] Verify the agreed system and document how to reproduce the checks.
 
 ## Verification
@@ -54,9 +54,12 @@ results at each layer.
 | xmake dependency audit | Repeated builds dropped from 3.094 s with redundant packing to 0.031 s with no rebuild. Touching the linker script relinked the kernel and both images. Changing only the embedded assembly rebuilt only the single-file image. `xmake clean` removed the archive and both images. `xmake build efi` worked without the FAT16 image. |
 | `xmake lint` | Initial host, adapter and kernel checks passed. A temporary naming violation was rejected by clang-tidy with a nonzero exit code. |
 | Initial ring 3 check, two vCPUs | A static user ELF read system statistics, spawned a thread pinned to CPU 1, joined it with result 1 and requested a clean QEMU shutdown. Lint passed 18 translation unit entries. |
+| Interactive q35 TCG session, two CPUs | `hello console` printed its PID. Created, appended, listed and removed a tmpfs file. Replacing the file, serial, echo and shell services raised their restart counts to 1 and preserved the file. A boot-file write returned read-only. |
+| `fault io`, `fault page`, `fault nx`, `fault text`, `fault` | The supervisor reported exception vectors 13, 14, 14, 14 and 6. Subsequent commands continued. |
+| Three `bg spin` processes, `ps`, `kill`, `stats` | Two CPUs preempted the three busy loops. Five system processes, 52,256 free pages and 10 capabilities remained, matching the pre-test counts in this build. |
 
 ## Handoff
 
-User code, syscall dispatch and thread lifecycle work. Test the
-[message rings](../adrs/0006-async-rings.md) with separate user servers, then
-exercise preemption and concurrent reclamation under load.
+The interactive services run in separate address spaces. Add repeatable
+guest concurrency and rights tests, automate serial sessions for both images
+and record quantitative results.

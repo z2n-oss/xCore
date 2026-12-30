@@ -95,13 +95,19 @@ Status Process::inherit(Process &from, const Grant &source, Handle &out) {
     return out ? Status::ok : Status::limit;
 }
 
-i64 make_port(Process &process) {
+i64 make_port(Process &process, bool bind) {
+    if (bind && process.listener)
+        return result(Status::conflict);
     if (!process.supervisor)
         return result(Status::denied);
     for (auto &port : ports) {
         if (port.refs || port.server)
             continue;
         auto handle = process.grant(port, 0);
+        if (bind && handle) {
+            port.server = &process;
+            process.listener = &port;
+        }
         return handle ? handle.value : result(Status::limit);
     }
     return result(Status::limit);

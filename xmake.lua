@@ -99,7 +99,7 @@ freestanding("runtime", "x86_64-unknown-none-elf")
     add_cxxflags("-fno-pic", "-fno-pie", {force = true})
 target_end()
 
-local programs = {"init"}
+local programs = {"init", "serial", "tmpfs", "echo", "shell", "hello", "spin", "fault"}
 for _, name in ipairs(programs) do
     elf(name, "user/user.ld")
         add_deps("runtime")

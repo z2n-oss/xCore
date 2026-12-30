@@ -1,0 +1,3 @@
+Welcome to xCore.
+Run 'hello world' to start a native program.
+Files under /boot come from the image. Files in /tmp live for this boot.

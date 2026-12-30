@@ -146,5 +146,5 @@ i64 enter(Thread &thread, bool wait, u64 timeout);
 i64 respond(Process &server, u64 token, Status status, const Message &message);
 void disconnect(Process &process);
 void abandon(Thread &thread);
-i64 make_port(Process &process);
+i64 make_port(Process &process, bool bind);
 } // namespace kernel

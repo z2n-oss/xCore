@@ -1,0 +1,19 @@
+#include "protocol.hpp"
+
+using namespace services;
+
+int app_main(const abi::Startup &startup) {
+    if (equal(startup.args, "io")) {
+        asm volatile("outb %%al, %%dx" ::"d"(u16(0x3f8)), "a"(u8('!')));
+    } else if (equal(startup.args, "page")) {
+        asm volatile("movq (%0), %%rax" ::"r"(u64{0}) : "rax", "memory");
+    } else if (equal(startup.args, "text")) {
+        asm volatile("movb $0, (%0)" ::"r"(&app_main) : "memory");
+    } else if (equal(startup.args, "nx")) {
+        u8 data = 0xc3;
+        asm volatile("call *%0" ::"r"(&data) : "memory");
+    } else {
+        __builtin_trap();
+    }
+    return 1;
+}
