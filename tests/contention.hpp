@@ -68,6 +68,17 @@ inline auto contention_sample(std::string_view text, uint64_t cpus) {
     return results;
 }
 
+inline auto relay_sample(std::string_view text, uint64_t cpus) {
+    require(field(text, "rounds=") == 256 && field(text, "groups=") == cpus / 2 &&
+                field(text, "waits=") == cpus * 256 && field(text, "wakes=") == cpus * 256 &&
+                field(text, "timeouts=") == cpus && field(text, "elapsed_tsc="),
+            "incomplete cross-process waits");
+    std::array times{field(text, "retries="), field(text, "p50="), field(text, "p95="),
+                     field(text, "p99=")};
+    require(times[1] && times[1] <= times[2] && times[2] <= times[3], "unordered relay latencies");
+    return times;
+}
+
 inline auto deadline_sample(std::string_view text, uint64_t cpus) {
     require(field(text, "rounds=") == 24 && field(text, "sleeps=") == cpus * 12 &&
                 field(text, "timeouts=") == cpus * 12 && field(text, "migrations=") == cpus * 2 &&

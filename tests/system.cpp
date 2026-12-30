@@ -104,6 +104,9 @@ void stress(Guest &guest, const Config &config) {
     guest.expect("smp", "SMP PASS");
     const auto forked = guest.expect("forktest stress", "FORK STRESS PASS cpus=" + config.cpus);
     require(field(forked, "rounds=") == 4 && field(forked, "slots=") > 0, "process exhaustion");
+    contains(guest.expect("retire", "RETIRE PASS cpus=" + config.cpus),
+             "rounds=12 joins=12 stops=12 replies=144");
+    relay_sample(guest.expect("relays", "RELAYS PASS cpus=" + config.cpus), cpus);
     deadline_sample(guest.expect("deadlines", "DEADLINES PASS cpus=" + config.cpus), cpus);
     dispatch_sample(guest.expect("dispatch", "DISPATCH PASS cpus=" + config.cpus), cpus, false);
     const auto move = guest.expect("dispatch move", "DISPATCH MOVE PASS cpus=" + config.cpus);

@@ -22,6 +22,10 @@ int main(int argc, char **argv) try {
                          "CHANNELS PASS cpus=" + config.cpus);
             continue;
         }
+        if (workload == "relays") {
+            guest.expect("relays", "RELAYS PASS cpus=" + config.cpus);
+            continue;
+        }
         if (workload == "deadlines") {
             guest.expect("deadlines", "DEADLINES PASS cpus=" + config.cpus);
             continue;

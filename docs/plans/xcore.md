@@ -121,7 +121,8 @@ results at each layer.
 | Claimed IPC | All 18 KVM checks and the three 2/4/8-CPU TCG system tests passed. A concurrent host model checked 8,192 calls and replies per run under TSan and ASan, UBSan and leak checks. The [shared service study](../benchmarks/README.md#shared-service-contention) includes 567 measurements and counts the remaining failed claims. |
 | Local deadlines | All 18 KVM checks passed. The [timer experiment](../benchmarks/README.md#local-deadlines) records 270 samples, six lock profiles per CPU count and unchanged tick-limited tail latency. |
 | Ticket rollover | Both counter variants passed host ThreadSanitizer and the full KVM suite. [972 observations](../benchmarks/README.md#ticket-counter-wrap) compare two orders and three CPU counts. |
+| Relay and exit regressions | All 18 KVM checks and dual-core TCG volume passed. Retire checks 12 joins, 12 racing stops and 144 replies. Each relay completes 256 real waits and wakes per CPU. |
 
 ## Agent handoff
 
-Measure private and shared word wakeups and check process teardown during thread exit.
+Split the word wait path from process coordination. Use relays and contend to compare wakeup designs.
