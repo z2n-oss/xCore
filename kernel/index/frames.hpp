@@ -11,7 +11,7 @@ template <unsigned Frames, unsigned Arenas, unsigned Band> class FrameMap {
     static constexpr unsigned capacity = Frames / Arenas;
 
     struct alignas(64) Arena {
-        TicketLock lock{contention::Group::frames};
+        BlockingLock lock{contention::Group::frames};
         unsigned count{};
         Slots<capacity, false> free;
 
@@ -28,7 +28,7 @@ template <unsigned Frames, unsigned Arenas, unsigned Band> class FrameMap {
             return false;
         auto &arena = arenas_[frame / Band % Arenas];
         const auto index = frame / (Band * Arenas) * Band + frame % Band;
-        Guard guard(arena.lock);
+        BlockingGuard guard(arena.lock);
         if (!arena.free.give(index))
             return false;
         arena.set_size(arena.size() + 1);
@@ -41,7 +41,7 @@ template <unsigned Frames, unsigned Arenas, unsigned Band> class FrameMap {
             auto &arena = arenas_[home];
             if (!arena.size())
                 continue;
-            Guard guard(arena.lock);
+            BlockingGuard guard(arena.lock);
             const auto index = arena.free.take();
             if (index != capacity) {
                 arena.set_size(arena.size() - 1);

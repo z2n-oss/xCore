@@ -9,40 +9,98 @@ using namespace xc;
 
 // Interrupts are masked on entry to the kernel. A lock owner can neither
 // sleep nor be preempted. Waiters observe a read-only serving counter.
-class TicketLock {
-    u32 issued_{};
-    u32 serving_{};
+namespace detail {
+// A blocking-only queue never issues a ticket based on a stale snapshot.
+// Its owner can release with a store while another CPU takes a number.
+struct Tickets {
+    u32 issued, serving;
+
+    constexpr explicit Tickets(u32 first) : issued(first), serving(first) {}
+
+    struct Turn {
+        u32 number, owner;
+    };
+
+    Turn take() { return {__atomic_fetch_add(&issued, 1, __ATOMIC_RELAXED), owner()}; }
+
+    u32 owner() const { return __atomic_load_n(&serving, __ATOMIC_ACQUIRE); }
+
+    bool busy() const {
+        return __atomic_load_n(&issued, __ATOMIC_RELAXED) !=
+               __atomic_load_n(&serving, __ATOMIC_RELAXED);
+    }
+
+    void advance() {
+        const auto next = __atomic_load_n(&serving, __ATOMIC_RELAXED) + 1;
+        __atomic_store_n(&serving, next, __ATOMIC_RELEASE);
+    }
+};
+
+// Conditional acquisition must compare both halves in one operation.
+// A CPU paused for a full counter cycle could otherwise claim a busy lock.
+struct TryTickets {
+    static constexpr u64 issue = u64{1} << 32;
+    u64 state;
+
+    constexpr explicit TryTickets(u32 first) : state(issue * first + first) {}
+
+    Tickets::Turn take() {
+        const auto before = __atomic_fetch_add(&state, issue, __ATOMIC_ACQUIRE);
+        return {u32(before >> 32), u32(before)};
+    }
+
+    u32 owner() const { return u32(__atomic_load_n(&state, __ATOMIC_ACQUIRE)); }
+
+    bool busy() const {
+        const auto snapshot = __atomic_load_n(&state, __ATOMIC_RELAXED);
+        return (snapshot >> 32) != u32(snapshot);
+    }
+
+    bool claim() {
+        auto before = __atomic_load_n(&state, __ATOMIC_RELAXED);
+        return (before >> 32) == u32(before) &&
+               __atomic_compare_exchange_n(&state, &before, before + issue, false, __ATOMIC_ACQUIRE,
+                                           __ATOMIC_RELAXED);
+    }
+
+    void advance() {
+        // Only the owner edits the low half. Cancel carry on wrap so
+        // concurrent arrivals in the high half retain their place.
+        const auto serving = u32(__atomic_load_n(&state, __ATOMIC_RELAXED));
+        __atomic_fetch_add(&state, serving == ~u32{} ? 1 - issue : 1, __ATOMIC_RELEASE);
+    }
+};
+
+template <class Counters> class TicketQueue {
+    Counters counters_;
     [[no_unique_address]] contention::Probe probe_;
 
   public:
-    constexpr explicit TicketLock(contention::Group group) : probe_(group) {}
+    constexpr explicit TicketQueue(contention::Group group, u32 first = 0)
+        : counters_(first), probe_(group) {}
 
-    TicketLock(const TicketLock &) = delete;
-    TicketLock &operator=(const TicketLock &) = delete;
+    TicketQueue(const TicketQueue &) = delete;
+    TicketQueue &operator=(const TicketQueue &) = delete;
 
     template <class F> void lock(F on_wait) {
-        const auto ticket = __atomic_fetch_add(&issued_, 1, __ATOMIC_RELAXED);
+        const auto [ticket, owner] = counters_.take();
         u64 queued = 0;
-        if (__atomic_load_n(&serving_, __ATOMIC_ACQUIRE) != ticket) {
+        if (owner != ticket) {
             queued = probe_.timestamp();
             do {
                 on_wait();
                 arch::relax();
-            } while (__atomic_load_n(&serving_, __ATOMIC_ACQUIRE) != ticket);
+            } while (counters_.owner() != ticket);
         }
         probe_.acquired(queued);
     }
 
-    // A relaxed hint for speculative reads. Only lock/try_lock grant entry.
-    bool busy() const {
-        return __atomic_load_n(&issued_, __ATOMIC_RELAXED) !=
-               __atomic_load_n(&serving_, __ATOMIC_RELAXED);
-    }
+    bool busy() const { return counters_.busy(); }
 
-    [[nodiscard]] bool try_lock() {
-        auto serving = __atomic_load_n(&serving_, __ATOMIC_ACQUIRE);
-        if (!__atomic_compare_exchange_n(&issued_, &serving, serving + 1, false, __ATOMIC_RELAXED,
-                                         __ATOMIC_RELAXED)) {
+    [[nodiscard]] bool try_lock()
+        requires requires { counters_.claim(); }
+    {
+        if (!counters_.claim()) {
             probe_.missed();
             return false;
         }
@@ -52,10 +110,13 @@ class TicketLock {
 
     void unlock() {
         probe_.released();
-        const auto next = __atomic_load_n(&serving_, __ATOMIC_RELAXED) + 1;
-        __atomic_store_n(&serving_, next, __ATOMIC_RELEASE);
+        counters_.advance();
     }
 };
+} // namespace detail
+
+using TicketLock = detail::TicketQueue<detail::TryTickets>;
+using BlockingLock = detail::TicketQueue<detail::Tickets>;
 
 #ifndef XCORE_LOCK_PROFILE
 static_assert(sizeof(TicketLock) == 2 * sizeof(u32));
@@ -146,6 +207,7 @@ template <class Lock> class [[nodiscard]] HeldLock {
     }
 };
 
+using BlockingGuard = HeldLock<BlockingLock>;
 using Guard = HeldLock<TicketLock>;
 using Claim = HeldLock<ClaimLock>;
 } // namespace kernel

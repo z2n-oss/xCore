@@ -76,14 +76,14 @@ template <class T, PoolMode Mode = PoolMode::per_cpu> class Pool {
     };
 
     struct alignas(private_space ? alignof(usize) : 64) Arena {
-        [[no_unique_address]] std::conditional_t<private_space, Unlocked, TicketLock> lock{
+        [[no_unique_address]] std::conditional_t<private_space, Unlocked, BlockingLock> lock{
             contention::Group::pool};
 
-        Guard acquire() {
+        BlockingGuard acquire() {
             if constexpr (private_space)
-                return Guard{};
+                return BlockingGuard{};
             else
-                return Guard{lock};
+                return BlockingGuard{lock};
         }
 
         Slab *first{};

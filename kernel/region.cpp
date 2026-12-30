@@ -85,7 +85,7 @@ u64 Region::frame(u64 offset, bool allow_allocation) {
         if (const auto pa = probe())
             return pa;
     }
-    Guard guard(lock);
+    BlockingGuard guard(lock);
     const auto pa = pages.frame(index, capacity, allow_allocation);
     if (cache && pa && pa < boot::physical_limit)
         __atomic_store_n(&recent_, index * frames + pa / page_size, __ATOMIC_RELEASE);

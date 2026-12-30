@@ -18,7 +18,7 @@ class CachedFrameMap {
     static constexpr Word bit(unsigned i) { return Word(1) << (i % Batch); }
 
     struct alignas(64) Arena {
-        TicketLock lock{contention::Group::frames};
+        BlockingLock lock{contention::Group::frames};
         unsigned current{};
         Word hot{};
         // Low 32 bits count the cold slots. An odd generation means a
@@ -73,7 +73,7 @@ class CachedFrameMap {
             const auto mask = bit(index);
             if (owner && word == current)
                 return insert(mask);
-            Guard guard(lock);
+            BlockingGuard guard(lock);
             if (word == current)
                 return insert(mask);
             if (cold[word] & mask)
@@ -110,7 +110,7 @@ class CachedFrameMap {
             } else if (!size()) {
                 return capacity;
             }
-            Guard guard(lock);
+            BlockingGuard guard(lock);
             // A remote return could have refilled the owner's hot word
             // while it was waiting for the lock. A visitor consumes cold
             // bits first, then borrows even the last cached frame.

@@ -676,3 +676,34 @@ local APIC timers dominate elapsed time. Median p99 excess at eight CPUs
 was 9 ms for both timebase and owntime. In the repeated runs (suffix
 `r`) it was 9 and 10 ms respectively. These measurements do not
 establish a latency improvement.
+
+## Ticket counter wrap
+
+A CPU can pause between reading a serving number and claiming an issue
+number. After a full counter cycle an equal issue number alone no longer
+proves that the lock is free. Compare and acquire both numbers with one
+64-bit CAS wherever `try_lock` is available. Advancing the owner is then
+a read-modify-write. Blocking-only locks on regions, slabs and free
+frames keep two counters and release with a single store.
+
+[Repeated KVM measurements](ticket-locks.csv) use two runs in opposite
+orders. Each workload has 18 timing samples per policy and CPU count.
+The split column is the old conditional acquisition. Packed uses one
+word everywhere. Mixed uses it for conditional acquisition only. The
+table gives median elapsed TSC at eight CPUs.
+
+| Workload | Split | Packed | Mixed |
+| --- | ---: | ---: | ---: |
+| Local channels | 2,798,710 | 2,815,632 | 2,771,443 |
+| Cross-CPU channels | 4,990,250 | 5,049,439 | 4,996,833 |
+| Shared echo, yields and waits | 13,157,242 | 13,195,442 | 13,285,788 |
+| Mapped aliases | 5,408,834 | 5,520,677 | 5,617,421 |
+| Parallel snapshots | 9,154,685 | 9,349,734 | 9,374,071 |
+| Page tables | 3,372,541 | 3,502,099 | 3,446,688 |
+
+Mixed avoids an extra atomic operation on each physical allocation.
+It improved the page table samples at all three CPU counts relative
+to packing every lock. Other differences were small or variable. Keep
+the conditional acquisition check despite the residual cost. The
+[host test](../../tests/local.cpp) queues a real contender across both
+counter boundaries and checks concurrent conditional and ordinary entry.

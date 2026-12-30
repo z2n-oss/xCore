@@ -120,7 +120,8 @@ results at each layer.
 | Cross-CPU handoff | KVM 18/18 and the 1,536-round parking test under TSan passed. Scaling and lock reporting accepted a 4-CPU map. A duplicate map was rejected. [702 pinned trials](../benchmarks/README.md#cross-cpu-posting-and-parking) include different layouts, fixed poll budgets and reboots. Enabling colocation restored the two-CPU stream median from 46.8M to 16.2M ticks. |
 | Claimed IPC | All 18 KVM checks and the three 2/4/8-CPU TCG system tests passed. A concurrent host model checked 8,192 calls and replies per run under TSan and ASan, UBSan and leak checks. The [shared service study](../benchmarks/README.md#shared-service-contention) includes 567 measurements and counts the remaining failed claims. |
 | Local deadlines | All 18 KVM checks passed. The [timer experiment](../benchmarks/README.md#local-deadlines) records 270 samples, six lock profiles per CPU count and unchanged tick-limited tail latency. |
+| Ticket rollover | Both counter variants passed host ThreadSanitizer and the full KVM suite. [972 observations](../benchmarks/README.md#ticket-counter-wrap) compare two orders and three CPU counts. |
 
 ## Agent handoff
 
-Review ticket counter wrap, separate word waits from the control path and finish device revocation.
+Measure private and shared word wakeups and check process teardown during thread exit.

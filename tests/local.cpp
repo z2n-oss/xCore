@@ -25,6 +25,52 @@ void require(bool condition, const char *why) {
     }
 }
 
+// Cross both counter boundaries with a real queued waiter. A contender
+// using try_lock must not join the queue or skip the current ticket.
+template <class Lock> void tickets() {
+    using namespace kernel;
+    Lock lock(contention::Group::scheduler, ~u32{} - 1);
+    lock.lock([] {});
+    unsigned counter{};
+    std::atomic<bool> issued{};
+    std::jthread queued([&] {
+        lock.lock([&] { issued.store(true, std::memory_order_release); });
+        xc::ScopeExit release{[&] { lock.unlock(); }};
+        require(lock.busy(), "exclusive ticket after issue wrap");
+        ++counter;
+    });
+    while (!issued.load(std::memory_order_acquire))
+        std::this_thread::yield();
+    if constexpr (requires { lock.try_lock(); })
+        require(!lock.try_lock(), "skipped waiting ticket");
+    lock.unlock();
+    queued.join();
+    require(counter == 1 && !lock.busy(), "serving wrap");
+    if constexpr (requires { lock.try_lock(); }) {
+        require(lock.try_lock(), "try after wrap");
+        lock.unlock();
+    }
+
+    constexpr unsigned rounds = 1024;
+    std::jthread contenders[4];
+    for (auto &thread : contenders) {
+        thread = std::jthread([&] {
+            for (unsigned i = 0; i < rounds; ++i) {
+                if constexpr (requires { lock.try_lock(); }) {
+                    if (!lock.try_lock())
+                        lock.lock([] { std::this_thread::yield(); });
+                } else
+                    lock.lock([] { std::this_thread::yield(); });
+                xc::ScopeExit release{[&] { lock.unlock(); }};
+                ++counter;
+            }
+        });
+    }
+    for (auto &thread : contenders)
+        thread.join();
+    require(counter == 1 + 4 * rounds && !lock.busy(), "lost ticket");
+}
+
 // Compare cancellation, rotation and migration with ordinary FIFO operations.
 void queues() {
     LocalQueue<slots> ready[cpus];
@@ -325,6 +371,8 @@ void publication() {
 } // namespace
 
 int main() {
+    tickets<kernel::TicketLock>();
+    tickets<kernel::BlockingLock>();
     queues();
     signals();
     deadlines();

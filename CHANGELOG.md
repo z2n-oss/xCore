@@ -59,6 +59,8 @@
 
 ### Fixed
 
+- Conditional ticket acquisition checks both counters atomically across wrap. Blocking-only allocator locks retain a single-store release.
+
 - The parallel snapshot test waits for every worker to resume before each measured round, even on a busy host.
 
 - Exiting a receiver thread cancels unread requests and returns their grants while preserving tokens already taken by the service.
