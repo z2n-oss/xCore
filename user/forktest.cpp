@@ -2,6 +2,7 @@
 #include "forkstress.hpp"
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
+#include <utility>
 
 namespace {
 using namespace services;
@@ -124,6 +125,107 @@ bool multithreaded() {
     return child && !child->code && worker && !*worker &&
            __atomic_load_n(&sync.word, __ATOMIC_ACQUIRE) == 2;
 }
+
+extern "C" int __cxa_atexit(void (*fn)(void *), void *arg, void *dso);
+extern "C" void __cxa_finalize(void *dso);
+
+// Registering a callback allocates a node under the runtime's cleanup lock.
+// Use a private DSO tag so each cycle frees exactly its own allocation.
+bool callback_cycle(u32 &count) {
+    const auto before = __atomic_load_n(&count, __ATOMIC_RELAXED);
+    auto increment = [](void *p) {
+        __atomic_fetch_add(static_cast<u32 *>(p), 1, __ATOMIC_RELEASE);
+    };
+    if (__cxa_atexit(increment, &count, &count))
+        return false;
+    __cxa_finalize(&count);
+    return __atomic_load_n(&count, __ATOMIC_RELAXED) == before + 1;
+}
+
+u32 progress, tls_result;
+
+i32 register_callbacks(void *argument) {
+    auto &stop = *static_cast<bool *>(argument);
+    while (!__atomic_load_n(&stop, __ATOMIC_ACQUIRE))
+        if (!callback_cycle(progress))
+            return 1;
+    return 0;
+}
+
+struct LocalMarker {
+    u32 value;
+
+    ~LocalMarker() { tls_result = value; }
+};
+
+struct ChildCleanup {
+    Mapping report;
+    forkstress::Gate finished;
+    Thread watchdog;
+
+    ~ChildCleanup() {
+        if (report) {
+            *report.data<volatile u32>() = tls_result;
+            (void)finished.arrive();
+        }
+    }
+};
+
+int runtime_fork() {
+    // The child must return through the CRT. Its inherited TLS destructor
+    // runs first and its process cleanup publishes the result to the parent.
+    static ChildCleanup cleanup;
+    thread_local LocalMarker marker{};
+    auto memory = create_memory(1);
+    if (!memory)
+        return 6;
+    auto report = Mapping::map(memory->get(), true);
+    if (!report)
+        return 6;
+    const auto saved_mask = affinity();
+    if (set_affinity(1) != Status::ok)
+        return 6;
+    ScopeExit restore{[=] { (void)set_affinity(saved_mask); }};
+    bool stop{};
+    Thread sibling;
+    if (sibling.start(register_callbacks, &stop, 2) != Status::ok)
+        return 6;
+    ScopeExit finish{[&] { __atomic_store_n(&stop, true, __ATOMIC_RELEASE); }};
+    for (u32 pass = 1; pass <= 16; ++pass) {
+        const auto before = __atomic_load_n(&progress, __ATOMIC_ACQUIRE);
+        if (!forkstress::eventually(
+                [&] { return __atomic_load_n(&progress, __ATOMIC_ACQUIRE) != before; }))
+            return 6;
+        marker.value = pass;
+        auto pid = fork_process();
+        if (!pid)
+            return 6;
+        if (!*pid) {
+            cleanup.report = std::move(*report);
+            auto expire = [](void *) -> i32 {
+                if (!cleanup.finished.wait())
+                    exit_process(125);
+                return 0;
+            };
+            if (cleanup.watchdog.start(expire) != Status::ok)
+                return 6;
+            u32 count{};
+            return callback_cycle(count) ? 0 : 6;
+        }
+        auto child = wait_process(*pid);
+        if (!child || child->vector != -1 || child->code || *report->data<volatile u32>() != pass ||
+            tls_result)
+            return 6;
+    }
+    finish.release();
+    __atomic_store_n(&stop, true, __ATOMIC_RELEASE);
+    auto worker = sibling.join();
+    if (!worker || *worker)
+        return 6;
+    line("PASS fork runtime locks and TLS cleanup");
+    line("FORK PASS");
+    return 0;
+}
 } // namespace
 
 int app_main(const abi::Startup &startup) {
@@ -144,6 +246,5 @@ int app_main(const abi::Startup &startup) {
     for (unsigned i = 0; i < 32; ++i)
         if (!isolated())
             return 5;
-    line("FORK PASS");
-    return 0;
+    return runtime_fork();
 }

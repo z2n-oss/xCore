@@ -50,4 +50,6 @@
 
 ### Fixed
 
+- Native fork coordinates the C++ allocator and destructor registry while another thread is using them. The child can allocate and run its TLS and exit callbacks.
+
 - Profiling captures a consistent prefix of immutable trace records while multiple CPUs append outside the scheduler.

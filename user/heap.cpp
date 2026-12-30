@@ -1,7 +1,9 @@
+#include "heap_lock.hpp"
 #include <xc/heap.hpp>
 #include <new>
 #include <xc/objects.hpp>
-#include <xc/thread.hpp>
+
+constinit xc::Mutex xc::detail::heap_lock;
 
 namespace {
 using namespace xc;
@@ -30,7 +32,6 @@ struct Slab {
 
 static_assert(sizeof(Slab) <= minimum && sizeof(Header) == 16);
 
-Mutex heap_lock;
 Slab *partial[classes];
 
 void push(Slab *slab) {
@@ -56,7 +57,7 @@ void *small(usize needed) {
     while ((minimum << index) < needed)
         ++index;
     const auto size = minimum << index;
-    LockGuard guard(heap_lock);
+    LockGuard guard(detail::heap_lock);
     if (!partial[index]) {
         auto region = Mapping::allocate(1);
         if (!region || !*region)
@@ -117,7 +118,7 @@ void xc::free_bytes(void *address) {
         unmap_range(block->base, block->length);
         return;
     }
-    LockGuard guard(heap_lock);
+    LockGuard guard(detail::heap_lock);
     auto *slab = block->owner;
     if (!slab->free)
         push(slab);

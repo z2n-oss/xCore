@@ -1,3 +1,4 @@
+#include "heap_lock.hpp"
 #include <xc/link.hpp>
 #include <xc/memory.hpp>
 #include <xc/objects.hpp>
@@ -31,7 +32,7 @@ struct Cleanup {
 };
 
 Cleanup *cleanup;
-Mutex cleanup_lock;
+constinit Mutex cleanup_lock;
 constinit thread_local Rings local_rings{};
 constinit thread_local Cleanup *destructors{};
 
@@ -128,6 +129,16 @@ void finalize() {
 
 Rings xc::current_rings() {
     return local_rings;
+}
+
+Result<u32> xc::fork_process() {
+    // __cxa_atexit allocates while holding cleanup_lock. Follow the same
+    // order so the snapshot contains complete lists. Only this thread
+    // owns the locks at the split and both copies release them on return.
+    LockGuard callbacks(cleanup_lock);
+    LockGuard heap(detail::heap_lock);
+    const auto rc = detail::invoke(abi::Call::fork_process);
+    return decode_value(rc).transform([](u64 value) { return u32(value); });
 }
 
 void xc::detail::teardown_thread() {

@@ -72,8 +72,13 @@ same virtual addresses. Drain the caller's submissions, completions and reply cr
 before forking. The supervisor, device holders and listening servers cannot
 fork. A parent can collect its own child once, including after the child has
 exited. The supervisor receives separate birth and death notifications. A
-parent exit releases the collection obligation. User locks held by other
-threads remain the application's responsibility.
+parent exit releases the collection obligation.
+
+The C++ `fork_process` wrapper locks the process cleanup list and the small
+object allocator in that order. Both return paths drop their guards. This
+keeps the child from inheriting an internal lock owned by a missing thread.
+Applications must arrange their own fork boundary for application locks,
+constructors in flight and any libraries with mutable global state.
 
 ### Reading execution state
 

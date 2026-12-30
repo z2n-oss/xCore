@@ -55,10 +55,9 @@ struct ChildExit {
     i32 vector; // -1 on normal exit
 };
 
-[[nodiscard]] inline Result<u32> fork_process() {
-    const auto rc = detail::invoke(abi::Call::fork_process);
-    return decode_value(rc).transform([](u64 value) { return u32(value); });
-}
+// The runtime coordinates its own locks. Only the calling thread survives
+// in the child, so applications must still coordinate their shared state.
+[[nodiscard]] Result<u32> fork_process();
 
 [[nodiscard]] inline Result<ChildExit> wait_process(u32 pid) {
     const auto rc = detail::invoke(abi::Call::wait_process, pid);
