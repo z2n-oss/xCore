@@ -29,6 +29,14 @@ range changes. Closing the active handle or reclaiming the task clears
 access and releases its lease. A new instance can claim the original
 resource without recreating the reservation. Fork excludes device holders.
 
+Serialize the lease transition with scheduling state. Drain residents
+outside that critical section while the VM guard excludes re-entry.
+On enable, reserve the lease first. On close, hold it until the drain
+finishes, then resolve the handle again. Launch and allocation requests
+check authority before touching user memory and recheck it under scheduler
+ownership after copying. No scheduler ticket covers a user-memory fault
+in those operations.
+
 ## Alternatives
 
 A named privilege bit for each service would couple kernel releases to

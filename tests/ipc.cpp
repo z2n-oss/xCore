@@ -53,6 +53,10 @@ unsigned arch::cpu() {
 }
 
 namespace vm {
+void Residency::revoke() {
+    panic("unexpected device in IPC test");
+}
+
 u64 allocate() {
     TaskGuard unlocked;
     require(unlocked.try_acquire(scheduler_lock), "slab allocation under the scheduler lock");

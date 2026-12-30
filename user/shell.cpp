@@ -226,6 +226,9 @@ class Shell {
     static void crash(const char *name) {
         if (equal(name, "shell"))
             __builtin_trap();
+        const bool revoke = equal(name, "serial revoke");
+        if (revoke)
+            name = "serial";
         Slot slot;
         if (equal(name, "tmpfs") || equal(name, "fs"))
             slot = filesystem;
@@ -234,7 +237,7 @@ class Shell {
         else if (equal(name, "echo"))
             slot = echo;
         else {
-            line("usage: crash tmpfs|serial|echo|shell");
+            line("usage: crash tmpfs|serial [revoke]|echo|shell");
             return;
         }
         if (slot == filesystem)
@@ -244,15 +247,18 @@ class Shell {
             report(Status::peer_closed);
             return;
         }
-        auto event = request(service(slot), message(Op::crash));
-        if (event.status != Status::peer_closed) {
+        auto event = request(service(slot), message(revoke ? Op::revoke_io : Op::crash));
+        if (event.status != (revoke ? Status::ok : Status::peer_closed)) {
             report(event.status);
             return;
         }
         auto ready = unit_request(Op::wait_replacement, name, old.message.args[0]);
         if (ready.status == Status::ok) {
             Text<96> text;
-            line(text.append(name).append(" disconnected, replacement ready").c_str());
+            line(text.append(name)
+                     .append(revoke ? " lease probe" : " disconnected")
+                     .append(", replacement ready")
+                     .c_str());
         } else
             report(ready.status);
     }
@@ -370,7 +376,7 @@ class Shell {
             print("Files    pwd  cd  ls  mkdir  touch  write  append  cat  rm  rmdir\n"
                   "Tasks    ps  run NAME [ARGS]  bg NAME [ARGS]  kill PID\n"
                   "Services svc [list|status [NAME]|start NAME|stop NAME|restart NAME]\n"
-                  "System   stats  crash tmpfs|serial|echo|shell  shutdown\n"
+                  "System   stats  crash tmpfs|serial [revoke]|echo|shell  shutdown\n"
                   "Checks   selftest  vmtest  forktest  dynamic  smp [stress]  bench\n"
                   "Try      hello xCore  |  ls /boot  |  run fault page\n");
         } else if (equal(cmd, "pwd"))

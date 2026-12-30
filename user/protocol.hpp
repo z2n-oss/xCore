@@ -39,7 +39,8 @@ enum class Op : u32 {
     unit_start,
     unit_stop,
     unit_restart,
-    wait_replacement
+    wait_replacement,
+    revoke_io
 };
 
 constexpr Message message(Op op) {

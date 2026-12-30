@@ -80,21 +80,20 @@ Result<Handle> Process::claim(const Resource &range) {
     return handle;
 }
 
-i64 Process::use_device(Handle handle, Object kind) {
+i64 Process::use_device(Handle handle, Object kind, TaskGuard &state) {
     auto *cap = lookup(handle, kind);
     if (!cap || !has(cap->rights, Rights::use))
         return result(Status::denied);
     auto &device = *cap->device;
     if (device.owner && (device.owner != this || device.lease != handle))
         return result(Status::busy);
+    bool reload = false;
     if (kind == Object::io_ports) {
         if (io.count && device.owner != this)
             return result(Status::conflict);
         if (!io.count) {
             io = {device.range.first, device.range.count};
-            // A sibling handoff can retain both CR3 and the I/O map.
-            // Force every resident to reload its task-state bitmap.
-            space.residents().revoke();
+            reload = true;
         }
     } else {
         // A second edge may already be queued while the driver handles
@@ -104,15 +103,21 @@ i64 Process::use_device(Handle handle, Object kind) {
     }
     device.owner = this;
     device.lease = handle;
+    if (reload) {
+        // The lease is exclusive before we let another caller in. The
+        // VM guard still prevents re-entry with the old I/O bitmap.
+        state.reset();
+        space.residents().revoke();
+    }
     return 0;
 }
 
 void release_device(Device &device, Process &p, Handle handle) {
     if (device.owner == &p && device.lease == handle) {
         if (device.range.kind == Object::io_ports) {
-            p.io = {};
             if (p.space.residents().readers())
-                p.space.residents().revoke();
+                panic("resident CPU at I/O lease release");
+            p.io = {};
         } else {
             const auto line = device.range.first;
             arch::route_interrupt(line, false);

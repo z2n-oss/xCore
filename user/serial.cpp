@@ -2,6 +2,7 @@
 #include "uart.hpp"
 #include "service_loop.hpp"
 #include <xc/objects.hpp>
+#include <xc/thread.hpp>
 
 namespace {
 using namespace services;
@@ -68,6 +69,57 @@ class Console {
                     [](u64 token, const Message &data) { return reply(token, Status::ok, data); });
     }
 
+    // Fault injection is restricted to the same control badge as crash.
+    // Prove that an active peer can use the lease before closing it. A
+    // successful second read fails the test with UD2. Revocation requires #GP.
+    [[noreturn]] void revoke_io(u64 token) {
+        const auto owner = cpu();
+        const auto cpus = statistics().cpus;
+        if (cpus < 2 || set_affinity(1ull << owner) != Status::ok)
+            __builtin_trap();
+        uart_.interrupts(false, false);
+
+        struct Check {
+            Uart &uart;
+            u32 peer;
+            u64 deadline;
+            u32 phase{};
+        } check{uart_, (owner + 1) % cpus, clock_ms() + 3000};
+
+        auto probe = [](void *arg) -> i32 {
+            auto &test = *static_cast<Check *>(arg);
+            if (cpu() != test.peer)
+                __builtin_trap();
+            (void)test.uart.writable();
+            __atomic_store_n(&test.phase, 1, __ATOMIC_RELEASE);
+            // Keep the old address space resident, with no system calls.
+            while (__atomic_load_n(&test.phase, __ATOMIC_ACQUIRE) == 1) {
+                if (clock_ms() >= test.deadline)
+                    __builtin_trap();
+                asm volatile("pause" ::: "memory");
+            }
+            (void)test.uart.writable();
+            __builtin_trap();
+        };
+        Thread peer;
+        if (peer.start(probe, &check, 1ull << check.peer) != Status::ok)
+            __builtin_trap();
+        while (!__atomic_load_n(&check.phase, __ATOMIC_ACQUIRE)) {
+            if (clock_ms() >= check.deadline)
+                __builtin_trap();
+            asm volatile("pause" ::: "memory");
+        }
+        if (reply(token) != Status::ok)
+            __builtin_trap();
+        UniqueHandle lease{service(io_ports)};
+        lease.reset();
+        if (enable_io(service(io_ports)) != Status::denied)
+            __builtin_trap();
+        __atomic_store_n(&check.phase, 2, __ATOMIC_RELEASE);
+        (void)peer.join();
+        __builtin_trap();
+    }
+
     void request(const Event &event) {
         UniqueHandle attached(event.memory);
         const auto op = Op(event.message.op);
@@ -81,6 +133,8 @@ class Console {
             if (const auto previous = input_.replace(event.token))
                 loop_.respond(previous, Status::cancelled);
             read();
+        } else if (op == Op::revoke_io) {
+            revoke_io(event.token);
         } else if (op == Op::crash) {
             __builtin_trap();
         } else {

@@ -8,6 +8,7 @@ using namespace services;
 
 bool rights() {
     if (detail::invoke(abi::Call::start, 0) != i32(Status::denied) ||
+        detail::invoke(abi::Call::claim, 0, ~u64{}) != i32(Status::denied) ||
         detail::invoke(abi::Call::shutdown) != i32(Status::denied) ||
         detail::invoke(abi::Call::interrupt_ack) != i32(Status::denied) ||
         detail::invoke(abi::Call::stats, ~u64{}) != i32(Status::fault) ||

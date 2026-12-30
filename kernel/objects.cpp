@@ -105,6 +105,15 @@ Status Process::close(Handle handle) {
     TaskGuard state(scheduler_lock);
     if (life != Life::running)
         return Status::cancelled;
+    if (auto *cap = lookup(handle, Object::io_ports);
+        cap && cap->device->owner == this && cap->device->lease == handle) {
+        // Keep both the lease and the VM guard until every old bitmap
+        // is unreachable. Another process cannot acquire these ports
+        // during the drain. Resolve the capability again after re-entry.
+        state.unlocked([&] { space.residents().revoke(); });
+        if (life != Life::running)
+            return Status::cancelled;
+    }
     return close(handle, retired);
 }
 

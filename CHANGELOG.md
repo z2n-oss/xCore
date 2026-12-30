@@ -62,6 +62,7 @@
 - COW and permission changes invalidate only changed translations. Empty reservations can be removed without evicting remote readers. Statistics separate root drains from ordinary shootdowns.
 - Sparse shared objects distribute inserts across independent partitions. A remap can find any published frame without entering the writer queue.
 - Batched physical returns group retired private and shared frames by arena. The `parallel reclaim` workload checks local, interleaved and last-mapping returns.
+- Device lease changes and launch argument copies release scheduler ownership before waiting for other CPUs. `crash serial revoke` tests I/O revocation across CPUs and service recovery.
 
 ### Fixed
 

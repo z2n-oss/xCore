@@ -214,7 +214,7 @@ struct Process {
     Handle authority();
     Handle grant(Device &device);
     [[nodiscard]] Result<Handle> claim(const Resource &resource);
-    i64 use_device(Handle handle, Object kind);
+    i64 use_device(Handle handle, Object kind, TaskGuard &state);
     Handle grant(Port &port, u32 badge, Rights rights);
     Handle grant(Region &region, Rights rights);
     Status close(Handle handle);

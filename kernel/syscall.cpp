@@ -23,6 +23,28 @@ i64 join(Thread &t, u64 id, TaskGuard &state) {
     return 0;
 }
 
+// Check authority before touching an untrusted address. The current
+// thread pins the process and its VM. Copying can allocate or block on
+// another CPU, so take scheduler ownership only for the final decision.
+template <class Spec, class F>
+i64 controlled(Process &p, TaskGuard &state, u64 handle, Rights required, u64 address, F commit) {
+    const Handle authority{u32(handle)};
+    {
+        Guard table(p.table_lock);
+        if (!p.authorized(authority, required))
+            return result(Status::denied);
+    }
+    Spec request;
+    if (!p.space.fetch(address, request))
+        return result(Status::fault);
+    state.acquire(scheduler_lock);
+    if (p.life != Life::running)
+        return result(Status::cancelled);
+    if (!p.authorized(authority, required))
+        return result(Status::denied);
+    return encode(commit(request));
+}
+
 i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
     auto &p = *t.process;
     const auto call = Call(frame.rax);
@@ -31,6 +53,12 @@ i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
     // The executing thread pins its process and owns the VM lock. Acquire
     // scheduler state only for handles, other tasks, delivery or blocking.
     switch (call) {
+    case Call::start:
+        return controlled<Launch>(p, state, b, Rights::launch, a,
+                                  [&](const Launch &spec) { return launch(&p, spec, state); });
+    case Call::claim:
+        return controlled<Resource>(p, state, a, Rights::hardware, b,
+                                    [&](const Resource &request) { return p.claim(request); });
     case Call::close:
         return result(p.close(Handle{u32(a)}));
     case Call::create_memory:
@@ -90,14 +118,6 @@ i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
     case Call::exit_process:
         p.stop(state, i32(a));
         return 0;
-    case Call::start: {
-        if (!p.authorized(Handle{u32(b)}, Rights::launch))
-            return result(Status::denied);
-        Launch spec;
-        if (!p.space.fetch(a, spec))
-            return result(Status::fault);
-        return encode(launch(&p, spec, state));
-    }
     case Call::publish_port: {
         auto *cap = p.lookup(Handle{u32(a)}, Object::port);
         if (!cap || !has(cap->rights, Rights::bind) || cap->port->anonymous)
@@ -156,16 +176,10 @@ i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
     }
     case Call::fork_process:
         return encode(fork_process(t, frame, state));
-    case Call::claim: {
-        if (!p.authorized(Handle{u32(a)}, Rights::hardware))
-            return result(Status::denied);
-        Resource resource;
-        return p.space.fetch(b, resource) ? encode(p.claim(resource)) : result(Status::fault);
-    }
     case Call::enable_io:
-        return p.use_device(Handle{u32(a)}, Object::io_ports);
+        return p.use_device(Handle{u32(a)}, Object::io_ports, state);
     case Call::interrupt_ack:
-        return p.use_device(Handle{u32(a)}, Object::interrupt);
+        return p.use_device(Handle{u32(a)}, Object::interrupt, state);
     default:
         return result(Status::unsupported);
     }

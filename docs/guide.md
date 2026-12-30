@@ -103,6 +103,7 @@ commands at spaces. It has no pipelines, quoting or redirection.
 | `bg spin` | A CPU-bound background process prints its assigned PID through the shell |
 | `kill 12` | Stops application PID 12. Use the PID from your own session. |
 | `fault page` | A test process touches the null page. The shell reports vector 14 and stays usable. |
+| `crash serial revoke` | The driver closes its I/O lease while a peer on another CPU reads the UART. `svc status serial` should show a replacement with `last=fault vector=13`. |
 | `crash serial`, `crash echo` or `crash shell` | The supervisor replaces one service. A new shell starts in the root directory. |
 | `stats` | CPU timer counts, scheduling, memory, capabilities, IPC and COW counters |
 | `selftest`, `vmtest`, `forktest` | IPC and access checks, memory checks, process duplication and collection |

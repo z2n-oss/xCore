@@ -127,7 +127,8 @@ results at each layer.
 | Translation edits | Full KVM suite, expanded allocation rollback and Clang address, undefined behavior and leak checks passed. Across 27 optimized guest runs the [unchanged operations](../benchmarks/README.md#unchanged-translations) triggered no remote invalidations or drains. |
 | Published sparse pages | Passed 18 KVM checks, concurrent host publication under TSan, ASan, UBSan and leak checks. Compared 693 guest trial samples, host memory use, 2/4/8 guest lock reports and four extra paired two-CPU boots. See [sparse pages](../benchmarks/README.md#sparse-shared-pages). |
 | Batch retirement | 405 KVM trials per workload plus lock runs at 2/4/8 vCPUs, all 18 KVM checks and TCG SMP passed. ASan found an early teardown of the new host test's result array. Reordered the objects and passed ASan, UBSan, leak detection and TSan. Fixed long serial lines exposed by TCG and checked the last field on both accelerators. See [return trials](../benchmarks/README.md#returning-physical-frames). |
+| Control paths | Full KVM suite and TCG SMP passed. The driver confirmed a peer had I/O access before dropping the lease. The peer faulted on the next read with vector 13 and the replacement reached running state on KVM 2, 4, 8 and TCG 8. |
 
 ## Agent handoff
 
-Move device drains and user copies outside the scheduler guard. Audit remaining coupling on capability mutation and measure alternatives.
+Measure capability mutation and reduce the scheduler dependency on memory-handle operations.
