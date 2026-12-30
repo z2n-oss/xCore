@@ -7,9 +7,9 @@
 - Agent instructions, a release workflow, and reusable templates for specifications, work plans, and architecture decisions.
 - Initial xCore system specification, implementation plan and decisions on UEFI boot and asynchronous user services.
 - Acceptance criteria for SMP, native C++ programs, service recovery, volatile tmpfs and performance measurements.
-- xmake builds a bootable FAT16 image with a configurable UEFI adapter, a versioned xCore Boot Protocol, a high-half ELF64 kernel and host contract tests.
+- xmake builds a bootable FAT32 image with a configurable UEFI adapter, a versioned xCore Boot Protocol, a high-half ELF64 kernel and host contract tests.
 - ACPI processor discovery, AP startup, per-CPU descriptor tables and timers, physical frame allocation and isolated page tables.
-- A standalone xCore EFI application embeds the native kernel and boot archive and uses the same boot protocol as the FAT16 image.
+- A standalone xCore EFI application embeds the native kernel and boot archive and uses the same boot protocol as the FAT32 image.
 - Independent, incremental image targets and an `xmake lint` task for clang-format and clang-tidy.
 - Native static ELF programs, user threads, CPU affinity, address-based waits, shared pages, per-thread IPC rings and a freestanding C++ runtime.
 - A user-mode serial shell with native applications, process control, crash diagnostics and a supervised tmpfs that retains files across service restarts within a boot.
@@ -17,3 +17,4 @@
 - ELF program-header loading, per-thread FS.base, a freestanding C++ allocator and a port plan for a future libc.
 - A user-mode ELF interpreter resolves transitive shared libraries, relocations, TLS and startup and termination callbacks from the boot archive.
 - Apache License 2.0 and attribution to Z2N Open Source in the repository and both boot images.
+- The launcher selects KVM when available and can explicitly use multi-threaded TCG.

@@ -65,6 +65,20 @@ modules and memory tags into the same record and establish the CPU state.
 Run `xmake test contracts/boot` for host-side input checks. Boot the generated
 image to check actual firmware, page tables and the entry stub together.
 
+## Firmware media
+
+The [host packaging tool](../../tools/image.cpp) writes a FAT32 volume for
+OVMF. The volume has 512-byte sectors, one sector per cluster, 32 reserved
+sectors, two allocation tables and a root at cluster 2. It stores a backup
+boot record and FSInfo. The host can leave the unused tail sparse. See the
+[Microsoft FAT specification](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf)
+for the on-disk fields.
+
+Firmware reads this volume before handing off control. XCBP conveys the
+boot archive as a memory range. The running kernel and file service have no
+FAT dependency. The file service exposes the archive under /boot and keeps
+writable files in tmpfs for the current boot.
+
 ## Single-file boot
 
 The second artifact, `xcore.efi`, links the same adapter and XCBP path with
@@ -74,6 +88,6 @@ The adapter references these resources directly and opens no external files.
 Secure Boot signing and TPM measurements are outside this delivery.
 
 `xmake run efi` presents just this file as `EFI/BOOT/BOOTX64.EFI` on a
-read-only virtual FAT drive. `xmake run image` exercises the separate-file
-FAT16 volume. Check the section table with
+read-only temporary FAT32 volume. `xmake run image` exercises the separate-file
+FAT32 volume. Check the section table with
 `llvm-readobj --file-headers --sections build/debug/xcore.efi`.

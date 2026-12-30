@@ -14,7 +14,7 @@ x86-64 on a QEMU q35 machine with UEFI firmware. The full interaction must work
 over the serial port without a display or hardware virtualization.
 Use xmake Lua, C++23 and assembly throughout the build, packaging and tests.
 Deliver a bootable image, commands to run and test it, and English documentation.
-Build both the [FAT16 volume and the single-file EFI application](boot.md#single-file-boot).
+Build both the [FAT32 firmware volume and the single-file EFI application](boot.md#single-file-boot).
 Graphics, networking, hardware deployment and persistent storage are deferred.
 
 Keep address spaces, threads, scheduling, authority checks, IPC, interrupt
@@ -45,7 +45,8 @@ let processes explicitly share memory under capability control.
 Provide a CPU mask per thread, address-based wait and wake operations in the
 kernel, and mutexes and condition variables in the user library.
 
-Implement only tmpfs. Seed read-only boot files from the image and provide a
+Implement only tmpfs as a runtime file system. Firmware accesses a host-built
+FAT32 boot volume before the kernel starts. Seed read-only boot files from the image and provide a
 writable directory tree in RAM. A file service restart in the same boot
 retains acknowledged writes. Starting the OS again creates a fresh tree.
 No writable disk or on-disk format is required.

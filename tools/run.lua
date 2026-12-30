@@ -1,18 +1,53 @@
--- Shared QEMU machine and serial settings for the two boot formats.
-function main(target)
-    local firmware = os.getenv("XCORE_OVMF") or "/usr/share/edk2/x64/OVMF.4m.fd"
-    local dir = path.absolute(target:targetdir())
-    local standalone = target:name() == "efi"
-    local drive = path.join(dir, "xcore.img")
-    if standalone then
-        local esp = path.join(dir, "esp")
-        os.mkdir(path.join(esp, "EFI/BOOT"))
-        os.cp(target:targetfile(), path.join(esp, "EFI/BOOT/BOOTX64.EFI"))
-        drive = "fat:ro:" .. esp
+-- Manual sessions and the system tests share the complete QEMU machine.
+local function accelerator()
+    local requested = os.getenv("XCORE_ACCEL") or "auto"
+    assert(requested == "auto" or requested == "tcg" or requested == "kvm",
+           "XCORE_ACCEL must be auto, kvm or tcg")
+    if requested ~= "auto" then
+        return requested
     end
-    os.execv("qemu-system-x86_64", {"-machine", "q35", "-accel", "tcg,thread=multi",
-        "-cpu", "max", "-smp", os.getenv("XCORE_CPUS") or "2", "-m", "256M",
+    local available = try {
+        function ()
+            local device = io.open("/dev/kvm", "r+")
+            device:close()
+            return true
+        end
+    }
+    return available and "kvm" or "tcg"
+end
+
+function main(target, opt)
+    local testing = target:name() == "system"
+    local mode = testing and opt.runargs[1] or target:name()
+    local cpus = testing and opt.runargs[2] or os.getenv("XCORE_CPUS") or "2"
+    assert(cpus:match("^[2-8]$"), "use between 2 and 8 CPUs")
+    local accel = accelerator()
+    local firmware = os.getenv("XCORE_OVMF") or "/usr/share/edk2/x64/OVMF.4m.fd"
+    assert(os.isfile(firmware), "set XCORE_OVMF to an x86-64 OVMF firmware file")
+    local dir = path.absolute(target:targetdir())
+    local logs = testing and path.join(dir, "checks") or dir
+    os.mkdir(logs)
+    local tag = testing and (mode .. "-" .. accel) or (mode == "efi" and "efi" or "image")
+    local drive = path.join(dir, "xcore.img")
+    if mode == "efi" then
+        -- Present just the standalone application to firmware. Keep the
+        -- transport volume out of the two distributable artifact paths.
+        local stage = path.absolute(target:autogendir())
+        os.mkdir(stage)
+        drive = path.join(stage, tag .. "-esp.img")
+        os.vrunv(path.join(dir, "mkimage"), {"esp", drive, path.join(dir, "xcore.efi")})
+    elseif mode == "loader" then
+        drive = path.join(logs, tag .. ".img")
+    end
+    local args = {"-machine", "q35", "-accel", accel == "kvm" and "kvm" or "tcg,thread=multi",
+        "-cpu", accel == "kvm" and "host" or "max", "-smp", cpus, "-m", "256M",
         "-nic", "none", "-display", "none", "-monitor", "none", "-serial", "stdio",
-        "-bios", firmware, "-drive", "if=virtio,format=raw,readonly=on,file=" .. drive,
-        "-debugcon", "file:" .. path.join(dir, standalone and "efi.log" or "image.log"), "-no-reboot"})
+        "-bios", path.absolute(firmware), "-drive", "if=virtio,format=raw,readonly=on,file=" .. drive,
+        "-debugcon", "file:" .. path.join(logs, tag .. ".log"), "-no-reboot"}
+    if testing then
+        opt.runargs = table.join({mode, cpus, accel, dir, path.absolute("boot/xcore.cfg")}, args)
+    else
+        print("xCore | q35 | " .. accel .. " | " .. cpus .. " CPUs | serial stdio")
+        os.execv("qemu-system-x86_64", args)
+    end
 end
