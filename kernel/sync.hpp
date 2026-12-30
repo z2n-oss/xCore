@@ -20,12 +20,13 @@ class TicketLock {
     TicketLock(const TicketLock &) = delete;
     TicketLock &operator=(const TicketLock &) = delete;
 
-    void lock() {
+    template <class F> void lock(F on_wait) {
         const auto ticket = __atomic_fetch_add(&issued_, 1, __ATOMIC_RELAXED);
         u64 queued = 0;
         if (__atomic_load_n(&serving_, __ATOMIC_ACQUIRE) != ticket) {
             queued = probe_.timestamp();
             do {
+                on_wait();
                 arch::relax();
             } while (__atomic_load_n(&serving_, __ATOMIC_ACQUIRE) != ticket);
         }
@@ -70,11 +71,15 @@ class [[nodiscard]] Guard {
     explicit operator bool() const { return owner_ != nullptr; }
 
     void acquire(TicketLock &lock) {
+        acquire(lock, [] {});
+    }
+
+    template <class F> void acquire(TicketLock &lock, F on_wait) {
         if (owner_ == &lock)
             return;
         if (owner_)
             panic("lock already held");
-        lock.lock();
+        lock.lock(on_wait);
         owner_ = &lock;
     }
 

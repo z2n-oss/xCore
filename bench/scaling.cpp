@@ -14,42 +14,52 @@ int main(int argc, char **argv) try {
     guest.boot(config.cpus);
     const char *selected = std::getenv("XCORE_WORKLOAD");
     const std::string workload = selected ? selected : "parallel";
-    const bool streams = workload == "streams";
-    const bool tables = workload == "tables";
-    const bool contend = workload == "contend";
-    require(streams || tables || contend || workload == "parallel",
-            "XCORE_WORKLOAD must be parallel, contend, tables or streams");
-    const auto command = tables ? "vmtest tables" : workload;
-    const auto success = tables ? "TABLES PASS pages=512 snapshots=32"
-                                : std::string(streams   ? "STREAMS"
-                                              : contend ? "CONTEND"
-                                                        : "PARALLEL") +
-                                      " PASS cpus=" + config.cpus;
+
+    struct Scenario {
+        const char *name, *command, *marker, *fields;
+    };
+
+    constexpr Scenario scenarios[] = {
+        {"parallel", "parallel", "PARALLEL", "snapshots,writes,echoes,kernel_peak"},
+        {"streams", "streams", "STREAMS", "echo,tmpfs"},
+        {"tables", "vmtest tables", "TABLES", "dense_add,dense_drop,sparse_add,sparse_drop,share"},
+        {"contend", "contend", "CONTEND",
+         "busy,ipc_tsc,yield_tsc,wake_tsc,ipc_p50,ipc_p95,ipc_p99,"
+         "yield16_p50,yield16_p95,yield16_p99,wake_p50,wake_p95,wake_p99"},
+        {"dispatch", "dispatch", "DISPATCH", "p50,p95,p99"},
+        {"shoot", "vmparallel shoot", "SHOOT", "p50,p95,p99"}};
+    const auto *scenario = std::ranges::find(scenarios, workload, &Scenario::name);
+    require(scenario != std::end(scenarios), "unknown XCORE_WORKLOAD " + workload);
+    const auto command = scenario->command;
+    const auto success = workload == "tables"
+                             ? "TABLES PASS pages=512 snapshots=32"
+                             : std::string(scenario->marker) + " PASS cpus=" + config.cpus;
     guest.expect(command, success);
     // Fault in the shell's statistics formatter before sampling free pages.
     guest.expect("stats", "cpus=" + config.cpus);
     const auto before = guest.command("stats");
     const auto cpus = std::stoul(config.cpus);
     std::array<uint64_t, 9> samples{};
-    std::cout << "accelerator,cpus,iteration,elapsed_tsc,"
-              << (tables    ? "dense_add,dense_drop,sparse_add,sparse_drop,share\n"
-                  : streams ? "echo,tmpfs\n"
-                  : contend ? "busy,ipc_tsc,yield_tsc,wake_tsc,ipc_p50,ipc_p95,ipc_p99,yield16_p50,"
-                              "yield16_p95,yield16_p99,wake_p50,wake_p95,wake_p99\n"
-                            : "snapshots,writes,echoes,kernel_peak\n");
+    std::cout << "accelerator,cpus,iteration,elapsed_tsc," << scenario->fields << '\n';
+    const auto emit = [](const auto &values) {
+        for (unsigned j = 0; j < values.size(); ++j)
+            std::cout << (j ? "," : "") << values[j];
+        std::cout << '\n';
+    };
     for (unsigned i = 0; i < samples.size(); ++i) {
         const auto text = guest.expect(command, success);
         samples[i] = field(text, "elapsed_tsc=");
         require(samples[i], "no elapsed ticks");
         std::cout << config.accelerator << ',' << cpus << ',' << i + 1 << ',' << samples[i] << ',';
-        if (contend) {
-            const auto values = contention_sample(text, cpus);
-            for (unsigned j = 0; j < values.size(); ++j)
-                std::cout << (j ? "," : "") << values[j];
-            std::cout << '\n';
+        if (workload == "contend") {
+            emit(contention_sample(text, cpus));
             continue;
         }
-        if (tables) {
+        if (workload == "dispatch" || workload == "shoot") {
+            emit(dispatch_sample(text, cpus, workload == "shoot"));
+            continue;
+        }
+        if (workload == "tables") {
             uint64_t total = 0;
             for (const auto *name : {"dense_add=", "dense_drop=", "sparse_add=", "sparse_drop="}) {
                 const auto value = field(text, name);
@@ -62,7 +72,7 @@ int main(int argc, char **argv) try {
             std::cout << share << '\n';
             continue;
         }
-        if (streams) {
+        if (workload == "streams") {
             const auto echo = field(text, "echo=");
             const auto tmpfs = field(text, "tmpfs=");
             require(echo == 32768 && tmpfs == 32768, "incomplete stream");

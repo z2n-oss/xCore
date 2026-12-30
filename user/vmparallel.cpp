@@ -1,4 +1,5 @@
 #include "protocol.hpp"
+#include "measure.hpp"
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
 
@@ -242,7 +243,10 @@ bool exercise(u32 cpus) {
     });
 }
 
-bool revoke() {
+constexpr usize words = page_size / sizeof(u64);
+constexpr u64 boundary = 512 * page_size;
+
+bool revoke(u32 pages = 1, u32 cpus = 2) {
     auto object = create_memory(1);
     if (!object)
         return false;
@@ -255,19 +259,28 @@ bool revoke() {
     if (!child)
         return false;
     if (!*child) {
-        auto page = Mapping::allocate(1);
+        // A shared mapping can be lazy again in the child. Populate the
+        // marker before warming the translation, so it cannot fault later
+        // between the downgrade and the forbidden store.
+        __atomic_store_n(marker, 0, __ATOMIC_RELEASE);
+        auto page = pages == 1 ? Mapping::allocate(1)
+                               : Mapping::create({.length = pages * page_size,
+                                                  .alignment = boundary,
+                                                  .phase = boundary - page_size});
         if (page)
-            together(2, [&](Lane &lane) {
-                auto *word = page->data<volatile u64>();
-                if (lane.id)
-                    *word = 1;
+            together(cpus, [&](Lane &lane) {
+                const bool writer = lane.id == cpus - 1;
+                auto *word = page->data<volatile u64>() + (pages - 1) * words;
+                if (writer)
+                    for (u32 i = 0; i < pages; ++i)
+                        page->data<volatile u64>()[i * words] = 1;
                 if (!lane.meet())
                     return false;
                 if (!lane.id && (*word != 1 || page->protect(Access::read) != Status::ok))
                     return lane.fail("protect");
                 if (!lane.meet())
                     return false;
-                if (lane.id) {
+                if (writer) {
                     // A fault during setup must never count as a pass.
                     __atomic_store_n(marker, 1, __ATOMIC_RELEASE);
                     asm volatile("movq $2, (%0)" : : "r"(word) : "memory");
@@ -282,9 +295,248 @@ bool revoke() {
     return result && result->vector == 14 && result->code == -1 &&
            __atomic_load_n(marker, __ATOMIC_ACQUIRE) == 1;
 }
+
+namespace shoot {
+constexpr u32 cow_rounds = 32, warmup = 16, samples = 256;
+constexpr u32 lengths[] = {1,  2,  3,  4,  5,  7,  8,  9,   15,  16,
+                           17, 31, 32, 33, 63, 64, 65, 511, 512, 513};
+constexpr u32 ranges = sizeof(lengths) / sizeof(lengths[0]);
+
+bool publish(u32 cpus) {
+    auto page = Mapping::allocate(1);
+    if (!page)
+        return false;
+    auto *source = page->data<volatile u64>();
+    Mapping frozen;
+
+    struct alignas(64) Signal {
+        u32 generation{};
+    };
+
+    Signal written[abi::max_cpus];
+    return together(cpus, [&](Lane &lane) {
+        const u32 id = lane.id;
+        for (auto &r = lane.round; r < cow_rounds; ++r) {
+            const auto first = (r / 2) % cpus;
+            // Alternate all-writer rounds with one dedicated reader. On
+            // two CPUs this also covers a lone writer with a remote reader.
+            const auto reader = r % 2 ? (first + 1) % cpus : cpus;
+            source[id * stride] = tag(r, id, 1);
+            if (!lane.meet())
+                return false;
+            if (id == first) {
+                auto snapshot = page->snapshot();
+                if (!snapshot)
+                    return lane.fail("snapshot");
+                frozen = std::move(*snapshot);
+            }
+            if (!lane.meet())
+                return false;
+            // Retain the reader's old translation. Leave the other writers
+            // free to walk the page table during the first writer's fault.
+            if ((id == reader || id == first) && source[first * stride] != tag(r, first, 1))
+                return lane.fail("prime");
+            if (!lane.meet())
+                return false;
+            if (id != reader) {
+                if (id != first)
+                    for (u32 n = 0; n < (r % 8) * 8; ++n)
+                        asm volatile("pause" ::: "memory");
+                source[id * stride] = tag(r, id, 2);
+                __atomic_store_n(&written[id].generation, r + 1, __ATOMIC_RELEASE);
+            }
+            // Inspect each store as soon as its independent signal arrives.
+            // A barrier before this read could hide a stale translation.
+            u32 pending = ((1u << cpus) - 1) & ~(1u << reader);
+            const auto deadline = clock_ms() + watchdog_ms;
+            while (pending) {
+                for (auto bits = pending; bits; bits &= bits - 1) {
+                    const auto i = u32(__builtin_ctz(bits));
+                    if (__atomic_load_n(&written[i].generation, __ATOMIC_ACQUIRE) != r + 1)
+                        continue;
+                    if (source[i * stride] != tag(r, i, 2))
+                        return lane.fail("publication");
+                    pending &= ~(1u << i);
+                }
+                if (lane.team->failure())
+                    return false;
+                if (pending && clock_ms() >= deadline)
+                    return lane.fail("writer-timeout");
+            }
+            if (id == reader && source[id * stride] != tag(r, id, 1))
+                return lane.fail("reader");
+            for (u32 i = 0; i < cpus; ++i)
+                if (frozen.data<volatile u64>()[i * stride] != tag(r, i, 1))
+                    return lane.fail("frozen");
+            if (!lane.meet())
+                return false;
+            if (id == first && frozen.unmap() != Status::ok)
+                return lane.fail("release");
+            if (!lane.meet())
+                return false;
+        }
+        return true;
+    });
+}
+
+bool remap(u32 cpus) {
+    constexpr auto largest = lengths[ranges - 1];
+    constexpr auto sentinel = abi::max_cpus * stride;
+    static_assert(sentinel < words && largest * page_size <= boundary + page_size);
+    auto object = create_memory(2 * largest);
+    if (!object)
+        return false;
+    auto anchors = Mapping::map(object->get(), true);
+    auto gap =
+        Mapping::create({.length = 2 * boundary, .alignment = boundary, .access = Access::none});
+    if (!anchors || !gap || gap->address() % boundary)
+        return false;
+    // Hold two entire leaf-table spans through thread creation. The first
+    // page is alone in its table. Larger views straddle the 2 MiB boundary.
+    const auto address = gap->address() + boundary - page_size;
+    auto *before = anchors->data<volatile u64>();
+    auto *after = before + largest * words;
+    Mapping view;
+    auto install = [&](u32 pages, usize offset) {
+        auto mapping = Mapping::create({.length = pages * page_size,
+                                        .address = address,
+                                        .offset = offset,
+                                        .memory = object->get()});
+        if (!mapping || mapping->address() != address)
+            return false;
+        view = std::move(*mapping);
+        return true;
+    };
+    return together(cpus, [&](Lane &lane) {
+        const auto slot = lane.id * stride;
+        for (auto &r = lane.round; r < ranges; ++r) {
+            const bool owner = lane.id == r % cpus;
+            const auto count = lengths[r];
+            if (owner) {
+                if ((!r && gap->unmap() != Status::ok) || !install(count, 0))
+                    return lane.fail("place");
+                for (u32 i = 0; i < count; ++i) {
+                    before[i * words + sentinel] = tag(r, i, 1);
+                    after[i * words + sentinel] = tag(r, i, 2);
+                    if (view.data<volatile u64>()[i * words + sentinel] != tag(r, i, 1))
+                        return lane.fail("prime-old");
+                }
+            }
+            if (!lane.meet())
+                return false;
+            for (u32 i = 0; i < count; ++i) {
+                auto *page = view.data<volatile u64>() + i * words;
+                if (page[sentinel] != tag(r, i, 1))
+                    return lane.fail("old-frame");
+                page[slot] = tag(r, i, 3);
+            }
+            if (!lane.meet())
+                return false;
+            if (owner) {
+                if (view.unmap() != Status::ok || !install(count, largest * page_size))
+                    return lane.fail("replace");
+                // Install the new PTEs before peers resume. An unrelated
+                // first-touch fault could flush their previous translations.
+                for (u32 i = 0; i < count; ++i)
+                    if (view.data<volatile u64>()[i * words + sentinel] != tag(r, i, 2))
+                        return lane.fail("prime-new");
+            }
+            if (!lane.meet())
+                return false;
+            for (u32 i = 0; i < count; ++i) {
+                auto *page = view.data<volatile u64>() + i * words;
+                if (page[sentinel] != tag(r, i, 2))
+                    return lane.fail("new-frame");
+                page[slot] = tag(r, i, 4);
+            }
+            if (!lane.meet())
+                return false;
+            for (u32 i = 0; i < count; ++i)
+                if (before[i * words + slot] != tag(r, i, 3) ||
+                    after[i * words + slot] != tag(r, i, 4))
+                    return lane.fail("aliases");
+            if (!lane.meet())
+                return false;
+            if (owner && view.unmap() != Status::ok)
+                return lane.fail("unmap");
+            if (!lane.meet())
+                return false;
+        }
+        return true;
+    });
+}
+
+bool measure(u32 cpus, u64 *ticks) {
+    auto page = Mapping::allocate(1);
+    if (!page)
+        return false;
+    auto *data = page->data<volatile u64>();
+    return together(cpus, [&](Lane &lane) {
+        const auto id = lane.id;
+        for (auto &r = lane.round; r < warmup + samples; ++r) {
+            data[id * stride] = tag(r, id, 1);
+            if (!lane.meet())
+                return false;
+            if (!id) {
+                const auto start = benchmark::timestamp();
+                const auto status = page->protect(Access::read);
+                const auto end = benchmark::timestamp();
+                if (status != Status::ok || end <= start)
+                    return lane.fail("downgrade");
+                if (r >= warmup)
+                    ticks[r - warmup] = end - start;
+            }
+            if (!lane.meet())
+                return false;
+            const auto peer = (id + 1) % cpus;
+            if (data[peer * stride] != tag(r, peer, 1))
+                return lane.fail("readback");
+            if (!lane.meet())
+                return false;
+            if (!id && page->protect(Access::read_write) != Status::ok)
+                return lane.fail("restore");
+            if (!lane.meet())
+                return false;
+        }
+        return true;
+    });
+}
+
+int run(u32 cpus) {
+    u64 ticks[samples]{};
+    if (!publish(cpus) || !remap(cpus) || !revoke(1, cpus) || !revoke(2, cpus) ||
+        !revoke(lengths[ranges - 1], cpus) || !measure(cpus, ticks)) {
+        line("SHOOT FAIL");
+        return 1;
+    }
+    u64 elapsed = 0;
+    for (auto ticks_per_call : ticks)
+        elapsed += ticks_per_call;
+    const auto latency = benchmark::percentiles(ticks, samples);
+    Text<224> output;
+    line(output.append("SHOOT PASS cpus=")
+             .decimal(cpus)
+             .append(" samples=")
+             .decimal(samples)
+             .append(" ranges=")
+             .decimal(ranges)
+             .append(" cow_rounds=")
+             .decimal(cow_rounds)
+             .append(" elapsed_tsc=")
+             .decimal(elapsed)
+             .append(" protect_p50=")
+             .decimal(latency.p50)
+             .append(" protect_p95=")
+             .decimal(latency.p95)
+             .append(" protect_p99=")
+             .decimal(latency.p99)
+             .c_str());
+    return 0;
+}
+} // namespace shoot
 } // namespace
 
-int app_main(const abi::Startup &) {
+int app_main(const abi::Startup &startup) {
     const auto cpus = statistics().cpus;
     const auto mask = affinity();
     if (cpus < 2 || cpus > abi::max_cpus || !mask || set_affinity(1) != Status::ok) {
@@ -292,6 +544,8 @@ int app_main(const abi::Startup &) {
         return 1;
     }
     ScopeExit restore{[&] { (void)set_affinity(mask); }};
+    if (equal(startup.args, "shoot"))
+        return shoot::run(cpus);
     if (!exercise(cpus))
         return 1;
     if (!revoke()) {

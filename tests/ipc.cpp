@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <random>
+#include <optional>
 #include <span>
 #include <source_location>
 
@@ -32,6 +33,10 @@ namespace kernel {
 Thread threads[max_threads]{};
 Statistics stats{};
 TicketLock scheduler_lock{contention::Group::scheduler};
+
+void acquire_tasks(Guard &state) {
+    state.acquire(scheduler_lock);
+}
 
 unsigned arch::cpu() {
     return 0;
@@ -493,21 +498,57 @@ void timeout() {
     tx.empty();
 }
 
+void saturated_inbox() {
+    static_assert(inbox_size % depth == 0);
+    Channel c;
+    std::array<std::optional<Endpoint>, inbox_size / depth> senders;
+    Endpoint other(c.client, 0), rx(c.server, 1);
+    const auto handles = stats.handles;
+    for (unsigned n = 0; n < senders.size(); ++n) {
+        auto &source = senders[n].emplace(c.client, n + 2);
+        for (unsigned i = 0; i < depth; ++i)
+            source.post(c, n * depth + i);
+        source.flush();
+    }
+    require(c.server.mailbox.waiting == inbox_size && stats.in_flight == inbox_size,
+            "fill all inbox credits");
+    other.post(c, 99, true);
+    other.flush();
+    other.response(99, Status::busy);
+    require(stats.handles == handles, "full mailbox retained a grant");
+
+    // Cancel a full batch in the middle of the list, then re-use those
+    // credits from another thread. Requests already accepted keep FIFO order.
+    const auto hole = senders.size() / 2;
+    senders[hole].reset();
+    for (unsigned i = 0; i < depth; ++i)
+        other.post(c, inbox_size + i);
+    other.flush();
+    for (unsigned n = 0; n <= senders.size(); ++n) {
+        if (n == hole)
+            continue;
+        auto &sender = n == senders.size() ? other : *senders[n];
+        rx.flush();
+        for (unsigned i = 0; i < depth; ++i) {
+            const unsigned id = n * depth + i;
+            auto call = rx.receive(c, id);
+            require(!respond(c.server, call.token, Status::ok, {}), "reply after queue splice");
+            sender.response(id, Status::ok);
+        }
+    }
+    require(!stats.in_flight && !c.server.mailbox.waiting, "unreleased mailbox slot");
+}
+
 void backpressure() {
-    static_assert(depth == inbox_size);
     Channel c;
     // Both counters cross UINT32_MAX during this batch.
-    Endpoint tx(c.client, 0, ~u32{} - 1), other(c.client, 1), rx(c.server, 2, ~u32{} - 2);
+    Endpoint tx(c.client, 0, ~u32{} - 1), rx(c.server, 2, ~u32{} - 2);
     const auto before = stats;
     for (u32 i = 0; i < depth; ++i)
         tx.post(c, i);
     require(tx.loop.post(c.port, 1, {}) == Status::busy, "full submission ring");
     tx.flush();
     require(stats.in_flight == depth, "admitted batch");
-    other.post(c, 99, true);
-    other.flush();
-    other.response(99, Status::busy);
-    require(stats.handles == before.handles, "full mailbox retained a grant");
     tx.post(c, depth);
     require(enter(tx.thread, false, 0) == result(Status::busy), "reserved credits overwritten");
 
@@ -530,7 +571,7 @@ void backpressure() {
     require(respond(c.server, rx.receive(c, depth).token, Status::ok, {}) == 0, "retry");
     tx.response(depth, Status::ok);
     tx.empty();
-    require(stats.submissions == before.submissions + depth + 2 &&
+    require(stats.submissions == before.submissions + depth + 1 &&
                 stats.replies == before.replies + depth + 1 && !stats.in_flight,
             "batch counters");
 }
@@ -744,6 +785,7 @@ int main() {
     cancellation();
     receiver_exit();
     timeout();
+    saturated_inbox();
     backpressure();
     partial_delivery();
     mixed_replies();

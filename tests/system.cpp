@@ -104,6 +104,12 @@ void stress(Guest &guest, const Config &config) {
     guest.expect("smp", "SMP PASS");
     const auto forked = guest.expect("forktest stress", "FORK STRESS PASS cpus=" + config.cpus);
     require(field(forked, "rounds=") == 4 && field(forked, "slots=") > 0, "process exhaustion");
+    dispatch_sample(guest.expect("dispatch", "DISPATCH PASS cpus=" + config.cpus), cpus, false);
+    const auto move = guest.expect("dispatch move", "DISPATCH MOVE PASS cpus=" + config.cpus);
+    require(field(move, "workers=") == cpus * 2 && field(move, "rounds=") == 32 &&
+                field(move, "migrations=") == cpus * 64 && field(move, "unbound=") == cpus * 256,
+            "migration and unbound workload");
+    dispatch_sample(guest.expect("vmparallel shoot", "SHOOT PASS cpus=" + config.cpus), cpus, true);
     const auto streams = guest.expect("streams", "STREAMS PASS cpus=" + config.cpus);
     require(field(streams, "batch=") == 16 && field(streams, "echo=") == 32768 &&
                 field(streams, "tmpfs=") == 32768 && field(streams, "elapsed_tsc="),

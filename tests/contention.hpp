@@ -31,4 +31,21 @@ inline auto contention_sample(std::string_view text, uint64_t cpus) {
     }
     return results;
 }
+
+inline auto dispatch_sample(std::string_view text, uint64_t cpus, bool shootdown) {
+    if (shootdown)
+        require(field(text, "samples=") == 256 && field(text, "ranges=") == 20 &&
+                    field(text, "cow_rounds=") == 32,
+                "incomplete shootdown workload");
+    else
+        require(field(text, "workers=") == 2 * cpus && field(text, "rounds=") == 1024 &&
+                    field(text, "completed=") == cpus * 2048 &&
+                    field(text, "handoffs=") == cpus * 2048 &&
+                    field(text, "yields=") >= cpus * 2048,
+                "incomplete handoff workload");
+    std::array times{field(text, "p50="), field(text, "p95="), field(text, "p99=")};
+    require(times[0] && times[0] <= times[1] && times[1] <= times[2] && field(text, "elapsed_tsc="),
+            "unordered latency percentiles");
+    return times;
+}
 } // namespace checks

@@ -72,8 +72,6 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
     // The executing thread pins its process and owns the VM lock. Acquire
     // scheduler state only for handles, other tasks, delivery or blocking.
     switch (call) {
-    case Call::enter:
-        return enter(t, a != 0, b, state);
     case Call::close:
         return result(p.close(Handle{u32(a)}));
     case Call::create_memory:
@@ -174,31 +172,6 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
         return 0;
     case Call::join:
         return join(t, a, state);
-    case Call::affinity: {
-        auto *other = find_thread(t, a);
-        if (!other || other->phase == Phase::exited || b >> arch::cpu_count())
-            return result(Status::invalid);
-        if (!b)
-            return other->affinity;
-        if (b == other->affinity)
-            return 0;
-        __atomic_store_n(&other->affinity, b, __ATOMIC_RELEASE);
-        __atomic_store_n(&other->queue.cq->thread.affinity, b, __ATOMIC_RELEASE);
-        if (other->phase == Phase::runnable)
-            make_ready(*other);
-        if (other->phase == Phase::executing && other != &t && !(b & (1ull << other->cpu)))
-            reschedule(other->cpu);
-        return 0;
-    }
-    case Call::yield:
-        make_ready(t);
-        return 0;
-    case Call::sleep:
-        if (!a)
-            make_ready(t);
-        else
-            t.block(Phase::sleep, a);
-        return 0;
     case Call::stats: {
         auto snapshot = stats;
         state.reset();
@@ -212,14 +185,8 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
         snapshot.cow_copies = __atomic_load_n(&vm::counters.cow_copies, __ATOMIC_RELAXED);
         return p.space.store(a, snapshot) ? 0 : result(Status::fault);
     }
-    case Call::memory_size: {
-        auto *cap = p.lookup(Handle{u32(a)}, Object::region);
-        return cap ? i64(cap->region->length) : result(Status::denied);
-    }
     case Call::fork_process:
         return encode(fork_process(t, frame, state));
-    case Call::wait_process:
-        return wait_process(t, a);
     case Call::describe_handle: {
         auto *cap = p.lookup(Handle{u32(a)});
         if (!cap)
@@ -245,6 +212,58 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
     }
 }
 } // namespace
+
+// A live thread pins its ring pages and task slot until dispatch. These
+// calls need no walk of the caller's memory and cannot change I/O leases.
+bool handle_control(Thread &t, arch::Frame &frame, Guard &state) {
+    auto &p = *t.process;
+    const auto a = frame.rdi, b = frame.rsi;
+    const auto route = [&](auto work) {
+        acquire_tasks(state);
+        frame.rax = p.life == Life::running ? work() : result(Status::cancelled);
+        return true;
+    };
+    switch (Call(frame.rax)) {
+    case Call::enter:
+        frame.rax = enter(t, a != 0, b, state);
+        return true;
+    case Call::affinity:
+        return route([&]() -> i64 {
+            auto *other = find_thread(t, a);
+            if (!other || other->phase == Phase::exited || b >> arch::cpu_count())
+                return result(Status::invalid);
+            if (!b)
+                return other->affinity;
+            if (b == other->affinity)
+                return 0;
+            __atomic_store_n(&other->affinity, b, __ATOMIC_RELEASE);
+            __atomic_store_n(&other->queue.cq->thread.affinity, b, __ATOMIC_RELEASE);
+            if (other->phase == Phase::runnable)
+                make_ready(*other);
+            if (other->phase == Phase::executing && other != &t && !(b & (1ull << other->cpu)))
+                reschedule(other->cpu);
+            return 0;
+        });
+    case Call::wait_process:
+        return route([&] { return wait_process(t, a); });
+    case Call::memory_size:
+        return route([&] {
+            auto *cap = p.lookup(Handle{u32(a)}, Object::region);
+            return cap ? i64(cap->region->length) : result(Status::denied);
+        });
+    case Call::yield:
+    case Call::sleep:
+        return route([&] {
+            if (Call(frame.rax) == Call::sleep && a)
+                t.block(Phase::sleep, a);
+            else
+                make_ready(t);
+            return 0;
+        });
+    default:
+        return false;
+    }
+}
 
 void handle_syscall(Thread &t, arch::Frame &frame, Guard &state) {
     frame.rax = invoke(t, frame, state);

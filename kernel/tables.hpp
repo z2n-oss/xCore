@@ -17,6 +17,7 @@ extern Counters counters;
 // CPUs can retire their own bit without waiting for any lock.
 class Residency {
     u32 mask_{};
+    u32 evict_{};
 
   public:
     void enter(unsigned cpu) { __atomic_fetch_or(&mask_, 1u << cpu, __ATOMIC_RELEASE); }
@@ -24,6 +25,10 @@ class Residency {
     void leave(unsigned cpu) { __atomic_fetch_and(&mask_, ~(1u << cpu), __ATOMIC_RELEASE); }
 
     [[nodiscard]] u32 readers() const { return __atomic_load_n(&mask_, __ATOMIC_ACQUIRE); }
+
+    // The CPU may have interrupts masked while waiting for another
+    // lock. Poll the same request at each such wait point.
+    bool evicting() const { return __atomic_load_n(&evict_, __ATOMIC_ACQUIRE); }
 
     void revoke();
     void replace(u64 va, u64 &translation, u64 value);

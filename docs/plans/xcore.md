@@ -106,7 +106,8 @@ results at each layer.
 | Page-table reclamation | All 14 checks passed with KVM, followed by a second eight-CPU run. Host ownership passed ASan, UBSan, LeakSanitizer and TSan. The [six builds](../benchmarks/README.md#page-table-reclamation) cover 162 guest samples. The selected checked build reduced two-CPU dense drop from 967,064 to 301,172 ticks. Tests exercise all 512 slots, protected leaves, allocation failure at each level and offset sparse snapshots. |
 | Concurrent tracing | The index test now reads snapshots during eight concurrent appends. It passed with TSan. Separate KVM profile boots produced 7,642 records on four CPUs and 10,822 on eight CPUs. |
 | SMP control | All 14 KVM and host tests passed including the new workload. The production kernel contains no lock report. Nine uninstrumented runs per CPU count and separate lock profiles show 72,549 queued VM lock acquisitions on eight CPUs and 93,618 acquisitions of the scheduler lock under a VM lock. |
+| VM-independent calls and sender storage | Fourteen tests passed including same-core handoff pairs, rebalancing, 20 remap lengths, concurrent COW stores and remote write denial. The [mailbox sweep](../benchmarks/mailbox.csv) compares 216 measurements. Eight-CPU IPC batch p99 rose from 177,142 to 1,125,220 ticks after just dropping the VM lock. Retaining the active root and allowing eight batches per endpoint brought this to 98,266 and 92,294 on repeat. The host test fills the inbox, cancels a middle sender and verifies FIFO delivery. |
 
 ## Agent handoff
 
-Cut VM lock dependencies on pure task and IPC paths. Preserve physical wait identities until cancellation and test contention against the saved control.
+Move ready ownership, migration and routine timer handling to CPU-local structures. The current dispatch, contention, stream and shoot control series used a production kernel with 128 sender-backed credits per endpoint.

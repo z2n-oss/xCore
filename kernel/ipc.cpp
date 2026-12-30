@@ -4,7 +4,14 @@ namespace kernel {
 namespace {
 // A thread slot keeps its sequence across owners. Token decoding needs no
 // lookup table, and independent senders do not share a sequence counter.
-u64 issued[max_threads];
+struct alignas(64) Outbox {
+    u64 sequence;
+    Delivery messages[depth];
+};
+
+// Each origin credit owns one immutable delivery slot until the server
+// takes the message or the sender cancels it. Idle servers need no storage.
+constinit Outbox outboxes[max_threads]{};
 static_assert(max_threads <= 256 && depth <= 256);
 
 constexpr u64 last_sequence = ~u64{} >> 16;
@@ -187,7 +194,7 @@ void deliver(Thread &thread, Process *server, u32 badge, const Submission &sqe, 
     auto &box = server->mailbox;
     auto &queue = thread.queue;
     const auto origin = &thread - threads;
-    auto &sequence = issued[origin];
+    auto &sequence = outboxes[origin].sequence;
     const auto slot = queue.available.take();
     if (slot == depth)
         panic("missing request slot");
@@ -229,11 +236,11 @@ Status submit(Thread &thread, const Submission &sqe) {
     const auto [server, badge] = *route;
     auto *receiver = server->receivers.first;
     auto &box = server->mailbox;
-    if (!receiver && box.vacant.first() == inbox_size)
+    if (!receiver && box.waiting == inbox_size)
         return Status::busy;
     auto &queue = thread.queue;
     const auto origin = &thread - threads;
-    auto &sequence = issued[origin];
+    auto &sequence = outboxes[origin].sequence;
     if (sequence == last_sequence)
         return Status::limit;
     const auto slot = queue.available.first();
@@ -272,11 +279,12 @@ bool send_batch(Thread &thread, const Submission *items, u32 count) {
         return false;
     const auto [server, badge] = *route;
     auto &q = thread.queue;
-    if (server->mailbox.queued.first || q.cq->tail - q.consumed + q.reserved + count > depth ||
-        issued[&thread - threads] > last_sequence - count)
+    if (server->mailbox.waiting + count > inbox_size ||
+        q.cq->tail - q.consumed + q.reserved + count > depth ||
+        outboxes[&thread - threads].sequence > last_sequence - count)
         return false;
     auto *receiver = server->receivers.first;
-    if (receiver && receiver->links.next)
+    if (receiver && (receiver->links.next || server->mailbox.waiting))
         return false;
     stats.submissions += count;
     stats.in_flight += count;
@@ -325,10 +333,11 @@ bool reply_batch(Process &server, const Submission *items, u32 count) {
 } // namespace
 
 Event &Mailbox::enqueue(Request &r) {
-    const auto slot = vacant.take();
-    if (slot == inbox_size)
+    if (waiting == inbox_size || r.delivery)
         panic("inbox admission mismatch");
-    auto &message = messages[slot];
+    ++waiting;
+    const auto slot = &r - r.origin->queue.pending;
+    auto &message = outboxes[r.origin - threads].messages[slot];
     message.request = &r;
     r.delivery = &message;
     queued.push(message);
@@ -338,7 +347,7 @@ Event &Mailbox::enqueue(Request &r) {
 void Mailbox::remove(Delivery &message) {
     queued.erase(message);
     message.request->delivery = nullptr;
-    vacant.give(&message - messages);
+    --waiting;
 }
 
 bool Queue::refresh() {
@@ -385,7 +394,7 @@ i64 enter(Thread &thread, bool wait, u64 timeout, Guard &state) {
             memcpy(items + first, q.sq->entries, (count - first) * sizeof(Submission));
     }
     const bool uniform = batch.uniform(count);
-    state.acquire(scheduler_lock);
+    acquire_tasks(state);
     if (thread.process->life != Life::running)
         return result(Status::cancelled);
     if (!q.refresh())

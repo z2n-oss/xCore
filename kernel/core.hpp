@@ -15,7 +15,7 @@ using namespace xc::abi;
 
 constexpr unsigned max_processes = 32, max_threads = 96, max_handles = 48;
 constexpr unsigned threads_per_process = 16;
-constexpr usize inbox_size = 16;
+constexpr usize inbox_size = depth * arch::max_cpus;
 
 constexpr i64 result(Status status) {
     return i32(status);
@@ -84,8 +84,7 @@ struct Delivery {
 };
 
 struct Mailbox {
-    Slots<inbox_size> vacant;
-    Delivery messages[inbox_size];
+    usize waiting{};
     index::List<Delivery> queued;
     index::List<Request> active;
 
@@ -209,6 +208,8 @@ i64 wait_process(Thread &caller, u64 pid);
 void end_thread(Thread &thread, i32 status, Guard &state);
 void make_ready(Thread &thread);
 void reschedule(unsigned cpu);
+void acquire_tasks(Guard &state);
+bool handle_control(Thread &thread, arch::Frame &frame, Guard &state);
 void handle_syscall(Thread &thread, arch::Frame &frame, Guard &state);
 void pump(Process &process);
 i64 enter(Thread &thread, bool wait, u64 timeout, Guard &state);

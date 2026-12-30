@@ -62,16 +62,20 @@ void select_root(Process &p, unsigned index) {
     }
 }
 
-void activate(Thread &thread, unsigned index, bool switching = false) {
+void restore_thread(Thread &thread, unsigned index, bool switching) {
     auto &local = cpus[index];
-    auto &p = *thread.process;
     if (switching)
         thread.fpu.load();
-    arch::select_io(p.io);
     if (switching || local.fs_base != thread.thread_pointer) {
         local.fs_base = thread.thread_pointer;
         arch::write_msr(0xc0000100, local.fs_base);
     }
+}
+
+void activate(Thread &thread, unsigned index, bool switching = false) {
+    auto &p = *thread.process;
+    restore_thread(thread, index, switching);
+    arch::select_io(p.io);
     select_root(p, index);
 }
 
@@ -237,12 +241,16 @@ void vm::Residency::revoke() {
         deactivate(cpus[index], index);
         pending &= ~(1u << index);
     }
+    if (!pending)
+        return;
+    __atomic_store_n(&evict_, 1, __ATOMIC_RELEASE);
     for (; pending; pending &= pending - 1)
         arch::wake(__builtin_ctz(pending));
     // Re-entry needs the VM lock held by the caller. Departing CPUs
     // release their bits before waiting for that lock or the scheduler.
     while (readers())
         arch::relax();
+    __atomic_store_n(&evict_, 0, __ATOMIC_RELEASE);
 }
 
 void vm::Residency::replace(u64 va, u64 &translation, u64 value) {
@@ -257,6 +265,17 @@ void vm::Residency::replace(u64 va, u64 &translation, u64 value) {
     if (active)
         revoke();
     translation = value;
+}
+
+void acquire_tasks(Guard &state) {
+    // No VM lock is held. Cooperate with a concurrent invalidation even
+    // when its initiator is holding scheduling state and IF is clear.
+    const auto index = arch::cpu();
+    auto &local = cpus[index];
+    state.acquire(scheduler_lock, [&] {
+        if (local.active && local.active->evicting())
+            deactivate(local, index);
+    });
 }
 
 void reschedule(unsigned cpu) {
@@ -370,17 +389,18 @@ static Return transition(arch::Frame *frame) {
     auto *p = current ? current->process : nullptr;
     const auto previous = current ? current->id : 0;
     if (p && (syscall || vector == 14)) {
-        // On an uncontended call the upper half is already mapped. Drop
-        // the root BEFORE waiting for a writer that may be revoking it.
-        if (!memory.try_acquire(p->vm_lock)) {
-            deactivate(local, index);
-            memory.acquire(p->vm_lock);
-        }
-        if (syscall)
-            handle_syscall(*current, *frame, state);
-        else if (!p->space.fault(address, frame->error)) {
-            state.acquire(scheduler_lock);
-            p->stop(state, -1, frame, address);
+        if (!syscall || !handle_control(*current, *frame, state)) {
+            // Drop the root before waiting for a writer that may be revoking it.
+            if (!memory.try_acquire(p->vm_lock)) {
+                deactivate(local, index);
+                memory.acquire(p->vm_lock);
+            }
+            if (syscall)
+                handle_syscall(*current, *frame, state);
+            else if (!p->space.fault(address, frame->error)) {
+                state.acquire(scheduler_lock);
+                p->stop(state, -1, frame, address);
+            }
         }
 
         // A private VM operation has no scheduling side effects. A stop
@@ -389,8 +409,11 @@ static Return transition(arch::Frame *frame) {
                        (current->affinity & (1ull << index)))) {
             const auto wakes = state ? collect_wakes() : 0;
             state.reset();
-            activate(*current, index);
-            return {frame, nullptr, false, wakes};
+            if (memory)
+                activate(*current, index);
+            // Only re-entry needs the VM lock. An unchanged active root
+            // is already counted by every competing invalidation.
+            return {frame, local.active ? nullptr : current, false, wakes};
         }
     } else {
         deactivate(local, index);
@@ -434,7 +457,12 @@ static Return transition(arch::Frame *frame) {
     if (current && current->phase != Phase::unused && (current != next || !memory))
         current->frame = *frame;
     const auto handoff = dispatch(next, previous);
-    if (p && memory && next) {
+    if (p && next && !memory && local.active && next->process == p) {
+        state.reset();
+        restore_thread(*next, index, handoff.switching);
+        return {handoff.switching ? handoff.frame : frame, nullptr, false, handoff.wakes};
+    }
+    if (p && next && (memory || next->process != p)) {
         Guard destination;
         // A sibling can keep the root. For a different destination make
         // one nonblocking attempt. A queued VM writer always takes priority.

@@ -1,7 +1,6 @@
 #include "measure.hpp"
 #include "protocol.hpp"
 #include <xc/thread.hpp>
-#include <utility>
 
 namespace {
 using namespace services;
@@ -22,39 +21,19 @@ struct Samples {
 Samples samples;
 static_assert(batches % 8 == 0 && yield_groups % 8 == 0 && wakes % 8 == 0);
 
-// In-place heapsort keeps the freestanding report's stack usage constant.
 bool percentiles(const char *name, u64 *data, u32 count) {
-    auto sift = [&](u32 i, u32 end) {
-        const auto value = data[i];
-        while (i * 2 + 1 < end) {
-            auto child = i * 2 + 1;
-            if (child + 1 < end && data[child] < data[child + 1])
-                ++child;
-            if (data[child] <= value)
-                break;
-            data[i] = data[child];
-            i = child;
-        }
-        data[i] = value;
-    };
-    for (u32 i = count / 2; i; --i)
-        sift(i - 1, count);
-    for (u32 end = count - 1; end; --end) {
-        std::swap(data[0], data[end]);
-        sift(0, end);
-    }
-    const auto rank = [&](u32 p) { return data[(count * p + 99) / 100 - 1]; };
+    const auto rank = benchmark::percentiles(data, count);
     Text<144> output;
     output.append("contend op=")
         .append(name)
         .append(" n=")
         .decimal(count)
         .append(" p50=")
-        .decimal(rank(50))
+        .decimal(rank.p50)
         .append(" p95=")
-        .decimal(rank(95))
+        .decimal(rank.p95)
         .append(" p99=")
-        .decimal(rank(99))
+        .decimal(rank.p99)
         .append('\n');
     return !output.truncated() && print(output.c_str()) == Status::ok;
 }

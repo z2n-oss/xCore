@@ -171,6 +171,7 @@ program("waittest", "pie")
 program("vmparallel", "pie")
 program("streams", "pie")
 program("contend", "pie")
+program("dispatch", "pie")
 
 table.insert(programs, "ld-xcore")
 elf("ld-xcore")
