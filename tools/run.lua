@@ -18,7 +18,7 @@ end
 
 function main(target, opt)
     local testing = target:name() == "system"
-    local profiling = target:name() == "profile"
+    local profiling = target:name() == "profile" or target:name() == "locks"
     local benchmark = profiling or target:name() == "scaling"
     local mode = testing and opt.runargs[1] or target:name()
     local cpus = testing and opt.runargs[2] or os.getenv("XCORE_CPUS") or (profiling and "4" or "2")
@@ -34,7 +34,7 @@ function main(target, opt)
     if profiling then
         drive = path.join(logs, tag .. ".img")
         os.vrunv(target:dep("mkimage"):targetfile(), {"volume", drive, target:dep("uefi"):targetfile(),
-            target:dep("profile-kernel"):targetfile(), target:dep("archive"):targetfile(), "boot/xcore.cfg"})
+            target:dep(mode .. "-kernel"):targetfile(), target:dep("archive"):targetfile(), "boot/xcore.cfg"})
     elseif mode == "efi" then
         -- Present just the standalone application to firmware. Keep the
         -- transport volume out of the two distributable artifact paths.

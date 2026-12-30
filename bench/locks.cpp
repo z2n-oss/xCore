@@ -1,0 +1,51 @@
+#include "../kernel/contention.hpp"
+#include "../tests/guest.hpp"
+#include <cstring>
+
+int main(int argc, char **argv) try {
+    using namespace checks;
+    using namespace kernel::contention;
+    require(argc > 5, "use xmake run locks");
+    std::signal(SIGPIPE, SIG_IGN);
+    alarm(180);
+    Config config{argv[1], argv[2], argv[3], argv[4], {}, {"qemu-system-x86_64"}};
+    config.qemu.insert(config.qemu.end(), argv + 5, argv + argc);
+    Guest guest(config);
+    guest.boot(config.cpus);
+    for (unsigned round = 0; round < 3; ++round) {
+        guest.expect("contend", "CONTEND PASS cpus=" + config.cpus);
+        guest.expect("parallel", "PARALLEL PASS cpus=" + config.cpus);
+        guest.expect("streams", "STREAMS PASS cpus=" + config.cpus);
+        guest.expect("vmparallel", "VMPARALLEL PASS cpus=" + config.cpus);
+    }
+    guest.shutdown();
+    std::ifstream source(config.path(".log"), std::ios::binary);
+    std::string bytes(std::istreambuf_iterator<char>{source}, {});
+    const auto pos = bytes.find("XCLOCKS");
+    require(pos != bytes.npos && bytes.size() - pos == sizeof(Report), "missing lock report");
+    Report report;
+    std::memcpy(&report, bytes.data() + pos, sizeof(report));
+
+    constexpr const char *names[] = {"scheduler", "vm", "region", "pool", "frames", "ready"};
+    static_assert(std::size(names) == groups);
+    std::cout
+        << "accelerator,cpus,group,acquired,queued,try_busy,wait_tsc,held_tsc,max_wait,max_hold";
+    for (const auto *name : names)
+        std::cout << ",under_" << name;
+    std::cout << '\n';
+    for (unsigned i = 0; i < groups; ++i) {
+        const auto &m = report.metrics[i];
+        require(m.taken >= m.queued && m.wait_tsc >= m.longest_wait && m.held_tsc >= m.longest_hold,
+                "inconsistent lock records");
+        std::cout << config.accelerator << ',' << config.cpus << ',' << names[i] << ',' << m.taken
+                  << ',' << m.queued << ',' << m.missed << ',' << m.wait_tsc << ',' << m.held_tsc
+                  << ',' << m.longest_wait << ',' << m.longest_hold;
+        for (const auto count : m.under)
+            std::cout << ',' << count;
+        std::cout << '\n';
+    }
+    return 0;
+} catch (const std::exception &error) {
+    std::cerr << "lock profile failed: " << error.what() << '\n';
+    return 1;
+}

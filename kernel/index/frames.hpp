@@ -11,7 +11,7 @@ template <unsigned Frames, unsigned Arenas, unsigned Band> class FrameMap {
     static constexpr unsigned capacity = Frames / Arenas;
 
     struct alignas(64) Arena {
-        TicketLock lock;
+        TicketLock lock{contention::Group::frames};
         unsigned count{};
         Slots<capacity, false> free;
 

@@ -1,6 +1,7 @@
 #pragma once
 #include "arch/x86_64/instructions.hpp"
 #include "log.hpp"
+#include "contention.hpp"
 #include <xc/ownership.hpp>
 
 namespace kernel {
@@ -11,29 +12,47 @@ using namespace xc;
 class TicketLock {
     u32 issued_{};
     u32 serving_{};
+    [[no_unique_address]] contention::Probe probe_;
 
   public:
-    constexpr TicketLock() = default;
+    constexpr explicit TicketLock(contention::Group group) : probe_(group) {}
+
     TicketLock(const TicketLock &) = delete;
     TicketLock &operator=(const TicketLock &) = delete;
 
     void lock() {
         const auto ticket = __atomic_fetch_add(&issued_, 1, __ATOMIC_RELAXED);
-        while (__atomic_load_n(&serving_, __ATOMIC_ACQUIRE) != ticket)
-            arch::relax();
+        u64 queued = 0;
+        if (__atomic_load_n(&serving_, __ATOMIC_ACQUIRE) != ticket) {
+            queued = probe_.timestamp();
+            do {
+                arch::relax();
+            } while (__atomic_load_n(&serving_, __ATOMIC_ACQUIRE) != ticket);
+        }
+        probe_.acquired(queued);
     }
 
     [[nodiscard]] bool try_lock() {
         auto serving = __atomic_load_n(&serving_, __ATOMIC_ACQUIRE);
-        return __atomic_compare_exchange_n(&issued_, &serving, serving + 1, false, __ATOMIC_RELAXED,
-                                           __ATOMIC_RELAXED);
+        if (!__atomic_compare_exchange_n(&issued_, &serving, serving + 1, false, __ATOMIC_RELAXED,
+                                         __ATOMIC_RELAXED)) {
+            probe_.missed();
+            return false;
+        }
+        probe_.acquired(0);
+        return true;
     }
 
     void unlock() {
+        probe_.released();
         const auto next = __atomic_load_n(&serving_, __ATOMIC_RELAXED) + 1;
         __atomic_store_n(&serving_, next, __ATOMIC_RELEASE);
     }
 };
+
+#ifndef XCORE_LOCK_PROFILE
+static_assert(sizeof(TicketLock) == 2 * sizeof(u32));
+#endif
 
 class [[nodiscard]] Guard {
     TicketLock *owner_{};

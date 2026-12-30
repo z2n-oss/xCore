@@ -100,7 +100,7 @@ host_tool("ownership", "tests/ownership.cpp")
     add_tests("rollback")
 target_end()
 
-for _, name in ipairs({"kernel", "profile-kernel"}) do
+for _, name in ipairs({"kernel", "profile-kernel", "locks-kernel"}) do
     elf(name, "kernel/arch/x86_64/kernel.ld")
         set_policy("build.fence", true)
         add_files("common/memory.cpp", "kernel/*.cpp", "kernel/arch/x86_64/*.cpp", "kernel/arch/x86_64/*.S")
@@ -108,6 +108,8 @@ for _, name in ipairs({"kernel", "profile-kernel"}) do
         add_cxxflags("-mcmodel=kernel", "-mgeneral-regs-only", {force = true})
         if name == "profile-kernel" then
             add_defines("XCORE_PROFILE")
+        elseif name == "locks-kernel" then
+            add_defines("XCORE_LOCK_PROFILE")
         end
     target_end()
 end
@@ -168,6 +170,7 @@ program("parallel", "pie")
 program("waittest", "pie")
 program("vmparallel", "pie")
 program("streams", "pie")
+program("contend", "pie")
 
 table.insert(programs, "ld-xcore")
 elf("ld-xcore")
@@ -284,10 +287,12 @@ host_tool("scaling", "bench/scaling.cpp")
     on_run("tools.run")
 target_end()
 
-host_tool("profile", "bench/profile.cpp")
-    add_deps("profile-kernel", "mkimage", "uefi", "archive", {inherit = false})
-    on_run("tools.run")
-target_end()
+for _, name in ipairs({"profile", "locks"}) do
+    host_tool(name, "bench/" .. name .. ".cpp")
+        add_deps(name .. "-kernel", "mkimage", "uefi", "archive", {inherit = false})
+        on_run("tools.run")
+    target_end()
+end
 
 task("lint")
     set_menu {usage = "xmake lint", description = "Check formatting and run clang-tidy."}

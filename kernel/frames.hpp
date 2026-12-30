@@ -47,7 +47,7 @@ template <class T> class Pool {
 
     static_assert(sizeof(Slab) <= page_size && alignof(Slot) <= sizeof(usize));
     static inline Slab *first_{};
-    alignas(64) static inline TicketLock lock_;
+    alignas(64) static inline TicketLock lock_{contention::Group::pool};
 
     static void insert(Slab *slab) {
         slab->next = first_;

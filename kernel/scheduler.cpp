@@ -6,7 +6,7 @@
 #include "arch/x86_64/instructions.hpp"
 
 namespace kernel {
-alignas(64) TicketLock scheduler_lock;
+alignas(64) TicketLock scheduler_lock{contention::Group::scheduler};
 
 namespace {
 struct alignas(64) Cpu {

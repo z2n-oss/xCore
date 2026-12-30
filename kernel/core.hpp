@@ -149,7 +149,7 @@ struct Process {
     Slots<max_threads, false> members, word_waits;
     Waiters receivers;
     u32 word_wait_count;
-    TicketLock vm_lock;
+    TicketLock vm_lock{contention::Group::vm};
     vm::Space space;
     Capability handles[max_handles];
     Slots<max_handles> vacant;

@@ -20,7 +20,7 @@ struct Region {
     };
 
     index::Pages<Backend> pages;
-    TicketLock lock;
+    TicketLock lock{contention::Group::region};
     u64 length;
     usize refs;
 

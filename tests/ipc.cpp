@@ -31,7 +31,7 @@ u64 waits[max_threads];
 namespace kernel {
 Thread threads[max_threads]{};
 Statistics stats{};
-TicketLock scheduler_lock;
+TicketLock scheduler_lock{contention::Group::scheduler};
 
 unsigned arch::cpu() {
     return 0;

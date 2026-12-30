@@ -1,4 +1,5 @@
 #include "fixtures.hpp"
+#include "contention.hpp"
 #include <array>
 
 namespace checks {
@@ -111,6 +112,7 @@ void stress(Guest &guest, const Config &config) {
     const auto before = guest.command("stats");
     for (unsigned round = 0; round < 2; ++round) {
         applications(guest);
+        contention_sample(guest.expect("contend", "CONTEND PASS cpus=" + config.cpus), cpus);
         const auto parallel = guest.expect("parallel", "PARALLEL PASS cpus=" + config.cpus);
         require(field(parallel, "snapshots=") == cpus * 16 &&
                     field(parallel, "writes=") == cpus * 4096 &&

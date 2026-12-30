@@ -9,6 +9,10 @@ void log(const char *text) {
         arch::out8(0xe9, *text);
 }
 
+void emit(const void *data, xc::usize bytes) {
+    asm volatile("rep outsb" : "+S"(data), "+c"(bytes) : "d"(xc::u16(0xe9)) : "memory");
+}
+
 void hex(xc::u64 number) {
     log("0x");
     for (int i = 60; i >= 0; i -= 4)

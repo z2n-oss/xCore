@@ -163,6 +163,7 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
         if (!p.authorized(Handle{u32(a)}, Rights::power))
             return result(Status::denied);
         log("xCore: shutdown\n");
+        contention::dump();
         trace::dump();
         arch::shutdown();
         return result(Status::unsupported);

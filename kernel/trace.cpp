@@ -1,12 +1,10 @@
 #include "trace.hpp"
 #ifdef XCORE_PROFILE
+#include "log.hpp"
+
 namespace kernel::trace {
 namespace {
 constinit Buffer<65536> buffer;
-
-void emit(const void *data, usize bytes) {
-    asm volatile("rep outsb" : "+S"(data), "+c"(bytes) : "d"(u16(0xe9)) : "memory");
-}
 } // namespace
 
 void append(Record record) {

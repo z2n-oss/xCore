@@ -1,4 +1,4 @@
-#include "../tests/guest.hpp"
+#include "../tests/contention.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdlib>
@@ -16,12 +16,15 @@ int main(int argc, char **argv) try {
     const std::string workload = selected ? selected : "parallel";
     const bool streams = workload == "streams";
     const bool tables = workload == "tables";
-    require(streams || tables || workload == "parallel",
-            "XCORE_WORKLOAD must be parallel, tables or streams");
+    const bool contend = workload == "contend";
+    require(streams || tables || contend || workload == "parallel",
+            "XCORE_WORKLOAD must be parallel, contend, tables or streams");
     const auto command = tables ? "vmtest tables" : workload;
-    const auto success =
-        tables ? "TABLES PASS pages=512 snapshots=32"
-               : std::string(streams ? "STREAMS" : "PARALLEL") + " PASS cpus=" + config.cpus;
+    const auto success = tables ? "TABLES PASS pages=512 snapshots=32"
+                                : std::string(streams   ? "STREAMS"
+                                              : contend ? "CONTEND"
+                                                        : "PARALLEL") +
+                                      " PASS cpus=" + config.cpus;
     guest.expect(command, success);
     // Fault in the shell's statistics formatter before sampling free pages.
     guest.expect("stats", "cpus=" + config.cpus);
@@ -31,12 +34,21 @@ int main(int argc, char **argv) try {
     std::cout << "accelerator,cpus,iteration,elapsed_tsc,"
               << (tables    ? "dense_add,dense_drop,sparse_add,sparse_drop,share\n"
                   : streams ? "echo,tmpfs\n"
+                  : contend ? "busy,ipc_tsc,yield_tsc,wake_tsc,ipc_p50,ipc_p95,ipc_p99,yield16_p50,"
+                              "yield16_p95,yield16_p99,wake_p50,wake_p95,wake_p99\n"
                             : "snapshots,writes,echoes,kernel_peak\n");
     for (unsigned i = 0; i < samples.size(); ++i) {
         const auto text = guest.expect(command, success);
         samples[i] = field(text, "elapsed_tsc=");
         require(samples[i], "no elapsed ticks");
         std::cout << config.accelerator << ',' << cpus << ',' << i + 1 << ',' << samples[i] << ',';
+        if (contend) {
+            const auto values = contention_sample(text, cpus);
+            for (unsigned j = 0; j < values.size(); ++j)
+                std::cout << (j ? "," : "") << values[j];
+            std::cout << '\n';
+            continue;
+        }
         if (tables) {
             uint64_t total = 0;
             for (const auto *name : {"dense_add=", "dense_drop=", "sparse_add=", "sparse_drop="}) {

@@ -105,7 +105,8 @@ results at each layer.
 | Page-table control | All 14 checks passed. A new guest test covers 512 contiguous leaves, 512 scattered leaves and 32 snapshots. Warming the first sparse test before measuring prevents an executable page fault from skewing exact reclamation counts. The scaling driver captured nine control samples per topology. |
 | Page-table reclamation | All 14 checks passed with KVM, followed by a second eight-CPU run. Host ownership passed ASan, UBSan, LeakSanitizer and TSan. The [six builds](../benchmarks/README.md#page-table-reclamation) cover 162 guest samples. The selected checked build reduced two-CPU dense drop from 967,064 to 301,172 ticks. Tests exercise all 512 slots, protected leaves, allocation failure at each level and offset sparse snapshots. |
 | Concurrent tracing | The index test now reads snapshots during eight concurrent appends. It passed with TSan. Separate KVM profile boots produced 7,642 records on four CPUs and 10,822 on eight CPUs. |
+| SMP control | All 14 KVM and host tests passed including the new workload. The production kernel contains no lock report. Nine uninstrumented runs per CPU count and separate lock profiles show 72,549 queued VM lock acquisitions on eight CPUs and 93,618 acquisitions of the scheduler lock under a VM lock. |
 
 ## Agent handoff
 
-Add explicit lock instrumentation in a separate kernel and capture pre-change workload data.
+Cut VM lock dependencies on pure task and IPC paths. Preserve physical wait identities until cancellation and test contention against the saved control.
