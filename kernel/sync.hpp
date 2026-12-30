@@ -1,6 +1,7 @@
 #pragma once
 #include "arch/x86_64/instructions.hpp"
 #include "log.hpp"
+#include <xc/ownership.hpp>
 
 namespace kernel {
 using namespace xc;
@@ -65,6 +66,17 @@ class [[nodiscard]] Guard {
             return false;
         owner_ = &lock;
         return true;
+    }
+
+    // Reserve or detach state first. The caller retains private ownership
+    // of the work while the lock is dropped, including on early return.
+    template <class F> decltype(auto) unlocked(F work) {
+        if (!owner_)
+            panic("cannot suspend an empty guard");
+        auto &lock = *owner_;
+        reset();
+        ScopeExit restore{[&] { acquire(lock); }};
+        return work();
     }
 
     void reset() {

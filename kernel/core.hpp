@@ -146,7 +146,7 @@ struct Thread {
     void block(Phase reason, u64 timeout = forever);
     bool install(u64 entry, u64 arg);
     bool install_rings(u64 address);
-    void discard();
+    void discard(Guard &state);
 };
 
 enum class Life : u8 { unused, constructing, running, stopping, zombie };
@@ -191,9 +191,9 @@ struct Process {
     [[nodiscard]] Result<Handle> memory(usize pages);
     [[nodiscard]] Result<u64> map(const MapRequest &request);
     void cancel_waits(u64 base, u64 length);
-    void stop(i32 code, const arch::Frame *fault = nullptr, u64 address = 0);
-    void reclaim();
-    void reset();
+    void stop(Guard &state, i32 code, const arch::Frame *fault = nullptr, u64 address = 0);
+    void reclaim(Guard &state);
+    void reset(Guard &state);
 };
 
 extern Process processes[max_processes];
@@ -212,11 +212,12 @@ Process *find_process(u64 pid);
 bool take_lifecycle(Event &event);
 Thread *find_thread(Thread &self, u64 id);
 usize wake_waiters(Process &p, u64 va, u64 shared_pa, usize limit);
-[[nodiscard]] Result<u32> launch(Process *parent, const Launch &spec);
-[[nodiscard]] Result<u32> new_thread(Process &process, u64 entry, u64 argument, u64 affinity);
-[[nodiscard]] Result<u32> fork_process(Thread &caller, const arch::Frame &frame);
+[[nodiscard]] Result<u32> launch(Process *parent, const Launch &spec, Guard &state);
+[[nodiscard]] Result<u32> new_thread(Process &process, u64 entry, u64 argument, u64 affinity,
+                                     Guard &state);
+[[nodiscard]] Result<u32> fork_process(Thread &caller, const arch::Frame &frame, Guard &state);
 i64 wait_process(Thread &caller, u64 pid);
-void end_thread(Thread &thread, i32 status);
+void end_thread(Thread &thread, i32 status, Guard &state);
 void make_ready(Thread &thread);
 void reschedule(unsigned cpu);
 void handle_syscall(Thread &thread, arch::Frame &frame, Guard &state);

@@ -3,7 +3,7 @@
 
 namespace kernel {
 namespace {
-i64 join(Thread &t, u64 id) {
+i64 join(Thread &t, u64 id, Guard &state) {
     auto *other = find_thread(t, id);
     if (!other || other == &t)
         return result(Status::invalid);
@@ -11,7 +11,7 @@ i64 join(Thread &t, u64 id) {
         return result(Status::busy);
     if (other->phase == Phase::exited) {
         auto value = u32(other->exit_status);
-        other->discard();
+        other->discard(state);
         return value;
     }
     // A joiner chain points back toward the waiting threads.
@@ -110,7 +110,7 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
         return result(Status::cancelled);
     switch (call) {
     case Call::exit_process:
-        p.stop(i32(a));
+        p.stop(state, i32(a));
         return 0;
     case Call::start: {
         if (!p.authorized(Handle{u32(b)}, Rights::launch))
@@ -118,7 +118,7 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
         Launch spec;
         if (!p.space.fetch(a, spec))
             return result(Status::fault);
-        return encode(launch(&p, spec));
+        return encode(launch(&p, spec, state));
     }
     case Call::publish_port: {
         auto *cap = p.lookup(Handle{u32(a)}, Object::port);
@@ -140,7 +140,7 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
                 other->notifications |= b;
                 pump(*other);
             } else
-                other->stop(i32(b));
+                other->stop(state, i32(b));
             return 0;
         }
         return result(Status::missing);
@@ -157,9 +157,9 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
         arch::shutdown();
         return result(Status::unsupported);
     case Call::thread_create:
-        return encode(new_thread(p, a, b, c));
+        return encode(new_thread(p, a, b, c, state));
     case Call::thread_exit:
-        end_thread(t, i32(a));
+        end_thread(t, i32(a), state);
         return 0;
     case Call::set_thread_pointer:
         if (a >= vm::user_end)
@@ -169,7 +169,7 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
     case Call::get_thread_pointer:
         return t.thread_pointer;
     case Call::join:
-        return join(t, a);
+        return join(t, a, state);
     case Call::affinity: {
         auto *other = find_thread(t, a);
         if (!other || other->phase == Phase::exited || b >> arch::cpu_count())
@@ -220,7 +220,7 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
         return cap ? i64(cap->region->length) : result(Status::denied);
     }
     case Call::fork_process:
-        return encode(fork_process(t, frame));
+        return encode(fork_process(t, frame, state));
     case Call::wait_process:
         return wait_process(t, a);
     case Call::enter:

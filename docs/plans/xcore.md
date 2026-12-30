@@ -88,7 +88,8 @@ results at each layer.
 | Index integration and IPC delivery | All eleven KVM and host tests passed, including queue saturation, 12 waiters, stale IDs, 256 scattered shared pages and 2/4 CPU workloads. Ownership, scheduler and page-index models passed ASan, UBSan and LeakSanitizer. |
 | Parallel VM work | Twelve release checks passed, including the new eight-vCPU system test. Instrumented global locking peaked at one snapshot walk. Per-process locking reached 2/4/8. The nine-sample four-worker median fell from 21.71M to 16.61M TSC ticks with local invalidation. |
 | Asynchronous reply and wait | KVM guest checks passed at 2, 4 and 8 CPUs, including permission revocation on another CPU. The host IPC model passed xmake, ASan, UBSan and LeakSanitizer with full credit and handle recovery. |
+| Process and thread publication | All thirteen release checks passed. The eight-CPU KVM suite then passed ten consecutive runs with stable resource counts and cross-CPU revocation. |
 
 ## Agent handoff
 
-Shorten scheduler lock scope in construction and teardown. Review contention on the asynchronous paths.
+Measure empty polling and same-address-space thread handoffs. Exercise process exhaustion and reaping.

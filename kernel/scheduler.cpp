@@ -316,13 +316,14 @@ static Return transition(arch::Frame *frame) {
             handle_syscall(*current, *frame, state);
         else if (!p->space.fault(address, frame->error)) {
             state.acquire(scheduler_lock);
-            p->stop(-1, frame, address);
+            p->stop(state, -1, frame, address);
         }
 
         // A private VM operation has no scheduling side effects. A stop
         // or remote affinity change sends an IPI to this pinned thread.
         if (!state || (p->life == Life::running && current->phase == Phase::executing &&
                        (current->affinity & (1ull << index)))) {
+            state.reset();
             activate(*current, index);
             return {frame};
         }
@@ -342,7 +343,7 @@ static Return transition(arch::Frame *frame) {
         } else if (vector == 255) {
             // Spurious APIC interrupts have no in-service bit to acknowledge.
         } else if (p) {
-            p->stop(-1, frame, address);
+            p->stop(state, -1, frame, address);
         } else {
             panic("unassigned kernel interrupt");
         }
@@ -355,7 +356,7 @@ static Return transition(arch::Frame *frame) {
         --p->executing;
         if (p->life == Life::stopping) {
             if (!p->executing)
-                p->reclaim();
+                p->reclaim(state);
         } else if (current->phase == Phase::executing) {
             if (vector == arch::timer_vector || !(current->affinity & (1ull << index))) {
                 if (vector == arch::timer_vector)
