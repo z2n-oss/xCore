@@ -90,7 +90,8 @@ results at each layer.
 | Asynchronous reply and wait | KVM guest checks passed at 2, 4 and 8 CPUs, including permission revocation on another CPU. The host IPC model passed xmake, ASan, UBSan and LeakSanitizer with full credit and handle recovery. |
 | Process and thread publication | All thirteen release checks passed. The eight-CPU KVM suite then passed ten consecutive runs with stable resource counts and cross-CPU revocation. |
 | Syscall and root switch review | All thirteen checks and six more eight-CPU KVM suites passed. With the same host CPU set, direct root handoff lowered p50 from 8,200 to 7,406 ticks. A sibling handoff took 465 ticks and an empty poll 192. |
+| Process exhaustion | KVM on 2, 4 and 8 CPUs passed four rounds with 26 available slots, one-at-a-time replacement, rejection of stale IDs and six restored resource counts. The ownership test now checks transfer after the source destructor runs. |
 
 ## Agent handoff
 
-Check two independent event streams under load and compare contention in the routing path.
+Compare separate IPC streams and repeat all build and analysis checks.

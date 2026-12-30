@@ -32,3 +32,4 @@
 - Asynchronous replies on the same submission ring as requests, batched reply and wait in echo and tmpfs, a host IPC model and a multi-CPU test for permission revocation and COW.
 - The scheduler releases its lock during private ELF loading, stack construction, fork copying and address-space teardown. An unpublished process owns rollback until publication.
 - Empty ring polls check published indices and an inbox hint. Sibling handoffs retain their translations and uncontended process switches can go directly to the next root.
+- A process stress test covers parallel fork, orphaned children, exit while a sibling creates threads, slot exhaustion, generation reuse and resource recovery.

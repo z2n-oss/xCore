@@ -1,4 +1,5 @@
 #include "protocol.hpp"
+#include "forkstress.hpp"
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
 
@@ -125,7 +126,9 @@ bool multithreaded() {
 }
 } // namespace
 
-int app_main(const abi::Startup &) {
+int app_main(const abi::Startup &startup) {
+    if (equal(startup.args, "stress"))
+        return forkstress::run();
     if (!incomplete() || wait_process(environment().pid) != std::unexpected(Status::missing))
         return 1;
     line("PASS fork queue admission");

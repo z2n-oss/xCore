@@ -77,12 +77,15 @@ void owners() {
         ScopeExit always{[&] { ++actions; }};
         ScopeExit cancel{[&] { actions += 5; }};
         cancel.release();
-        OwnedFrame a(allocate());
         OwnedFrame b(allocate());
-        auto one = a.get();
-        auto two = b.get();
-        b = std::move(a);
-        require(!a && b.get() == one && !refs(two), "move assignment");
+        const auto two = b.get();
+        u64 one{};
+        {
+            OwnedFrame source(allocate());
+            one = source.get();
+            b = std::move(source);
+        }
+        require(b.get() == one && refs(one) == 1 && !refs(two), "move assignment");
         b.reset(b.get());
         require(refs(one) == 1, "reset to self");
         OwnedFrame c(b.release());

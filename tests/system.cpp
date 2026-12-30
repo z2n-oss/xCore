@@ -93,6 +93,8 @@ void stress(Guest &guest, const Config &config) {
     const auto cpus = std::stoul(config.cpus);
     applications(guest);
     guest.expect("smp", "SMP PASS");
+    const auto forked = guest.expect("forktest stress", "FORK STRESS PASS cpus=" + config.cpus);
+    require(field(forked, "rounds=") == 4 && field(forked, "slots=") > 0, "process exhaustion");
     guest.expect("stats", "cpus=" + config.cpus);
     const auto before = guest.command("stats");
     for (unsigned round = 0; round < 2; ++round) {
