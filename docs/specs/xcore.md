@@ -14,6 +14,7 @@ x86-64 on a QEMU q35 machine with UEFI firmware. The full interaction must work
 over the serial port without a display or hardware virtualization.
 Use xmake Lua, C++23 and assembly throughout the build, packaging and tests.
 Deliver a bootable image, commands to run and test it, and English documentation.
+Build both the [FAT16 volume and the single-file UKI](boot.md#single-file-boot).
 Graphics, networking, hardware deployment and persistent storage are deferred.
 
 Keep address spaces, threads, scheduling, authority checks, IPC, interrupt
@@ -28,6 +29,9 @@ Load native static ELF64 programs and provide a C++ user library. The internal
 ABI can evolve. Provide asynchronous submission, one-shot replies, event waits
 with timeouts, explicit backpressure on bounded queues and transfer of shared
 memory handles with reduced rights.
+Use per-thread submission and completion rings for batching and nonblocking
+reaping. Keep file and driver operations in user protocols. Compare single
+and batched IPC in the same test environment.
 
 Expose typed APIs and scope-bound ownership in C++. Keep the syscall boundary
 independent of C++ object layouts and name mangling so that another runtime or

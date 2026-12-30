@@ -50,6 +50,7 @@ results at each layer.
 | `timeout 9s xmake run image` | OVMF booted the image and the high-half kernel logged XCBP acceptance with six usable ranges. The initial halt was stopped by the timeout. |
 | Two- and four-vCPU TCG bring-up | ACPI enumeration and INIT/SIPI startup worked. Each CPU took a local timer interrupt, including after switching to a high-half-only page table. |
 | `clang-format --dry-run --Werror` on C++ sources and headers | Passed with right-aligned pointer declarations. |
+| `llvm-readobj --file-headers --sections build/debug/xcore.efi`, `xmake run uki`, `xmake run image` | UKI resources and EFI subsystem present. Both images reached the XCBP entry and delivered two local timer interrupts on two CPUs. |
 
 ## Handoff
 

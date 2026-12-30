@@ -64,3 +64,20 @@ modules and memory tags into the same record and establish the CPU state.
 
 Run `xmake test contracts/boot` for host-side input checks. Boot the generated
 image to check actual firmware, page tables and the entry stub together.
+
+## Single-file boot
+
+The second artifact, `xcore.efi`, links the same adapter and XCBP path with
+embedded resources. The [UAPI.5 UKI layout](https://uapi-group.org/specifications/specs/unified_kernel_image/)
+uses a required `.linux` section for identification. xCore follows this PE
+layout with its own payload semantics. The section contains the native xCore
+ELF64 image. The `.initrd` section holds XCAR, `.cmdline` selects the initial
+process and `.osrel` identifies xCore. This is a standalone EFI application.
+The stub directly references the linked resources and opens no external files.
+Linux-specific payload parsing, TPM measurements and Secure Boot signing are
+outside the current profile.
+
+`xmake run uki` presents just this file as `EFI/BOOT/BOOTX64.EFI` on a
+read-only virtual FAT drive. `xmake run image` exercises the separate-file
+FAT16 volume. Check the section table with
+`llvm-readobj --file-headers --sections build/debug/xcore.efi`.

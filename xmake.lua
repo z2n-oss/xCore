@@ -55,6 +55,7 @@ local function elf(name, script)
 end
 
 host_tool("mkimage", "tools/image.cpp")
+    add_includedirs("boot/uefi")
 target_end()
 
 freestanding("uefi", "x86_64-pc-windows-msvc")
@@ -63,7 +64,8 @@ freestanding("uefi", "x86_64-pc-windows-msvc")
     add_cxxflags("-mno-stack-arg-probe", "-mgeneral-regs-only", {force = true})
     set_toolset("ld", "lld-link")
     add_ldflags("/subsystem:efi_application", "/entry:efi_main", "/nodefaultlib",
-                "/machine:x64", "/timestamp:0", "/opt:ref", {force = true})
+                "/machine:x64", "/timestamp:0", "/opt:ref",
+                "/alternatename:xc_payload=empty_payload", {force = true})
 target_end()
 
 elf("kernel", "kernel/arch/x86_64/kernel.ld")
@@ -77,6 +79,7 @@ host_tool("contracts", "tests/contracts.cpp")
     add_tests("boot")
 target_end()
 
+
 target("image")
     set_kind("phony")
     add_deps("kernel", "uefi", "mkimage")
@@ -85,14 +88,28 @@ target("image")
                       target:dep("uefi"):targetfile(), target:dep("kernel"):targetfile(),
                       "boot/xcore.cfg"}
         os.vrunv(target:dep("mkimage"):targetfile(), args)
+        local dir = path.absolute(target:targetdir())
+        os.vrunv("clang", {"--target=x86_64-pc-windows-msvc", "-c", path.absolute("boot/uki.S"),
+                          "-o", "uki.obj"}, {curdir = dir})
+        local out = path.join(dir, "xcore.efi")
+        local link = {"/subsystem:efi_application", "/entry:efi_main", "/nodefaultlib",
+                      "/machine:x64", "/timestamp:0", "/opt:ref", "/out:" .. out,
+                      path.join(dir, "uki.obj")}
+        table.join2(link, target:dep("uefi"):objectfiles())
+        os.vrunv("lld-link", link)
+        os.mkdir(path.join(dir, "esp/EFI/BOOT"))
+        os.cp(out, path.join(dir, "esp/EFI/BOOT/BOOTX64.EFI"))
     end)
     on_run(function (target)
-        local firmware = os.getenv("XCORE_OVMF") or "/usr/share/edk2/x64/OVMF.4m.fd"
-        local image = path.absolute(path.join(target:targetdir(), "xcore.img"))
-        os.execv("qemu-system-x86_64", {"-machine", "q35", "-accel", "tcg,thread=multi",
-            "-cpu", "max", "-smp", os.getenv("XCORE_CPUS") or "2", "-m", "256M",
-            "-nic", "none", "-display", "none", "-monitor", "none", "-serial", "stdio",
-            "-bios", firmware, "-drive", "if=virtio,format=raw,readonly=on,file=" .. image,
-            "-debugcon", "file:" .. image .. ".log", "-no-reboot"})
+        import("tools.run", {rootdir = os.projectdir()})(target, false)
+    end)
+target_end()
+
+target("uki")
+    set_default(false)
+    set_kind("phony")
+    add_deps("image")
+    on_run(function (target)
+        import("tools.run", {rootdir = os.projectdir()})(target, true)
     end)
 target_end()

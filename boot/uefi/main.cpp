@@ -11,6 +11,13 @@ using namespace efi;
 
 extern "C" [[noreturn]] void enter_kernel(u64 table, u64 entry, u64 info);
 
+struct Payload {
+    Bytes kernel, archive, command;
+};
+
+static_assert(sizeof(Payload) == 48);
+extern "C" const Payload xc_payload;
+
 [[noreturn]] void fail(const char *why) {
     while (*why)
         asm volatile("outb %0, $0xe9" ::"a"(*why++));
@@ -38,6 +45,8 @@ class Loader {
 
   public:
     Loader(Handle image, System &system) : services_(*system.services), image_(image) {
+        if (xc_payload.kernel.size)
+            return;
         const auto device = interface<LoadedImage>(image, loaded_image)->device;
         auto *fs = interface<FileSystem>(device, simple_fs);
         if (fs->open_volume(fs, &root_))
@@ -73,7 +82,8 @@ class Loader {
     }
 
     void finish(Info &info) {
-        root_->close(root_);
+        if (root_)
+            root_->close(root_);
         constexpr usize capacity = 128 * 1024;
         auto *map = reinterpret_cast<u8 *>(reserve(capacity));
         for (int attempt = 0; attempt < 5; ++attempt) {
@@ -163,12 +173,24 @@ class Tables {
 extern "C" [[noreturn]] void efi_main(Handle image, System *system) {
     Loader loader(image, *system);
     Config config;
-    if (!config.parse(loader.read(u"\\XCORE.CFG")))
-        fail("UEFI: invalid XCORE.CFG");
+    Bytes executable = xc_payload.kernel;
+    Bytes archive = xc_payload.archive;
+    if (executable.size) {
+        if (!config.parse(xc_payload.command, true) || !archive.size)
+            fail("UKI: invalid resources");
+        // Give XCBP an independent, page-aligned module below the physical ceiling.
+        auto *copy = reinterpret_cast<u8 *>(loader.reserve(archive.size));
+        memcpy(copy, archive.data, archive.size);
+        archive.data = copy;
+    } else {
+        if (!config.parse(loader.read(u"\\XCORE.CFG")))
+            fail("UEFI: invalid XCORE.CFG");
+        executable = loader.read(config.kernel);
+        archive = loader.read(config.archive);
+    }
     elf::Image kernel;
-    if (!kernel.parse(loader.read(config.kernel), kernel_base, kernel_limit))
+    if (!kernel.parse(executable, kernel_base, kernel_limit))
         fail("UEFI: bad kernel ELF");
-    const auto archive = loader.read(config.archive);
     const auto block = loader.reserve(sizeof(Info));
     auto &info = *reinterpret_cast<Info *>(block);
     info.magic = Info::signature;

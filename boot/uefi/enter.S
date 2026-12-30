@@ -19,3 +19,9 @@ enter_kernel:
     orq $(1 << 16), %rax
     movq %rax, %cr0
     jmp *%r10
+
+.section .rdata,"dr"
+.balign 8
+.globl empty_payload
+empty_payload:
+    .zero 48

@@ -9,3 +9,4 @@
 - Acceptance criteria for SMP, native C++ programs, service recovery, volatile tmpfs and performance measurements.
 - xmake builds a bootable FAT16 image with a configurable UEFI adapter, a versioned xCore Boot Protocol, a high-half ELF64 kernel and host contract tests.
 - ACPI processor discovery, AP startup, per-CPU descriptor tables and timers, physical frame allocation and isolated page tables.
+- A standalone xCore UKI-style EFI application embeds the native kernel and boot archive and uses the same boot protocol as the FAT16 image.

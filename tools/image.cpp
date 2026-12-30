@@ -1,4 +1,5 @@
 #include <xc/boot.hpp>
+#include "config.hpp"
 #include <xc/archive.hpp>
 #include <xc/elf.hpp>
 #include <algorithm>
@@ -162,7 +163,21 @@ int main(int argc, char **argv) try {
     if (!image.parse({kernel.data(), kernel.size()}, boot::kernel_base,
                      boot::kernel_base + (64 << 20)))
         throw std::runtime_error("invalid kernel ELF");
-    Volume(read_file(argv[2]), kernel, pack(argc, argv), read_file(argv[4])).save(argv[1]);
+    auto archive = pack(argc, argv);
+    auto config = read_file(argv[4]);
+    efi::Config parsed;
+    if (!parsed.parse({config.data(), config.size()}))
+        throw std::runtime_error("invalid adapter config");
+    const auto dir = std::filesystem::path(argv[1]).parent_path();
+    std::ofstream xar(dir / "boot.xar", std::ios::binary);
+    std::ofstream command(dir / "cmdline");
+    xar.write(reinterpret_cast<const char *>(archive.data()), archive.size());
+    command << "init=" << parsed.init;
+    xar.close();
+    command.close();
+    if (!xar || !command)
+        throw std::runtime_error("cannot write UKI resources");
+    Volume(read_file(argv[2]), kernel, archive, config).save(argv[1]);
     return 0;
 } catch (const std::exception &error) {
     std::cerr << "mkimage: " << error.what() << '\n';

@@ -7,7 +7,7 @@ struct Config {
     char16_t archive[96]{};
     char init[32]{};
 
-    bool parse(xc::Bytes bytes) {
+    bool parse(xc::Bytes bytes, bool embedded = false) {
         xc::usize at = 0;
         while (at < bytes.size) {
             auto begin = at;
@@ -37,7 +37,7 @@ struct Config {
             if (!field("kernel=", kernel) && !field("archive=", archive) && !field("init=", init))
                 return false;
         }
-        return kernel[0] && archive[0] && init[0];
+        return init[0] && (embedded || (kernel[0] && archive[0]));
     }
 };
 } // namespace efi
