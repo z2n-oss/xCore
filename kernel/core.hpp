@@ -101,20 +101,6 @@ struct Queue {
     Request pending[depth];
     bool refresh();
     bool room() const;
-
-    // Construct in the completion page. Only the release store makes a
-    // fully initialized event visible to its single user-mode consumer.
-    template <class F> bool publish(F write) {
-        if (!room())
-            panic("IPC credit accounting");
-        const u32 index = cq->tail;
-        if (!write(cq->entries[index % depth]))
-            return false;
-        __atomic_store_n(&cq->tail, index + 1, __ATOMIC_RELEASE);
-        return true;
-    }
-
-    void response(u64 cookie, Status status, const Message &message);
 };
 
 using Waiters = index::List<Thread>;
@@ -223,7 +209,7 @@ void make_ready(Thread &thread);
 void reschedule(unsigned cpu);
 void handle_syscall(Thread &thread, arch::Frame &frame, Guard &state);
 void pump(Process &process);
-i64 enter(Thread &thread, bool wait, u64 timeout);
+i64 enter(Thread &thread, bool wait, u64 timeout, Guard &state);
 i64 respond(Process &server, u64 token, Status status, const Message &message);
 void disconnect(Process &process);
 void abandon(Thread &thread);

@@ -66,6 +66,8 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
     // The executing thread pins its process and owns the VM lock. Acquire
     // scheduler state only for handles, other tasks, delivery or blocking.
     switch (call) {
+    case Call::enter:
+        return enter(t, a != 0, b, state);
     case Call::map: {
         MapRequest request;
         if (!p.space.fetch(a, request))
@@ -223,8 +225,6 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
         return encode(fork_process(t, frame, state));
     case Call::wait_process:
         return wait_process(t, a);
-    case Call::enter:
-        return enter(t, a != 0, b);
     case Call::describe_handle: {
         auto *cap = p.lookup(Handle{u32(a)});
         if (!cap)

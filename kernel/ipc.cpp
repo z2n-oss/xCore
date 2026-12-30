@@ -7,6 +7,110 @@ namespace {
 u64 issued[max_threads];
 static_assert(max_threads <= 256 && depth <= 256);
 
+constexpr u64 last_sequence = ~u64{} >> 16;
+
+bool valid_request(const Submission &item) {
+    return item.action == SubmissionKind::request && !item.token && item.status == Status::ok &&
+           item.message.length <= max_text && !item.reserved;
+}
+
+bool valid_reply(const Submission &item) {
+    return item.action == SubmissionKind::reply && !item.reserved && !item.cookie && !item.port &&
+           !item.memory && item.rights == Rights::none;
+}
+
+struct Destination {
+    Process *server;
+    u32 badge;
+};
+
+Result<Destination> destination(Process &client, Handle port) {
+    const auto *cap = client.lookup(port, Object::port);
+    if (!cap || !has(cap->rights, Rights::send))
+        return std::unexpected(Status::denied);
+    auto *server = cap->port->server;
+    if (!server || !cap->port->published || server->life != Life::running)
+        return std::unexpected(Status::peer_closed);
+    return Destination{server, cap->badge};
+}
+
+// Kernel entry is non-preemptible. Each CPU owns one scratch area for the
+// duration of enter(), avoiding per-thread storage and stack clearing.
+struct alignas(64) Batch {
+    Submission items[depth];
+
+    // Only plain requests to one port and replies to distinct slots of
+    // one thread can be validated together. Fall back for every other case.
+    bool uniform(u32 count) const {
+        if (count < 4)
+            return false;
+        const auto action = items[0].action;
+        u32 seen = 0;
+        static_assert(depth <= 32);
+        for (unsigned i = 0; i < count; ++i) {
+            const auto &item = items[i];
+            if (action == SubmissionKind::request) {
+                if (item.port != items[0].port || item.memory || !valid_request(item))
+                    return false;
+            } else {
+                const auto slot = item.token & 255;
+                if (!valid_reply(item) || item.message.length > max_text ||
+                    ((item.token ^ items[0].token) & 0xff00) || slot >= depth ||
+                    (seen & (1u << slot)))
+                    return false;
+                seen |= 1u << slot;
+            }
+        }
+        return true;
+    }
+};
+
+constinit Batch batches[arch::max_cpus]{};
+
+// All writes occur while routing is locked. Even an early return publishes
+// exactly the initialized prefix, in one release store to the user page.
+class [[nodiscard]] Publication {
+    Queue &queue_;
+    u32 begin_, tail_;
+
+  public:
+    explicit Publication(Queue &queue) : queue_(queue), begin_(queue.cq->tail), tail_(begin_) {}
+
+    Publication(const Publication &) = delete;
+    Publication &operator=(const Publication &) = delete;
+
+    ~Publication() {
+        if (tail_ != begin_)
+            __atomic_store_n(&queue_.cq->tail, tail_, __ATOMIC_RELEASE);
+    }
+
+    bool room() const { return tail_ - queue_.consumed + queue_.reserved < depth; }
+
+    template <class F> bool publish(F write) {
+        if (!room())
+            panic("IPC credit accounting");
+        if (!write(queue_.cq->entries[tail_ % depth]))
+            return false;
+        ++tail_;
+        return true;
+    }
+
+    void response(u64 cookie, Status status, const Message &message) {
+        publish([&](Event &event) {
+            event = {.cookie = cookie,
+                     .token = 0,
+                     .source = 0,
+                     .badge = 0,
+                     .memory = {},
+                     .status = status,
+                     .kind = Kind::response,
+                     .reserved = 0,
+                     .message = message};
+            return true;
+        });
+    }
+};
+
 Request *request(u64 token) {
     const u32 thread_index = (token >> 8) & 255;
     const u32 slot = token & 255;
@@ -14,6 +118,14 @@ Request *request(u64 token) {
         return nullptr;
     auto &r = threads[thread_index].queue.pending[slot];
     return r.token == token ? &r : nullptr;
+}
+
+void unlink(Request &r) {
+    r.target->mailbox.active.erase(r);
+    auto &q = r.origin->queue;
+    q.available.give(&r - q.pending);
+    --q.reserved;
+    r.token = 0;
 }
 
 void retire(Request &r) {
@@ -26,19 +138,15 @@ void retire(Request &r) {
         if (handle)
             server.close(handle);
     }
-    server.mailbox.active.erase(r);
-    auto &q = r.origin->queue;
-    q.available.give(&r - q.pending);
-    --q.reserved;
+    unlink(r);
     --stats.in_flight;
-    r.token = 0;
 }
 
 void complete(Request &r, Status status, const Message &message) {
     auto &origin = *r.origin;
     const auto cookie = r.cookie;
     retire(r);
-    origin.queue.response(cookie, status, message);
+    Publication(origin.queue).response(cookie, status, message);
     if (origin.phase == Phase::event)
         origin.unblock(0);
 }
@@ -69,23 +177,57 @@ bool take(Process &process, Event &event) {
 }
 
 void fill(Thread &thread) {
-    auto &q = thread.queue;
-    while (q.room() && q.publish([&](Event &out) { return take(*thread.process, out); })) {
+    Publication output(thread.queue);
+    while (output.room() &&
+           output.publish([&](Event &out) { return take(*thread.process, out); })) {
+    }
+}
+
+void deliver(Thread &thread, Process *server, u32 badge, const Submission &sqe, Handle attachment,
+             Publication *receiver) {
+    auto &box = server->mailbox;
+    auto &queue = thread.queue;
+    const auto origin = &thread - threads;
+    auto &sequence = issued[origin];
+    const auto slot = queue.available.take();
+    if (slot == depth)
+        panic("missing request slot");
+    const auto token = (++sequence << 16) | (u64(origin) << 8) | slot;
+    auto &pending = queue.pending[slot];
+
+    pending = {&thread, server, token, sqe.cookie, nullptr, {}};
+    box.active.push(pending);
+    ++queue.reserved;
+    const auto write = [&](Event &event) {
+        event = {.cookie = 0,
+                 .token = token,
+                 .source = thread.process->id,
+                 .badge = badge,
+                 .memory = attachment,
+                 .status = Status::ok,
+                 .kind = Kind::request,
+                 .reserved = 0,
+                 .message = sqe.message};
+        return true;
+    };
+    if (receiver) {
+        receiver->publish(write);
+    } else {
+        const bool empty = !box.queued.first;
+        write(box.enqueue(pending));
+        if (empty)
+            __atomic_store_n(&server->incoming, true, __ATOMIC_RELEASE);
     }
 }
 
 Status submit(Thread &thread, const Submission &sqe) {
-    if (sqe.action != SubmissionKind::request || sqe.token || sqe.status != Status::ok ||
-        sqe.message.length > max_text || sqe.reserved)
+    if (!valid_request(sqe))
         return Status::invalid;
     auto &sender = *thread.process;
-    auto *cap = sender.lookup(sqe.port, Object::port);
-    if (!cap || !has(cap->rights, Rights::send))
-        return Status::denied;
-    auto *server = cap->port->server;
-    if (!server || !cap->port->published || server->life != Life::running)
-        return Status::peer_closed;
-
+    auto route = destination(sender, sqe.port);
+    if (!route)
+        return route.error();
+    const auto [server, badge] = *route;
     auto *receiver = server->receivers.first;
     auto &box = server->mailbox;
     if (!receiver && box.vacant.first() == inbox_size)
@@ -93,7 +235,7 @@ Status submit(Thread &thread, const Submission &sqe) {
     auto &queue = thread.queue;
     const auto origin = &thread - threads;
     auto &sequence = issued[origin];
-    if (sequence == (~u64{} >> 16))
+    if (sequence == last_sequence)
         return Status::limit;
     const auto slot = queue.available.first();
     if (slot == depth)
@@ -110,35 +252,76 @@ Status submit(Thread &thread, const Submission &sqe) {
             return Status::limit;
     }
 
-    // From here on admission cannot fail. Reserve the reply credit before
-    // publishing a request to an already waiting receiver.
-    const auto token = (++sequence << 16) | (u64(origin) << 8) | slot;
-    auto &pending = queue.pending[slot];
-    queue.available.erase(slot);
-    pending = {&thread, server, token, sqe.cookie, nullptr, {}};
-    box.active.push(pending);
-    ++queue.reserved;
     ++stats.in_flight;
-    const auto write = [&](Event &event) {
-        event = {.cookie = 0,
-                 .token = token,
-                 .source = sender.id,
-                 .badge = cap->badge,
-                 .memory = attachment,
-                 .status = Status::ok,
-                 .kind = Kind::request,
-                 .reserved = 0,
-                 .message = sqe.message};
-        return true;
-    };
     if (receiver) {
-        receiver->queue.publish(write);
+        Publication output(receiver->queue);
+        deliver(thread, server, badge, sqe, attachment, &output);
         receiver->unblock(0);
     } else {
-        write(box.enqueue(pending));
-        __atomic_store_n(&server->incoming, true, __ATOMIC_RELEASE);
+        deliver(thread, server, badge, sqe, attachment, nullptr);
     }
     return Status::ok;
+}
+
+// One destination and at most one waiting receiver. Any failed precondition
+// sends the entire batch through the ordered, per-entry admission path.
+bool send_batch(Thread &thread, const Submission *items, u32 count) {
+    static_assert(depth <= inbox_size);
+    auto &client = *thread.process;
+    const auto route = destination(client, items[0].port);
+    if (!route || route->server == &client)
+        return false;
+    const auto [server, badge] = *route;
+    auto &q = thread.queue;
+    if (server->mailbox.queued.first || q.cq->tail - q.consumed + q.reserved + count > depth ||
+        issued[&thread - threads] > last_sequence - count)
+        return false;
+    auto *receiver = server->receivers.first;
+    if (receiver && receiver->links.next)
+        return false;
+    stats.submissions += count;
+    stats.in_flight += count;
+    u32 i = 0;
+    if (receiver) {
+        Publication output(receiver->queue);
+        while (i < count && output.room())
+            deliver(thread, server, badge, items[i++], {}, &output);
+        receiver->unblock(0);
+    }
+    for (; i < count; ++i)
+        deliver(thread, server, badge, items[i], {}, nullptr);
+
+    return true;
+}
+
+bool reply_batch(Process &server, const Submission *items, u32 count) {
+    auto *first = request(items[0].token);
+    if (!first || first->target != &server || first->delivery)
+        return false;
+    auto &origin = *first->origin;
+    auto &client = *origin.process;
+    if (&client == &server)
+        return false;
+    auto &queue = origin.queue;
+    for (u32 i = 1; i < count; ++i) {
+        const auto &r = queue.pending[items[i].token & 255];
+        if (r.token != items[i].token || !r.token || r.target != &server || r.delivery)
+            return false;
+    }
+    stats.replies += count;
+    stats.in_flight -= count;
+    Publication output(queue);
+    for (u32 i = 0; i < count; ++i) {
+        const auto &item = items[i];
+        auto &r = queue.pending[item.token & 255];
+        const auto cookie = r.cookie;
+        unlink(r);
+        output.response(cookie, item.status, item.message);
+    }
+    if (origin.phase == Phase::event)
+        origin.unblock(0);
+
+    return true;
 }
 } // namespace
 
@@ -157,21 +340,6 @@ void Mailbox::remove(Delivery &message) {
     queued.erase(message);
     message.request->delivery = nullptr;
     vacant.give(&message - messages);
-}
-
-void Queue::response(u64 cookie, Status status, const Message &message) {
-    publish([&](Event &event) {
-        event = {.cookie = cookie,
-                 .token = 0,
-                 .source = 0,
-                 .badge = 0,
-                 .memory = {},
-                 .status = status,
-                 .kind = Kind::response,
-                 .reserved = 0,
-                 .message = message};
-        return true;
-    });
 }
 
 bool Queue::refresh() {
@@ -199,26 +367,50 @@ void pump(Process &process) {
     }
 }
 
-i64 enter(Thread &thread, bool wait, u64 timeout) {
+i64 enter(Thread &thread, bool wait, u64 timeout, Guard &state) {
     auto &q = thread.queue;
+    const u32 head = q.cq->submitted;
     const u32 end = __atomic_load_n(&q.sq->tail, __ATOMIC_ACQUIRE);
-    if (!q.refresh() || end - q.cq->submitted > depth)
+    const u32 count = end - head;
+    if (count > depth)
         return result(Status::invalid);
-    // Reserve one completion credit per admitted request. A dead server
-    // can therefore always publish failure, even if the client has stopped.
-    while (q.cq->submitted != end && q.room()) {
-        const u32 head = q.cq->submitted;
-        Submission sqe;
-        memcpy(&sqe, &q.sq->entries[head % depth], sizeof(sqe));
-        __atomic_store_n(&q.cq->submitted, head + 1, __ATOMIC_RELEASE);
+    // One thread owns this submission page. Freeze the entire prefix in
+    // at most two copies, before taking any shared scheduler state.
+    auto &batch = batches[arch::cpu()];
+    auto *items = batch.items;
+    if (count) {
+        const auto start = head % depth;
+        const auto first = min(count, depth - start);
+        memcpy(items, q.sq->entries + start, first * sizeof(Submission));
+        if (first < count)
+            memcpy(items + first, q.sq->entries, (count - first) * sizeof(Submission));
+    }
+    const bool uniform = batch.uniform(count);
+    state.acquire(scheduler_lock);
+    if (thread.process->life != Life::running)
+        return result(Status::cancelled);
+    if (!q.refresh())
+        return result(Status::invalid);
+
+    // A request reserves a credit for its reply. A queued reply needs a
+    // credit only on rejection. Advance the shared cursor once per batch.
+    u32 consumed = 0;
+    if (uniform && q.room()) {
+        const bool sent = items[0].action == SubmissionKind::request
+                              ? send_batch(thread, items, count)
+                              : reply_batch(*thread.process, items, count);
+        if (sent)
+            consumed = count;
+    }
+    while (consumed < count && q.room()) {
+        const auto &sqe = items[consumed++];
         if (sqe.action == SubmissionKind::reply) {
-            const bool valid = !sqe.reserved && !sqe.cookie && !sqe.port && !sqe.memory &&
-                               sqe.rights == Rights::none;
             const auto status =
-                valid ? Status(respond(*thread.process, sqe.token, sqe.status, sqe.message))
-                      : Status::invalid;
+                valid_reply(sqe)
+                    ? Status(respond(*thread.process, sqe.token, sqe.status, sqe.message))
+                    : Status::invalid;
             if (status != Status::ok)
-                q.publish([&](Event &event) {
+                Publication(q).publish([&](Event &event) {
                     event = {};
                     event.kind = Kind::rejected_reply;
                     event.token = sqe.token;
@@ -230,12 +422,14 @@ i64 enter(Thread &thread, bool wait, u64 timeout) {
         ++stats.submissions;
         auto status = submit(thread, sqe);
         if (status != Status::ok)
-            q.response(sqe.cookie, status, {});
+            Publication(q).response(sqe.cookie, status, {});
     }
+    if (consumed)
+        __atomic_store_n(&q.cq->submitted, head + consumed, __ATOMIC_RELEASE);
     fill(thread);
     if (q.cq->tail != q.consumed)
         return 0;
-    if (q.cq->submitted != end)
+    if (consumed != count)
         return result(Status::busy);
     if (!wait)
         return 0;

@@ -412,7 +412,7 @@ static Return transition(arch::Frame *frame) {
     if (current && current->phase != Phase::unused && (current != next || !memory))
         current->frame = *frame;
     const auto handoff = dispatch(next, previous);
-    if (memory && next) {
+    if (p && memory && next) {
         Guard destination;
         // A sibling can keep the root. For a different destination make
         // one nonblocking attempt. A queued VM writer always takes priority.

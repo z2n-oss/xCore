@@ -31,6 +31,10 @@ Thread threads[max_threads]{};
 Statistics stats{};
 TicketLock scheduler_lock;
 
+unsigned arch::cpu() {
+    return 0;
+}
+
 [[noreturn]] void panic(const char *reason) {
     std::fprintf(stderr, "kernel panic: %s\n", reason);
     std::abort();
@@ -100,6 +104,11 @@ void Thread::unblock(i64 value) {
 } // namespace kernel
 
 namespace {
+i64 enter(Thread &thread, bool wait, u64 timeout) {
+    Guard state;
+    return kernel::enter(thread, wait, timeout, state);
+}
+
 struct Channel {
     Process client{}, server{};
     Handle port{}, memory{};
@@ -377,6 +386,51 @@ void backpressure() {
             "batch counters");
 }
 
+// The receiver may itself be a client. Fill every possible number of
+// credits with requests in the opposite direction, including ring wrap.
+void partial_delivery() {
+    for (u32 held = 0; held <= depth; ++held) {
+        Channel c;
+        auto listener = make_port(c.client, true);
+        Handle reverse;
+        require(listener && c.server.inherit(c.client, {*listener, Rights::send, c.badge},
+                                             reverse) == Status::ok,
+                "reverse route");
+        ScopeExit close{[&] { disconnect(c.client); }};
+        Endpoint tx(c.client, 1, ~u32{} - 8), rx(c.server, 0, ~u32{} - 4);
+        std::array<u64, depth> echoes{}, calls{};
+        for (u32 i = 0; i < held; ++i)
+            require(rx.loop.post(reverse, cookie(i), payload(i)) == Status::ok, "reverse submit");
+        rx.wait();
+        tx.flush();
+        for (u32 i = 0; i < held; ++i)
+            echoes[i] = tx.pop(Kind::request).token;
+
+        for (u32 i = 0; i < depth; ++i)
+            tx.post(c, i);
+        tx.wait();
+        const u32 delivered = depth - held;
+        for (u32 i = 0; i < delivered; ++i)
+            calls[i] = rx.receive(c, i).token;
+        rx.empty();
+        for (u32 i = 0; i < held; ++i) {
+            require(!respond(c.client, echoes[i], Status::ok, {}), "reverse response");
+            rx.response(i, Status::ok);
+        }
+        rx.flush();
+        for (u32 i = delivered; i < depth; ++i)
+            calls[i] = rx.receive(c, i).token;
+        rx.empty();
+        for (auto token : calls)
+            require(rx.loop.post_reply(token) == Status::ok, "reply after partial receive");
+        rx.flush();
+        for (u32 i = 0; i < depth; ++i)
+            tx.response(i, Status::ok);
+        tx.empty();
+        require(!stats.in_flight, "partial delivery lost a reply");
+    }
+}
+
 void mixed_replies() {
     Channel c;
     Endpoint tx(c.client, 0), rx(c.server, 1);
@@ -540,6 +594,7 @@ int main() {
     receiver_exit();
     timeout();
     backpressure();
+    partial_delivery();
     mixed_replies();
     invalid_submissions();
     mixed_senders();

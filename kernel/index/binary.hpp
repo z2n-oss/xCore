@@ -278,6 +278,10 @@ template <class T, bool Avl> class Binary : public Ordered<T> {
             up = parent(item);
             replace(item, x);
         } else {
+            // A right subtree always has an in-order successor. Check
+            // the intrusive list before using it for the transplant.
+            if (!next) [[unlikely]]
+                __builtin_trap();
             removed_tag = tag(next);
             x = child(next, 1);
             up = parent(next);

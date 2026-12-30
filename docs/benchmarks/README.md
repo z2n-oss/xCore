@@ -172,10 +172,17 @@ batches of 16 calls. One checks echo payloads, the other checks metadata
 for two read-only directory queries. The parent times their joint progress
 on CPU 0. Each run covers 65,536 completed calls across both services.
 
-| Wake policy | 2 vCPUs | 4 vCPUs | 8 vCPUs |
+| Kernel | 2 vCPUs | 4 vCPUs | 8 vCPUs |
 | --- | ---: | ---: | ---: |
 | Notify an idle CPU immediately | 23,737,074 | 45,162,502 | 44,468,372 |
 | Notify after the scheduling decision | 24,149,172 | 25,502,338 | 25,402,048 |
+| Stage a submitted prefix on the stack | 19,560,112 | 20,121,506 | 21,557,236 |
+| Stage in per-CPU storage | 20,062,598 | 20,517,008 | 21,024,798 |
+| Experiment with two exclusive endpoint locks | 21,583,534 | 26,552,244 | 27,961,820 |
+| Validate a uniform batch under one lock | 19,274,454 | 20,055,392 | 21,019,122 |
+| Deliver as many requests as the receiver can take | 15,909,610 | 17,002,542 | 16,999,892 |
+| Publish one completion cursor per prefix | 15,853,352 | 16,928,724 | 16,430,644 |
+| Share capability checks with single submissions | 14,919,390 | 16,307,694 | 16,912,520 |
 
 These [nine-sample medians](streams.csv) use guest TSC ticks and the same
 host affinity sets as the snapshot test. The sender often parks immediately.
@@ -183,3 +190,18 @@ The local CPU can then pick the receiver. Deferring the idle wake avoids
 sending a cross-CPU interrupt for work that has already been taken.
 The two-vCPU result was 1.7% slower in this run. The four- and eight-vCPU
 runs had idle CPUs available and saved many more interrupts.
+
+The stack version occupied most of an extra 4 KiB page. Non-preemptible
+entry lets all threads on a CPU share a 3,712-byte scratch area. The kernel
+copies a wrapped prefix in at most two pieces and checks its shape before
+taking the scheduler lock. Plain requests to a single destination can
+share one capability check. Replies to one caller must reference distinct
+slots and pass full token checks before the first completion is published.
+Mixed submissions, grants and invalid batches retain per-entry semantics.
+
+The endpoint lock experiment branched from the per-CPU version. Dropping
+and reacquiring scheduling state around a pair of exclusive endpoints
+cost more than it saved in this workload. The remaining rows build on
+per-CPU staging with a single routing critical section. The last two
+rows are close enough that the difference could be host noise. Keeping
+one permission check implementation also reduces the cost of reviewing it.

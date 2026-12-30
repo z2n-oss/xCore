@@ -92,7 +92,8 @@ results at each layer.
 | Syscall and root switch review | All thirteen checks and six more eight-CPU KVM suites passed. With the same host CPU set, direct root handoff lowered p50 from 8,200 to 7,406 ticks. A sibling handoff took 465 ticks and an empty poll 192. |
 | Process exhaustion | KVM on 2, 4 and 8 CPUs passed four rounds with 26 available slots, one-at-a-time replacement, rejection of stale IDs and six restored resource counts. The ownership test now checks transfer after the source destructor runs. |
 | Deferred idle wakeups | All 13 checks passed under KVM. Two independent streams completed 65,536 requests in a four-CPU median of 25.50M ticks against 45.16M. The two-CPU median was 1.7% slower. |
+| IPC staging and publication | All 13 KVM and host checks passed. IPC and VM models passed ASan, UBSan and LeakSanitizer. Lint checked 84 entries after making the root handoff precondition explicit, checking the tree successor and removing benchmark copies. A four-CPU stream median fell from 25.50M to 16.31M ticks. Exclusive endpoint locks lost to shared batch validation. |
 
 ## Agent handoff
 
-Compare batch admission outside the scheduling lock against this baseline.
+Compare frame allocation under parallel snapshots. Check user-mode polling on the serial output path.

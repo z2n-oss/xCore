@@ -201,11 +201,11 @@ inline std::vector<Workload> recorded(const std::string &path, const std::string
     offsets.print("shared page index");
     std::map<std::string, Workload> sets;
     for (const auto &space : spaces) {
-        for (auto key : {space.group, std::string("combined")}) {
+        for (const auto &key : {space.group, std::string("combined")}) {
             auto &work = sets[key];
             work.name = key;
             Builder builder(work);
-            for (auto r : space.records)
+            for (const auto &r : space.records)
                 builder.add(r.op, r.a, r.b, r.c, r.d);
             builder.close();
         }
