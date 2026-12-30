@@ -430,51 +430,54 @@ PendingBatch::PendingBatch(Thread &thread) : caller_(thread) {
     uniform_ = batch.uniform(count_);
 }
 
-Thread *PendingBatch::try_transfer(unsigned cpu) {
-    if (!uniform_)
-        return nullptr;
-    // The gate stabilizes membership, CPU assignment, handles and lifetime.
-    // Restrict the mutable part of the transaction to this CPU's threads.
-    const auto eligible = [](const Process &p) {
-        return p.life == Life::running && p.thread_count == 1;
-    };
+Thread *PendingBatch::try_transfer(RouteClaims &claims) {
+    // Membership, handles and lifetime are stable under the gate. Each
+    // mutable mailbox and all of its waiters share one process claim.
     auto &p = *caller_.process;
-    if (!eligible(p) || p.supervisor || p.devices || p.notifications || p.mailbox.waiting)
+    if (!uniform_ || p.life != Life::running || p.supervisor || p.devices || p.notifications)
         return nullptr;
     const bool sending = items_[0].action == SubmissionKind::request;
     Destination route{};
-    u32 slot;
+    Process *target;
+    Thread *receiver = nullptr;
     if (sending) {
         const auto port = destination(p, items_[0].port);
-        if (!port || !eligible(*port->server))
+        if (!port)
             return nullptr;
         route = *port;
-        slot = route.server->members.first();
+        target = route.server;
     } else {
-        slot = (items_[0].token >> 8) & 255;
+        // Decode the slot before looking at any mutable token state.
+        const auto slot = (items_[0].token >> 8) & 255;
+        if (slot >= max_threads)
+            return nullptr;
+        receiver = &threads[slot];
+        target = receiver->process;
+        if (!target || target->life != Life::running || !target->members.contains(slot))
+            return nullptr;
     }
-    if (slot >= max_threads)
+    if (target == &p || !claims.source.try_acquire(p.route_lock) || p.mailbox.waiting ||
+        !claims.destination.try_acquire(target->route_lock))
         return nullptr;
-    auto &other = threads[slot];
-    auto *target = other.process;
-    if (!target || target == &p || !eligible(*target) || !target->members.contains(slot) ||
-        other.cpu != cpu || other.phase != Phase::event || !(other.affinity & (1ull << cpu)))
+    if (sending)
+        receiver = target->receivers.first;
+    if (!receiver || receiver->phase != Phase::event ||
+        !(receiver->affinity & (1ull << receiver->cpu)))
         return nullptr;
-
     auto &q = caller_.queue;
     if (q.reserved || !q.refresh() || q.consumed != q.cq->tail)
         return nullptr;
     if (sending) {
-        if (target->receivers.first != &other || !can_send(caller_, *target, count_))
+        if (!can_send(caller_, *target, count_))
             return nullptr;
         send_all(caller_, route, items_, count_);
     } else {
-        if (!can_reply(p, other.queue, items_, count_))
+        if (!can_reply(p, receiver->queue, items_, count_))
             return nullptr;
-        reply_all(other.queue, items_, count_);
+        reply_all(receiver->queue, items_, count_);
     }
     __atomic_store_n(&q.cq->submitted, head_ + count_, __ATOMIC_RELEASE);
-    return &other;
+    return receiver;
 }
 
 i64 PendingBatch::enter(bool wait, u64 timeout, TaskGuard &state) {

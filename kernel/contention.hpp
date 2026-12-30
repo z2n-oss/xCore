@@ -4,7 +4,7 @@
 namespace kernel::contention {
 using namespace xc;
 
-enum class Group : unsigned { scheduler, vm, region, pool, frames, handles, count };
+enum class Group : unsigned { scheduler, vm, region, pool, frames, handles, route, count };
 inline constexpr unsigned groups = unsigned(Group::count);
 
 struct Metric {

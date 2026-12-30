@@ -117,7 +117,8 @@ results at each layer.
 | Parallel snapshot coordination | A two-vCPU KVM run completed all work but recorded no overlapping walks. A host simulation reproduced the early release. Two-stage rendezvous retained the peak assertion and recorded first-run peaks of 2, 4 and 8 in the next concurrent suite. |
 | Guest isolation and channel stress | A second 2-CPU miss under 18 concurrent guest CPUs on 12 host threads reproduced the load sensitivity. Three full KVM suites passed with per-build guest reservation, including both passes through the channel close, migration and timeout checks. No overlap assertion was relaxed. |
 | Local IPC | Three complete KVM runs passed all 18 tests. The 8-slot host quiescence test passed TSan. The [admission sweep](../benchmarks/README.md#local-ipc-admission) covers 189 observations. In a separate eight-CPU profile, scheduling acquisitions fell from 13,478 to 1,202, queued from 12,913 to 531. |
+| Cross-CPU handoff | KVM 18/18 and the 1,536-round parking test under TSan passed. Scaling and lock reporting accepted a 4-CPU map. A duplicate map was rejected. [702 pinned trials](../benchmarks/README.md#cross-cpu-posting-and-parking) include different layouts, fixed poll budgets and reboots. Enabling colocation restored the two-CPU stream median from 46.8M to 16.2M ticks. |
 
 ## Agent handoff
 
-Extend the transfer protocol to remote posts, race it against parking and quantify the effects on shared endpoints.
+Cover queue-only and nonblocking IPC with the ownership protocol. Measure claims and shared-endpoint fan-in. Review address waits, device revocation and remaining allocation and syscall costs.

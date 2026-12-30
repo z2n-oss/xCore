@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cerrno>
 #include <csignal>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -18,6 +19,7 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #include <poll.h>
+#include <sched.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -147,6 +149,52 @@ class Child {
         pid_ = spawn(std::move(command), input, output);
     }
 
+    // Optional reproducibility control. Pin only this QEMU child's KVM
+    // vCPU threads. Leave emulation and I/O workers on the original mask.
+    void pin_cpus(unsigned count) const {
+        const char *mapping = std::getenv("XCORE_VCPU_MAP");
+        if (!mapping)
+            return;
+        std::string_view cpus(mapping);
+        cpu_set_t allowed, used;
+        if (sched_getaffinity(0, sizeof(allowed), &allowed))
+            system_error("read host CPU affinity");
+        CPU_ZERO(&used);
+        const auto tasks = fs::path("/proc") / std::to_string(pid_) / "task";
+        for (unsigned index = 0; index < count; ++index) {
+            const auto item = cpus.substr(0, cpus.find(','));
+            unsigned core{};
+            auto end = item.data() + item.size();
+            auto parsed = std::from_chars(item.data(), end, core);
+            require(parsed.ec == std::errc{} && parsed.ptr == end && core < CPU_SETSIZE &&
+                        CPU_ISSET(core, &allowed) && !CPU_ISSET(core, &used),
+                    "XCORE_VCPU_MAP needs distinct CPUs in the host affinity mask");
+            CPU_SET(core, &used);
+            const bool last = index + 1 == count;
+            require((item.size() == cpus.size()) == last,
+                    "XCORE_VCPU_MAP requires one host CPU per guest CPU");
+            if (!last)
+                cpus.remove_prefix(item.size() + 1);
+            const auto name = "CPU " + std::to_string(index) + "/KVM";
+            bool found = false;
+            for (const auto &task : fs::directory_iterator(tasks)) {
+                std::ifstream comm(task.path() / "comm");
+                std::string label;
+                if (std::getline(comm, label) && label == name) {
+                    const auto tid = std::stoi(task.path().filename().string());
+                    cpu_set_t requested;
+                    CPU_ZERO(&requested);
+                    CPU_SET(core, &requested);
+                    if (sched_setaffinity(tid, sizeof(requested), &requested))
+                        system_error("pin KVM thread");
+                    found = true;
+                    break;
+                }
+            }
+            require(found, "XCORE_VCPU_MAP could not find QEMU thread " + name);
+        }
+    }
+
     bool exited(std::chrono::seconds timeout) {
         require(pid_ > 0, "no child to wait for");
         auto deadline = Clock::now() + timeout;
@@ -235,6 +283,7 @@ class Guest {
     void boot(const std::string &cpus) {
         const auto welcome = until(prompt, 45s);
         contains(welcome, "xCore  |  x86_64  |  " + cpus + " CPUs");
+        child_.pin_cpus(std::stoul(cpus));
     }
 
     std::string receive(const std::string &line) {

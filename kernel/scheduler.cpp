@@ -1,6 +1,7 @@
 #include "trace.hpp"
 #include "sync.hpp"
 #include "index/local.hpp"
+#include "index/parking.hpp"
 #include "index/deadlines.hpp"
 #include "core.hpp"
 #include "arch/x86_64/instructions.hpp"
@@ -42,24 +43,15 @@ struct alignas(64) Cpu {
 constinit Cpu cpus[arch::max_cpus]{};
 abi::Clock *clock_page;
 
-// Placement is protected by scheduler state. A local rotation leaves
-// every assignment intact and does not write any of these cache lines.
-struct Placement {
-    unsigned load[arch::max_cpus]{};
+// Fast handoffs between CPUs can update distinct placement counts at the
+// same time. Ordinary placement runs with all transfers quiescent.
+struct Placement : index::Parking {
+    alignas(64) unsigned load[arch::max_cpus]{};
 
-    // Only scheduler transitions write the mask. Timer interrupts can
-    // use a stale hint, since placement is rechecked before a transfer.
-    u32 idle() const { return __atomic_load_n(&idle_, __ATOMIC_RELAXED); }
-
-    void set_idle(u32 mask, bool parked) {
-        const auto before = idle();
-        const auto after = parked ? before | mask : before & ~mask;
-        if (after != before)
-            __atomic_store_n(&idle_, after, __ATOMIC_RELAXED);
+    void move(unsigned from, unsigned to) {
+        __atomic_fetch_sub(&load[from], 1, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&load[to], 1, __ATOMIC_RELAXED);
     }
-
-  private:
-    alignas(64) u32 idle_{};
 } placement;
 
 void increment(u64 &counter) {
@@ -129,8 +121,7 @@ void activate(Thread &thread, unsigned index, bool switching = false) {
     select_root(p, index);
 }
 
-// Parking and posting the first slot share scheduler state. Coalesce
-// notifications per destination and ring the APIC after dropping the lock.
+// Coalesce wakeups per destination and ring the APIC after releasing claims.
 u32 collect_wakes() {
     auto &local = cpus[arch::cpu()];
     const auto pending = local.notifications;
@@ -157,16 +148,20 @@ unsigned choose(const Thread &thread, unsigned index) {
     return best;
 }
 
+void place(Thread &thread, unsigned target) {
+    if (thread.cpu != target) {
+        thread.cpu = target;
+        __atomic_store_n(&thread.queue.cq->thread.cpu, target, __ATOMIC_RELEASE);
+    }
+}
+
 void assign(Thread &thread, unsigned index) {
     const auto target = choose(thread, index);
     const auto slot = unsigned(&thread - threads);
     ++placement.load[target];
     ++thread.process->assigned;
     thread.phase = Phase::scheduled;
-    if (thread.cpu != target) {
-        thread.cpu = target;
-        __atomic_store_n(&thread.queue.cq->thread.cpu, target, __ATOMIC_RELEASE);
-    }
+    place(thread, target);
     auto &cpu = cpus[target];
     if (index == target) {
         cpu.enqueue(slot);
@@ -174,10 +169,7 @@ void assign(Thread &thread, unsigned index) {
     }
     if (!cpu.posted.post(slot))
         panic("duplicate remote assignment");
-    if (const auto idle = placement.idle() & (1u << target)) {
-        cpus[index].notifications |= idle;
-        placement.set_idle(idle, false);
-    }
+    cpus[index].notifications |= placement.claim(1u << target);
 }
 
 void unassign(Process &process, unsigned index) {
@@ -192,6 +184,7 @@ struct Return {
     Thread *selected{};
     bool switching{};
     u32 wakes{};
+    bool polling{};
 
     [[noreturn]] void resume() const {
         if (wakes)
@@ -503,10 +496,53 @@ void Thread::block(Phase reason, u64 timeout) {
     start.resume();
 }
 
+// The caller is no longer runnable. A remote assignment is published
+// only after all of its saved state and completion records are visible.
+static Return transfer(Thread &peer, arch::Frame &frame, unsigned index) {
+    auto &local = cpus[index];
+    auto &current = *local.current;
+    save(current, frame);
+    current.block(Phase::event, frame.rsi);
+    --current.process->assigned;
+    peer.detach();
+    peer.frame.rax = 0;
+    peer.phase = Phase::scheduled;
+    ++peer.process->assigned;
+    if (!local.ready.count() && (peer.affinity & (1ull << index)))
+        place(peer, index);
+    const auto target = peer.cpu;
+    if (target == index) {
+        local.enqueue(&peer - threads);
+    } else {
+        placement.move(index, target);
+        if (!cpus[target].posted.post(&peer - threads))
+            panic("duplicate transfer");
+        local.notifications |= placement.claim(1u << target);
+        local.admit();
+        if (!local.ready.count()) {
+            local.current = nullptr;
+            arch::select_io({});
+            deactivate(local, index);
+            // Release every claim and send outgoing wakeups before polling.
+            return {nullptr, nullptr, false, collect_wakes(), true};
+        }
+    }
+    auto *next = local.take(index);
+    local.current = next;
+    increment(local.switches);
+    const auto wakes = collect_wakes();
+    Guard destination;
+    if (destination.try_acquire(next->process->vm_lock)) {
+        activate(*next, index, true);
+        return {&next->frame, nullptr, false, wakes};
+    }
+    deactivate(local, index);
+    return {&next->frame, next, true, wakes};
+}
+
 static Result<Return> try_handoff(PendingBatch &batch, arch::Frame &frame, unsigned index) {
     auto &local = cpus[index];
-    if (!frame.rdi || !frame.rsi || !batch.transferable() || local.ready.count() ||
-        local.posted.pending())
+    if (!frame.rdi || !frame.rsi || !batch.transferable())
         return std::unexpected(Status::busy);
     // A brief control transaction should not force all independent clients
     // into its ticket queue. Never retry with a participant or lock held.
@@ -517,28 +553,14 @@ static Result<Return> try_handoff(PendingBatch &batch, arch::Frame &frame, unsig
             arch::relax();
             continue;
         }
+        local.admit();
         if (local.changes.pending())
             break;
-        auto *next = batch.try_transfer(index);
-        if (!next)
+        RouteClaims claims;
+        auto *peer = batch.try_transfer(claims);
+        if (!peer)
             break;
-        auto &current = *local.current;
-        save(current, frame);
-        current.block(Phase::event, frame.rsi);
-        --current.process->assigned;
-        next->detach();
-        next->frame.rax = 0;
-        next->phase = Phase::scheduled;
-        ++next->process->assigned;
-        local.current = next;
-        increment(local.switches);
-        Guard destination;
-        if (destination.try_acquire(next->process->vm_lock)) {
-            activate(*next, index, true);
-            return Return{&next->frame};
-        }
-        deactivate(local, index);
-        return Return{&next->frame, next, true};
+        return transfer(*peer, frame, index);
     }
     return std::unexpected(Status::busy);
 }
@@ -565,6 +587,16 @@ static Return transition(arch::Frame *frame) {
         // A delayed IPI can also reach the idle loop. Resume by parking
         // again instead of returning past HLT on its kernel stack.
         return {current ? frame : nullptr};
+    }
+    if (vector == arch::wake_vector) {
+        local.admit();
+        // A posted slot pins its process. Only its owner can turn it into
+        // a live register file. Stops and migrations need ordered handling.
+        if (!local.changes.pending() &&
+            (current || (local.ready.count() && !(placement.idle() & (1u << index))))) {
+            arch::end_interrupt();
+            return current ? Return{frame} : dispatch(local.take(index), index);
+        }
     }
     const bool syscall = current && vector == arch::syscall_vector && frame->rip < vm::user_end &&
                          frame->rsp < vm::user_end;
@@ -735,7 +767,38 @@ static Return transition(arch::Frame *frame) {
     return handoff;
 }
 
+// An outgoing handoff often crosses an incoming one. Briefly keep the
+// owner available for a post without sending a wakeup IPI. No running
+// thread, VM residency, admission flag or object claim survives here.
+static Return await_post(unsigned index) {
+    auto &local = cpus[index];
+    const auto mask = 1u << index;
+    constexpr unsigned poll_limit = 256;
+    for (unsigned i = 0; i < poll_limit && !local.posted.pending(); ++i)
+        arch::relax();
+    local.admit();
+    if (!local.ready.count()) {
+        placement.park(mask);
+        local.admit();
+        if (!local.ready.count())
+            return {};
+        (void)placement.claim(mask);
+    }
+    if (!local.changes.pending())
+        return dispatch(local.take(index), index);
+    TaskGuard state(scheduler_lock);
+    reconsider_ready(index, state);
+    local.admit();
+    return dispatch(local.take(index), index);
+}
+
 extern "C" [[noreturn]] void handle_trap(arch::Frame *frame) {
-    transition(frame).resume();
+    auto result = transition(frame);
+    if (result.polling) {
+        if (result.wakes)
+            arch::notify_peers(result.wakes, arch::wake_vector);
+        result = await_post(arch::cpu());
+    }
+    result.resume();
 }
 } // namespace kernel

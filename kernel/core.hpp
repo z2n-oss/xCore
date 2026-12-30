@@ -150,10 +150,8 @@ struct Process {
     bool supervisor;
     arch::IoRange io;
     u32 devices;
-    u32 assigned;
     u32 thread_count, live_threads;
     Slots<max_threads, false> members, word_waits;
-    Waiters receivers;
     u32 word_wait_count;
     TicketLock vm_lock{contention::Group::vm};
     vm::Space space;
@@ -169,6 +167,11 @@ struct Process {
     Slots<max_processes, false> children;
     u32 image;
     Port *listener;
+    // Participants may only try these locks. Ordered control transactions
+    // have already excluded all participants before touching this state.
+    alignas(64) TicketLock route_lock{contention::Group::route};
+    u32 assigned;
+    Waiters receivers;
     Mailbox mailbox;
     u32 interrupts;
     u64 notifications;
@@ -223,6 +226,10 @@ bool handle_control(Thread &thread, arch::Frame &frame, TaskGuard &state);
 void handle_syscall(Thread &thread, arch::Frame &frame, TaskGuard &state);
 void pump(Process &process);
 
+struct RouteClaims {
+    Guard source, destination;
+};
+
 // A frozen prefix of this CPU's submission scratch space. Validation is
 // reused when an opportunistic handoff falls back to ordered admission.
 class PendingBatch {
@@ -236,7 +243,7 @@ class PendingBatch {
 
     bool transferable() const { return uniform_; }
 
-    Thread *try_transfer(unsigned cpu);
+    Thread *try_transfer(RouteClaims &claims);
     i64 enter(bool wait, u64 timeout, TaskGuard &state);
 };
 

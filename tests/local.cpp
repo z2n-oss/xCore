@@ -1,6 +1,7 @@
 #include "../kernel/core.hpp"
 #include "../kernel/index/deadlines.hpp"
 #include "../kernel/index/local.hpp"
+#include "../kernel/index/parking.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -155,6 +156,108 @@ Payload payload(unsigned generation, unsigned producer, unsigned slot) {
     return data;
 }
 
+void parking() {
+    constexpr unsigned owners = 2, senders = 4, first = 62, rounds = 1536;
+    constexpr unsigned control = owners + senders;
+    static_assert(first + senders <= slots && cpus > control + 1);
+    constexpr unsigned unrelated = 1u << (cpus - 1);
+    Parking placement;
+    placement.set_idle(unrelated | 3u, true);
+    placement.set_idle(3u, false);
+    require(placement.idle() == unrelated, "control path changed a parked peer");
+
+    Signals<slots> posted[owners];
+    unsigned wakes[senders]{};
+    Payload messages[senders];
+    std::barrier phase(control + 1);
+    std::array<std::jthread, control + 1> workers;
+    for (unsigned cpu = 0; cpu < workers.size(); ++cpu) {
+        workers[cpu] = std::jthread([&, cpu] {
+            LocalQueue<slots> ready;
+            const auto mask = 1u << cpu;
+            for (unsigned round = 0; round < rounds; ++round) {
+                // The ordinary scheduling path can now overlap a peer's
+                // final rescan even while holding scheduler state.
+                if (cpu == control) {
+                    phase.arrive_and_wait();
+                    placement.set_idle(mask, true);
+                    require(placement.idle() & mask, "lost unrelated park");
+                    placement.set_idle(mask, false);
+                    phase.arrive_and_wait();
+                    require(!(placement.idle() & mask), "restored a cleared idle bit");
+                    phase.arrive_and_wait();
+                    continue;
+                }
+                // Two senders per owner, one on either side of slot 64.
+                // Every slot changes owner on the next handoff.
+                const auto target = [&](unsigned sender) { return (round + sender) % owners; };
+                if (cpu >= owners) {
+                    const auto sender = cpu - owners;
+                    const auto slot = first + sender;
+                    const auto dest = target(sender);
+                    phase.arrive_and_wait();
+                    messages[sender] = payload(round, cpu, slot);
+                    require(posted[dest].post(slot), "duplicate handoff");
+                    wakes[sender] = placement.claim(1u << dest);
+                    phase.arrive_and_wait();
+                    phase.arrive_and_wait();
+                    continue;
+                }
+
+                const auto admit = [&] {
+                    posted[cpu].drain([&](unsigned slot) {
+                        const auto sender = slot - first;
+                        require(sender < senders && target(sender) == cpu && ready.push(slot),
+                                "wrong owner or duplicate slot");
+                        require(messages[sender] == payload(round, sender + owners, slot),
+                                "incomplete handoff");
+                    });
+                };
+                const auto park = [&] {
+                    placement.park(mask);
+                    admit();
+                    if (ready.count())
+                        (void)placement.claim(mask);
+                };
+
+                // Force both orders, then race the sender with the same
+                // initial drain and final rescan as a remote transfer.
+                const auto order = round % 3;
+                if (order == 0)
+                    park();
+                phase.arrive_and_wait();
+                if (order == 2) {
+                    admit();
+                    if (!ready.count())
+                        park();
+                }
+                phase.arrive_and_wait();
+                if (order == 1)
+                    park();
+
+                unsigned notifications = 0;
+                for (unsigned i = 0; i < senders; ++i) {
+                    require(!wakes[i] || wakes[i] == (1u << target(i)), "wrong wake target");
+                    notifications += wakes[i] == mask;
+                }
+                // A wake and a successful rescan can both win. A CPU
+                // that would halt with an empty FIFO must have a wake.
+                require(notifications <= 1 && (ready.count() || notifications),
+                        "lost or extra IPI");
+                require(order != 0 || notifications == 1, "parked owner missed wake");
+                require(order != 1 || !notifications, "wake before park");
+                require((placement.idle() & (mask | unrelated)) == unrelated, "stale idle bit");
+                admit();
+                require(ready.count() == senders / owners && !posted[cpu].pending(),
+                        "missing handoff");
+                while (ready.count())
+                    require(ready.take() != slots, "undispatched handoff");
+                phase.arrive_and_wait();
+            }
+        });
+    }
+}
+
 void publication() {
     constexpr unsigned producers = 8, rounds = 256;
     Signals<slots> posted, changes;
@@ -226,5 +329,6 @@ int main() {
     signals();
     deadlines();
     publication();
+    parking();
     std::puts("CPU-local scheduler checks passed");
 }

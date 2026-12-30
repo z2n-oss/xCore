@@ -20,9 +20,14 @@ lease forces all residents to reload that map.
 
 Other CPUs post complete thread slots through a bitmap. A second bitmap
 requests an owner check after a stop or an affinity change. Repeated
-signals coalesce. Only the owner edits its FIFO. The idle transition and
-the decision to notify a sleeping CPU share a lock. The sending CPU
-accumulates a mask and sends interrupts after dropping the lock.
+signals coalesce. Only the owner edits its FIFO. A sender publishes work
+before atomically clearing the destination's idle bit. The owner atomically
+sets the bit before a last drain. Both operations use acquire/release
+ordering on the same word. Either the last drain observes the post or
+the sender sees the bit and owes a wakeup. Unrelated bit operations
+preserve this order. The sender notifies peers after releasing all claims.
+A CPU without local work after a handoff can poll briefly before parking.
+It holds no lock or user translation during the poll.
 A busy CPU can donate one eligible thread at the next timer tick.
 
 Each CPU owns a deadline tree. Remote cancellation clears a tag on the
@@ -38,9 +43,14 @@ and closure use sequentially consistent stores and checks. An admitted
 CPU clears its flag with release ordering after publishing its last change.
 Participants cannot nest, block, allocate or wait for another participant.
 
-An independent local exchange can transfer one CPU assignment between
-a caller and a blocked peer under that gate. Completion credits, deadlines
-and register state move together. A failed attempt reuses the frozen ring
+A batch to one peer can claim the two processes with nonblocking attempts
+under that gate. Each claim covers the mailbox, the list of receivers,
+reply credits, blocked threads and process assignment count. A local
+exchange can transfer one assignment directly. A cross-CPU exchange posts
+a complete slot to its owner, who can run it immediately. Order the saved
+registers, credits and deadline removal before publication. If allowed
+by affinity, a service can stay with its client when there is no backlog.
+A failed attempt reuses the frozen ring
 prefix for general delivery. Admission retries are bounded, service TLB
 requests between attempts and eventually join the ordered queue.
 

@@ -557,3 +557,47 @@ queue. Each queued operation closes admission again. Briefly retrying
 a closed gate breaks this feedback loop. Use a 512-attempt ceiling here.
 An ineligible pair falls back immediately after admission. The next
 experiment extends this to remote destinations and multiple clients.
+
+## Cross-CPU posting and parking
+
+`channels cross` shifts every server one CPU ahead of its client. The
+same cookies, reverse replies, quotas and batch widths apply. Use the
+optional `XCORE_VCPU_MAP` to pin each KVM vCPU after boot. It takes one
+distinct, allowed host CPU number for each guest CPU in order. Only
+the QEMU child's vCPU threads change affinity. The test driver uses
+Linux procfs and expects QEMU thread names such as `CPU 0/KVM`.
+
+```sh
+XCORE_ACCEL=kvm XCORE_CPUS=4 XCORE_VCPU_MAP=0,2,4,6 XCORE_WORKLOAD=cross xmake run scaling
+XCORE_ACCEL=kvm XCORE_CPUS=4 XCORE_VCPU_MAP=0,2,4,6 XCORE_WORKLOAD=cross xmake run locks
+```
+
+The [702 observations](parking.csv) use the first 2, 4 or 8 entries of
+`0,2,4,6,8,10,1,3` on this six-core host. vCPUs 6 and 7 share physical
+cores with vCPUs 0 and 1. Each configuration has nine measured trials
+per boot. The three-boot rows below pool all 27 observations per CPU
+count. Rates and batch p99 are separate medians, in the same units as
+[local admission](#local-ipc-admission).
+
+| Policy | Boots | 2 CPU rate | 4 CPU rate | 8 CPU rate | 8 CPU p99 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordered delivery | 1 | 872,859 | 1,447,762 | 1,560,890 | 112,608 |
+| Remote post, immediate park | 1 | 1,280,939 | 2,310,734 | 4,580,156 | 36,642 |
+| Poll up to 128 | 3 | 2,290,661 | 2,703,059 | 6,227,346 | 34,362 |
+| **Poll up to 256** | 3 | **2,314,349** | **4,557,904** | **6,664,947** | **26,858** |
+| Poll up to 512 | 3 | 1,509,623 | 2,946,558 | 6,590,843 | 28,086 |
+| Poll up to 1,024 | 1 | 2,299,098 | 4,440,905 | 6,679,367 | 26,422 |
+| Read idle hint first | 3 | 2,329,439 | 4,046,733 | 6,655,598 | 27,030 |
+| CPU load deltas and idle hint | 3 | 2,307,236 | 4,572,204 | 6,578,218 | 27,628 |
+| CPU load deltas and separate park flags | 3 | 2,326,656 | 4,539,874 | 6,630,632 | 28,642 |
+
+Polling runs only when an exchange leaves no runnable local thread.
+The counter limits checks of the post bitmap, with a PAUSE between
+checks. The 256-check version gives consistently good rates across CPU
+counts. A longer loop spends more time with interrupts masked when a
+peer is late. Timing varies with the relative progress of the pairs,
+even with fixed host affinities. The alternate layouts use the same
+256 checks. Delta rows shift the cost of obtaining exact CPU loads to
+placement. The hint versions require stronger ordering between posting
+and the final drain. Keep the simple counts and unconditional atomic
+idle-bit operations given the small or inconsistent differences here.
