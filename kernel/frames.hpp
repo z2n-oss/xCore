@@ -1,5 +1,7 @@
 #pragma once
 #include <xc/boot.hpp>
+#include <xc/ownership.hpp>
+#include <new>
 
 namespace kernel::vm {
 using namespace xc;
@@ -14,6 +16,7 @@ u64 allocate();
 void retain(u64 pa);
 bool unique(u64 pa);
 void release(u64 pa);
+using OwnedFrame = UniqueResource<u64, release>;
 usize free_count();
 bool under_pressure();
 void synchronize(u64 root);
@@ -24,19 +27,27 @@ template <class T> class Pool {
     union Slot {
         T value;
         Slot *next;
+
+        Slot() : next{} {}
+
+        ~Slot() {}
     };
 
+  public:
+    static constexpr usize capacity = (page_size - 4 * sizeof(usize)) / sizeof(Slot);
+
+  private:
     struct Slab {
         Slab *next, *previous;
         Slot *free;
         usize used;
-        Slot slots[(page_size - 4 * sizeof(usize)) / sizeof(Slot)];
+        Slot slots[capacity];
     };
 
     static_assert(sizeof(Slab) <= page_size && alignof(Slot) <= sizeof(usize));
-    Slab *first_{};
+    static inline Slab *first_{};
 
-    void insert(Slab *slab) {
+    static void insert(Slab *slab) {
         slab->next = first_;
         slab->previous = nullptr;
         if (first_)
@@ -44,7 +55,7 @@ template <class T> class Pool {
         first_ = slab;
     }
 
-    void unlink(Slab *slab) {
+    static void unlink(Slab *slab) {
         if (slab->previous)
             slab->previous->next = slab->next;
         else
@@ -54,12 +65,30 @@ template <class T> class Pool {
     }
 
   public:
-    T *take() {
+    static void put(T *value) {
+        value->~T();
+        auto *slot = reinterpret_cast<Slot *>(value);
+        const auto va = align_down(reinterpret_cast<u64>(slot));
+        auto *slab = reinterpret_cast<Slab *>(va);
+        if (!slab->free)
+            insert(slab);
+        slot->next = slab->free;
+        slab->free = slot;
+        if (!--slab->used) {
+            unlink(slab);
+            slab->~Slab();
+            release(va - boot::direct_base);
+        }
+    }
+
+    using Item = UniqueResource<T *, put>;
+
+    [[nodiscard]] static Item take() {
         if (!first_) {
             auto pa = allocate();
             if (!pa)
-                return nullptr;
-            auto *slab = direct<Slab>(pa);
+                return {};
+            auto *slab = ::new (direct(pa)) Slab{};
             for (auto &slot : slab->slots) {
                 slot.next = slab->free;
                 slab->free = &slot;
@@ -72,22 +101,7 @@ template <class T> class Pool {
         if (!slab->free)
             unlink(slab);
         ++slab->used;
-        slot->value = {};
-        return &slot->value;
-    }
-
-    void put(T *value) {
-        auto *slot = reinterpret_cast<Slot *>(value);
-        const auto va = align_down(reinterpret_cast<u64>(slot));
-        auto *slab = reinterpret_cast<Slab *>(va);
-        if (!slab->free)
-            insert(slab);
-        slot->next = slab->free;
-        slab->free = slot;
-        if (!--slab->used) {
-            unlink(slab);
-            release(va - boot::direct_base);
-        }
+        return Item{::new (&slot->value) T{}};
     }
 };
 } // namespace kernel::vm

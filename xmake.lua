@@ -86,6 +86,11 @@ host_tool("runtime-contracts", "tests/runtime.cpp")
     add_tests("elf")
 target_end()
 
+host_tool("ownership", "tests/ownership.cpp")
+    add_files("kernel/vm.cpp", "kernel/tables.cpp", "kernel/region.cpp")
+    add_tests("rollback")
+target_end()
+
 for _, name in ipairs({"kernel", "profile-kernel"}) do
     elf(name, "kernel/arch/x86_64/kernel.ld")
         set_policy("build.fence", true)

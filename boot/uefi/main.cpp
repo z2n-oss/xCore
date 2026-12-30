@@ -3,6 +3,7 @@
 #include <xc/boot.hpp>
 #include <xc/elf.hpp>
 #include <xc/memory.hpp>
+#include <xc/ownership.hpp>
 
 namespace {
 using namespace xc;
@@ -34,7 +35,10 @@ struct Descriptor {
 class Loader {
     Services &services_;
     Handle image_;
-    File *root_ = nullptr;
+
+    static void close(File *file) noexcept { file->close(file); }
+
+    using OpenFile = UniqueResource<File *, close>;
 
     template <class T> T *interface(Handle handle, const Guid &id) {
         void *result{};
@@ -44,14 +48,7 @@ class Loader {
     }
 
   public:
-    Loader(Handle image, System &system) : services_(*system.services), image_(image) {
-        if (xc_payload.kernel.size)
-            return;
-        const auto device = interface<LoadedImage>(image, loaded_image)->device;
-        auto *fs = interface<FileSystem>(device, simple_fs);
-        if (fs->open_volume(fs, &root_))
-            fail("UEFI: cannot open volume");
-    }
+    Loader(Handle image, System &system) : services_(*system.services), image_(image) {}
 
     u64 reserve(usize bytes, u64 ceiling = physical_limit - 1) {
         auto address = ceiling;
@@ -64,26 +61,40 @@ class Loader {
         return address;
     }
 
-    Bytes read(const char16_t *path) {
-        File *file{};
-        if (root_->open(root_, &file, path, 1, 0))
-            fail("UEFI: cannot open boot file");
+    Bytes read(File &root, const char16_t *path) {
+        File *opened{};
+        if (root.open(&root, &opened, path, 1, 0))
+            return {};
+        OpenFile file{opened};
         u64 record[64];
         usize length = sizeof(record);
-        if (file->info(file, &file_info, &length, record) || length < 16 || !record[1] ||
+        if (file->info(file.get(), &file_info, &length, record) || length < 16 || !record[1] ||
             record[1] > (64ull << 20))
-            fail("UEFI: invalid file size");
+            return {};
         auto *data = reinterpret_cast<u8 *>(reserve(record[1]));
         length = record[1];
-        if (file->read(file, &length, data) || length != record[1])
-            fail("UEFI: short read");
-        file->close(file);
+        if (file->read(file.get(), &length, data) || length != record[1])
+            return {};
         return {data, length};
     }
 
+    // All file protocol objects must die before the final memory map.
+    [[nodiscard]] bool load_volume(Config &config, Bytes &kernel, Bytes &archive) {
+        const auto device = interface<LoadedImage>(image_, loaded_image)->device;
+        auto *fs = interface<FileSystem>(device, simple_fs);
+        File *opened{};
+        if (fs->open_volume(fs, &opened))
+            return false;
+        OpenFile root{opened};
+        const auto input = read(*root, u"\\XCORE.CFG");
+        if (!input.size || !config.parse(input))
+            return false;
+        kernel = read(*root, config.kernel);
+        archive = read(*root, config.archive);
+        return kernel.size && archive.size;
+    }
+
     void finish(Info &info) {
-        if (root_)
-            root_->close(root_);
         constexpr usize capacity = 128 * 1024;
         auto *map = reinterpret_cast<u8 *>(reserve(capacity));
         for (int attempt = 0; attempt < 5; ++attempt) {
@@ -182,11 +193,8 @@ extern "C" [[noreturn]] void efi_main(Handle image, System *system) {
         auto *copy = reinterpret_cast<u8 *>(loader.reserve(archive.size));
         memcpy(copy, archive.data, archive.size);
         archive.data = copy;
-    } else {
-        if (!config.parse(loader.read(u"\\XCORE.CFG")))
-            fail("UEFI: invalid XCORE.CFG");
-        executable = loader.read(config.kernel);
-        archive = loader.read(config.archive);
+    } else if (!loader.load_volume(config, executable, archive)) {
+        fail("UEFI: cannot load configured boot files");
     }
     elf::Image kernel;
     if (!kernel.parse(executable, kernel_base, kernel_limit))

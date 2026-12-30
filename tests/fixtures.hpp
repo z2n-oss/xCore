@@ -167,13 +167,11 @@ stop_ms=30
         file.write(reinterpret_cast<const char *>(bytes_.data()), bytes_.size());
         file.close();
         require(bool(file), "cannot write test fixture archive");
-        pid_t tool = spawn({config.dir / "mkimage", "volume", config.path(".img"),
-                            config.dir / "BOOTX64.EFI", config.dir / "kernel.elf",
-                            config.path(".xar"), config.firmware_config});
-        if (!exited(tool, 15s)) {
-            terminate(tool);
-            throw std::runtime_error("test fixture packaging failed");
-        }
+        Child tool;
+        tool.start({config.dir / "mkimage", "volume", config.path(".img"),
+                    config.dir / "BOOTX64.EFI", config.dir / "kernel.elf", config.path(".xar"),
+                    config.firmware_config});
+        require(tool.exited(15s), "test fixture packaging failed");
     }
 };
 } // namespace checks

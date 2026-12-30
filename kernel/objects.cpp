@@ -128,12 +128,12 @@ Result<Handle> make_port(Process &process, bool bind) {
     const auto slot = available_ports.take();
     if (slot == max_processes)
         return std::unexpected(Status::limit);
+    ScopeExit undo{[&] { available_ports.give(slot); }};
     auto &port = ports[slot];
     auto handle = process.grant(port, 0, Rights::send | Rights::bind | Rights::transfer);
-    if (!handle) {
-        available_ports.give(slot);
+    if (!handle)
         return std::unexpected(Status::limit);
-    }
+    undo.release();
     if (bind) {
         port.server = &process;
         port.published = true;
@@ -147,11 +147,10 @@ Result<Handle> Process::memory(usize pages) {
         return std::unexpected(Status::invalid);
     if (!space.can_allocate())
         return std::unexpected(Status::no_memory);
-    auto *object = Region::create(pages * page_size);
+    auto object = Region::create(pages * page_size);
     if (!object)
         return std::unexpected(Status::no_memory);
     auto handle = grant(*object, Rights::memory_all);
-    object->drop();
     if (!handle)
         return std::unexpected(Status::limit);
     return handle;

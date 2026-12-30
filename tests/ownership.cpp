@@ -1,0 +1,236 @@
+#include "../kernel/vm.hpp"
+#include "../kernel/log.hpp"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <type_traits>
+#include <utility>
+
+namespace {
+using namespace kernel::vm;
+
+// Production VM, range and page-tree code with a bounded host frame source.
+// Translate these pages through the same direct-map arithmetic as the guest.
+struct alignas(page_size) Page {
+    u8 bytes[page_size];
+};
+
+Page pages[128]{};
+u32 references[128]{};
+int budget = -1;
+
+void require(bool value, const char *why) {
+    if (!value) {
+        std::fprintf(stderr, "ownership check failed: %s\n", why);
+        std::abort();
+    }
+}
+
+u64 address(unsigned i) {
+    return reinterpret_cast<u64>(&pages[i]) - boot::direct_base;
+}
+
+u32 &refs(u64 pa) {
+    auto i = (pa - address(0)) / page_size;
+    require(i && i < 128 && address(i) == pa, "foreign frame");
+    return references[i];
+}
+
+void empty() {
+    for (auto count : references)
+        require(!count, "frame leaked");
+    require(!Region::count(), "object leaked");
+    budget = -1;
+}
+
+void owners() {
+    static_assert(!std::is_copy_constructible_v<OwnedFrame> && sizeof(OwnedFrame) == sizeof(u64));
+    static_assert(!std::is_copy_constructible_v<Space>);
+    u32 actions = 0;
+    {
+        ScopeExit always{[&] { ++actions; }};
+        ScopeExit cancel{[&] { actions += 5; }};
+        cancel.release();
+        OwnedFrame a(allocate());
+        OwnedFrame b(allocate());
+        auto one = a.get();
+        auto two = b.get();
+        b = std::move(a);
+        require(!a && b.get() == one && !refs(two), "move assignment");
+        b.reset(b.get());
+        require(refs(one) == 1, "reset to self");
+        OwnedFrame c(b.release());
+        require(!b && c.get() == one, "explicit transfer");
+    }
+    require(actions == 1, "scope cleanup");
+}
+
+// Exercise every allocator failure from the first area through both resident
+// ring pages. A caller that returns early must leave no mapped prefix.
+bool install(int limit) {
+    Space space;
+    require(space.create(false), "space creation");
+    budget = limit;
+    auto build = [&] {
+        Reservation pending(space, user_min);
+        if (!pending.append(page_size, Access::none, Use::guard) ||
+            !pending.append(8 * page_size, Access::read_write, Use::stack) ||
+            !pending.append(2 * page_size, Access::read_write, Use::ring) ||
+            !space.physical(10 * page_size) || !space.physical(11 * page_size))
+            return false;
+        pending.commit();
+        return true;
+    };
+    const auto ok = build();
+    require(bool(space.lookup(user_min)) == ok, "partial stack reservation");
+    require(bool(space.lookup(11 * page_size)) == ok, "partial queue reservation");
+    if (!ok)
+        require(free_count() == 126, "reservation retained a frame");
+    return ok;
+}
+
+void split() {
+    Space space;
+    require(space.create(false), "space creation");
+    constexpr auto start = 16 * page_size;
+    auto backing = Region::create(5 * page_size);
+    require(backing && space.map({.address = start}, backing.get(), Access::read_write) == start,
+            "shared range");
+    for (usize i = 2; i < Pool<Area>::capacity; ++i) {
+        const auto base = (32 + i * 2) * page_size;
+        require(space.insert({base, base + page_size, Access::read, Access::read, Use::image}) ==
+                    Status::ok,
+                "fill slab");
+    }
+    // The only spare slot is consumed by the first of two required splits.
+    budget = 0;
+    const auto middle = start + page_size;
+    require(space.protect(middle, 3 * page_size, Access::read) == Status::no_memory,
+            "split budget");
+    const auto *original = space.lookup(middle);
+    require(original && original->begin == start && original->end == start + 5 * page_size &&
+                original->access == Access::read_write && backing->refs == 2,
+            "atomic failed split");
+    require(space.protect(start, page_size, Access::read) == Status::ok && backing->refs == 3,
+            "lost reserved slot");
+    require(space.protect(start, 5 * page_size, Access::read_write) == Status::ok &&
+                backing->refs == 2,
+            "merged reference");
+}
+
+void independent() {
+    Space space;
+    require(space.create(false), "space creation");
+    for (usize i = 0; i < Pool<Area>::capacity; ++i)
+        require(space.map({.length = page_size}, nullptr, Access::all) == (i + 1) * page_size,
+                "consecutive mappings");
+    budget = 0;
+    constexpr auto base = 2 * page_size;
+    require(space.protect(base, page_size, Access::read) == Status::ok &&
+                space.protect(base, page_size, Access::read_write) == Status::ok &&
+                space.lookup(base)->begin == base && space.lookup(base)->end == base + page_size,
+            "protection merged independent owners");
+    require(space.unmap(base, page_size) == Status::ok && !space.lookup(base) &&
+                space.lookup(base - 1) && space.lookup(base + page_size),
+            "independent unmap under pressure");
+}
+
+bool snapshot(int limit) {
+    constexpr auto start = 1ull << 40;
+    constexpr auto span = (1ull << 21) + page_size;
+    Space space;
+    require(space.create(false) &&
+                space.map({.length = span, .address = start}, nullptr, Access::all) == start,
+            "sparse snapshot source");
+    auto first = space.physical(start, Access::write);
+    auto last = space.physical(start + span - page_size, Access::write);
+    require(first && last, "source frames");
+    const auto remaining = free_count();
+    budget = limit;
+    auto copy = space.snapshot(start, span);
+    if (copy) {
+        require(*copy == user_min && refs(first) == 2 && refs(last) == 2, "snapshot ownership");
+        require(space.unmap(*copy, span) == Status::ok, "snapshot unmap");
+    } else {
+        require(copy.error() == Status::no_memory && !space.lookup(user_min), "partial snapshot");
+    }
+    require(refs(first) == 1 && refs(last) == 1 && free_count() == remaining &&
+                space.physical(start, Access::write) == first,
+            "COW rollback");
+    return copy.has_value();
+}
+} // namespace
+
+namespace kernel {
+[[noreturn]] void panic(const char *reason) {
+    std::fprintf(stderr, "kernel panic: %s\n", reason);
+    std::abort();
+}
+} // namespace kernel
+
+namespace kernel::vm {
+u64 kernel_root() {
+    return address(0);
+}
+
+bool under_pressure() {
+    return false;
+}
+
+void synchronize(u64) {}
+
+usize free_count() {
+    usize n = 0;
+    for (unsigned i = 1; i < 128; ++i)
+        n += !references[i];
+    return n;
+}
+
+u64 allocate() {
+    if (!budget)
+        return 0;
+    if (budget > 0)
+        --budget;
+    for (unsigned i = 1; i < 128; ++i) {
+        if (!references[i]) {
+            references[i] = 1;
+            std::memset(&pages[i], 0, page_size);
+            return address(i);
+        }
+    }
+    return 0;
+}
+
+void retain(u64 pa) {
+    require(refs(pa) != 0, "retain after free");
+    ++refs(pa);
+}
+
+void release(u64 pa) {
+    require(refs(pa) != 0, "double release");
+    --refs(pa);
+}
+
+bool unique(u64 pa) {
+    return refs(pa) == 1;
+}
+} // namespace kernel::vm
+
+int main() {
+    owners();
+    empty();
+    split();
+    empty();
+    independent();
+    empty();
+    for (auto scenario : {install, snapshot}) {
+        int limit = 0;
+        while (!scenario(limit)) {
+            empty();
+            require(++limit < 20, "unreachable success path");
+        }
+        require(limit > 1, "failure injection was ineffective");
+        empty();
+    }
+    std::puts("ownership, partial allocation, range split and COW rollback passed");
+}

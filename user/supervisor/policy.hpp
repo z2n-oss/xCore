@@ -2,6 +2,7 @@
 #include "../protocol.hpp"
 #include <xc/objects.hpp>
 #include <xc/units.hpp>
+#include <utility>
 
 namespace supervision {
 using namespace services;
@@ -9,24 +10,24 @@ using namespace xc::units;
 using namespace xc::abi;
 
 class Policy {
-    Handle ports_[4]{};
+    UniqueHandle ports_[4]{};
     UniqueHandle storage_, io_, irq_;
 
     static u32 authority() { return environment().authority.value; }
 
     void clients(Launch &spec, bool privileged) const {
         for (u32 i = privileged ? manager : terminal; i <= echo; ++i)
-            spec.grants[i] = {ports_[i], Rights::send, privileged ? control : 0u};
+            spec.grants[i] = {ports_[i].get(), Rights::send, privileged ? control : 0u};
     }
 
     Handle listener(Profile profile) const {
         switch (profile) {
         case Profile::terminal:
-            return ports_[terminal];
+            return ports_[terminal].get();
         case Profile::filesystem:
-            return ports_[filesystem];
+            return ports_[filesystem].get();
         case Profile::echo:
-            return ports_[echo];
+            return ports_[echo].get();
         default:
             return {};
         }
@@ -40,15 +41,20 @@ class Policy {
         auto line = claim({Object::interrupt, 4, 1});
         if (!store || !io || !line)
             return false;
-        storage_.reset(store->release());
-        io_.reset(io->release());
-        irq_.reset(line->release());
-        for (u32 i = manager; i <= echo; ++i) {
-            const auto rc = detail::invoke(Call::make_port, i == manager, authority());
-            if (rc <= 0)
+        // Build a complete policy before committing any ownership. The bound
+        // manager port is acquired last, once every other operation succeeded.
+        UniqueHandle created[4];
+        for (u32 i = echo + 1; i-- > manager;) {
+            auto result = create_port(i == manager);
+            if (!result)
                 return false;
-            ports_[i] = Handle{u32(rc)};
+            created[i] = std::move(*result);
         }
+        storage_ = std::move(*store);
+        io_ = std::move(*io);
+        irq_ = std::move(*line);
+        for (u32 i = manager; i <= echo; ++i)
+            ports_[i] = std::move(created[i]);
         return true;
     }
 
@@ -60,7 +66,7 @@ class Policy {
         const auto role = unit ? profile(unit->name) : Profile::regular;
         spec.listen = listener(role);
         if (unit && unit->type == Type::daemon)
-            spec.grants[manager] = {ports_[manager], Rights::send, lifecycle};
+            spec.grants[manager] = {ports_[manager].get(), Rights::send, lifecycle};
         switch (role) {
         case Profile::terminal:
             spec.grants[io_ports] = {io_.get(), Rights::use, 0};

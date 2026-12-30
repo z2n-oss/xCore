@@ -44,7 +44,8 @@ Result<u64> map_image(vm::Space &space, const elf::Image &image) {
                                access,
                                access,
                                vm::Use::image,
-                               nullptr,
+                               false,
+                               {},
                                0,
                                {source, segment.filesz},
                                start});
@@ -97,8 +98,14 @@ Result<u64> load_program(Process &process, boot::Range volume, bool expose_archi
         if (!info.archive)
             return std::unexpected(Status::no_memory);
         info.archive_bytes = volume.size;
-        auto status = space.insert({info.archive, info.archive + volume.size, Access::read,
-                                    Access::read, vm::Use::archive, nullptr, volume.start});
+        auto status = space.insert({info.archive,
+                                    info.archive + volume.size,
+                                    Access::read,
+                                    Access::read,
+                                    vm::Use::archive,
+                                    false,
+                                    {},
+                                    volume.start});
         if (status != Status::ok)
             return std::unexpected(status);
     }

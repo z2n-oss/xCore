@@ -1,45 +1,20 @@
 #pragma once
 #include <xc/syscall.hpp>
+#include <xc/ownership.hpp>
 
 namespace xc {
-class UniqueHandle {
-    Handle handle_{};
+namespace detail {
+inline void close_handle(Handle handle) noexcept {
+    (void)invoke(abi::Call::close, handle.value);
+}
+} // namespace detail
 
-  public:
-    UniqueHandle() = default;
+using UniqueHandle = UniqueResource<Handle, detail::close_handle>;
 
-    explicit UniqueHandle(Handle handle) : handle_(handle) {}
-
-    UniqueHandle(const UniqueHandle &) = delete ("move the handle or grant a separate capability");
-    UniqueHandle &
-    operator=(const UniqueHandle &) = delete ("move the handle or grant a separate capability");
-
-    UniqueHandle(UniqueHandle &&other) noexcept : handle_(other.release()) {}
-
-    UniqueHandle &operator=(UniqueHandle &&other) noexcept {
-        if (this != &other)
-            reset(other.release());
-        return *this;
-    }
-
-    ~UniqueHandle() { reset(); }
-
-    Handle get() const { return handle_; }
-
-    explicit operator bool() const { return bool(handle_); }
-
-    Handle release() {
-        const auto old = handle_;
-        handle_ = {};
-        return old;
-    }
-
-    void reset(Handle replacement = {}) {
-        if (handle_)
-            detail::invoke(abi::Call::close, handle_.value);
-        handle_ = replacement;
-    }
-};
+[[nodiscard]] inline Result<UniqueHandle> create_port(bool listen = false) {
+    return decode_value(detail::invoke(abi::Call::make_port, listen, environment().authority.value))
+        .transform([](u64 value) { return UniqueHandle{Handle{u32(value)}}; });
+}
 
 [[nodiscard]] inline Result<UniqueHandle> create_memory(usize pages) {
     return decode_value(detail::invoke(abi::Call::create_memory, pages)).transform([](u64 value) {
@@ -87,7 +62,7 @@ inline Status seal_range(u64 address, u64 length, Access access) {
     return as_status(detail::invoke(abi::Call::seal, address, length, u32(access)));
 }
 
-class Mapping {
+class [[nodiscard]] Mapping {
     u64 base_{}, size_{};
 
     Mapping(u64 base, u64 size) : base_(base), size_(size) {}
@@ -153,15 +128,21 @@ class Mapping {
 
     template <class T = u8> T *data() const { return reinterpret_cast<T *>(base_); }
 
-    u64 release() {
+    [[nodiscard]] u64 release() noexcept {
         u64 old = base_;
         base_ = 0;
         return old;
     }
 
-    void reset() {
-        if (base_)
-            unmap_range(release(), size_);
+    [[nodiscard]] Status unmap() noexcept {
+        if (!base_)
+            return Status::ok;
+        const auto status = unmap_range(base_, size_);
+        if (status == Status::ok)
+            base_ = 0;
+        return status;
     }
+
+    void reset() noexcept { (void)unmap(); }
 };
 } // namespace xc

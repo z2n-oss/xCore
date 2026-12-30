@@ -58,17 +58,18 @@ void *small(usize needed) {
     const auto size = minimum << index;
     LockGuard guard(heap_lock);
     if (!partial[index]) {
-        const auto region = map_range({.length = page_size});
+        auto region = Mapping::allocate(1);
         if (!region || !*region)
             return nullptr;
-        auto *slab = reinterpret_cast<Slab *>(*region);
+        auto *slab = ::new (region->data()) Slab{};
         slab->index = index;
         for (usize offset = size; offset < page_size; offset += size) {
-            auto *block = reinterpret_cast<Header *>(*region + offset);
+            auto *block = reinterpret_cast<Header *>(region->address() + offset);
             block->next = slab->free;
             slab->free = block;
         }
         push(slab);
+        (void)region->release(); // The partial slab list now owns this page.
     }
     auto *slab = partial[index];
     auto *block = slab->free;
@@ -98,11 +99,12 @@ void *xc::allocate_bytes(usize bytes, usize alignment) {
     if (alignment > ~usize{} - page_size || bytes > ~usize{} - alignment - page_size)
         return nullptr;
     auto size = align_up(max(bytes, 1) + alignment);
-    auto region = map_range({.length = size});
+    auto region = Mapping::create({.length = size});
     if (!region || !*region)
         return nullptr;
-    auto *address = reinterpret_cast<Header *>(align_up(*region + sizeof(Header), alignment));
-    address[-1].base = *region;
+    auto *address =
+        reinterpret_cast<Header *>(align_up(region->address() + sizeof(Header), alignment));
+    address[-1].base = region->release();
     address[-1].length = size;
     return address;
 }

@@ -75,7 +75,7 @@ i32 worker(void *argument) {
         g.failed |= !valid;
         ++g.ready;
         g.arrived.notify_one();
-        g.go.wait(g.lock, [&] { return g.started; });
+        g.go.wait(guard, [&] { return g.started; });
         if (g.failed)
             return 1;
     }
@@ -127,7 +127,7 @@ bool run_group(unsigned cpus) {
     }
     {
         LockGuard guard(group.lock);
-        group.arrived.wait(group.lock, [&] { return group.ready == started; });
+        group.arrived.wait(guard, [&] { return group.ready == started; });
         group.failed |= started != cpus;
         group.started = true;
         group.go.notify_all();
@@ -170,7 +170,10 @@ i32 spin(void *ptr) {
 
 bool preemption() {
     const auto original = affinity();
-    if (set_affinity(1) != Status::ok || cpu() != 0)
+    if (set_affinity(1) != Status::ok)
+        return false;
+    ScopeExit restore{[&] { (void)set_affinity(original); }};
+    if (cpu() != 0)
         return false;
     const auto before = statistics();
     Spinner spinners[3]{};
@@ -188,9 +191,8 @@ bool preemption() {
         if (!threads[i].join() || !spinners[i].count)
             ok = false;
     const auto after = statistics();
-    return set_affinity(original) == Status::ok && ok && after.preemptions > before.preemptions &&
-           after.parallel_peak >= 2 && after.timer_irqs[0] > before.timer_irqs[0] &&
-           after.timer_irqs[1] > before.timer_irqs[1];
+    return ok && after.preemptions > before.preemptions && after.parallel_peak >= 2 &&
+           after.timer_irqs[0] > before.timer_irqs[0] && after.timer_irqs[1] > before.timer_irqs[1];
 }
 } // namespace
 

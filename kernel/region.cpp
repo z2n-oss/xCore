@@ -13,18 +13,17 @@ struct Region::Chunk {
 static_assert(sizeof(Region::Chunk) == page_size);
 
 namespace {
-Pool<Region> regions;
+using Regions = Pool<Region>;
 usize objects;
 } // namespace
 
-Region *Region::create(u64 bytes) {
-    auto *object = regions.take();
-    if (object) {
-        object->length = bytes;
-        object->refs = 1;
-        ++objects;
-    }
-    return object;
+RegionRef Region::create(u64 bytes) {
+    auto object = Regions::take();
+    if (!object)
+        return {};
+    object->length = bytes;
+    ++objects;
+    return RegionRef(object.release());
 }
 
 usize Region::count() {
@@ -49,7 +48,7 @@ void Region::drop() {
         release(reinterpret_cast<u64>(chunk) - boot::direct_base);
     }
     --objects;
-    regions.put(this);
+    Regions::put(this);
 }
 
 u64 Region::frame(u64 offset, bool allow_allocation) {

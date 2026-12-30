@@ -1,12 +1,14 @@
 #pragma once
 #include <xc/image.hpp>
 #include <xc/link.hpp>
+#include <xc/objects.hpp>
 #include <xc/symbols.hpp>
 
 namespace linker {
 using namespace xc;
 
 struct Object {
+    Mapping allocation;
     elf::Image image;
     elf::Dynamic dynamic;
     elf::Symbols symbols;

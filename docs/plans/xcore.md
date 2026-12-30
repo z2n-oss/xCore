@@ -83,7 +83,8 @@ results at each layer.
 | Separate profiling kernel | KVM recorded 10,477 events on four vCPUs for tuning and 15,179 on eight vCPUs as a holdout. The recorder is compiled out of the normal target. |
 | C++26 and standard results | All seven release checks passed under KVM. No undefined symbols in the kernel, init, static test programs or native interpreter. The linked example retains only its two native library dependencies. |
 | Range benchmarks and fragmented VM | All eight KVM release checks passed. Compared 29 indexes on four and eight CPU recordings. The selected inline index and local edits reduced the guest median split and conflict pair from 42,507 to 5,503 ticks. |
+| Ownership review | Nine KVM and host checks passed, including fault injection in the production VM and RAII cleanup after failed links. The range candidates and core rollback cases also passed ASan, UBSan and LeakSanitizer. |
 
 ## Agent handoff
 
-Review existing error paths and resource ownership. Continue indexing physical pages, shared objects, runnable and blocked tasks and IPC. Split the kernel lock and re-run the primary KVM suite.
+Measure syscall overhead, test processor state and remove unnecessary work. Continue with memory indexes, task and IPC queues, narrower critical sections and independent kernel work.

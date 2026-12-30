@@ -64,19 +64,19 @@ Result<Handle> Process::claim(const Resource &range) {
     const auto id = available.take();
     if (id == device_count)
         return std::unexpected(Status::limit);
-    if (!reserve(range)) {
-        available.give(id);
+    ScopeExit slot{[&] { available.give(id); }};
+    if (!reserve(range))
         return std::unexpected(Status::conflict);
-    }
+    slot.release();
     auto &device = kernel::devices[id];
     device = {range, 0, nullptr, {}};
+    ScopeExit reservation{[&] { relinquish(device); }};
     if (range.kind == Object::interrupt)
         lines[range.first] = &device;
     auto handle = grant(device);
-    if (!handle) {
-        relinquish(device);
+    if (!handle)
         return std::unexpected(Status::limit);
-    }
+    reservation.release();
     return handle;
 }
 

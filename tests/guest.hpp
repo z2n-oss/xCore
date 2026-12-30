@@ -11,6 +11,7 @@
 #include <string_view>
 #include <system_error>
 #include <vector>
+#include <utility>
 
 #include <fcntl.h>
 #include <poll.h>
@@ -87,57 +88,73 @@ class Pipe {
     }
 };
 
-inline pid_t spawn(Arguments arguments, int input = STDIN_FILENO, int output = STDOUT_FILENO) {
-    std::vector<char *> argv;
-    for (auto &arg : arguments)
-        argv.push_back(arg.data());
-    argv.push_back(nullptr);
-    const auto parent = getpid();
-    const auto pid = fork();
-    if (pid < 0)
-        system_error("fork");
-    if (pid)
-        return pid;
-    // Do not leave a headless guest behind on test cancellation.
-    if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent || dup2(input, STDIN_FILENO) < 0 ||
-        dup2(output, STDOUT_FILENO) < 0 || dup2(output, STDERR_FILENO) < 0)
-        _exit(126);
-    std::signal(SIGPIPE, SIG_DFL);
-    execvp(argv[0], argv.data());
-    _exit(127);
-}
+class Child {
+    pid_t pid_{-1};
 
-inline bool exited(pid_t &pid, std::chrono::seconds timeout) {
-    auto deadline = Clock::now() + timeout;
-    for (;;) {
-        int status;
-        const auto result = waitpid(pid, &status, WNOHANG);
-        if (result == pid) {
-            pid = -1;
-            return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    static pid_t spawn(Arguments arguments, int input = STDIN_FILENO, int output = STDOUT_FILENO) {
+        std::vector<char *> argv;
+        for (auto &arg : arguments)
+            argv.push_back(arg.data());
+        argv.push_back(nullptr);
+        const auto parent = getpid();
+        const auto pid = fork();
+        if (pid < 0)
+            system_error("fork");
+        if (pid)
+            return pid;
+        // Do not leave a headless guest behind on test cancellation.
+        if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent ||
+            dup2(input, STDIN_FILENO) < 0 || dup2(output, STDOUT_FILENO) < 0 ||
+            dup2(output, STDERR_FILENO) < 0)
+            _exit(126);
+        std::signal(SIGPIPE, SIG_DFL);
+        execvp(argv[0], argv.data());
+        _exit(127);
+    }
+
+  public:
+    Child() = default;
+    Child(const Child &) = delete;
+    Child &operator=(const Child &) = delete;
+
+    ~Child() {
+        if (pid_ <= 0)
+            return;
+        kill(pid_, SIGKILL);
+        while (waitpid(pid_, nullptr, 0) < 0 && errno == EINTR) {
         }
-        if (result < 0 && errno != EINTR)
-            system_error("waitpid");
-        if (Clock::now() >= deadline)
-            return false;
-        poll(nullptr, 0, 10);
     }
-}
 
-inline void terminate(pid_t pid) {
-    if (pid <= 0)
-        return;
-    kill(pid, SIGKILL);
-    while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
+    void start(Arguments command, int input = STDIN_FILENO, int output = STDOUT_FILENO) {
+        require(pid_ == -1, "child already running");
+        pid_ = spawn(std::move(command), input, output);
     }
-}
+
+    bool exited(std::chrono::seconds timeout) {
+        require(pid_ > 0, "no child to wait for");
+        auto deadline = Clock::now() + timeout;
+        for (;;) {
+            int status;
+            const auto result = waitpid(pid_, &status, WNOHANG);
+            if (result == pid_) {
+                pid_ = -1;
+                return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+            }
+            if (result < 0 && errno != EINTR)
+                system_error("waitpid");
+            if (Clock::now() >= deadline)
+                return false;
+            poll(nullptr, 0, 10);
+        }
+    }
+};
 
 class Guest {
     static constexpr std::string_view prompt = "xcore> ";
     Pipe input_, output_;
     std::ofstream transcript_;
     std::string pending_;
-    pid_t pid_{-1};
+    Child child_;
 
     void send(std::string line) {
         line += '\r';
@@ -190,15 +207,13 @@ class Guest {
     explicit Guest(const Config &config, const std::string &suffix = "")
         : transcript_(config.path(suffix + ".serial.txt")) {
         require(bool(transcript_), "cannot create transcript");
-        pid_ = spawn(config.qemu, input_.read_fd(), output_.write_fd());
+        child_.start(config.qemu, input_.read_fd(), output_.write_fd());
         input_.close_end(0);
         output_.close_end(1);
     }
 
     Guest(const Guest &) = delete;
     Guest &operator=(const Guest &) = delete;
-
-    ~Guest() { terminate(pid_); }
 
     void boot(const std::string &cpus) {
         const auto welcome = until(prompt, 45s);
@@ -228,7 +243,7 @@ class Guest {
     void shutdown() {
         send("shutdown");
         until("Shutting down xCore", 10s);
-        require(exited(pid_, 10s), "guest did not power off cleanly");
+        require(child_.exited(10s), "guest did not power off cleanly");
     }
 };
 } // namespace checks

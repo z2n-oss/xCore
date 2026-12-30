@@ -5,7 +5,7 @@
 
 namespace kernel::vm {
 namespace {
-Pool<Area> areas;
+using Areas = Pool<Area>;
 
 bool valid_range(u64 base, u64 length) {
     return base >= user_min && base < user_end && length && length <= user_end - base &&
@@ -17,28 +17,29 @@ bool valid_alignment(u64 alignment, u64 phase) {
            phase < alignment && phase % page_size == 0;
 }
 
-void drop(Area *area) {
-    if (area->object)
-        area->object->drop();
-    areas.put(area);
-}
-
 } // namespace
 
-void Space::split(Area &left, Area *right, u64 position) {
+Reservation::~Reservation() {
+    if (begin_ != cursor_ && space_.unmap(begin_, cursor_ - begin_, true) != Status::ok)
+        panic("mapping rollback failed");
+}
+
+Area *Space::split(Area &left, Areas::Item right, u64 position) {
     *right = left;
-    if (right->object)
-        right->object->retain();
     right->begin = position;
+    right->joins_previous = true;
     right->offset += position - left.begin;
     ranges_.resize(&left, position);
-    if (!ranges_.insert(right))
+    if (!ranges_.insert(right.get()))
         panic("overlapping interval split");
     trace::record(trace::Op::resize, root(), left.begin, position);
     trace::record(trace::Op::insert, root(), right->begin, right->end);
+    return right.release();
 }
 
 bool Space::create(bool system) {
+    if (root())
+        return false;
     system_ = system;
     return can_allocate() && pages_.create();
 }
@@ -51,7 +52,7 @@ void Space::destroy() {
     for (auto *node = ranges_.first(); node;) {
         auto *old = node;
         node = node->next;
-        drop(old);
+        Areas::put(old);
     }
     ranges_.reset();
     recent_ = nullptr;
@@ -79,20 +80,18 @@ Status Space::insert(Area area) {
     if (!valid_range(area.begin, area.end - area.begin) || !valid_access(area.access) ||
         !allows(area.maximum, area.access))
         return Status::invalid;
-    auto *node = can_allocate() ? areas.take() : nullptr;
+    auto node = can_allocate() ? Areas::take() : Areas::Item{};
     if (!node) {
         auto *next = ranges_.lower(area.begin);
         return next && next->begin < area.end ? Status::conflict : Status::no_memory;
     }
-    *node = area;
-    if (!ranges_.insert(node)) {
-        areas.put(node);
+    *node = static_cast<Area &&>(area);
+    if (!ranges_.insert(node.get())) {
         trace::record(trace::Op::lower, root(), area.begin);
         return Status::conflict;
     }
-    if (area.object)
-        area.object->retain();
-    trace::record(trace::Op::insert, root(), area.begin, area.end);
+    trace::record(trace::Op::insert, root(), node->begin, node->end);
+    (void)node.release();
     return Status::ok;
 }
 
@@ -118,8 +117,9 @@ Result<u64> Space::map(const abi::MapRequest &request, Region *object, Access ma
         base = find(length, request.alignment, request.phase);
     if (!base)
         return std::unexpected(Status::no_memory);
-    auto status = insert({base, base + length, request.access, maximum,
-                          object ? Use::shared : Use::anonymous, object, request.offset});
+    auto status =
+        insert({base, base + length, request.access, maximum, object ? Use::shared : Use::anonymous,
+                false, RegionRef{object}, request.offset});
     if (status != Status::ok)
         return std::unexpected(status);
     return base;
@@ -129,9 +129,9 @@ void Space::coalesce(Area *first, u64 end) {
     auto *left = first->previous ? first->previous : first;
     while (left->next && left->next->begin <= end) {
         auto *right = left->next;
-        if (left->managed() && left->use == right->use && left->end == right->begin &&
-            left->access == right->access && left->maximum == right->maximum &&
-            left->object == right->object &&
+        if (right->joins_previous && left->managed() && left->use == right->use &&
+            left->end == right->begin && left->access == right->access &&
+            left->maximum == right->maximum && left->object == right->object &&
             (!left->object || left->offset + left->end - left->begin == right->offset) &&
             left->bytes.data == right->bytes.data && left->bytes.size == right->bytes.size &&
             left->data_address == right->data_address) {
@@ -139,7 +139,7 @@ void Space::coalesce(Area *first, u64 end) {
             trace::record(trace::Op::resize, root(), left->begin, right->end);
             ranges_.erase(right);
             ranges_.resize(left, right->end);
-            drop(right);
+            Areas::put(right);
         } else {
             left = right;
         }
@@ -165,31 +165,30 @@ Status Space::change(u64 base, u64 length, Access access, bool erase, bool inter
         if (cursor >= end)
             break;
     }
-    Area *prefix = first->begin < base ? areas.take() : nullptr;
+    auto prefix = first->begin < base ? Areas::take() : Areas::Item{};
     if (first->begin < base && !prefix)
         return Status::no_memory;
-    Area *suffix = last->end > end ? areas.take() : nullptr;
-    if (last->end > end && !suffix) {
-        if (prefix)
-            areas.put(prefix);
+    auto suffix = last->end > end ? Areas::take() : Areas::Item{};
+    if (last->end > end && !suffix)
         return Status::no_memory;
-    }
     recent_ = nullptr;
     if (prefix) {
-        split(*first, prefix, base);
+        auto *right = split(*first, static_cast<Areas::Item &&>(prefix), base);
         if (last == first)
-            last = prefix;
-        first = prefix;
+            last = right;
+        first = right;
     }
     if (suffix)
-        split(*last, suffix, end);
+        split(*last, static_cast<Areas::Item &&>(suffix), end);
     pages_.change(base, end, access, erase);
     for (auto *node = first; node && node->begin < end;) {
         auto *next = node->next;
         if (erase) {
             trace::record(trace::Op::erase, root(), node->begin);
+            if (next)
+                next->joins_previous = false;
             ranges_.erase(node);
-            drop(node);
+            Areas::put(node);
         } else {
             node->access = access;
             if (seal)
@@ -232,23 +231,17 @@ Result<u64> Space::snapshot(u64 base, u64 length) {
     if (!dest || !can_allocate())
         return std::unexpected(Status::no_memory);
     synchronize(root());
-    u64 copied = 0;
-    while (copied < length) {
-        const auto *source = lookup(base + copied);
-        const auto size = min(source->end, end) - (base + copied);
-        const auto start = dest + copied;
-        auto status =
-            insert({start, start + size, source->access, source->maximum, Use::anonymous});
-        if (status != Status::ok ||
-            !pages_.share(base + copied, base + copied + size, pages_, start)) {
-            if (status == Status::ok)
-                copied += size;
-            if (copied)
-                unmap(dest, copied);
+    Reservation pending(*this, dest);
+    for (auto cursor = base; cursor < end;) {
+        const auto *source = lookup(cursor);
+        const auto limit = min(source->end, end);
+        const auto start = pending.cursor();
+        if (!pending.append(limit - cursor, source->access, source->maximum, Use::anonymous) ||
+            !pages_.share(cursor, limit, pages_, start))
             return std::unexpected(Status::no_memory);
-        }
-        copied += size;
+        cursor = limit;
     }
+    pending.commit();
     return dest;
 }
 
@@ -257,9 +250,8 @@ u64 Space::populate(const Area &area, u64 page) {
         return 0;
     const auto offset = area.offset + page - area.begin;
     const auto owned = !area.object && area.use != Use::archive;
-    const auto pa = area.object                ? area.object->frame(offset, true)
-                    : area.use == Use::archive ? offset
-                                               : allocate();
+    OwnedFrame frame{owned ? allocate() : 0};
+    const auto pa = area.object ? area.object->frame(offset, true) : owned ? frame.get() : offset;
     if (!pa)
         return 0;
     if (area.bytes.size) {
@@ -269,11 +261,9 @@ u64 Space::populate(const Area &area, u64 page) {
             memcpy(direct(pa) + (begin - page), area.bytes.data + (begin - area.data_address),
                    end - begin);
     }
-    if (!pages_.insert(page, pa, area.access, owned)) {
-        if (owned)
-            release(pa);
+    if (!pages_.insert(page, pa, area.access, owned))
         return 0;
-    }
+    (void)frame.release();
     ++counters.demand_faults;
     return pa;
 }

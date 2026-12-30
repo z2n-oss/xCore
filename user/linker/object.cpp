@@ -1,6 +1,6 @@
 #include "object.hpp"
 #include <xc/memory.hpp>
-#include <xc/objects.hpp>
+#include <utility>
 
 namespace linker {
 bool Object::open(Bytes data, u32 index, const abi::Startup *program) {
@@ -12,12 +12,13 @@ bool Object::open(Bytes data, u32 index, const abi::Startup *program) {
         bias = program->load_bias;
         return image.interpreter() && image.entry() + bias == program->entry;
     }
-    auto span = map_range({.length = image.span(),
-                           .alignment = image.alignment(),
-                           .phase = image.first() % image.alignment()});
+    auto span = Mapping::create({.length = image.span(),
+                                 .alignment = image.alignment(),
+                                 .phase = image.first() % image.alignment()});
     if (!span || !*span)
         return false;
-    bias = *span - image.first();
+    allocation = std::move(*span);
+    bias = allocation.address() - image.first();
     return image.load([&](const elf::Segment &segment, const u8 *source) {
         // Anonymous VM supplies the zero extension. No page can execute
         // while we copy file bytes or apply relocations.

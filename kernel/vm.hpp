@@ -7,17 +7,59 @@
 namespace kernel::vm {
 // An explicitly shared object owns its resident frames. Its lifetime is the
 // union of its open capabilities and its mappings, including split ranges.
+class RegionRef;
+
 struct Region {
     struct Chunk;
     Chunk *chunks;
     u64 length;
     usize refs;
 
-    static Region *create(u64 bytes);
+    [[nodiscard]] static RegionRef create(u64 bytes);
     static usize count();
     void retain();
     void drop();
     u64 frame(u64 offset, bool allow_allocation);
+};
+
+// Copying an area during a split or fork takes a new object reference.
+// The final area can outlive the handle that originally created it.
+class [[nodiscard]] RegionRef {
+    Region *region_{};
+
+  public:
+    RegionRef() = default;
+
+    explicit RegionRef(Region *region) : region_(region) {
+        if (region_)
+            region_->retain();
+    }
+
+    RegionRef(const RegionRef &other) : RegionRef(other.region_) {}
+
+    RegionRef(RegionRef &&other) noexcept : region_(other.region_) { other.region_ = nullptr; }
+
+    RegionRef &operator=(RegionRef other) noexcept {
+        auto *previous = region_;
+        region_ = other.region_;
+        other.region_ = previous;
+        return *this;
+    }
+
+    ~RegionRef() {
+        if (region_)
+            region_->drop();
+    }
+
+    explicit operator bool() const { return region_ != nullptr; }
+
+    bool operator==(const RegionRef &) const = default;
+
+    Region *get() const { return region_; }
+
+    Region *operator->() const { return region_; }
+
+    Region &operator*() const { return *region_; }
 };
 
 enum class Use : u8 { anonymous, shared, image, archive, startup, stack, guard, ring };
@@ -29,7 +71,10 @@ struct Area {
     u64 begin, end;
     Access access, maximum;
     Use use;
-    Region *object{};
+    // Only a split may remove an allocation boundary. A neighbor owned
+    // by another RAII mapping must remain independently releasable.
+    bool joins_previous{};
+    RegionRef object{};
     u64 offset{};
     // Image initialization bytes are immutable slices of the boot archive.
     // bytes may start or finish in the middle of the first or last page.
@@ -50,11 +95,17 @@ class Space {
     bool system_{};
 
     Status change(u64 base, u64 length, Access access, bool erase, bool internal, bool seal);
-    void split(Area &left, Area *right, u64 position);
+    Area *split(Area &left, Pool<Area>::Item right, u64 position);
     void coalesce(Area *first, u64 end);
     u64 populate(const Area &area, u64 page);
 
   public:
+    Space() = default;
+    Space(const Space &) = delete ("clone mappings explicitly with clone_into");
+    Space &operator=(const Space &) = delete ("an address space owns its page tree");
+
+    ~Space() { destroy(); }
+
     u64 root() const { return pages_.root(); }
 
     bool create(bool system);
@@ -90,5 +141,34 @@ class Space {
     template <class T> bool store(u64 address, const T &object) {
         return copy_to(address, &object, sizeof(T));
     }
+};
+
+// Contiguous additions are transactional. A partially populated stack,
+// ring pair or snapshot owns everything up to cursor() until commit.
+class [[nodiscard]] Reservation {
+    Space &space_;
+    u64 begin_, cursor_;
+
+  public:
+    Reservation(Space &space, u64 begin) : space_(space), begin_(begin), cursor_(begin) {}
+
+    Reservation(const Reservation &) = delete;
+    Reservation &operator=(const Reservation &) = delete;
+    ~Reservation();
+
+    [[nodiscard]] bool append(u64 size, Access access, Use use) {
+        return append(size, access, access, use);
+    }
+
+    [[nodiscard]] bool append(u64 size, Access access, Access maximum, Use use) {
+        if (space_.insert({cursor_, cursor_ + size, access, maximum, use}) != Status::ok)
+            return false;
+        cursor_ += size;
+        return true;
+    }
+
+    u64 cursor() const { return cursor_; }
+
+    void commit() noexcept { begin_ = cursor_; }
 };
 } // namespace kernel::vm

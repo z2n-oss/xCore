@@ -56,7 +56,7 @@ i64 wake_word(Process &p, u64 va, usize limit) {
     const auto pa = p.space.physical(va);
     if (!pa)
         return result(Status::fault);
-    const bool shared = p.space.lookup(va)->object != nullptr;
+    const bool shared = bool(p.space.lookup(va)->object);
     usize count = 0;
     for (auto &t : threads) {
         if (t.phase != Phase::word ||

@@ -1,6 +1,7 @@
 #include "protocol.hpp"
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
+#include <utility>
 
 namespace {
 using namespace services;
@@ -152,7 +153,7 @@ bool resources() {
                     return false;
                 break;
             }
-            object.reset(r->release());
+            object = std::move(*r);
             ++created;
         }
         if (created < 8 || created == 64)

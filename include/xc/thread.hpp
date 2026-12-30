@@ -37,7 +37,8 @@ class Mutex {
     }
 };
 
-class LockGuard {
+class [[nodiscard]] LockGuard {
+    friend class ConditionVariable;
     Mutex &mutex_;
 
   public:
@@ -66,12 +67,12 @@ class ConditionVariable {
 
     void notify_all() { notify(~usize{}); }
 
-    template <class Predicate> void wait(Mutex &locked, Predicate ready) {
+    template <class Predicate> void wait(LockGuard &locked, Predicate ready) {
         while (!ready()) {
             u32 observed = __atomic_load_n(&sequence_, __ATOMIC_ACQUIRE);
-            locked.unlock();
+            locked.mutex_.unlock();
             wait_word(sequence_, observed);
-            locked.lock();
+            locked.mutex_.lock();
         }
     }
 };

@@ -2,6 +2,7 @@
 #include <xc/heap.hpp>
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
+#include <utility>
 
 namespace {
 using namespace services;
@@ -139,6 +140,7 @@ bool snapshots() {
 bool fragmented() {
     constexpr u32 count = 1024;
     constexpr auto stride = 4 * page_size;
+    Mapping allocations[count];
     auto range = map_range({.length = count * stride});
     if (!range || unmap_range(*range, count * stride) != Status::ok)
         return false;
@@ -151,9 +153,12 @@ bool fragmented() {
 
     const auto start = counter();
     for (u32 i = 0; i < count; ++i) {
-        auto base = address(251 * i + 19);
-        if (map_range({.length = 3 * page_size, .address = base}) != base)
+        const auto slot = (251 * i + 19) % count;
+        auto base = address(slot);
+        auto mapping = Mapping::create({.length = 3 * page_size, .address = base});
+        if (!mapping || mapping->address() != base)
             return false;
+        allocations[slot] = std::move(*mapping);
         if (!(i % 8))
             *reinterpret_cast<volatile u64 *>(base) = base;
     }
@@ -175,7 +180,7 @@ bool fragmented() {
         auto base = address(491 * i + 29);
         if (protect_range(base, 3 * page_size, Access::read_write) != Status::ok ||
             ((i * 491 + 29) % 8 == 19 % 8 && *reinterpret_cast<volatile u64 *>(base) != base) ||
-            unmap_range(base, 3 * page_size) != Status::ok)
+            allocations[(491 * i + 29) % count].unmap() != Status::ok)
             return false;
     }
     const auto finished = counter();

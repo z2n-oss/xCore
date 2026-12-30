@@ -2,7 +2,9 @@
 #include "loader.hpp"
 
 namespace kernel {
-constinit Process processes[max_processes]{};
+// Boot-lifetime storage. Reaping a process resets its space immediately.
+// There is no hosted exit registry at kernel shutdown.
+[[clang::no_destroy]] constinit Process processes[max_processes]{};
 constinit Thread threads[max_threads]{};
 Process *supervisor;
 Statistics stats;
@@ -120,9 +122,10 @@ Result<u32> launch(Process *parent, const Launch &spec) {
     for (auto &p : processes) {
         if (p.life != Life::unused)
             continue;
+        ScopeExit rollback{[&] { p.reset(); }};
         auto status = prepare(p, parent, spec);
-        if (!status)
-            p.reset();
+        if (status)
+            rollback.release();
         return status;
     }
     return std::unexpected(Status::limit);
@@ -131,20 +134,15 @@ Result<u32> launch(Process *parent, const Launch &spec) {
 bool Thread::install_rings(u64 address) {
     auto &space = process->space;
     const auto cq = address + page_size;
-    if (space.insert({address, cq, Access::read_write, Access::read_write, vm::Use::ring}) !=
-        Status::ok)
+    vm::Reservation rings(space, address);
+    if (!rings.append(page_size, Access::read_write, vm::Use::ring) ||
+        !rings.append(page_size, Access::read, vm::Use::ring))
         return false;
-    if (space.insert({cq, cq + page_size, Access::read, Access::read, vm::Use::ring}) !=
-        Status::ok) {
-        space.unmap(address, page_size, true);
-        return false;
-    }
     const auto submissions = space.physical(address);
     const auto completions = space.physical(cq);
-    if (!submissions || !completions) {
-        space.unmap(address, 2 * page_size, true);
+    if (!submissions || !completions)
         return false;
-    }
+    rings.commit();
     queue_base = address;
     queue.sq = vm::direct<Submissions>(submissions);
     queue.cq = vm::direct<Completions>(completions);
@@ -156,24 +154,16 @@ bool Thread::install(u64 entry, u64 arg) {
     stack_base = space.find(process->stack_size + 4 * page_size);
     if (!stack_base)
         return false;
-    auto cursor = stack_base;
-    auto reserve = [&](u64 bytes, Access access, vm::Use use) {
-        if (space.insert({cursor, cursor + bytes, access, access, use}) != Status::ok)
-            return false;
-        cursor += bytes;
-        return true;
-    };
-    if (!reserve(page_size, Access::none, vm::Use::guard) ||
-        !reserve(process->stack_size, Access::read_write, vm::Use::stack) ||
-        !reserve(page_size, Access::none, vm::Use::guard) || !install_rings(cursor)) {
-        if (cursor > stack_base)
-            space.unmap(stack_base, cursor - stack_base, true);
+    vm::Reservation stack(space, stack_base);
+    if (!stack.append(page_size, Access::none, vm::Use::guard) ||
+        !stack.append(process->stack_size, Access::read_write, vm::Use::stack) ||
+        !stack.append(page_size, Access::none, vm::Use::guard) || !install_rings(stack.cursor()))
         return false;
-    }
+    stack.commit();
     fpu.control = 0x37f;
     fpu.mxcsr = 0x1f80;
     frame.rip = entry;
-    frame.rsp = cursor - page_size - 8; // System V C++ function entry alignment
+    frame.rsp = stack.cursor() - page_size - 8; // System V C++ function entry alignment
     frame.rdi = arg;
     frame.rsi = queue_base;
     frame.rdx = queue_base + page_size;
@@ -195,10 +185,10 @@ Result<u32> new_thread(Process &p, u64 entry, u64 arg, u64 mask) {
     t->process = &p;
     t->id = ++next_tid;
     t->affinity = mask;
-    if (!t->install(entry, arg)) {
-        t->process = nullptr;
+    ScopeExit rollback{[&] { t->process = nullptr; }};
+    if (!t->install(entry, arg))
         return std::unexpected(Status::no_memory);
-    }
+    rollback.release();
     ++stats.threads;
     ++p.thread_count;
     make_ready(*t);
@@ -225,6 +215,10 @@ Result<u32> fork_process(Thread &caller) {
         child.stack_size = parent.stack_size;
         *t = {};
         t->process = &child;
+        ScopeExit rollback{[&] {
+            t->process = nullptr;
+            child.reset();
+        }};
         Startup start{};
         if (!parent.space.fetch(parent.startup, start))
             panic("missing process startup record");
@@ -234,11 +228,9 @@ Result<u32> fork_process(Thread &caller) {
         if (child.space.create(false))
             trace::record(trace::Op::open, child.space.root(), child.image);
         if (!child.space.root() || !parent.space.clone_into(child.space) ||
-            !publish(child, start) || !t->install_rings(caller.queue_base)) {
-            t->process = nullptr;
-            child.reset();
+            !publish(child, start) || !t->install_rings(caller.queue_base))
             return std::unexpected(Status::no_memory);
-        }
+        rollback.release();
         child.vacant = parent.vacant;
         for (usize i = 0; i < max_handles; ++i) {
             auto &cap = child.handles[i];
