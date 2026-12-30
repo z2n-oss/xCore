@@ -31,8 +31,10 @@ struct Order {
 
 // Multiplication by an odd number permutes the page numbers of this
 // power-of-two object. Key zero deliberately exercises its final page.
-constexpr u64 offset(u32 key) {
-    return (pages - 1 - (key * 0xd1b54a32d192ed03ull % pages)) * page_size;
+constexpr u64 offset(u32 key, bool stride) {
+    // On the second workload every key shares its low nine bits.
+    static_assert(abi::max_cpus * rounds * 512ull <= pages);
+    return (pages - 1 - (key * (stride ? 512ull : 0xd1b54a32d192ed03ull) % pages)) * page_size;
 }
 
 constexpr u32 hot_key(u32 id) {
@@ -57,6 +59,7 @@ template <u32 N> struct alignas(64) Series {
 struct Team {
     static constexpr u32 cancelled = 1u << 31;
     u32 cpus;
+    bool stride;
     u32 arrived{}, phase{}, failed{}, iteration{};
     char stage[32]{};
     u32 pid[abi::max_cpus]{};
@@ -165,7 +168,8 @@ struct Lane {
 
     bool visit(u32 pass, u32 step, u32 key) const {
         const auto i = pass * rounds + step;
-        const abi::MapRequest request{.length = page_size, .offset = offset(key), .memory = object};
+        const abi::MapRequest request{
+            .length = page_size, .offset = offset(key, team.stride), .memory = object};
         const auto start = benchmark::timestamp();
         auto view = Mapping::create(request);
         const auto mapped = benchmark::timestamp();
@@ -237,7 +241,7 @@ struct Lane {
 
 bool report(Team &team, u64 elapsed) {
     Text<1024> out;
-    out.append("SPARSE PASS cpus=")
+    out.append(team.stride ? "STRIDE PASS cpus=" : "SPARSE PASS cpus=")
         .decimal(team.cpus)
         .append(" keys=")
         .decimal(rounds * team.cpus)
@@ -256,7 +260,12 @@ bool report(Team &team, u64 elapsed) {
 }
 } // namespace
 
-int app_main(const abi::Startup &) {
+int app_main(const abi::Startup &startup) {
+    const bool stride = equal(startup.args, "stride");
+    if (startup.args[0] && !stride) {
+        line("usage: sparse [stride]");
+        return 1;
+    }
     const auto cpus = statistics().cpus;
     auto object = create_memory(pages);
     auto control = create_memory(align_up(sizeof(Team)) / page_size);
@@ -270,7 +279,7 @@ int app_main(const abi::Startup &) {
         return 1;
     }
     control->reset();
-    auto &team = *::new (shared->data()) Team{cpus};
+    auto &team = *::new (shared->data()) Team{cpus, stride};
     u64 elapsed{};
     {
         u32 children[abi::max_cpus]{};

@@ -60,6 +60,7 @@ int main(int argc, char **argv) try {
         {"channels", "channels", "CHANNELS", "rpc_per_gtsc,p50,p95,p99"},
         {"cross", "channels cross", "CHANNELS", "rpc_per_gtsc,p50,p95,p99"},
         {"sparse", "sparse", "SPARSE", sparse_fields.c_str()},
+        {"stride", "sparse stride", "STRIDE", sparse_fields.c_str()},
         {"targets", "targets", "TARGETS", target_columns.c_str()},
         {"aliases", "aliases", "ALIASES", alias_fields.c_str()},
         {"sweep", "vmparallel sweep", "SWEEP", sweep_fields.c_str()},
@@ -115,7 +116,7 @@ int main(int argc, char **argv) try {
             emit(deadline_sample(text, cpus));
             continue;
         }
-        if (workload == "sparse") {
+        if (workload == "sparse" || workload == "stride") {
             emit(sparse_sample(text, cpus));
             continue;
         }

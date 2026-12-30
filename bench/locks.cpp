@@ -26,6 +26,10 @@ int main(int argc, char **argv) try {
             guest.expect("targets", "TARGETS PASS cpus=" + config.cpus);
             continue;
         }
+        if (workload == "stride") {
+            guest.expect("sparse stride", "STRIDE PASS cpus=" + config.cpus);
+            continue;
+        }
         if (workload == "sparse") {
             guest.expect("sparse", "SPARSE PASS cpus=" + config.cpus);
             continue;

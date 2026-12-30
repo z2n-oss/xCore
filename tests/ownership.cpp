@@ -20,8 +20,9 @@ struct alignas(page_size) Page {
     u8 bytes[page_size];
 };
 
-Page pages[128]{};
-u32 references[128]{};
+constexpr unsigned frame_count = 640;
+Page pages[frame_count]{};
+u32 references[frame_count]{};
 int budget = -1;
 std::mutex frame_guard;
 thread_local unsigned owner_cpu{};
@@ -45,7 +46,7 @@ u64 address(unsigned i) {
 
 u32 &refs(u64 pa) {
     auto i = (pa - address(0)) / page_size;
-    require(i && i < 128 && address(i) == pa, "foreign frame");
+    require(i && i < frame_count && address(i) == pa, "foreign frame");
     return references[i];
 }
 
@@ -173,7 +174,7 @@ bool install(int limit) {
     require(bool(space.lookup(user_min)) == ok, "partial stack reservation");
     require(bool(space.lookup(11 * page_size)) == ok, "partial queue reservation");
     if (!ok)
-        require(free_count() == 126, "reservation retained a frame");
+        require(free_count() == frame_count - 2, "reservation retained a frame");
     return ok;
 }
 
@@ -309,6 +310,78 @@ void shared_publication() {
         for (auto &w : workers)
             w.join();
         require(region->refs == 1, "shared worker retained a reference");
+    }
+}
+
+void sparse_rollback() {
+    auto region = Region::create(user_end);
+    require(bool(region), "sparse reservation");
+    for (int limit : {0, 1}) {
+        const auto before = free_count();
+        budget = limit;
+        require(!region->frame(0, true) && !region->frame(0, false) && free_count() == before,
+                "failed directory kept a frame");
+    }
+    budget = 2;
+    require(region->frame(0, true) && !budget, "first sparse frame");
+    // Try each insertion with just one frame. The first collision in each
+    // partition must discard its pending leaf if the data page cannot fit.
+    constexpr unsigned count = 512;
+    u64 offsets[count]{}, values[count]{};
+    // Force a long common path in the production permutation. A successful
+    // insertion must never replace a previously published cell.
+    for (u64 page = 0, key = 0; key < count; ++page) {
+        const auto product = page * 0x9e3779b97f4a7c15ull;
+        if (!((product ^ (product >> 32)) & 4095))
+            offsets[key++] = page * page_size;
+    }
+    unsigned failures = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto offset = offsets[i];
+        if (i) {
+            const auto before = free_count();
+            budget = 1;
+            require(!region->frame(offset, false) && budget == 1, "lookup allocated");
+            if (!region->frame(offset, true)) {
+                require(free_count() == before && !region->frame(offset, false),
+                        "retained a partial sparse leaf");
+                ++failures;
+            }
+        }
+        budget = -1;
+        values[i] = region->frame(offset, true);
+        require(values[i] && !*direct<u64>(values[i]), "sparse insertion");
+        *direct<u64>(values[i]) = i + 1;
+    }
+    require(failures >= 2, "no sparse collisions");
+    for (unsigned i = 0; i < count; ++i) {
+        const auto frame = region->frame(offsets[i], false);
+        require(frame == values[i] && *direct<u64>(frame) == i + 1, "sparse rollback identity");
+    }
+
+    region = {};
+    empty();
+    region = Region::create(user_end);
+    require(bool(region), "sparse race");
+    constexpr auto cpus = kernel::arch::max_cpus;
+    std::barrier gate(cpus);
+    std::jthread threads[cpus];
+    for (unsigned cpu = 0; cpu < cpus; ++cpu) {
+        threads[cpu] = std::jthread([&, cpu, ref = region] {
+            owner_cpu = cpu;
+            gate.arrive_and_wait();
+            for (unsigned n = 0; n < count; ++n) {
+                const auto key = (n + cpu * count / cpus) % count;
+                const auto frame = ref->frame(offsets[key], true);
+                require(frame && ref->frame(offsets[key], false) == frame,
+                        "existing sparse key lost during growth");
+                if (n < count / cpus)
+                    values[key] = frame;
+            }
+            gate.arrive_and_wait();
+            for (unsigned n = 0; n < count; ++n)
+                require(ref->frame(offsets[n], false) == values[n], "inconsistent sparse frame");
+        });
     }
 }
 
@@ -575,7 +648,7 @@ void Residency::replace(u64, u64 &translation, u64 value) {
 
 usize free_count() {
     usize n = 0;
-    for (unsigned i = 1; i < 128; ++i)
+    for (unsigned i = 1; i < frame_count; ++i)
         n += !references[i];
     return n;
 }
@@ -586,7 +659,7 @@ u64 allocate() {
         return 0;
     if (budget > 0)
         --budget;
-    for (unsigned i = 1; i < 128; ++i) {
+    for (unsigned i = 1; i < frame_count; ++i) {
         if (!references[i]) {
             references[i] = 1;
             std::memset(&pages[i], 0, page_size);
@@ -630,6 +703,8 @@ int main() {
     pools();
     empty();
     shared_publication();
+    empty();
+    sparse_rollback();
     empty();
     retirement();
     empty();

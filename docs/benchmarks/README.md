@@ -205,9 +205,10 @@ exclude data pages.
 The frame summary adds 2,080 bytes to a cursor for 1,048,576 frames.
 A free list can be faster for reuse, costs about 4 MiB at this size and
 gives up lowest-slot allocation. Shared objects store up to two page
-addresses inline, use radix pages up to 2 GiB, and split hashed leaves
-by a distinguishing three-bit digit for larger objects. In the scattered
-case the chosen index needed 36,896 bytes against 7,303,200 for two-root
+addresses inline, use radix pages up to 2 GiB, and originally split hashed leaves
+by a distinguishing three-bit digit for larger objects. The parallel
+[sparse page design](#sparse-shared-pages) supersedes that last case.
+In the scattered case the original index needed 36,896 bytes against 7,303,200 for two-root
 radix. Fixed hash tables also performed well on this distribution. The
 splitting implementation bounds probe lengths without a fixed capacity
 for the entire object. A failed split leaves previous mappings intact.
@@ -497,7 +498,7 @@ XCORE_ACCEL=kvm XCORE_CPUS=8 XCORE_WORKLOAD=aliases xmake run locks
 [Aliases](../../user/aliases.cpp) forks a process per CPU. Each process
 creates and drops 768 one-page mappings. The first pass faults 384 new
 offsets across tiny, direct, radix and sparse objects. The second revisits
-them, including old keys after a sparse leaf split. Processes check initial
+them, including old keys after the original index split a leaf. Processes check initial
 zeros and observe each other's writes on separate cache lines. The elapsed
 column includes synchronization. The [timing file](aliases.csv) includes
 nine iterations per build with two, four and eight CPUs. These are
@@ -833,3 +834,63 @@ The [host checks](../../tests/ownership.cpp) independently assert no
 notifications for unchanged mappings. They also force a failed snapshot
 across a page-table boundary. It must invalidate precisely the leaf
 already downgraded before rollback can release the partial view.
+
+### Sparse shared pages
+
+Run `XCORE_ACCEL=kvm XCORE_CPUS=8 XCORE_WORKLOAD=sparse xmake run scaling`.
+Repeat with `stride` and `aliases`, then replace `scaling` with `locks` for
+the instrumented builds. Each process in [sparse](../../user/sparse.cpp)
+pins itself, faults 256 distinct pages in a 32 TiB object and checks every
+word for zero. A different process remaps these keys in another order,
+checks the producer's marks and returns a receipt. The producer remaps one
+hot key 256 times. Each load needs a new translation. The immediate second
+load measures the cost of a hit. `sparse stride` places keys 2 MiB apart
+so the same low nine bits occur in every page number.
+
+The [eight-CPU trials](sparse-trials.csv) separate these design choices.
+
+- `single` and `cache` store one or several recently used keys above the
+  original tree. More slots help repeated accesses. First faults still queue.
+- `partition` uses a table of permanent home slots, four recent keys per
+  partition and a tree of mutable leaves behind them. Selecting a partition
+  by low bits alone raised stride first-fault p99 to 11,564. Mixing both
+  halves of a multiplicative hash distributes the same offsets.
+- `append` leaves every published key in place. `bitmap` and `hint` also
+  use one 64-bit membership filter per inline bucket. `hint` repeats the
+  test across different branch widths. `stage` moves data-page allocation
+  outside the partition lock. With eight partitions and 32 rechecks it
+  reduced scattered first-fault p99 from 3,162 to 2,910 but increased the
+  corresponding same-page p99 from 4,160 to 4,940 on `aliases`.
+- `entries` counts cached keys for the original tree and inline capacity
+  per partition for the others. `bits` is the branching digit width.
+  `rechecks` bounds retries before joining the writer queue. A blank
+  remap column means the alias workload had no separate handoff phase.
+
+The [host experiments](sparse-host.csv) vary the filter size. The second
+number in `p16x12d1` is inline capacity and the last is branch width.
+The [final replay](published-host.csv) includes the selected 16-way layout
+with binary overflow. It used 196 KiB for 4,096 clustered pages. Four-way
+overflow used 324 KiB and reduced lookup time from 9.79 to 7.99 ns. The
+original single-writer index needed 292 KiB and 6.07 ns without concurrent
+readers. For 768 scattered pages the new directory used 68 KiB against
+36 KiB for the original. Metadata includes the index and excludes data
+frames. These trade-offs favor the parallel remap path and cap the number
+of new metadata frames per fault at one.
+
+The [two–eight CPU samples](sparse.csv) and [same-page control](sparse-alias.csv)
+compare the previous kernel with the selected index. Each value below is
+the median across nine runs on eight vCPUs. Event costs are TSC ticks.
+
+| Workload | Elapsed | First fault p99 | Remap p99 | Hot p99 |
+| --- | ---: | ---: | ---: | ---: |
+| Scattered | 4,096,332 → 3,126,310 | 12,860 → 2,644 | 3,274 → 1,694 | 3,152 → 1,504 |
+| 2 MiB stride | 4,382,528 → 3,298,690 | 13,028 → 2,708 | 3,820 → 1,786 | 3,560 → 1,622 |
+| Same page | 5,510,082 → 5,455,192 | 4,918 → 4,116 | — | 3,446 → 1,562 |
+
+In the [lock build](sparse-locks.csv), region acquisitions queued 9,559
+and 83 times respectively on the scattered workload. For the same-page
+control they queued 2,991 and 2,305 times. Counts include boot and three
+runs. At two CPUs a first pass showed a 5.6% elapsed regression. Across
+[four more boots per kernel](sparse-dual.csv), alternating the order,
+the medians were 2,103,501 and 2,105,486 ticks. First-fault p99 still
+rose from 1,846 to 2,206. The advantage grows with writer concurrency.

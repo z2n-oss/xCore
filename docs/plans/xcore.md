@@ -125,7 +125,8 @@ results at each layer.
 | Distributed word waits | All 18 KVM checks, 2/4/8-CPU TCG system runs, three additional KVM volume and SMP pairs and host scheduler ThreadSanitizer passed. [Guest results](../benchmarks/README.md#address-waits) distinguish wake attempts from 2,048 guaranteed eight-CPU waits. Rechecked COW, access removal, 65-page unmap and cross-process remap. |
 | Logical xAPIC destinations | All 18 KVM checks and three TCG system boots passed. The [target sweep](../benchmarks/README.md#interrupt-destinations) covers 792 samples and every guest CPU count from 2 to 8. The sparse workload exposed region serialization on distinct keys. |
 | Translation edits | Full KVM suite, expanded allocation rollback and Clang address, undefined behavior and leak checks passed. Across 27 optimized guest runs the [unchanged operations](../benchmarks/README.md#unchanged-translations) triggered no remote invalidations or drains. |
+| Published sparse pages | Passed 18 KVM checks, concurrent host publication under TSan, ASan, UBSan and leak checks. Compared 693 guest trial samples, host memory use, 2/4/8 guest lock reports and four extra paired two-CPU boots. See [sparse pages](../benchmarks/README.md#sparse-shared-pages). |
 
 ## Agent handoff
 
-Compare address caches and ownership of sparse shared pages. Test batch physical release, then finish device and service control review.
+Test bounded batch returns to physical arenas, then finish device and service control review.

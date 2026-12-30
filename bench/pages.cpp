@@ -1,4 +1,4 @@
-#include "../kernel/index/pages.hpp"
+#include "../kernel/index/shared.hpp"
 #include "../kernel/slots.hpp"
 #include "../kernel/trace.hpp"
 #include <xc/detail/bytes.hpp>
@@ -242,6 +242,7 @@ template <unsigned Buckets> class Hashed {
 };
 
 template <unsigned Inline> using Radix = kernel::index::Pages<Arena, Inline, 0>;
+using Published = kernel::index::SharedPages<Arena>;
 template <unsigned Bits> using Adaptive = kernel::index::Pages<Arena, 2, Bits>;
 
 template <class Index> void check_pages() {
@@ -336,6 +337,7 @@ void validate() {
     check_pages<Adaptive<2>>();
     check_pages<Adaptive<3>>();
     check_pages<Adaptive<4>>();
+    check_pages<Published>();
     check_splits<2>();
     check_splits<3>();
     check_splits<4>();
@@ -718,19 +720,23 @@ template <class Index, bool Cold> Sample page_trial(const PageWork &work, unsign
 }
 
 template <bool Cold> void compare_pages(const PageWork &work, Random &random) {
-    compare<PageWork>(work,
-                      {
-                          {"chunks-510", page_trial<Chunks, Cold>},
-                          {"hash-1", page_trial<Hashed<1>, Cold>},
-                          {"hash-8", page_trial<Hashed<8>, Cold>},
-                          {"radix-1", page_trial<Radix<1>, Cold>},
-                          {"radix-2", page_trial<Radix<2>, Cold>},
-                          {"radix-8", page_trial<Radix<8>, Cold>},
-                          {"adaptive-4", page_trial<Adaptive<2>, Cold>},
-                          {"adaptive-8", page_trial<Adaptive<3>, Cold>},
-                          {"adaptive-16", page_trial<Adaptive<4>, Cold>},
-                      },
-                      random);
+    compare<PageWork>(
+        work,
+        {
+            {"chunks-510", page_trial<Chunks, Cold>},
+            {"hash-1", page_trial<Hashed<1>, Cold>},
+            {"hash-8", page_trial<Hashed<8>, Cold>},
+            {"radix-1", page_trial<Radix<1>, Cold>},
+            {"radix-2", page_trial<Radix<2>, Cold>},
+            {"radix-8", page_trial<Radix<8>, Cold>},
+            {"adaptive-4", page_trial<Adaptive<2>, Cold>},
+            {"adaptive-8", page_trial<Adaptive<3>, Cold>},
+            {"adaptive-16", page_trial<Adaptive<4>, Cold>},
+            {"published-8", page_trial<kernel::index::SharedPages<Arena, 8>, Cold>},
+            {"published-16", page_trial<Published, Cold>},
+            {"published-wide", page_trial<kernel::index::SharedPages<Arena, 16, 12, 2>, Cold>},
+        },
+        random);
 }
 
 void benchmark(const Profile &profile, Random &random) {

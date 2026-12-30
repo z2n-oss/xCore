@@ -12,7 +12,7 @@ constexpr u64 watchdog_ms = 10000;
 
 // The two tiny capacities fit in the object. The other paths cover a
 // tmpfs-sized direct array, a two-level radix tree and a sparse tree.
-// Publish more than a sparse leaf can hold before revisiting old keys.
+// Publish more keys than the sparse directory can hold before revisiting them.
 struct Group {
     const char *name;
     u32 count;

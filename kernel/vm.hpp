@@ -1,7 +1,7 @@
 #pragma once
 #include "tables.hpp"
 #include "index/packed.hpp"
-#include "index/pages.hpp"
+#include "index/shared.hpp"
 #include "index/binary.hpp"
 #include <xc/result.hpp>
 
@@ -19,15 +19,13 @@ struct Region {
         static void release(u64 pa) { vm::release(pa); }
     };
 
-    index::Pages<Backend> pages;
-    BlockingLock lock{contention::Group::region};
+    index::SharedPages<Backend> pages;
     u64 length;
     usize refs;
 
   private:
     friend class RetiredRegions;
     Region *next_{};
-    u64 recent_{};
 
     bool release_ref();
 
