@@ -1,0 +1,202 @@
+#include "protocol.hpp"
+#include <xc/ownership.hpp>
+#include <xc/thread.hpp>
+
+namespace {
+using namespace services;
+using abi::Call;
+constexpr u32 rounds = 4;
+constexpr u32 migrations = 8;
+constinit thread_local volatile u64 marker = 0;
+
+// The architected FXSAVE64 offsets. Ignore reserved bytes, the instruction
+// pointers and the hardware-specific MXCSR mask during comparisons.
+struct alignas(16) Image {
+    u16 control;
+    u8 prefix[22];
+    u32 mxcsr;
+    u8 rest[132];
+    u64 xmm[32];
+    u8 tail[96];
+};
+
+static_assert(sizeof(Image) == 512 && offsetof(Image, mxcsr) == 24 && offsetof(Image, xmm) == 160);
+
+struct Observation {
+    i64 result;
+    bool intact;
+
+    bool matches(i64 expected) const { return intact && result == expected; }
+};
+
+class Pattern {
+    Image image_{};
+    u64 integer_;
+    u64 tp_;
+
+  public:
+    explicit Pattern(u32 tag) : integer_(0x11223344550000ull + tag), tp_(thread_pointer()) {
+        const auto rounding = (tag % 3) + 1;
+        image_.control = 0x37f | (rounding << 10);
+        image_.mxcsr = 0x1f80 | (rounding << 13);
+        for (usize i = 0; i < 32; ++i)
+            image_.xmm[i] = integer_ ^ ((i + 1) * 0x9e3779b97f4a7c15ull);
+        marker = integer_;
+    }
+
+    bool current() const { return tp_ && tp_ == thread_pointer() && marker == integer_; }
+
+    // One block saves the C++ caller's floating-point environment, installs a
+    // pattern, crosses the selected boundary, captures the live registers and
+    // restores the caller's state. No C++ call may touch the sentinels.
+    template <bool Handoff = false>
+    [[gnu::noinline]] Observation observe(Call call, u64 a = 0, u64 b = 0) const {
+        Image saved{}, actual{};
+        u64 integer, fs;
+        i64 result = i64(call);
+        asm volatile("fxsave64 %[saved]\n"
+                     "fxrstor64 %[pattern]\n"
+                     "fildq %[input]\n"
+                     ".if %c[handoff]\n"
+                     // Peers pinned to the same CPU can only make progress here if
+                     // the kernel preempts them. Each owns one aligned progress word.
+                     "xorl %%ecx, %%ecx\n"
+                     "1: incl %%ecx\n"
+                     "movl %%ecx, (%%rdi)\n"
+                     "2: pause\n"
+                     "cmpl %%ecx, (%%rsi)\n"
+                     "jb 2b\n"
+                     "cmpl %[count], %%ecx\n"
+                     "jb 1b\n"
+                     "movl %%ecx, %%eax\n"
+                     ".else\n"
+                     "syscall\n"
+                     ".endif\n"
+                     "fxsave64 %[actual]\n"
+                     "fistpq %[output]\n"
+                     "movq %%fs:0, %%r11\n"
+                     "movq %%r11, %[fs]\n"
+                     "fxrstor64 %[saved]"
+                     : "+a"(result), [saved] "+m"(saved), [actual] "+m"(actual),
+                       [output] "=m"(integer), [fs] "=m"(fs)
+                     : [pattern] "m"(image_), [input] "m"(integer_), [handoff] "i"(Handoff),
+                       [count] "i"(rounds), "D"(a), "S"(b), "d"(u64{})
+                     : "rcx", "r11", "cc", "memory");
+        const bool ok = fs == tp_ && integer == integer_ && marker == integer_ &&
+                        actual.control == image_.control && actual.mxcsr == image_.mxcsr &&
+                        !memcmp(actual.xmm, image_.xmm, sizeof(actual.xmm));
+        return {result, ok};
+    }
+};
+
+struct Lane {
+    u32 index;
+    u32 (&progress)[2];
+    u64 tp{};
+};
+
+i32 worker(void *argument) {
+    auto &mine = *static_cast<Lane *>(argument);
+    mine.tp = thread_pointer();
+    Pattern state(mine.index);
+    const auto held = state.observe<true>(Call::yield, detail::address(&mine.progress[mine.index]),
+                                          detail::address(&mine.progress[1 - mine.index]));
+    if (!held.matches(rounds) || cpu() != 0)
+        return 1;
+
+    const auto tid = thread_id();
+    for (unsigned i = 0; i < migrations; ++i) {
+        const auto target = (i + 1) % 2;
+        const auto mask = 1ull << target;
+        const auto before = clock_ms();
+        if (!state.observe(Call::affinity, 0, mask).matches(0) ||
+            !state.observe(Call::core).matches(target) || affinity() != mask)
+            return 2;
+        if (!state.observe(Call::self).matches(tid) ||
+            !state.observe(Call::get_thread_pointer).matches(i64(mine.tp)))
+            return 3;
+        const auto now = state.observe(Call::clock);
+        if (!now.intact || now.result < i64(before) || !state.observe(Call::yield).matches(0) ||
+            !state.current())
+            return 4;
+    }
+    return 0;
+}
+
+bool peers() {
+    u32 progress[2]{};
+    Lane lanes[2]{{0, progress}, {1, progress}};
+    Thread threads[2];
+    const auto before = statistics();
+    if (threads[0].start(worker, &lanes[0], 1) != Status::ok)
+        return false;
+    if (threads[1].start(worker, &lanes[1], 1) != Status::ok) {
+        // Release the first peer before its automatic join.
+        __atomic_store_n(&progress[1], rounds, __ATOMIC_RELEASE);
+        return false;
+    }
+    for (auto &thread : threads) {
+        auto status = thread.join();
+        if (!status || *status) {
+            Text<80> diagnostic;
+            line(diagnostic.append("cpustate worker code=")
+                     .decimal(status ? u32(*status) : u32(-i32(status.error())))
+                     .c_str());
+            return false;
+        }
+    }
+    const auto after = statistics();
+    return lanes[0].tp && lanes[1].tp && lanes[0].tp != lanes[1].tp && progress[0] == rounds &&
+           progress[1] == rounds && after.preemptions > before.preemptions &&
+           after.timer_irqs[0] > before.timer_irqs[0];
+}
+
+bool fork_state() {
+    const auto pid = environment().pid;
+    const auto tid = thread_id();
+    Pattern state(2);
+    const auto forked = state.observe(Call::fork_process);
+    if (forked.result < 0 || forked.result > 0xffffffff)
+        return false;
+    if (!forked.result) {
+        if (!forked.intact || !state.current() || environment().pid == pid || thread_id() == tid)
+            exit_process(1);
+        Pattern child(3);
+        exit_process(child.observe(Call::yield).matches(0) && child.current() ? 0 : 2);
+    }
+    auto status = wait_process(u32(forked.result));
+    return status && status->vector == -1 && status->code == 0 && forked.intact &&
+           state.current() && state.observe(Call::self).matches(tid);
+}
+
+bool exercise(u64 mask) {
+    if (statistics().cpus < 2 || !mask || mask >> abi::max_cpus || set_affinity(2) != Status::ok)
+        return false;
+    ScopeExit restore{[&] { (void)set_affinity(mask); }};
+    if (!peers() || marker) {
+        line("FAIL cpustate peers");
+        return false;
+    }
+    if (!fork_state()) {
+        line("FAIL cpustate fork");
+        return false;
+    }
+    return true;
+}
+} // namespace
+
+int app_main(const abi::Startup &) {
+    const auto original = affinity();
+    if (!exercise(original) || affinity() != original) {
+        line("CPUSTATE FAIL");
+        return 1;
+    }
+    Text<100> report;
+    line(report.append("CPUSTATE PASS peers=2 rounds=")
+             .decimal(rounds)
+             .append(" migrations=")
+             .decimal(2 * migrations)
+             .append(" fork=1")
+             .c_str());
+    return 0;
+}

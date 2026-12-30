@@ -1,4 +1,5 @@
 #include "trace.hpp"
+#include "sync.hpp"
 #include "core.hpp"
 #include "arch/x86_64/instructions.hpp"
 
@@ -7,24 +8,50 @@ namespace {
 struct alignas(64) Cpu {
     Thread *current;
     u64 active_root;
+    u64 fs_base;
     bool idle;
 };
 
 Cpu cpus[arch::max_cpus];
 u64 sequence;
-u32 issued;
-u32 owner;
+alignas(64) TicketLock scheduler_lock;
 
-// This lock orders the short, nonblocking kernel transitions. User execution
-// is parallel. An incoming CPU drops its address space before taking a ticket.
-void lock() {
-    const auto ticket = __atomic_fetch_add(&issued, 1, __ATOMIC_RELAXED);
-    while (__atomic_load_n(&owner, __ATOMIC_ACQUIRE) != ticket)
-        arch::relax();
-}
+struct Return {
+    u64 root{};
+    arch::Frame *frame{};
 
-void unlock() {
-    __atomic_fetch_add(&owner, 1, __ATOMIC_RELEASE);
+    [[noreturn]] void resume() const {
+        if (!frame)
+            arch::idle();
+        if (root)
+            arch::switch_root(root);
+        if (frame->can_sysret())
+            arch::resume_call(frame);
+        arch::resume_user(frame);
+    }
+};
+
+// These queries have no memory operands or wait points. The caller stays
+// pinned and its active translation remains published, so a revocation IPI
+// will still be observed on return to user mode.
+bool query(arch::Frame &frame, const Thread &t, unsigned index) {
+    switch (Call(frame.rax)) {
+    case Call::self:
+        frame.rax = t.id;
+        break;
+    case Call::core:
+        frame.rax = index;
+        break;
+    case Call::clock:
+        frame.rax = __atomic_load_n(&stats.uptime_ms, __ATOMIC_RELAXED);
+        break;
+    case Call::get_thread_pointer:
+        frame.rax = t.thread_pointer;
+        break;
+    default:
+        return false;
+    }
+    return true;
 }
 
 Thread *pick(unsigned cpu) {
@@ -54,7 +81,7 @@ void tick(unsigned cpu) {
     ++stats.timer_irqs[cpu];
     if (cpu)
         return;
-    stats.uptime_ms += arch::tick_ms;
+    __atomic_store_n(&stats.uptime_ms, stats.uptime_ms + arch::tick_ms, __ATOMIC_RELAXED);
     for (auto &t : threads) {
         if (t.phase != Phase::sleep && t.phase != Phase::word && t.phase != Phase::event)
             continue;
@@ -63,15 +90,19 @@ void tick(unsigned cpu) {
     }
 }
 
-[[noreturn]] void dispatch(Thread *next, u32 previous_id) {
+Return dispatch(Thread *next, u32 previous_id) {
     auto index = arch::cpu();
     auto &local = cpus[index];
+    // All kernel code, including the memory primitives, is built with
+    // -mgeneral-regs-only. Save a live context only at a real handoff.
+    const bool switching = local.current != next;
+    if (switching && local.current && local.current->phase != Phase::unused)
+        local.current->fpu.save();
     local.current = next;
     local.idle = !next;
     if (!next) {
         arch::select_io({});
-        unlock();
-        arch::idle();
+        return {};
     }
     auto &t = *next;
     auto &p = *t.process;
@@ -83,29 +114,38 @@ void tick(unsigned cpu) {
     t.cpu = index;
     ++p.executing;
     arch::select_io(p.io);
-    arch::write_msr(0xc0000100, t.thread_pointer);
-    t.fpu.load();
+    if (switching || local.fs_base != t.thread_pointer) {
+        local.fs_base = t.thread_pointer;
+        arch::write_msr(0xc0000100, local.fs_base);
+    }
+    if (switching)
+        t.fpu.load();
     const auto root = p.space.root();
     __atomic_store_n(&local.active_root, root, __ATOMIC_RELEASE);
-    unsigned active = 0;
-    for (unsigned i = 0; i < arch::cpu_count(); ++i)
-        if (__atomic_load_n(&cpus[i].active_root, __ATOMIC_ACQUIRE))
-            ++active;
-    stats.parallel_peak = max(stats.parallel_peak, active);
-    unlock();
-    arch::switch_root(root);
-    arch::resume_user(&t.frame);
+    if (stats.parallel_peak < arch::cpu_count()) {
+        unsigned active = 0;
+        for (unsigned i = 0; i < arch::cpu_count(); ++i)
+            if (__atomic_load_n(&cpus[i].active_root, __ATOMIC_ACQUIRE))
+                ++active;
+        stats.parallel_peak = max(stats.parallel_peak, active);
+    }
+    return {root, &t.frame};
 }
 } // namespace
 
 void vm::synchronize(u64 root) {
+    u32 pending = 0;
     for (unsigned i = 0; i < arch::cpu_count(); ++i) {
-        auto *active = &cpus[i].active_root;
-        if (__atomic_load_n(active, __ATOMIC_ACQUIRE) != root)
-            continue;
-        arch::wake(i);
-        while (__atomic_load_n(active, __ATOMIC_ACQUIRE) == root)
+        if (__atomic_load_n(&cpus[i].active_root, __ATOMIC_ACQUIRE) == root) {
+            pending |= 1u << i;
+            arch::wake(i);
+        }
+    }
+    while (pending) {
+        const auto i = __builtin_ctz(pending);
+        while (__atomic_load_n(&cpus[i].active_root, __ATOMIC_ACQUIRE) == root)
             arch::relax();
+        pending &= pending - 1;
     }
 }
 
@@ -138,17 +178,24 @@ void Thread::block(Phase reason, u64 timeout) {
 }
 
 [[noreturn]] void enter_scheduler() {
-    lock();
-    dispatch(pick(arch::cpu()), 0);
+    Return start;
+    {
+        Guard guard(scheduler_lock);
+        start = dispatch(pick(arch::cpu()), 0);
+    }
+    start.resume();
 }
 
-extern "C" [[noreturn]] void handle_trap(arch::Frame *frame) {
+static Return transition(arch::Frame *frame) {
     if (frame->vector == 2)
         arch::halt();
     const auto address = frame->vector == 14 ? arch::fault_address() : 0;
     const unsigned index = arch::cpu();
     auto &local = cpus[index];
     auto *current = local.current;
+    if (current && frame->vector == arch::syscall_vector && frame->rip < vm::user_end &&
+        frame->rsp < vm::user_end && query(*frame, *current, index))
+        return {0, frame};
     if (current) {
         arch::switch_root(vm::kernel_root());
         __atomic_store_n(&local.active_root, 0, __ATOMIC_RELEASE);
@@ -166,14 +213,12 @@ extern "C" [[noreturn]] void handle_trap(arch::Frame *frame) {
         hex(address);
         panic("kernel exception");
     }
-    lock();
+    Guard guard(scheduler_lock);
     local.idle = false;
     auto *p = current ? current->process : nullptr;
     const auto previous = current ? current->id : 0;
-    if (current) {
+    if (current)
         current->frame = *frame;
-        current->fpu.save();
-    }
     const auto vector = frame->vector;
     if (vector == arch::timer_vector) {
         arch::end_interrupt();
@@ -213,6 +258,10 @@ extern "C" [[noreturn]] void handle_trap(arch::Frame *frame) {
     }
     if (!next)
         next = pick(index);
-    dispatch(next, previous);
+    return dispatch(next, previous);
+}
+
+extern "C" [[noreturn]] void handle_trap(arch::Frame *frame) {
+    transition(frame).resume();
 }
 } // namespace kernel

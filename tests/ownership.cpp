@@ -1,5 +1,6 @@
 #include "../kernel/vm.hpp"
 #include "../kernel/log.hpp"
+#include "../kernel/arch/x86_64/platform.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -42,6 +43,31 @@ void empty() {
     require(!Region::count(), "object leaked");
     budget = -1;
 }
+
+constexpr bool return_paths() {
+    kernel::arch::Frame frame{};
+    frame.vector = kernel::arch::syscall_vector;
+    frame.rcx = frame.rip = 0x1000;
+    frame.rsp = user_end - 8;
+    frame.cs = 35;
+    frame.ss = 27;
+    frame.r11 = frame.flags = 0x202;
+    if (!frame.can_sysret())
+        return false;
+    const auto slow = [&](auto mutate) {
+        auto candidate = frame;
+        mutate(candidate);
+        return !candidate.can_sysret();
+    };
+    return slow([](auto &f) { f.rcx = f.rip = user_end; }) &&
+           slow([](auto &f) { f.rsp = user_end; }) &&
+           slow([](auto &f) { f.r11 = f.flags = 0x302; }) &&
+           slow([](auto &f) { f.r11 = f.flags = 0x10202; }) && slow([](auto &f) { ++f.rcx; }) &&
+           slow([](auto &f) { ++f.r11; }) &&
+           slow([](auto &f) { f.vector = kernel::arch::timer_vector; });
+}
+
+static_assert(return_paths());
 
 void owners() {
     static_assert(!std::is_copy_constructible_v<OwnedFrame> && sizeof(OwnedFrame) == sizeof(u64));

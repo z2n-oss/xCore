@@ -83,6 +83,7 @@ void applications(Guest &guest) {
     guest.expect("selftest", "SELFTEST PASS");
     contains(guest.expect("vmtest stress", "VM PASS"), "vm ranges=3072");
     guest.expect("forktest", "FORK PASS");
+    guest.expect("cpustate", "CPUSTATE PASS peers=2 rounds=4 migrations=16 fork=1");
     const auto output = guest.expect("dynamic", "DYNAMIC PASS");
     contains(output, "DYNAMIC FINI PASS");
 }
@@ -116,8 +117,27 @@ void stress(Guest &guest, const Config &config) {
             "unexpected idle resources\n" + before);
 }
 
+void syscall_measurements(Guest &guest) {
+    const auto text = guest.expect("sysbench", "SYSBENCH PASS");
+    for (const std::string name :
+         {"timer", "self", "core", "clock", "tls", "enter", "poll", "describe", "stats", "wake",
+          "wait_mismatch", "protect", "yield"}) {
+        const auto tag = "syscall op=" + name + " cpu=0 n=1024 ";
+        contains(text, tag);
+        const auto start = text.find(tag);
+        auto row = std::string_view(text).substr(start);
+        row = row.substr(0, row.find('\n'));
+        require(field(row, "p50=") <= field(row, "p95=") &&
+                    field(row, "p95=") <= field(row, "p99=") && field(row, "loop_n=") == 4096 &&
+                    field(row, "loop_tsc="),
+                "invalid syscall measurement for " + name);
+    }
+    std::cout << text;
+}
+
 void measurements(Guest &guest) {
     for (unsigned n = 0; n < 3; ++n) {
+        syscall_measurements(guest);
         auto output = guest.expect("bench", "BENCH PASS");
         contains(output, "ipc rtt_tsc n=1024");
         contains(output, "scheduler cpu=0");

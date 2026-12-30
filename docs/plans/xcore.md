@@ -84,7 +84,8 @@ results at each layer.
 | C++26 and standard results | All seven release checks passed under KVM. No undefined symbols in the kernel, init, static test programs or native interpreter. The linked example retains only its two native library dependencies. |
 | Range benchmarks and fragmented VM | All eight KVM release checks passed. Compared 29 indexes on four and eight CPU recordings. The selected inline index and local edits reduced the guest median split and conflict pair from 42,507 to 5,503 ticks. |
 | Ownership review | Nine KVM and host checks passed, including fault injection in the production VM and RAII cleanup after failed links. The range candidates and core rollback cases also passed ASan, UBSan and LeakSanitizer. |
+| System-call entry and return | 13 measurements on two KVM CPUs, three runs each. Median self query fell from 1,398 to 204 ticks with 52 ticks of instrumentation. Two- and four-CPU register checks passed, including a four-CPU TCG fallback boot. |
 
 ## Agent handoff
 
-Measure syscall overhead, test processor state and remove unnecessary work. Continue with memory indexes, task and IPC queues, narrower critical sections and independent kernel work.
+Integrate indexed ready, deadline, wait and memory data structures, split locking and verify concurrent kernel work.

@@ -13,9 +13,21 @@ inline constexpr unsigned tick_ms = 5;
 struct Frame {
     u64 r15, r14, r13, r12, r11, r10, r9, r8, rdi, rsi, rbp, rbx, rdx, rcx, rax;
     u64 vector, error, rip, cs, flags, rsp, ss;
+
+    constexpr bool can_sysret() const {
+        // Only the native SYSCALL frame duplicates IP and flags in RCX/R11.
+        // Keep IRET for debug flags, unusual segment state and exceptions.
+        constexpr u64 ordinary = 0xed7; // status bits, fixed bit 1, IF and DF
+        constexpr u64 user_limit = 1ull << 47;
+        return vector == syscall_vector && cs == 35 && ss == 27 && rcx == rip && r11 == flags &&
+               (flags & 0x202) == 0x202 && !(flags & ~ordinary) && rip < user_limit &&
+               rsp < user_limit;
+    }
 };
 
 static_assert(sizeof(Frame) == 22 * sizeof(u64) && offsetof(Frame, rip) == 17 * 8);
+
+static_assert(offsetof(Frame, rsp) - offsetof(Frame, vector) == 40);
 
 struct alignas(16) Fpu {
     u16 control{};
@@ -49,6 +61,7 @@ void halt_others();
 void shutdown();
 
 extern "C" [[noreturn]] void resume_user(Frame *frame);
+extern "C" [[noreturn]] void resume_call(Frame *frame);
 extern "C" [[noreturn]] void idle();
 } // namespace kernel::arch
 

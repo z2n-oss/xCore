@@ -25,3 +25,4 @@
 - C++26 for all targets, non-throwing `std::expected` results for guest C++ and kernel operations, and ownership diagnostics for handles, mappings and threads.
 - KVM trace collection, 29 range-index candidates, a packed interval index with allocation-free tree promotion and a guest fragmentation test.
 - Scope-bound acquisition and rollback for image loading, kernel reservations, shared regions, heap and TLS storage, service handles and test processes. Native VM tests exercise partial allocations and independent unmapping under pressure.
+- Direct returns for register-only queries, checked SYSRETQ, FPU saves on handoff, batched translation revocation, a syscall microbenchmark and processor-state tests.

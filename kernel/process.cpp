@@ -247,7 +247,8 @@ Result<u32> fork_process(Thread &caller) {
         t->affinity = caller.affinity;
         t->stack_base = caller.stack_base;
         t->thread_pointer = caller.thread_pointer;
-        t->fpu = caller.fpu;
+        // The live parent still owns the hardware registers.
+        t->fpu.save();
         t->frame = caller.frame;
         t->frame.rax = 0;
         child.life = Life::running;

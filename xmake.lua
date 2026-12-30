@@ -153,6 +153,8 @@ program("vmtest", "pie")
 program("forktest", "pie")
 program("smp", "pie")
 program("bench", "pie")
+program("sysbench", "pie")
+program("cpustate", "pie")
 
 table.insert(programs, "ld-xcore")
 elf("ld-xcore")

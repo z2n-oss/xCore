@@ -80,8 +80,7 @@ save_frame:
     call handle_trap
     ud2
 
-.globl resume_user
-resume_user:
+.macro RESTORE_REGISTERS
     movq %rdi, %rsp
     popq %r15
     popq %r14
@@ -98,6 +97,20 @@ resume_user:
     popq %rdx
     popq %rcx
     popq %rax
+.endm
+
+# Frame::can_sysret verified the return address, stack and flags before
+# selecting this path. No kernel memory is touched after restoring RSP.
+.globl resume_call
+resume_call:
+    RESTORE_REGISTERS
+    movq 40(%rsp), %rsp
+    swapgs
+    sysretq
+
+.globl resume_user
+resume_user:
+    RESTORE_REGISTERS
     addq $16, %rsp
     swapgs
     iretq
