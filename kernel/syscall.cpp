@@ -82,12 +82,27 @@ i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
             return result(Status::fault);
         return launch(&p, spec);
     }
+    case Call::publish_port: {
+        auto *cap = p.lookup(Handle{u32(a)}, Object::port);
+        if (!cap || !has(cap->rights, Rights::bind))
+            return result(Status::denied);
+        const auto *server = cap->port->server;
+        if (!server || server->id != b || server->life != Life::running)
+            return result(Status::missing);
+        cap->port->published = c != 0;
+        return 0;
+    }
+    case Call::notify:
     case Call::stop:
         if (!p.authorized(Handle{u32(c)}, Rights::manage))
             return result(Status::denied);
         for (auto &other : processes) {
             if (other.life == Life::running && other.id == a && !other.supervisor) {
-                other.stop(i32(b));
+                if (call == Call::notify) {
+                    other.notifications |= b;
+                    pump(other);
+                } else
+                    other.stop(i32(b));
                 return 0;
             }
         }

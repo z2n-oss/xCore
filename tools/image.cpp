@@ -1,5 +1,6 @@
 #include <xc/boot.hpp>
 #include "config.hpp"
+#include "manifest.hpp"
 #include <xc/archive.hpp>
 #include <xc/elf.hpp>
 #include <algorithm>
@@ -51,6 +52,16 @@ Buffer pack(int argc, char **argv) {
     }
     if (!archive.valid(image.size()))
         throw std::runtime_error("bad archive");
+    const auto config = archive.find(units::filename);
+    if (config >= 0) {
+        const auto &entry = archive.entries[config];
+        units::Manifest manifest;
+        u32 order[units::capacity]{};
+        if (!manifest.decode({image.data() + entry.offset, entry.size}, order))
+            throw std::runtime_error("invalid service records");
+        if (const auto *error = units::check_policy(manifest, archive))
+            throw std::runtime_error(error);
+    }
     std::memcpy(image.data(), &archive, sizeof(archive));
     return image;
 }
@@ -184,6 +195,16 @@ class Volume {
 } // namespace
 
 int main(int argc, char **argv) try {
+    if (argc == 4 && std::string_view(argv[1]) == "services") {
+        auto source = read_file(argv[3]);
+        const auto manifest = units_compiler::compile(std::string(source.begin(), source.end()));
+        std::ofstream out(argv[2], std::ios::binary);
+        out.write(reinterpret_cast<const char *>(&manifest), manifest.size());
+        out.close();
+        if (!out)
+            throw std::runtime_error("cannot save service records");
+        return 0;
+    }
     if (argc >= 3 && std::string_view(argv[1]) == "archive") {
         const auto archive = pack(argc, argv);
         std::ofstream out(argv[2], std::ios::binary);

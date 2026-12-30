@@ -92,9 +92,10 @@ i64 Process::use_device(Handle handle, Object kind) {
             return result(Status::conflict);
         io = {device.range.first, device.range.count};
     } else {
-        if (interrupts & (1u << device.range.first))
-            return result(Status::busy);
-        arch::route_interrupt(device.range.first, true);
+        // A second edge may already be queued while the driver handles
+        // the first one. Keep that line masked until the queued delivery.
+        if (!(interrupts & (1u << device.range.first)))
+            arch::route_interrupt(device.range.first, true);
     }
     device.owner = this;
     device.lease = handle;

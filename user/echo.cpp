@@ -6,11 +6,15 @@ using namespace services;
 
 int app_main(const abi::Startup &) {
     EventLoop loop;
+    if (!announce_ready())
+        return 1;
     Status duplicate = Status::invalid;
     for (;;) {
         Event e;
         if (loop.wait(e) != Status::ok)
             return 1;
+        if (stopping(e))
+            return 0;
         UniqueHandle memory(e.memory);
         switch (Op(e.message.op)) {
         case Op::ping:

@@ -38,9 +38,9 @@ xcore> cat /tmp/note
 hello
 ```
 
-The file lives in RAM for one boot. Use `ps` to see the replacement
-process, `dynamic` to run a program with shared libraries and `smp stress`
-to exercise the scheduler. Type `shutdown` to exit QEMU.
+The file lives in RAM for one boot. Use `svc status tmpfs` to inspect the
+restart and `ps` to see the replacement process. Try `dynamic` to run a
+program with shared libraries and `smp stress` to exercise the scheduler. Type `shutdown` to exit QEMU.
 
 ## Explore the design
 
@@ -48,7 +48,7 @@ to exercise the scheduler. Type `shutdown` to exit QEMU.
 | --- | --- |
 | [Microkernel](kernel/) | Per-process address spaces, demand paging, copy-on-write fork and preemptive SMP scheduling |
 | [IPC](include/xc/events.hpp) | Per-thread submission and completion rings with capability checks and one-shot replies |
-| [User services](user/) | The supervisor, COM1 driver, volatile file system and shell |
+| [User services](docs/specs/services.md) | Manifest, readiness, recovery, one-shot jobs and periodic tasks |
 | [Native runtime](docs/specs/runtime.md) | C++ objects, threads, TLS, static PIE and a user-space ELF interpreter |
 | [Boot protocol](docs/specs/boot.md) | Two UEFI image formats and one versioned kernel handoff |
 

@@ -7,12 +7,15 @@ function main(target, opt)
     local output = target:targetfile()
     local tool = target:dep("mkimage"):targetfile()
     local files = {tool, "tools/package.lua", "xmake.lua"}
-    local args = {target:name() == "archive" and "archive" or "volume", output}
+    local args = {target:name() == "image" and "volume" or target:name(), output}
     local function input(file, name)
         table.insert(files, file)
         table.insert(args, name and name .. "=" .. file or file)
     end
-    if target:name() == "archive" then
+    if target:name() == "services" then
+        input("boot/services.conf")
+    elseif target:name() == "archive" then
+        input(target:dep("services"):targetfile(), "services.bin")
         input("boot/welcome.txt", "welcome.txt")
         input("LICENSE", "LICENSE")
         input("NOTICE", "NOTICE")

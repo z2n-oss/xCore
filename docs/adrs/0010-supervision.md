@@ -1,0 +1,42 @@
+# ADR-0010 — Drive user services from a boot manifest and events
+
+- **Decided on** 2026-12-30
+- **Supersedes** None
+
+## Context
+
+The first supervisor launched four programs in a fixed order, counted a PID
+as proof of readiness and retried every exit immediately. A failed launch
+could stop the supervisor. An administrator needed a way to manage services
+and schedule short-lived work from the serial console.
+
+## Decision
+
+Keep a [manifest](../../boot/services.conf) in the boot package. Compile it
+to versioned records with a host tool. Validate the records, graph and
+image policy both at packaging and in the first user process. Bind hardware,
+privileged handles and control badges through a separate trusted
+[policy](../../user/supervisor/policy.hpp).
+
+One event loop drives a [state machine](../../user/supervisor/lifecycle.hpp)
+using the next deadline, IPC and process exit events. Require explicit
+readiness before publishing an endpoint. A one-shot job satisfies a dependency
+only on successful exit. Periodic work runs with a delay from completion.
+Use reverse dependency order at shutdown. Allow already running clients to
+survive a disconnected service. See the [service contract](../specs/services.md).
+
+## Alternatives
+
+A C++ table would require relinking the supervisor for every timing change.
+A text parser in the initial process would put parsing and diagnostics in
+the most trusted user process. A dedicated thread per job would consume
+stacks, kernel objects and wakeups even while the system was idle.
+
+## Consequences
+
+A single owner serializes policy decisions. Independent processes execute
+concurrently. The kernel supports generic port publication and coalescing
+notifications. An invalid manifest fails before executing its services.
+An unavailable prerequisite leaves dependents waiting and exposes the reason
+through the console. Boot configuration and recovery of the initial task
+remain trusted responsibilities.

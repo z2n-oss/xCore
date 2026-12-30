@@ -360,6 +360,7 @@ void Process::reset() {
     parent_id = 0;
     birth_pending = exit_pending = false;
     interrupts = 0;
+    notifications = 0;
     supervisor = false;
     listener = nullptr;
     life = Life::unused;

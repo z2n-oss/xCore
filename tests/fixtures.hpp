@@ -1,5 +1,6 @@
 #pragma once
 #include "guest.hpp"
+#include "../tools/manifest.hpp"
 #include <xc/archive.hpp>
 #include <xc/dynamic.hpp>
 #include <cstring>
@@ -39,20 +40,71 @@ class Fixtures {
         std::memcpy(copy.data() + offset, replacement, n);
     }
 
-  public:
-    void build(const Config &config) {
-        using xc::elf::Tag;
-        std::ifstream input(config.dir / "boot.xar", std::ios::binary | std::ios::ate);
-        require(input && input.tellg() >= std::streamoff(sizeof(index_)),
-                "cannot read boot archive");
-        bytes_.resize(size_t(input.tellg()));
-        input.seekg(0);
-        input.read(reinterpret_cast<char *>(bytes_.data()), bytes_.size());
-        std::memcpy(&index_, bytes_.data(), sizeof(index_));
-        require(input && index_.valid(bytes_.size()), "invalid boot archive");
+    void service_workloads() {
+        using namespace xc::units;
+        const auto slot = index_.find(filename);
+        require(slot >= 0, "missing service manifest");
+        const auto &old = index_.entries[slot];
+        Manifest manifest;
+        xc::u32 order[capacity]{};
+        require(manifest.decode({bytes_.data() + old.offset, old.size}, order), "bad manifest");
+        auto extra = units_compiler::compile(R"(
+[not-ready]
+image=spin
+autostart=no
+timeout_ms=50
+stop_ms=30
 
-        // Only the test volume receives these variants. Production boot
-        // artifacts and all original files remain unchanged.
+[storm]
+image=fault
+args=invalid
+type=oneshot
+autostart=no
+restart=on-failure
+burst=2
+backoff_ms=15
+
+[dependent]
+image=probe
+type=oneshot
+autostart=no
+after=storm
+
+[blocked-job]
+image=spin
+type=periodic
+autostart=no
+period_ms=50
+timeout_ms=50
+stop_ms=30
+)");
+        const auto start = manifest.header.count;
+        require(start + extra.header.count <= capacity, "no space for service fixtures");
+        for (xc::u32 i = 0; i < extra.header.count; ++i) {
+            auto unit = extra.units[i];
+            unit.after <<= start;
+            manifest.units[manifest.header.count++] = unit;
+        }
+        require(!manifest.validate(order) && !check_policy(manifest, index_),
+                "invalid test services");
+        // Repack in directory order. Each entry starts on its own page.
+        Buffer next(xc::page_size);
+        for (xc::u32 i = 0; i < index_.count; ++i) {
+            auto &record = index_.entries[i];
+            const auto *data = bytes_.data() + record.offset;
+            if (i == xc::u32(slot)) {
+                data = reinterpret_cast<const xc::u8 *>(&manifest);
+                record.size = manifest.size();
+            }
+            record.offset = next.size();
+            next.insert(next.end(), data, data + record.size);
+            next.resize(xc::align_up(next.size()));
+        }
+        bytes_.swap(next);
+    }
+
+    void loader_workloads() {
+        using xc::elf::Tag;
         add("short-elf", [](Buffer &copy, const auto &, const auto &) {
             copy.resize(sizeof(xc::elf::Header) - 1);
         });
@@ -89,6 +141,25 @@ class Fixtures {
             const auto offset = table.data - copy.data();
             reinterpret_cast<xc::elf::Rela *>(copy.data() + offset)->offset = ~xc::u64{};
         });
+    }
+
+  public:
+    void build(const Config &config) {
+        std::ifstream input(config.dir / "boot.xar", std::ios::binary | std::ios::ate);
+        require(input && input.tellg() >= std::streamoff(sizeof(index_)),
+                "cannot read boot archive");
+        bytes_.resize(size_t(input.tellg()));
+        input.seekg(0);
+        input.read(reinterpret_cast<char *>(bytes_.data()), bytes_.size());
+        std::memcpy(&index_, bytes_.data(), sizeof(index_));
+        require(input && index_.valid(bytes_.size()), "invalid boot archive");
+
+        // Only the test volume receives these variants. Production boot
+        // artifacts and all original files remain unchanged.
+        if (config.mode == "services")
+            service_workloads();
+        else
+            loader_workloads();
 
         require(index_.valid(bytes_.size()), "invalid test fixture archive");
         std::memcpy(bytes_.data(), &index_, sizeof(index_));

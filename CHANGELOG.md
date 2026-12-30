@@ -20,5 +20,5 @@
 - The launcher selects KVM when available and can explicitly use multi-threaded TCG.
 - Guest checks for timer preemption, pinned parallel user threads, migration, thread-local destructors and IPC and scheduling performance.
 - Headless QEMU tests for both boot paths, clean reboot, service replacement and link failures.
-
 - Explicit system, I/O range and interrupt capabilities, separate endpoint rights and user-selected hardware assignments. Device leases end when their handles close or the driver exits.
+- A compiled service manifest, dependency readiness, manual lifecycle controls, graceful stop deadlines, retry limits, one-shot jobs and non-overlapping periodic jobs. Use `svc` in the shell.

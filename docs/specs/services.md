@@ -1,0 +1,125 @@
+# Service lifecycle
+
+The first user process, `init`, supervises the serial driver, file system,
+echo server and shell. It also runs finite jobs. Try these commands at the
+[serial prompt](../guide.md).
+
+```text
+xcore> svc
+xcore> svc status boot-check
+xcore> svc start sample
+xcore> svc status sample
+xcore> svc stop sample
+xcore> svc restart tmpfs
+```
+
+`ps` lists live processes. `svc` keeps the history of each definition
+across instances. A stopped service has PID 0. The row reports its most
+recent outcome, the number of launches, restarts, failures and forced stops.
+A crash records the exception vector. A pending timer reports the remaining
+guest milliseconds.
+
+## Writing a manifest
+
+Edit [boot/services.conf](../../boot/services.conf) and run `xmake`. A
+change to that file rebuilds the records, boot archive and both images.
+It leaves the kernel and supervisor binaries unchanged. Definitions are
+immutable for the duration of a boot. The grammar is a small line-oriented
+subset of INI. Each section names one unit. Blank lines and whole-line
+comments beginning with `#` are ignored. Values are literal text.
+
+```ini
+[sample]
+image = probe
+type = periodic
+after = tmpfs echo
+autostart = no
+period_ms = 250
+restart = on-failure
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `image` | Required | Executable name in the boot archive, up to 31 bytes |
+| `args` | Empty | Literal argument string, up to 71 bytes |
+| `type` | `service` | `service`, `oneshot` or `periodic` |
+| `after` | Empty | Space-separated prerequisite names |
+| `autostart` | `yes` | Activate at boot. Use `no` for a manual unit. |
+| `timeout_ms` | 3000 | Time to report ready for a service, or to finish a job |
+| `stop_ms` | 250 | Grace interval before a forced stop |
+| `period_ms` | Required for periodic jobs | Delay from successful exit to the next activation |
+| `restart` | `never` | `never`, `on-failure` or, for services, `always` |
+| `backoff_ms` | 25 | Minimum retry delay |
+| `burst` | 3 | Allowed retries per rolling window, between 1 and 8 |
+| `window_ms` | 5000 | Length of the rolling retry window |
+
+Time is monotonic. All durations are unsigned 32-bit milliseconds. Use at
+least 5 ms for the timeout, grace interval, period and initial delay. The
+window must be positive. The host [compiler](../../tools/manifest.hpp)
+checks names, policy fields, missing dependencies and cycles. Each binary
+record is 156 bytes. The 16-byte XCSU header carries a version, record size
+and count. A manifest can contain at most 24 units. A name is at most
+23 bytes. The [decoder](../../include/xc/units.hpp) repeats the structural,
+dependency and role checks at startup.
+
+## How an instance runs
+
+| State | Transition |
+| --- | --- |
+| `inactive` | A boot or manual request activates the unit and its inactive prerequisites. |
+| `waiting` | Wait for every named service to report ready and every named one-shot to exit with code zero. |
+| `starting` | Launch a service with a private lifecycle grant. Reject late, duplicate or stale readiness messages. |
+| `running` | Publish a ready service's port. For a job, wait for its process to exit. |
+| `complete` | A one-shot succeeded. Further starts can run it again. |
+| `scheduled` | A periodic job finished. Its next invocation becomes eligible after the delay. |
+| `stopping` | Close admission, notify the process and wait for its exit. Force termination after the grace period. |
+| `backoff` | Wait for a retry deadline before checking prerequisites again. |
+| `failed` | Leave the last error available to the operator. A manual start resets the retry budget. |
+
+Starting a prerequisite does not release a dependent until the readiness
+condition holds. A periodic job cannot be a prerequisite. Once running, a
+client survives prerequisite loss. It can observe `peer_closed` and choose
+when to submit fresh work. Only a new activation rechecks the dependencies.
+An unmet condition is visible as `waiting_for`. A periodic job never overlaps
+an earlier instance. Long jobs do not accumulate missed runs.
+
+The [supervisor](../../user/init.cpp) owns all policy transitions in one
+event loop. It blocks until an event or the earliest pending deadline.
+Independent services can start in parallel. A service calls
+`announce_ready()` after initialization and handles `stopping(event)` in
+its event loop. The [serial service](../../user/serial.cpp) shows how to
+combine this with interrupt delivery. Resource cleanup runs through normal
+C++ returns on a cooperative stop. A job can finish with a normal exit code.
+
+## Failure and shutdown
+
+Exits before readiness, faults, nonzero exit codes, launch errors and timeouts
+are failures. Each automatic retry doubles the delay for every prior retry
+still in the window. A readiness event does not clear that history. After
+the limit, an ordinary service enters `failed`. The serial service and
+shell wait one full window before trying again. This preserves access to the
+only operator console. Use `svc restart` to replace them manually. A direct
+`svc stop` for either is denied. The framework does not monitor a running
+service's progress after readiness.
+
+A manual stop overrides automatic restart policy. An explicit restart waits
+for the old PID's exit before launching its replacement. Control requests
+can wait for a result for up to 15 seconds. Timing out a control request
+leaves the supervisor's work intact. The shell waits for a new PID and a
+readiness event after a crash. It does not poll the failed service.
+
+On `shutdown`, the manager closes application work, requests service stops
+in reverse topological order and waits for process exit events before asking
+the kernel to power down. The initial process is still a single point of
+failure. Invalid boot records or loss of that process stop the system.
+
+## Authority
+
+Only the active shell has a management badge. An ordinary service can report
+its own readiness. Applications cannot request management operations.
+The [trusted user policy](../../user/supervisor/policy.hpp) assigns device
+ranges and interrupts, retains tmpfs backing storage and grants endpoint
+rights. Each bootstrap role is bound to its matching image. General services
+can use the standard client endpoints. Adding a new hardware role requires
+changing the trusted policy. See [device authority](../adrs/0009-device-authority.md)
+and [the supervision decision](../adrs/0010-supervision.md).

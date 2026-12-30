@@ -135,6 +135,57 @@ void measurements(Guest &guest) {
     }
 }
 
+void services(Guest &guest) {
+    const auto list = guest.expect("svc list", "boot-check  oneshot  complete");
+    contains(list, "serial  service  running");
+    contains(list, "sample  periodic  inactive");
+    guest.expect("svc status missing", "error: not found");
+    guest.expect("svc stop shell", "error: permission denied");
+    guest.expect("svc stop serial", "error: permission denied");
+    guest.expect("run /boot/serial", "error: permission denied");
+    guest.quiet("write /tmp/note durable-for-one-boot");
+    const auto before = guest.command("svc status tmpfs");
+    const auto stopped = guest.expect("svc stop tmpfs", "inactive  last=stopped");
+    contains(stopped, "kills=0");
+    guest.expect("cat /tmp/note", "error: service disconnected");
+    guest.expect("hello independent", "Hello, independent!");
+    auto resumed = guest.expect("svc start tmpfs", "tmpfs  service  running");
+    require(field(resumed, "pid=") != field(before, "pid="), "same instance after stop and start");
+    guest.expect("cat /tmp/note", "durable-for-one-boot");
+    guest.expect("svc restart tmpfs", "restarts=2 failures=0 kills=0");
+    guest.expect("svc restart serial", "running  last=stopped");
+    guest.expect("svc restart shell", "Type 'help' for commands.");
+    guest.expect("svc restart boot-check", "complete  last=success");
+    guest.expect("svc start sample", "scheduled  last=success");
+    const auto until = Clock::now() + 5s;
+    while (field(guest.command("svc status sample"), "runs=") < 3) {
+        require(Clock::now() < until, "periodic service did not run");
+        poll(nullptr, 0, 80);
+    }
+    const auto sample = guest.expect("svc stop sample", "periodic  inactive");
+    contains(sample, "failures=0 kills=0");
+    auto timeout = guest.expect("svc start not-ready", "failed  last=start-timeout");
+    contains(timeout, "failures=1 kills=1");
+    auto task = guest.expect("svc start blocked-job", "failed  last=run-timeout");
+    contains(task, "runs=1 restarts=0 failures=1 kills=1");
+    auto failure = guest.expect("svc start storm", "failed  last=fault vector=6");
+    contains(failure, "runs=3 restarts=2 failures=3");
+    const auto blocked = guest.expect("svc start dependent", "waiting_for=storm");
+    contains(blocked, "pid=0 runs=0");
+    guest.expect("svc stop dependent", "oneshot  inactive");
+    guest.expect("svc start storm", "runs=6 restarts=5 failures=6");
+    guest.expect("svc status sample", "runs=" + std::to_string(field(sample, "runs=")) + " ");
+    guest.expect("svc status echo", "running  last=none");
+    guest.expect("svc status serial", "runs=2 restarts=1 failures=0 kills=0");
+    guest.expect("cat /tmp/note", "durable-for-one-boot");
+    guest.expect("selftest", "SELFTEST PASS");
+    const auto idle = guest.command("stats");
+    require(field(idle, "processes=") == 5 && field(idle, "threads=") == 5 &&
+                field(idle, "in_flight=") == 0,
+            "live process or IPC after service failure");
+    guest.expect("bg spin", "started pid=");
+}
+
 void invalid_images(Guest &guest) {
     for (const auto *file : {"short-elf", "wrong-machine", "libseed.so"})
         guest.expect(file, "error: invalid executable");
@@ -151,7 +202,7 @@ void invalid_images(Guest &guest) {
 }
 
 void run(const Config &config) {
-    if (config.mode == "loader")
+    if (config.mode == "loader" || config.mode == "services")
         Fixtures{}.build(config);
     Guest guest(config);
     guest.boot(config.cpus);
@@ -159,6 +210,8 @@ void run(const Config &config) {
     guest.expect("hello Alice", "Hello, Alice!");
     if (config.mode == "loader") {
         invalid_images(guest);
+    } else if (config.mode == "services") {
+        services(guest);
     } else if (config.mode == "efi") {
         guest.expect("cat /boot/NOTICE", "Z2N Open Source");
         stress(guest, config);

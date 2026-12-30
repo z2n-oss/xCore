@@ -10,8 +10,8 @@ and interact in headless environments, including those without access to KVM.
 
 ## Decision
 
-Target QEMU's q35 machine with OVMF and COM1. Use KVM when available and
-keep multi-threaded TCG as a required test path. Use the x64 UEFI removable
+Target QEMU's q35 machine with OVMF and COM1. Use KVM for primary
+development and verification. Keep multi-threaded TCG as a software fallback. Use the x64 UEFI removable
 media path. Keep firmware interaction in the boot layer. Follow the
 [UEFI boot services contract](https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html)
 when obtaining the memory map, retrying a stale map key and handing control to

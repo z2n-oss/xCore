@@ -117,6 +117,8 @@ enum class Call : u64 {
     describe_handle,
     claim,
     enable_io,
+    publish_port,
+    notify,
 };
 
 inline constexpr usize grant_count = 8;
@@ -196,7 +198,7 @@ struct Submission {
     Message message;
 };
 
-enum class Kind : u32 { request, response, interrupt, forked, exited };
+enum class Kind : u32 { request, response, interrupt, forked, exited, notification };
 
 struct Event {
     u64 cookie, token;

@@ -32,6 +32,12 @@ void complete(Request &r, Status status, const Message &message) {
 // Exit events remain in the zombie's process slot until dequeued. They
 // cannot be lost to a full service inbox or a slow supervisor.
 bool take(Process &process, Event &event) {
+    if (process.notifications) {
+        event.kind = Kind::notification;
+        event.message.args[0] = process.notifications;
+        process.notifications = 0;
+        return true;
+    }
     if (take_interrupt(process, event))
         return true;
     if (process.supervisor) {
@@ -80,7 +86,7 @@ Status submit(Thread &thread, const Submission &sqe) {
     if (!cap || !has(cap->rights, Rights::send))
         return Status::denied;
     auto *server = cap->port->server;
-    if (!server || server->life != Life::running)
+    if (!server || !cap->port->published || server->life != Life::running)
         return Status::peer_closed;
     if (server->tail - server->head == inbox_size)
         return Status::busy;
@@ -216,8 +222,10 @@ void abandon(Thread &thread) {
 }
 
 void disconnect(Process &process) {
-    if (process.listener)
+    if (process.listener) {
+        process.listener->published = false;
         process.listener->server = nullptr;
+    }
     process.listener = nullptr;
     for (auto &thread : threads) {
         if (thread.phase == Phase::unused)

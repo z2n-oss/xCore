@@ -69,7 +69,7 @@ Closing an object capability leaves existing mappings alive.
 Snapshot accepts private anonymous ranges. Fork copies the caller's context
 and capabilities and gives the child two empty queue pages at the same virtual
 addresses. Drain the caller's submissions, completions and reply credits
-before forking. The supervisor, serial owner and listening servers cannot
+before forking. The supervisor, device holders and listening servers cannot
 fork. A parent can collect its own child once, including after the child has
 exited. The supervisor receives separate birth and death notifications. A
 parent exit releases the collection obligation. User locks held by other

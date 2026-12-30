@@ -134,6 +134,7 @@ i64 make_port(Process &process, bool bind) {
     }
     if (bind) {
         port.server = &process;
+        port.published = true;
         process.listener = &port;
     }
     return handle.value;

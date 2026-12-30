@@ -95,6 +95,9 @@ commands at spaces. It has no pipelines, quoting or redirection.
 
 | Guest command | What to expect |
 | --- | --- |
+| `svc` or `svc status tmpfs` | Check service state, last exit, retry and forced-stop counters |
+| `svc stop echo`, `svc start echo` or `svc restart tmpfs` | Manage services from the console |
+| `svc start sample`, `svc status sample`, `svc stop sample` | Run and observe a [periodic job](specs/services.md) |
 | `ps` | Process IDs, roles and service restart counts |
 | `hello Alice` or `run hello Alice` | A standalone executable prints a greeting, process ID and CPU |
 | `bg spin` | A CPU-bound background process prints its assigned PID through the shell |

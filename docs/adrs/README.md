@@ -15,6 +15,7 @@ Use an ADR to explain a choice that affects future work, such as a public interf
 | [ADR-0007 — Resolve memory through address-space intervals](0007-memory.md) | Unreleased | |
 | [ADR-0008 — Split executable loading and native dynamic linking](0008-linking.md) | Unreleased | |
 | [ADR-0009 — Delegate device ranges and interrupts with capabilities](0009-device-authority.md) | Unreleased | |
+| [ADR-0010 — Drive user services from a boot manifest and events](0010-supervision.md) | Unreleased | |
 
 ## Recording a decision
 

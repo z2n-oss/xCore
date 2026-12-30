@@ -28,9 +28,8 @@ void configure() {
     out(0, 1);
     out(1, 0);
     out(3, 3);
-    out(2, 7);
+    out(2, 1);
     out(4, 0xb);
-    out(1, 1);
 }
 
 class Receiver {
@@ -75,20 +74,30 @@ int app_main(const abi::Startup &) {
     configure();
     Receiver receiver;
     EventLoop loop;
-    if (acknowledge(input) != Status::ok)
+    if (!announce_ready() || acknowledge(input) != Status::ok)
         return 1;
+    out(1, 1);
+    receiver.drain();
     for (;;) {
         Event event;
         if (loop.wait(event) != Status::ok)
             return 1;
+        if (stopping(event)) {
+            out(1, 0);
+            return 0;
+        }
         UniqueHandle attached(event.memory);
         if (event.kind == Kind::interrupt) {
             if (event.badge != input.value)
                 return 1;
+            // Hold the source deasserted while rearming the edge-triggered
+            // route. Data arriving in that window causes a fresh edge when
+            // receive interrupts are enabled again.
+            out(1, 0);
             receiver.drain();
             if (acknowledge(input) != Status::ok)
                 return 1;
-            // Drain once more after unmasking to cover an edge during delivery.
+            out(1, 1);
             receiver.drain();
             continue;
         }

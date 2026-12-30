@@ -36,7 +36,7 @@ function main(target, opt)
         os.mkdir(stage)
         drive = path.join(stage, tag .. "-esp.img")
         os.vrunv(path.join(dir, "mkimage"), {"esp", drive, path.join(dir, "xcore.efi")})
-    elseif mode == "loader" then
+    elseif mode == "loader" or mode == "services" then
         drive = path.join(logs, tag .. ".img")
     end
     local args = {"-machine", "q35", "-accel", accel == "kvm" and "kvm" or "tcg,thread=multi",

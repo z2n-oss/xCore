@@ -8,7 +8,8 @@ using namespace xc;
 
 enum Slot : unsigned { manager, terminal, filesystem, echo, storage, io_ports, irq };
 
-constexpr u32 control = 1;
+constexpr u32 control = 1, lifecycle = 2;
+constexpr u64 stop_requested = 1;
 constexpr usize tmpfs_pages = 144;
 
 enum class Op : u32 {
@@ -32,7 +33,13 @@ enum class Op : u32 {
     write_memory,
     duplicate,
     last_duplicate,
-    crash
+    crash,
+    ready,
+    unit_status,
+    unit_start,
+    unit_stop,
+    unit_restart,
+    wait_replacement
 };
 
 constexpr Message message(Op op) {
@@ -43,6 +50,14 @@ constexpr Message message(Op op) {
 
 inline Handle service(Slot slot) {
     return environment().handles[slot];
+}
+
+inline bool announce_ready() {
+    return request(service(manager), message(Op::ready)).status == Status::ok;
+}
+
+constexpr bool stopping(const Event &e) {
+    return e.kind == Kind::notification && (e.message.args[0] & stop_requested);
 }
 
 inline Status print_bytes(const char *s, usize bytes) {

@@ -11,6 +11,7 @@ class Shell {
     usize used_{};
     bool previous_cr_{};
     bool overflow_{};
+    bool quitting_{};
 
     bool absolute(const char *path, char *out) const {
         if (!copy_string(out, fs::path_size, path[0] == '/' ? "/" : cwd_))
@@ -162,6 +163,66 @@ class Shell {
         }
     }
 
+    static Event unit_request(Op op, const char *name, u64 argument = 0) {
+        auto query = message(op);
+        query.args[0] = argument;
+        copy_string(query.text, sizeof(query.text), name);
+        return request(service(manager), query);
+    }
+
+    void services_command(char *args) {
+        auto *action = word(args);
+        const auto *name = word(args);
+        Op op{};
+        if (!*action || equal(action, "list") || equal(action, "status"))
+            op = Op::unit_status;
+        else if (equal(action, "start"))
+            op = Op::unit_start;
+        else if (equal(action, "stop"))
+            op = Op::unit_stop;
+        else if (equal(action, "restart"))
+            op = Op::unit_restart;
+        else {
+            line("usage: svc [list|status [NAME]|start NAME|stop NAME|restart NAME]");
+            return;
+        }
+        if (*args || (op != Op::unit_status && !*name)) {
+            report(Status::invalid);
+            return;
+        }
+        u32 cursor = 0;
+        for (;;) {
+            auto result = unit_request(op, name, cursor);
+            if (result.status != Status::ok) {
+                report(result.status);
+                return;
+            }
+            if (op == Op::unit_restart && equal(name, "shell")) {
+                quitting_ = true;
+                return;
+            }
+            const auto &r = result.message;
+            if (!r.length)
+                return;
+            Text<288> row;
+            row.append(r.text)
+                .append(" pid=")
+                .decimal(r.args[0])
+                .append(" runs=")
+                .decimal(r.args[1])
+                .append(" restarts=")
+                .decimal(u32(r.args[2]))
+                .append(" failures=")
+                .decimal(r.args[2] >> 32)
+                .append(" kills=")
+                .decimal(r.args[3]);
+            line(row.c_str());
+            if (*name)
+                return;
+            cursor = r.op;
+        }
+    }
+
     static void crash(const char *name) {
         if (equal(name, "shell"))
             __builtin_trap();
@@ -176,23 +237,24 @@ class Shell {
             line("usage: crash tmpfs|serial|echo|shell");
             return;
         }
+        if (slot == filesystem)
+            name = "tmpfs";
+        auto old = unit_request(Op::unit_status, name);
+        if (old.status != Status::ok || !old.message.args[0]) {
+            report(Status::peer_closed);
+            return;
+        }
         auto event = request(service(slot), message(Op::crash));
         if (event.status != Status::peer_closed) {
             report(event.status);
             return;
         }
-        Message probe = message(slot == terminal ? Op::print : slot == echo ? Op::ping : Op::stat);
-        if (slot == filesystem)
-            probe.text[0] = '/';
-        for (int i = 0; i < 100; ++i) {
-            if (request(service(slot), probe).status == Status::ok) {
-                Text<96> text;
-                line(text.append(name).append(" disconnected, replacement ready").c_str());
-                return;
-            }
-            sleep_ms(5);
-        }
-        report(Status::timeout);
+        auto ready = unit_request(Op::wait_replacement, name, old.message.args[0]);
+        if (ready.status == Status::ok) {
+            Text<96> text;
+            line(text.append(name).append(" disconnected, replacement ready").c_str());
+        } else
+            report(ready.status);
     }
 
     static void show_stats() {
@@ -255,6 +317,7 @@ class Shell {
         if (equal(cmd, "help")) {
             print("Files    pwd  cd  ls  mkdir  touch  write  append  cat  rm  rmdir\n"
                   "Tasks    ps  run NAME [ARGS]  bg NAME [ARGS]  kill PID\n"
+                  "Services svc [list|status [NAME]|start NAME|stop NAME|restart NAME]\n"
                   "System   stats  crash tmpfs|serial|echo|shell  shutdown\n"
                   "Checks   selftest  vmtest  forktest  dynamic  smp [stress]  bench\n"
                   "Try      hello xCore  |  ls /boot  |  run fault page\n");
@@ -282,6 +345,8 @@ class Shell {
             tasks();
         else if (equal(cmd, "stats"))
             show_stats();
+        else if (equal(cmd, "svc"))
+            services_command(args);
         else if (equal(cmd, "crash"))
             crash(args);
         else if (equal(cmd, "run") || equal(cmd, "bg"))
@@ -297,7 +362,9 @@ class Shell {
             report(request(service(manager), m).status);
         } else if (equal(cmd, "shutdown")) {
             line("Shutting down xCore");
-            report(request(service(manager), message(Op::shutdown)).status);
+            const auto status = request(service(manager), message(Op::shutdown)).status;
+            quitting_ = status == Status::ok;
+            report(status);
         } else {
             Text<abi::max_text> command;
             command.append(cmd);
@@ -322,7 +389,8 @@ class Shell {
                 execute();
             used_ = 0;
             overflow_ = false;
-            print(prompt);
+            if (!quitting_)
+                print(prompt);
         } else if (c == 3 || c == 21) {
             used_ = 0;
             overflow_ = false;
@@ -352,13 +420,13 @@ class Shell {
                     "Type 'help' for commands.\n");
         print(text.c_str());
         print(prompt);
-        for (;;) {
+        while (!quitting_) {
             auto event = request(service(terminal), message(Op::input));
             if (event.status != Status::ok) {
                 sleep_ms(10);
                 continue;
             }
-            for (u32 i = 0; i < event.message.length; ++i)
+            for (u32 i = 0; i < event.message.length && !quitting_; ++i)
                 consume(event.message.text[i]);
         }
     }
@@ -366,6 +434,8 @@ class Shell {
 } // namespace
 
 int app_main(const abi::Startup &) {
+    if (!announce_ready())
+        return 1;
     Shell shell;
     shell.interact();
     return 0;

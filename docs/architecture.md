@@ -35,7 +35,9 @@ invalid-instruction fault. The kernel stops the process, detaches its endpoint
 and completes pending calls with a peer-disconnected status. It informs the
 supervisor. The supervisor restarts the service with the original endpoint
 and a handle to the original memory object. The client can then submit a
-fresh request.
+fresh request. The [service lifecycle](specs/services.md) defines readiness,
+retry limits, manual control and job scheduling. The [device capabilities](adrs/0009-device-authority.md)
+assign the driver its I/O range and interrupt without naming the UART in the kernel.
 
 Each mutable file slot has two copies. A writer prepares the inactive copy,
 then publishes one selector. A failure before publication leaves the old

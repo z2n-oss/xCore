@@ -1,167 +1,286 @@
-#include "protocol.hpp"
-#include <xc/archive.hpp>
-#include <xc/objects.hpp>
+#include "supervisor/lifecycle.hpp"
+#include "supervisor/policy.hpp"
 
 namespace {
-using namespace services;
-using namespace xc::abi;
+using namespace supervision;
 
-enum class Role { app, console, files, responder, shell };
+constexpr u32 application = units::capacity;
 
 struct Child {
-    u32 pid{};
-    u32 image{};
-    Role role{};
+    u32 pid{}, image{}, unit{};
     u64 waiter{};
-    u32 restarts{};
+};
+
+struct Pending {
+    u64 token{}, deadline{};
+    u32 previous{};
 };
 
 class Supervisor {
     const boot::Archive &archive_;
-    Handle ports_[4]{};
-    UniqueHandle storage_, io_, irq_;
+    Policy policy_;
+    Lifecycle services_;
     Child children_[32]{};
+    Pending control_waiters_[capacity]{};
+    u32 images_[capacity]{};
+    u32 shell_{};
 
-    static Handle port(bool bind = false) {
-        auto rc = detail::invoke(Call::make_port, bind, environment().authority.value);
-        return Handle{rc > 0 ? u32(rc) : 0};
-    }
-
-    int image_index(const char *name) const {
-        for (u32 i = 0; i < archive_.count; ++i)
-            if (equal(archive_.entries[i].name, name))
-                return i;
-        return -1;
-    }
-
-    i64 start(const char *name, Role role, const char *args = "", u64 waiter = 0,
-              u32 restarts = 0) {
-        const int index = image_index(name);
-        if (index < 0)
-            return i32(Status::missing);
-        Child *child = nullptr;
+    Child *child(u32 pid) {
         for (auto &slot : children_)
-            if (!slot.pid) {
-                child = &slot;
-                break;
-            }
-        if (!child)
+            if (slot.pid == pid)
+                return &slot;
+        return nullptr;
+    }
+
+    i64 start(u32 image, const char *args, u32 unit = application, u64 waiter = 0) {
+        auto *slot = child(0);
+        if (!slot)
             return i32(Status::limit);
-        Launch spec{};
-        spec.image = index;
-        if (!copy_string(spec.args, max_args, args))
-            return i32(Status::too_large);
-        switch (role) {
-        case Role::console:
-            spec.grants[io_ports] = {io_.get(), Rights::use, 0};
-            spec.grants[irq] = {irq_.get(), Rights::use, 0};
-            spec.listen = ports_[terminal];
-            break;
-        case Role::files:
-            spec.archive = environment().authority;
-            spec.listen = ports_[filesystem];
-            spec.grants[storage] = {storage_.get(), Rights::read | Rights::write, 0};
-            break;
-        case Role::responder:
-            spec.listen = ports_[echo];
-            break;
-        case Role::shell:
-        case Role::app:
-            for (usize i = 0; i < 4; ++i) {
-                if (i == manager && role == Role::app)
-                    continue;
-                spec.grants[i] = {ports_[i], Rights::send, role == Role::shell ? control : 0u};
-            }
-            break;
-        }
         auto pid =
-            detail::invoke(Call::start, detail::address(&spec), environment().authority.value);
+            policy_.start(image, args, unit == application ? nullptr : &services_.unit(unit));
         if (pid > 0)
-            *child = {u32(pid), u32(index), role, waiter, restarts};
+            *slot = {u32(pid), image, unit, waiter};
         return pid;
     }
 
     void exited(const Event &event) {
-        for (auto &child : children_) {
-            if (child.pid != event.source)
-                continue;
-            const auto old = child;
-            child = {};
-            if (old.waiter)
-                reply(old.waiter, event.status, event.message);
-            if (old.role != Role::app) {
-                const char *name = archive_.entries[old.image].name;
-                if (start(name, old.role, "", 0, old.restarts + 1) < 0)
-                    __builtin_trap();
-            }
+        auto *slot = child(event.source);
+        if (!slot)
             return;
+        const auto old = *slot;
+        *slot = {};
+        if (old.waiter)
+            reply(old.waiter, event.status, event.message);
+        if (old.unit == application)
+            return;
+        if (old.unit == shell_) {
+            for (auto &pending : control_waiters_)
+                pending = {};
+        }
+        const bool fault = event.status == Status::fault;
+        services_.exited(old.unit, old.pid, fault,
+                         fault ? event.message.op : i32(event.message.args[0]), clock_ms());
+    }
+
+    void drive() {
+        for (;;) {
+            const auto work = services_.next(clock_ms());
+            const auto i = work.index;
+            switch (work.action) {
+            case Action::idle:
+                return;
+            case Action::launch: {
+                const auto pid = start(images_[i], services_.unit(i).args, i);
+                services_.launched(i, pid, clock_ms());
+                break;
+            }
+            case Action::notify:
+                policy_.publish(services_.unit(i), services_.instance(i).pid, false);
+                Policy::stop(services_.instance(i).pid, false);
+                break;
+            case Action::kill:
+                Policy::stop(services_.instance(i).pid, true);
+                break;
+            case Action::power:
+                for (const auto &slot : children_)
+                    if (slot.pid)
+                        return;
+                Policy::power_off();
+                return;
+            }
         }
     }
 
-    bool reserved(const char *name) const {
-        return equal(name, "init") || equal(name, "serial") || equal(name, "tmpfs") ||
-               equal(name, "echo") || equal(name, "shell");
+    void describe_unit(u64 token, u32 i) const {
+        if (i >= services_.count()) {
+            reply(token);
+            return;
+        }
+        const auto &unit = services_.unit(i);
+        const auto &s = services_.instance(i);
+        Message out{};
+        Text<max_text> row;
+        row.append(unit.name)
+            .append("  ")
+            .append(label(unit.type))
+            .append("  ")
+            .append(label(s.state))
+            .append("  last=")
+            .append(label(s.last));
+        if (s.last == Cause::fault)
+            row.append(" vector=").decimal(s.code);
+        else if (s.last == Cause::launch)
+            row.append(" (").append(describe(Status(s.code))).append(')');
+        else if (s.code)
+            row.append(" code=").decimal(u32(s.code));
+        if (s.state == State::waiting) {
+            for (auto bits = unit.after; bits; bits &= bits - 1) {
+                const auto j = __builtin_ctz(bits);
+                if (!services_.satisfied(j)) {
+                    row.append(" waiting_for=").append(services_.unit(j).name);
+                    break;
+                }
+            }
+        }
+        if (s.deadline != forever) {
+            const auto now = clock_ms();
+            row.append(" next_ms=").decimal(s.deadline > now ? s.deadline - now : 0);
+        }
+        copy_string(out.text, sizeof(out.text), row.c_str());
+        out.length = row.size();
+        out.op = i + 1;
+        out.args[0] = s.pid;
+        out.args[1] = s.runs;
+        out.args[2] = (u64(s.failures) << 32) | s.restarts;
+        out.args[3] = s.kills;
+        reply(token, Status::ok, out);
+    }
+
+    u64 finish_controls(u64 now) {
+        auto delay = services_.delay(now);
+        for (u32 i = 0; i < services_.count(); ++i) {
+            auto &pending = control_waiters_[i];
+            if (!pending.token)
+                continue;
+            const auto &s = services_.instance(i);
+            bool waiting = s.state == State::stopping || s.state == State::backoff ||
+                           s.state == State::starting ||
+                           (s.state == State::running &&
+                            (s.pid == pending.previous || services_.unit(i).type != Type::daemon));
+            if (waiting && pending.deadline > now) {
+                delay = min(delay, pending.deadline - now);
+                continue;
+            }
+            if (waiting)
+                reply(pending.token, Status::timeout);
+            else if (pending.previous && s.state != State::running)
+                reply(pending.token, Status::peer_closed);
+            else
+                describe_unit(pending.token, i);
+            pending = {};
+        }
+        return delay;
+    }
+
+    void control_unit(const Event &event) {
+        const auto &m = event.message;
+        const auto op = Op(m.op);
+        if (op == Op::unit_status && !m.text[0]) {
+            describe_unit(event.token, u32(m.args[0]));
+            return;
+        }
+        const auto index = services_.find(m.text);
+        if (index < 0) {
+            reply(event.token, Status::missing);
+            return;
+        }
+        const auto i = u32(index);
+        if (op == Op::unit_status) {
+            describe_unit(event.token, i);
+            return;
+        }
+        auto &pending = control_waiters_[i];
+        if (pending.token) {
+            reply(event.token, Status::busy);
+            return;
+        }
+        if (op != Op::wait_replacement) {
+            const auto cmd = op == Op::unit_start  ? Command::start
+                             : op == Op::unit_stop ? Command::stop
+                                                   : Command::restart;
+            const auto status = services_.command(i, cmd, clock_ms());
+            if (status != Status::ok || (i == shell_ && cmd == Command::restart)) {
+                reply(event.token, status);
+                return;
+            }
+        }
+        pending = {event.token, clock_ms() + 15000,
+                   op == Op::wait_replacement ? u32(m.args[0]) : 0};
+    }
+
+    void list_tasks(u64 token, u64 cursor) const {
+        Message response{};
+        for (u64 i = cursor; i <= sizeof(children_) / sizeof(Child); ++i) {
+            const auto *slot = i == 0 ? nullptr : &children_[i - 1];
+            if (slot && !slot->pid)
+                continue;
+            response.args[0] = i + 1;
+            response.args[1] = slot ? slot->pid : environment().pid;
+            response.args[2] =
+                slot && slot->unit != application ? services_.instance(slot->unit).restarts : 0;
+            response.args[3] = slot && slot->unit == application;
+            const auto *name = slot ? archive_.entries[slot->image].name : "init";
+            copy_string(response.text, sizeof(response.text), name);
+            response.length = length(name);
+            break;
+        }
+        reply(token, Status::ok, response);
     }
 
     void handle(Event &event) {
         UniqueHandle attachment(event.memory);
-        if (event.badge != control) {
+        auto &m = event.message;
+        m.text[max_text - 1] = 0;
+        if (Op(m.op) == Op::ready && (event.badge == lifecycle || event.badge == control)) {
+            const auto *slot = child(event.source);
+            auto status = !slot || slot->unit == application
+                              ? Status::denied
+                              : services_.ready(slot->unit, event.source, clock_ms());
+            // Complete the ready request before exposing the endpoint. An
+            // incoming client must not get ahead of this reply in the ring.
+            reply(event.token, status);
+            if (status == Status::ok)
+                policy_.publish(services_.unit(slot->unit), event.source, true);
+            return;
+        }
+        if (event.badge != control || event.source != services_.instance(shell_).pid ||
+            services_.shutting_down()) {
             reply(event.token, Status::denied);
             return;
         }
-        auto &m = event.message;
-        Message response{};
         switch (Op(m.op)) {
         case Op::run: {
-            m.text[max_text - 1] = 0;
             char *cursor = m.text;
-            auto *name = word(cursor);
-            if (reserved(name)) {
-                reply(event.token, Status::denied);
+            const auto index = archive_.find(word(cursor));
+            if (index < 0 || reserved(archive_.entries[index].name)) {
+                reply(event.token, index < 0 ? Status::missing : Status::denied);
                 return;
             }
             const bool background = m.args[0];
-            auto pid = start(name, Role::app, cursor, background ? 0 : event.token);
+            auto pid = start(index, cursor, application, background ? 0 : event.token);
             if (pid < 0)
                 reply(event.token, Status(pid));
             else if (background) {
+                Message response{};
                 response.args[0] = pid;
                 reply(event.token, Status::ok, response);
             }
             return;
         }
         case Op::list_tasks:
-            for (u64 i = m.args[0]; i <= sizeof(children_) / sizeof(Child); ++i) {
-                const auto *child = i == 0 ? nullptr : &children_[i - 1];
-                if (child && !child->pid)
-                    continue;
-                response.args[0] = i + 1;
-                response.args[1] = child ? child->pid : environment().pid;
-                response.args[2] = child ? child->restarts : 0;
-                response.args[3] = child && child->role == Role::app;
-                const auto *name = child ? archive_.entries[child->image].name : "init";
-                copy_string(response.text, sizeof(response.text), name);
-                response.length = length(name);
-                break;
-            }
-            reply(event.token, Status::ok, response);
+            list_tasks(event.token, m.args[0]);
             return;
-        case Op::kill:
-            for (const auto &child : children_) {
-                if (!child.pid || child.pid != m.args[0])
-                    continue;
-                auto status = child.role == Role::app
-                                  ? as_status(detail::invoke(Call::stop, child.pid, 137,
-                                                             environment().authority.value))
-                                  : Status::denied;
-                reply(event.token, status);
-                return;
-            }
-            reply(event.token, Status::missing);
+        case Op::kill: {
+            auto *slot = child(u32(m.args[0]));
+            const auto status = !slot || !slot->pid         ? Status::missing
+                                : slot->unit == application ? Policy::stop(slot->pid, true)
+                                                            : Status::denied;
+            reply(event.token, status);
+            return;
+        }
+        case Op::unit_status:
+        case Op::unit_start:
+        case Op::unit_stop:
+        case Op::unit_restart:
+        case Op::wait_replacement:
+            control_unit(event);
             return;
         case Op::shutdown:
-            detail::invoke(Call::shutdown, environment().authority.value);
-            reply(event.token, Status::unsupported);
+            reply(event.token);
+            services_.shutdown();
+            for (const auto &slot : children_)
+                if (slot.pid && slot.unit == application)
+                    Policy::stop(slot.pid, true);
             return;
         default:
             reply(event.token, Status::unsupported);
@@ -172,36 +291,29 @@ class Supervisor {
     explicit Supervisor(const boot::Archive &archive) : archive_(archive) {}
 
     int run() {
-        auto store = create_memory(tmpfs_pages);
-        auto io = claim({Object::io_ports, 0x3f8, 8});
-        auto line = claim({Object::interrupt, 4, 1});
-        if (!store || !io || !line)
+        const auto index = archive_.find(units::filename);
+        if (index < 0 || !services_.load(archive_.file(index), archive_) || !policy_.initialize())
             return 1;
-        storage_.reset(store.value.release());
-        io_.reset(io.value.release());
-        irq_.reset(line.value.release());
-        for (usize i = 0; i < 4; ++i) {
-            ports_[i] = port(i == manager);
-            if (!ports_[i])
-                return 2;
-        }
-        if (start("serial", Role::console) < 0 || start("tmpfs", Role::files) < 0 ||
-            start("echo", Role::responder) < 0 || start("shell", Role::shell) < 0)
-            return 3;
+        shell_ = services_.find("shell");
+        for (u32 i = 0; i < services_.count(); ++i)
+            images_[i] = archive_.find(services_.unit(i).image);
         EventLoop loop;
         for (;;) {
+            drive();
+            auto delay = finish_controls(clock_ms());
             Event event;
-            if (loop.wait(event) != Status::ok)
-                return 4;
+            const auto status = loop.wait(event, delay);
+            if (status == Status::timeout)
+                continue;
+            if (status != Status::ok)
+                return 2;
             if (event.kind == Kind::exited)
                 exited(event);
             else if (event.kind == Kind::forked) {
-                for (auto &child : children_) {
-                    if (child.pid)
-                        continue;
-                    child = {event.source, u32(event.message.args[0]), Role::app, 0, 0};
-                    break;
-                }
+                if (auto *slot = child(0))
+                    *slot = {event.source, u32(event.message.args[0]), application, 0};
+                if (services_.shutting_down())
+                    Policy::stop(event.source, true);
             } else if (event.kind == Kind::request)
                 handle(event);
         }
@@ -209,7 +321,7 @@ class Supervisor {
 };
 } // namespace
 
-int app_main(const abi::Startup &info) {
-    Supervisor manager_process(*reinterpret_cast<const boot::Archive *>(info.archive));
-    return manager_process.run();
+int app_main(const xc::abi::Startup &info) {
+    Supervisor supervisor(*reinterpret_cast<const xc::boot::Archive *>(info.archive));
+    return supervisor.run();
 }

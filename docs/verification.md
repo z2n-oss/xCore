@@ -12,14 +12,17 @@ xmake test
 xmake lint
 ```
 
-Use `XCORE_ACCEL=tcg xmake test` to verify software emulation even on a
-KVM host. Use `XCORE_ACCEL=kvm xmake test` to require hardware acceleration.
+Use `XCORE_ACCEL=kvm xmake test` for the primary regression suite. The
+explicit setting fails if KVM is unavailable. Use `XCORE_ACCEL=tcg xmake test`
+for the software fallback when hardware acceleration is unavailable.
 You can also run one case, for example `xmake test system/volume`.
 
 | Test | What it checks |
 | --- | --- |
 | `contracts/boot` | XCBP records, the boot archive and adapter configuration |
 | `runtime-contracts/elf` | ELF layout, dynamic metadata, relocations and TLS |
+| `service-contracts/services` | Manifest validation, dependencies, simulated time, retries, stale events and shutdown order |
+| `system/services` | Real jobs, launch and stop deadlines, repeated failures, dependency blocking and manual control |
 | `system/volume` | Two CPUs, separate files, shell and tmpfs operations, recovery, preemption, SMP stress, measurement and a second clean boot |
 | `system/efi` | Four CPUs, embedded boot resources, applications, parallel work and reclamation |
 | `system/loader` | Truncated and incompatible ELF files, missing interpreter or library, a missing symbol and an invalid relocation, followed by valid launches |
@@ -42,12 +45,11 @@ busy on two CPUs and checks timer preemption.
 
 ## Reading the performance numbers
 
-Run the following on a quiet host to collect three samples per accelerator.
+Run the following on a quiet KVM host to collect three samples.
 
 ```sh
 xmake f -m release
 xmake
-XCORE_ACCEL=tcg xmake test system/volume
 XCORE_ACCEL=kvm xmake test system/volume
 ```
 

@@ -26,6 +26,7 @@ using vm::Region;
 struct Port {
     Process *server;
     u32 refs;
+    bool published;
 };
 
 struct Device {
@@ -119,6 +120,7 @@ struct Process {
     Event inbox[inbox_size];
     u32 head, tail;
     u32 interrupts;
+    u64 notifications;
     Event death;
 
     Capability *lookup(Handle handle, Object type = Object::none);
