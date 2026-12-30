@@ -185,15 +185,20 @@ Status Space::change(u64 base, u64 length, Access access, bool erase, bool inter
     // Preflight every interval and both potential splits before editing
     // anything. A hole, insufficient rights or OOM leaves the range intact.
     auto *last = first;
+    bool edit = erase;
     for (auto cursor = base;; last = last->next) {
         if (!last || last->begin > cursor)
             return Status::missing;
         if ((!internal && !last->managed()) || !allows(last->maximum, access))
             return Status::denied;
+        edit |= last->access != access || (seal && last->maximum != access);
         cursor = last->end;
         if (cursor >= end)
             break;
     }
+    // Even a no-op must first validate the entire interval and authority.
+    if (!edit)
+        return Status::ok;
     auto prefix = first->begin < base ? areas_.take() : Areas::Item{};
     if (first->begin < base && !prefix)
         return Status::no_memory;
@@ -237,17 +242,14 @@ Status Space::change(u64 base, u64 length, Access access, bool erase, bool inter
 bool Space::clone_into(Space &child) {
     // The child stays private until all parent write permissions retire.
     // A writer faulting meanwhile cannot pass this address-space lock.
-    ScopeExit protect{[&] {
-        if (residents().issue(0, 0))
-            residents().finish();
-    }};
+    PageTable::Sharing sharing(pages_);
     for (auto *area = ranges_.first(); area; area = area->next) {
         if (area->use == Use::ring || area->use == Use::startup)
             continue;
         if (child.insert(*area) != Status::ok)
             return false;
         if (!area->object && area->use != Use::borrowed &&
-            !pages_.share(area->begin, area->end, child.pages_, area->begin))
+            !sharing.copy(area->begin, area->end, child.pages_, area->begin))
             return false;
     }
     return true;
@@ -272,16 +274,13 @@ Result<u64> Space::snapshot(u64 base, u64 length) {
     // Share only frame references while peers can still store to the old
     // pages. The last invalidation is the snapshot's commit point. Also
     // flush on failure, before rolling back a partially installed view.
-    ScopeExit protect{[&] {
-        if (residents().issue(base, length / page_size))
-            residents().finish();
-    }};
+    PageTable::Sharing sharing(pages_);
     for (auto cursor = base; cursor < end;) {
         const auto *source = lookup(cursor);
         const auto limit = min(source->end, end);
         const auto start = pending.cursor();
         if (!pending.append(limit - cursor, source->access, source->maximum, Use::anonymous) ||
-            !pages_.share(cursor, limit, pages_, start))
+            !sharing.copy(cursor, limit, pages_, start))
             return std::unexpected(Status::no_memory);
         cursor = limit;
     }
@@ -317,9 +316,12 @@ u64 Space::physical(u64 va, Access needed) {
     if (!area || !allows(area->access, needed))
         return 0;
     const auto page = align_down(va);
-    u64 pa = pages_.acquire(page, allows(needed, Access::write), can_allocate());
-    if (!pa)
-        pa = populate(*area, page);
+    const auto resident = pages_.acquire(page, allows(needed, Access::write), system_);
+    if (resident)
+        return *resident + (va - page);
+    if (resident.error() != Status::missing)
+        return 0;
+    const auto pa = populate(*area, page);
     return pa ? pa + (va - page) : 0;
 }
 

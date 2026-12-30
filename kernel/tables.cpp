@@ -168,20 +168,20 @@ bool PageTable::insert(u64 va, u64 pa, Access access, bool owned) {
 
 // Called only after validating the logical access against the owning area.
 // A read-only translation of a writable private area represents COW.
-u64 PageTable::acquire(u64 va, bool writing, bool allow_allocation) {
+Result<u64> PageTable::acquire(u64 va, bool writing, bool privileged) {
     auto *entry = lookup(va);
     if (!entry || !(*entry & present))
-        return 0;
+        return std::unexpected(Status::missing);
     auto pa = *entry & address_bits;
     if (writing && !(*entry & writable)) {
         if (!(*entry & private_page))
-            return 0;
+            return std::unexpected(Status::denied);
         if (!unique(pa)) {
-            if (!allow_allocation)
-                return 0;
+            if (!privileged && under_pressure())
+                return std::unexpected(Status::no_memory);
             auto copy = duplicate(pa);
             if (!copy)
-                return 0;
+                return std::unexpected(Status::no_memory);
             // Retire all old translations before dropping the reference.
             residents.replace(va, *entry, leaf(copy, Access::read_write, true));
             release(pa);
@@ -225,19 +225,24 @@ void PageTable::change(u64 base, u64 end, Access access, bool erase, Retirement 
     // Long unmaps instead drain residency once. This bounds temporary
     // storage and avoids sending a train of IPIs for a sparse range.
     const bool drain = erase && count > Retirement::max_leaves;
-    if (drain)
-        residents.revoke();
     bool changed = false;
     auto edit = [&](u64, u64 &entry) {
         const auto owned = (entry & private_page) != 0;
         const auto pa = entry & address_bits;
+        const auto updated = erase ? 0 : leaf(pa, access, owned);
+        if (updated == entry)
+            return true;
+        // An untouched reservation has no translation to evict. Drain
+        // once before modifying or freeing the first actual leaf.
+        if (drain && !changed)
+            residents.revoke();
         if (erase && owned) {
             if (drain)
                 release(pa);
             else
                 retired.add(pa);
         }
-        entry = erase ? 0 : leaf(pa, access, owned);
+        entry = updated;
         changed = true;
         return true;
     };
@@ -256,10 +261,17 @@ void PageTable::change(u64 base, u64 end, Access access, bool erase, Retirement 
         retired.publish(residents, base, count);
 }
 
-bool PageTable::share(u64 base, u64 end, PageTable &child, u64 destination) {
+PageTable::Sharing::~Sharing() {
+    if (limit_ && source_.residents.issue(first_, (limit_ - first_) / page_size))
+        source_.residents.finish();
+}
+
+bool PageTable::Sharing::copy(u64 base, u64 end, PageTable &child, u64 destination) {
     // Count actual overlapping page-table walks, after synchronization.
     // A same-space share is a snapshot. A different destination is a fork.
-    const bool snapshot = this == &child;
+    const bool snapshot =
+        &source_ == &child &&
+        __atomic_load_n(&counters.snapshot_peak, __ATOMIC_RELAXED) < arch::cpu_count();
     if (snapshot) {
         const auto active = __atomic_add_fetch(&counters.active_snapshots, 1, __ATOMIC_RELAXED);
         __atomic_fetch_max(&counters.snapshot_peak, active, __ATOMIC_RELAXED);
@@ -273,7 +285,7 @@ bool PageTable::share(u64 base, u64 end, PageTable &child, u64 destination) {
     u64 destination_base{};
     u64 *targets = nullptr;
     Path path;
-    return visit(base, end, false, [&](u64 va, u64 &entry) {
+    return source_.visit(base, end, false, [&](u64 va, u64 &entry) {
         if (!(entry & private_page))
             panic("private mapping without a frame reference");
         const auto pa = entry & address_bits;
@@ -291,7 +303,11 @@ bool PageTable::share(u64 base, u64 end, PageTable &child, u64 destination) {
         if (*target)
             panic("overlapping COW ranges");
         retain(pa);
-        entry &= ~(writable | dirty);
+        if (entry & writable) {
+            entry &= ~(writable | dirty);
+            first_ = min(first_, va);
+            limit_ = max(limit_, va + page_size);
+        }
         *target = entry;
         path.added();
         return true;

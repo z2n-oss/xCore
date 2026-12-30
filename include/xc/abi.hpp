@@ -262,9 +262,11 @@ struct Statistics {
     u64 processes, threads, memory_objects, handles, in_flight;
     u64 submissions, replies, context_switches, preemptions;
     u64 ipc_routed, ipc_ordered, ipc_queued, ipc_local, ipc_remote;
-    u64 idle_polls, idle_hits;
+    u64 idle_polls, idle_hits, root_reuses;
+    u64 word_cached, word_resolved, word_ordered, word_early;
     u64 demand_faults, cow_copies, forks;
     u64 tlb_batches, tlb_targets, tlb_acknowledged, tlb_departures, tlb_ipis, tlb_full;
+    u64 tlb_drains, tlb_drain_targets;
     u64 switches[max_cpus];
     u64 timer_irqs[max_cpus];
     u32 cpus;

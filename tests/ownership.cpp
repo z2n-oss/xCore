@@ -27,6 +27,10 @@ std::mutex frame_guard;
 thread_local unsigned owner_cpu{};
 bool simulate_remote, pending;
 usize published_count;
+u64 published_base;
+unsigned batches, drains;
+thread_local bool pressure;
+thread_local unsigned watermark_reads;
 
 void require(bool value, const char *why) {
     if (!value) {
@@ -356,6 +360,78 @@ void retirement() {
     simulate_remote = false;
 }
 
+void unchanged_translations() {
+    constexpr auto base = 1ull << 40;
+    constexpr auto length = 128 * page_size;
+    Space space;
+    require(space.create(false) &&
+                space.map({.length = length, .address = base}, {}, Access::read_write) == base,
+            "untouched reservation");
+    simulate_remote = true;
+    const auto old_drains = drains;
+    const auto old_batches = batches;
+    require(space.unmap(base, length) == Status::ok && drains == old_drains &&
+                batches == old_batches,
+            "empty reservation forced an eviction");
+    require(space.map({.length = length, .address = base}, {}, Access::read_write) == base,
+            "reuse empty range");
+    const auto last = base + length - page_size;
+    const auto pa = space.physical(last, Access::write);
+    require(pa && space.protect(last, page_size, Access::read) == Status::ok && !pending &&
+                batches == old_batches + 1 && published_base == last && published_count == 1,
+            "single changed translation");
+    require(space.protect(last, page_size, Access::read) == Status::ok &&
+                space.protect(last, page_size, Access::read, true) == Status::ok &&
+                space.protect(last, page_size, Access::read_write) == Status::denied &&
+                space.protect(last, 2 * page_size, Access::read) == Status::missing &&
+                batches == old_batches + 1,
+            "same access must check holes, seal the range and avoid redundant IPIs");
+    require(space.unmap(base, length) == Status::ok && drains == old_drains + 1 && !refs(pa),
+            "late populated leaf needs exactly one drain");
+    simulate_remote = false;
+}
+
+void partial_downgrade() {
+    constexpr auto base = 1ull << 39;
+    constexpr auto target = 2 * base + (1ull << 21) - page_size;
+    PageTable parent;
+    PageTable child;
+    require(parent.create() && child.create(), "sharing roots");
+    const auto first = allocate(), second = allocate();
+    require(parent.insert(base, first, Access::read_write, true) &&
+                parent.insert(base + page_size, second, Access::read_write, true),
+            "sharing source");
+    // The second target needs a fourth table frame. Fail after downgrading
+    // only the first source leaf. Rollback must wait for that leaf alone.
+    budget = 3;
+    simulate_remote = true;
+    const auto before = batches;
+    {
+        PageTable::Sharing sharing(parent);
+        require(!sharing.copy(base, base + 2 * page_size, child, target) && !pending &&
+                    refs(first) == 2 && refs(second) == 1,
+                "partial share failed at the wrong point");
+    }
+    require(!pending && batches == before + 1 && published_base == base && published_count == 1,
+            "partial downgrade did not finish before rollback");
+    budget = -1;
+    {
+        PageTable::Sharing sharing(parent);
+        require(sharing.copy(base, base + page_size, child, target - page_size),
+                "share an already read-only leaf");
+    }
+    require(batches == before + 1 && !pending, "repeated COW issued another batch");
+    pressure = true;
+    watermark_reads = 0;
+    require(parent.acquire(base, false, false) == first &&
+                parent.acquire(base + page_size, true, false) == second && !watermark_reads,
+            "resident access checked allocator pressure");
+    require(parent.acquire(base, true, false) == std::unexpected(Status::no_memory) &&
+                watermark_reads == 1 && refs(first) == 3,
+            "failed COW did not preserve the old frame");
+    pressure = simulate_remote = false;
+}
+
 void table_occupancy() {
     static_assert(!std::is_copy_constructible_v<PageTable>);
     constexpr auto base = 1ull << 39;
@@ -406,13 +482,17 @@ void table_occupancy() {
                 "sparse COW setup");
         ++mapped;
     }
-    require(tree.share(base, base + length, tree, target) && refs(frame.get()) == 1 + 2 * mapped,
-            "COW across non-aligned table boundaries");
+    {
+        PageTable::Sharing sharing(tree);
+        require(sharing.copy(base, base + length, tree, target) &&
+                    refs(frame.get()) == 1 + 2 * mapped,
+                "COW across non-aligned table boundaries");
+    }
     change(base, base + length, Access::none, true);
     change(target, target + length, Access::read, false);
     for (unsigned i = 0; i < count; ++i) {
         const auto expected = i % 7 == 3 ? 0 : frame.get();
-        require(tree.acquire(target + i * page_size, false, false) == expected,
+        require(tree.acquire(target + i * page_size, false, false).value_or(0) == expected,
                 "copied sparse slot");
     }
     change(target, target + length, Access::none, true);
@@ -446,6 +526,10 @@ bool snapshot(int limit) {
 } // namespace
 
 namespace kernel {
+unsigned arch::cpu_count() {
+    return arch::max_cpus;
+}
+
 unsigned arch::cpu() {
     return owner_cpu;
 }
@@ -462,15 +546,19 @@ u64 kernel_root() {
 }
 
 bool under_pressure() {
-    return false;
+    ++watermark_reads;
+    return pressure;
 }
 
 void Residency::revoke() {
     require(!pending, "revoke while invalidating");
+    ++drains;
 }
 
-bool Residency::issue(u64, usize count) {
+bool Residency::issue(u64 first, usize count) {
     require(!pending, "overlapping batch");
+    ++batches;
+    published_base = first;
     published_count = count;
     pending = simulate_remote;
     return pending;
@@ -544,6 +632,10 @@ int main() {
     shared_publication();
     empty();
     retirement();
+    empty();
+    unchanged_translations();
+    empty();
+    partial_downgrade();
     empty();
     table_occupancy();
     empty();

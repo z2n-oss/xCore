@@ -19,7 +19,8 @@ struct alignas(64) Cpu {
     vm::Residency *active{};
     u64 fs_base{};
     u64 switches{}, ticks{}, preemptions{};
-    u64 local_wakes{}, remote_wakes{}, polls{}, hits{};
+    u64 local_wakes{}, remote_wakes{}, polls{}, hits{}, root_reuses{};
+    u64 word_cached{}, word_resolved{}, word_ordered{}, word_early{};
     u32 notifications{};
     index::LocalQueue<max_threads> ready;
     index::Deadlines<max_threads> timers;
@@ -444,6 +445,9 @@ void vm::Residency::revoke() {
     }
     if (!pending)
         return;
+    auto &events = counters.local();
+    events.drains.add();
+    events.drain_targets.add(__builtin_popcount(pending));
     __atomic_store_n(&evict_, 1, __ATOMIC_RELEASE);
     arch::notify_peers(pending, arch::tlb_vector);
     // Re-entry needs the VM lock held by the caller. Departing CPUs
@@ -487,7 +491,14 @@ void read_cpu_stats(Statistics &out) {
         out.ipc_remote += __atomic_load_n(&cpu.remote_wakes, __ATOMIC_RELAXED);
         out.idle_hits += __atomic_load_n(&cpu.hits, __ATOMIC_RELAXED);
         out.idle_polls += __atomic_load_n(&cpu.polls, __ATOMIC_RELAXED);
+        out.root_reuses += __atomic_load_n(&cpu.root_reuses, __ATOMIC_RELAXED);
+        out.word_cached += __atomic_load_n(&cpu.word_cached, __ATOMIC_RELAXED);
+        out.word_resolved += __atomic_load_n(&cpu.word_resolved, __ATOMIC_RELAXED);
+        out.word_ordered += __atomic_load_n(&cpu.word_ordered, __ATOMIC_RELAXED);
+        out.word_early += __atomic_load_n(&cpu.word_early, __ATOMIC_RELAXED);
         const auto &events = vm::counters.per_cpu[i];
+        out.tlb_drains += events.drains.read();
+        out.tlb_drain_targets += events.drain_targets.read();
         out.demand_faults += events.demand_faults.read();
         out.cow_copies += events.cow_copies.read();
         out.tlb_batches += events.batches.read();
@@ -668,6 +679,7 @@ static Result<Return> try_word(arch::Frame &frame, unsigned index, Guard &memory
         Claim claim;
         if (!claim.try_acquire(bucket.lock))
             return std::unexpected(Status::busy);
+        increment(resolved ? local.word_resolved : local.word_cached);
         if (Call(frame.rax) == Call::wake_word) {
             frame.rax = bucket.wake(word, p, frame.rsi,
                                     [&](Thread &peer) { resume_peer(peer, index, false); });
@@ -857,6 +869,7 @@ static Return transition(arch::Frame *frame) {
                 if (candidate.pa && !candidate.shared) {
                     for (unsigned n = 0; n < 8; ++n) {
                         if (!candidate.matches(u32(frame->rsi))) {
+                            increment(local.word_early);
                             frame->rax = result(Status::conflict);
                             return {frame};
                         }
@@ -874,6 +887,7 @@ static Return transition(arch::Frame *frame) {
                 local.word_cache.remember(*p, *word);
                 if (auto action = try_word(*frame, index, memory, &*word))
                     return *action;
+                increment(local.word_ordered);
                 frame->rax = ordered_word(*word, *current, *frame, state);
             }
         } else if (!syscall || !handle_control(*current, *frame, state)) {
@@ -1011,6 +1025,7 @@ static Return await_post(unsigned index) {
     if (!local.changes.pending()) {
         auto next = dispatch(local.take(index), index);
         if (local.active == &next.selected->process->space.residents()) {
+            increment(local.root_reuses);
             restore_thread(*next.selected, index, true);
             return {next.frame, nullptr, false, next.wakes};
         }

@@ -70,6 +70,10 @@ int main(int argc, char **argv) try {
          "busy,ipc_tsc,yield_tsc,wake_tsc,ipc_p50,ipc_p95,ipc_p99,"
          "yield16_p50,yield16_p95,yield16_p99,wake_p50,wake_p95,wake_p99"},
         {"relays", "relays", "RELAYS", "retries,p50,p95,p99"},
+        {"unchanged", "vmparallel unchanged", "UNCHANGED",
+         "protect_p50,protect_p95,protect_p99,protect_batches,protect_drains,"
+         "snapshot_p50,snapshot_p95,snapshot_p99,snapshot_batches,snapshot_drains,"
+         "unmap_p50,unmap_p95,unmap_p99,unmap_batches,unmap_drains"},
         {"deadlines", "deadlines", "DEADLINES", "p50_ms,p95_ms,p99_ms"},
         {"dispatch", "dispatch", "DISPATCH", "p50,p95,p99"},
         {"shoot", "vmparallel shoot", "SHOOT", "p50,p95,p99"}};
@@ -101,6 +105,10 @@ int main(int argc, char **argv) try {
         }
         if (workload == "relays") {
             emit(relay_sample(text, cpus));
+            continue;
+        }
+        if (workload == "unchanged") {
+            emit(unchanged_sample(text));
             continue;
         }
         if (workload == "deadlines") {

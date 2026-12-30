@@ -120,6 +120,22 @@ inline auto relay_sample(std::string_view text, uint64_t cpus) {
     return times;
 }
 
+inline auto unchanged_sample(std::string_view text) {
+    require(field(text, "samples=") == 128 && field(text, "pages=") == 128 &&
+                field(text, "elapsed_tsc="),
+            "missing no-change samples");
+    std::array<uint64_t, 15> values{};
+    unsigned pos = 0;
+    for (auto key : {"protect", "snapshot", "unmap"}) {
+        for (auto suffix : {"_p50=", "_p95=", "_p99=", "_batches=", "_drains="})
+            values[pos++] = field(text, std::string(key) + suffix);
+        require(values[pos - 5] && values[pos - 5] <= values[pos - 4] &&
+                    values[pos - 4] <= values[pos - 3],
+                "invalid no-change percentiles");
+    }
+    return values;
+}
+
 inline auto deadline_sample(std::string_view text, uint64_t cpus) {
     require(field(text, "rounds=") == 24 && field(text, "sleeps=") == cpus * 12 &&
                 field(text, "timeouts=") == cpus * 12 && field(text, "migrations=") == cpus * 2 &&

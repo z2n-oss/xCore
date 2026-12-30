@@ -2,7 +2,7 @@
 #include "frames.hpp"
 #include "tlb.hpp"
 #include "index/ranges.hpp"
-#include <xc/abi.hpp>
+#include <xc/result.hpp>
 
 namespace kernel::vm {
 inline constexpr u64 user_min = index::minimum_address, user_end = index::end_address;
@@ -21,6 +21,7 @@ struct Counters {
     struct alignas(64) Events {
         LocalCount demand_faults, cow_copies;
         LocalCount batches, targets, acknowledged, departures, ipis, full;
+        LocalCount drains, drain_targets;
     };
 
     Events per_cpu[abi::max_cpus];
@@ -122,8 +123,23 @@ class PageTable {
     bool create();
     void destroy();
     bool insert(u64 va, u64 pa, Access access, bool owned);
-    u64 acquire(u64 va, bool writing, bool allow_allocation);
+    [[nodiscard]] Result<u64> acquire(u64 va, bool writing, bool privileged);
     void change(u64 base, u64 end, Access access, bool erase, Retirement &retired);
-    bool share(u64 base, u64 end, PageTable &child, u64 destination);
+
+    // Cover all source ranges in a snapshot or fork. Complete a partial
+    // downgrade even if construction of a later leaf fails.
+    class [[nodiscard]] Sharing {
+        PageTable &source_;
+        u64 first_{user_end}, limit_{};
+
+      public:
+        explicit Sharing(PageTable &source) : source_(source) {}
+
+        Sharing(const Sharing &) = delete;
+        Sharing &operator=(const Sharing &) = delete;
+        ~Sharing();
+
+        [[nodiscard]] bool copy(u64 base, u64 end, PageTable &child, u64 destination);
+    };
 };
 } // namespace kernel::vm

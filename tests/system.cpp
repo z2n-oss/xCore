@@ -141,6 +141,7 @@ void stress(Guest &guest, const Config &config) {
                 "missing IPC fast path or invalid polling counters\n" + routing + after);
         routing = std::move(after);
     }
+    unchanged_sample(guest.expect("vmparallel unchanged", "UNCHANGED PASS cpus=" + config.cpus));
     target_sample(guest.expect("targets", "TARGETS PASS cpus=" + config.cpus), cpus);
     sparse_sample(guest.expect("sparse", "SPARSE PASS cpus=" + config.cpus), cpus);
     alias_sample(guest.expect("aliases", "ALIASES PASS cpus=" + config.cpus), cpus);

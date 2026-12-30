@@ -605,6 +605,125 @@ int sweep(u32 cpus) {
     return 0;
 }
 
+struct Series {
+    u64 ticks[sweep_samples]{};
+    u64 batches{}, drains{};
+
+    // Sample counters per call so dropping the previous view or reserving
+    // an untouched range cannot contribute to the operation being timed.
+    auto measure(u32 round, auto operation) {
+        const auto before = statistics();
+        const auto start = benchmark::timestamp();
+        auto result = operation();
+        const auto end = benchmark::timestamp();
+        const auto after = statistics();
+        if (round >= warmup && end > start && after.tlb_batches >= before.tlb_batches &&
+            after.tlb_drains >= before.tlb_drains) {
+            ticks[round - warmup] = end - start;
+            batches += after.tlb_batches - before.tlb_batches;
+            drains += after.tlb_drains - before.tlb_drains;
+        }
+        return result;
+    }
+};
+
+bool unchanged(u32 cpus) {
+    constexpr u32 pages = 128;
+    auto page = Mapping::allocate(1);
+    auto source = Mapping::allocate(1);
+    if (!page || !source)
+        return false;
+    auto *read_only = page->data<volatile u64>();
+    auto *original = source->data<volatile u64>();
+    for (u32 id = 0; id < cpus; ++id) {
+        read_only[id * stride] = tag(0, id, 1);
+        original[id * stride] = tag(0, id, 2);
+    }
+    if (page->protect(Access::read) != Status::ok)
+        return false;
+    // Keep the initial view alive so the source stays shared, even
+    // between releasing one measured snapshot and taking the next.
+    auto anchor = source->snapshot();
+    if (!anchor)
+        return false;
+    Mapping view;
+    Series protect, snapshot, unmap;
+    if (!together(cpus, [&](Lane &lane) {
+            const auto id = lane.id;
+            const auto slot = id * stride;
+            for (auto &r = lane.round; r < warmup + sweep_samples; ++r) {
+                if (read_only[slot] != tag(0, id, 1) || original[slot] != tag(0, id, 2))
+                    return lane.fail("prime unchanged");
+                if (!lane.meet())
+                    return false;
+                if (!id) {
+                    if (protect.measure(r, [&] { return page->protect(Access::read); }) !=
+                        Status::ok)
+                        return lane.fail("repeat protect");
+                    auto copy = snapshot.measure(r, [&] { return source->snapshot(); });
+                    if (!copy)
+                        return lane.fail("repeat snapshot");
+                    view = std::move(*copy);
+                }
+                if (!lane.meet())
+                    return false;
+                if (cpu() != id || read_only[slot] != tag(0, id, 1) ||
+                    original[slot] != tag(0, id, 2) ||
+                    view.data<volatile u64>()[slot] != tag(0, id, 2) ||
+                    anchor->data<volatile u64>()[slot] != tag(0, id, 2))
+                    return lane.fail("unchanged readback");
+                if (!lane.meet())
+                    return false;
+                if (!id) {
+                    if (view.unmap() != Status::ok)
+                        return lane.fail("release view");
+                    auto empty = Mapping::allocate(pages);
+                    if (!empty)
+                        return lane.fail("reserve untouched");
+                    const auto address = empty->address();
+                    if (unmap.measure(r, [&] { return empty->unmap(); }) != Status::ok ||
+                        protect_range(address, pages * page_size, Access::read) != Status::missing)
+                        return lane.fail("untouched unmap");
+                }
+                if (!lane.meet())
+                    return false;
+            }
+            return true;
+        }))
+        return false;
+
+    original[0] = ~tag(0, 0, 2);
+    if (anchor->data<volatile u64>()[0] != tag(0, 0, 2) ||
+        detail::invoke(abi::Call::stats, page->address()) != i32(Status::fault))
+        return false;
+
+    u64 elapsed = 0;
+    Text<512> out;
+    out.append("UNCHANGED PASS cpus=").decimal(cpus).append(" samples=").decimal(sweep_samples);
+    out.append(" pages=").decimal(pages);
+    const auto append = [&](const char *name, Series &series) {
+        for (auto time : series.ticks) {
+            if (!time)
+                return false;
+            elapsed += time;
+        }
+        const auto rank = benchmark::percentiles(series.ticks, sweep_samples);
+        const auto field = [&](const char *suffix, u64 value) {
+            out.append(' ').append(name).append(suffix).decimal(value);
+        };
+        field("_p50=", rank.p50);
+        field("_p95=", rank.p95);
+        field("_p99=", rank.p99);
+        field("_batches=", series.batches);
+        field("_drains=", series.drains);
+        return true;
+    };
+    if (!append("protect", protect) || !append("snapshot", snapshot) || !append("unmap", unmap))
+        return false;
+    out.append(" elapsed_tsc=").decimal(elapsed).append('\n');
+    return !out.truncated() && print(out.c_str()) == Status::ok;
+}
+
 int run(u32 cpus) {
     u64 ticks[samples]{};
     if (!publish(cpus) || !remap(cpus) || !revoke(1, cpus) || !revoke(2, cpus) ||
@@ -647,6 +766,12 @@ int app_main(const abi::Startup &startup) {
         return 1;
     }
     ScopeExit restore{[&] { (void)set_affinity(mask); }};
+    if (equal(startup.args, "unchanged")) {
+        if (shoot::unchanged(cpus))
+            return 0;
+        line("UNCHANGED FAIL");
+        return 1;
+    }
     if (equal(startup.args, "sweep"))
         return shoot::sweep(cpus);
     if (equal(startup.args, "shoot"))

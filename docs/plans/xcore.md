@@ -124,7 +124,8 @@ results at each layer.
 | Relay and exit regressions | All 18 KVM checks and dual-core TCG volume passed. Retire checks 12 joins, 12 racing stops and 144 replies. Each relay completes 256 real waits and wakes per CPU. |
 | Distributed word waits | All 18 KVM checks, 2/4/8-CPU TCG system runs, three additional KVM volume and SMP pairs and host scheduler ThreadSanitizer passed. [Guest results](../benchmarks/README.md#address-waits) distinguish wake attempts from 2,048 guaranteed eight-CPU waits. Rechecked COW, access removal, 65-page unmap and cross-process remap. |
 | Logical xAPIC destinations | All 18 KVM checks and three TCG system boots passed. The [target sweep](../benchmarks/README.md#interrupt-destinations) covers 792 samples and every guest CPU count from 2 to 8. The sparse workload exposed region serialization on distinct keys. |
+| Translation edits | Full KVM suite, expanded allocation rollback and Clang address, undefined behavior and leak checks passed. Across 27 optimized guest runs the [unchanged operations](../benchmarks/README.md#unchanged-translations) triggered no remote invalidations or drains. |
 
 ## Agent handoff
 
-Remove redundant invalidations while preserving partial COW rollback. Compare sparse page ownership and physical release batches.
+Compare address caches and ownership of sparse shared pages. Test batch physical release, then finish device and service control review.

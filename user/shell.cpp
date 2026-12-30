@@ -300,7 +300,22 @@ class Shell {
             .decimal(s.ipc_remote);
         line(text.c_str());
         text.clear();
-        text.append("idle_polls=").decimal(s.idle_polls).append(" idle_hits=").decimal(s.idle_hits);
+        text.append("idle_polls=")
+            .decimal(s.idle_polls)
+            .append(" idle_hits=")
+            .decimal(s.idle_hits)
+            .append(" root_reuses=")
+            .decimal(s.root_reuses);
+        line(text.c_str());
+        text.clear();
+        text.append("word_cached=")
+            .decimal(s.word_cached)
+            .append(" word_resolved=")
+            .decimal(s.word_resolved)
+            .append(" word_ordered=")
+            .decimal(s.word_ordered)
+            .append(" word_early=")
+            .decimal(s.word_early);
         line(text.c_str());
         text.clear();
         text.append("pages_populated=")
@@ -327,6 +342,12 @@ class Shell {
             .decimal(s.tlb_ipis)
             .append(" tlb_full=")
             .decimal(s.tlb_full);
+        line(text.c_str());
+        text.clear();
+        text.append("tlb_drains=")
+            .decimal(s.tlb_drains)
+            .append(" tlb_drain_targets=")
+            .decimal(s.tlb_drain_targets);
         line(text.c_str());
         for (unsigned i = 0; i < s.cpus; ++i) {
             text.clear();

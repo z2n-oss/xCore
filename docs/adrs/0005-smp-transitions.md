@@ -146,13 +146,18 @@ Invalidate up to four pages individually on this target. Reload CR3 for
 larger runs and when unlinking paging structures. See the
 [range measurements](../benchmarks/README.md#translation-invalidation).
 The writer overlaps the wait with interval updates. It can retire up to
-64 consecutive leaves and six ancestors on the stack. Larger unmaps,
-device lease changes and failed table construction drain residency first.
+64 consecutive leaves and six ancestors on the stack. Large unmaps drain residency just before the first populated leaf is
+removed. Untouched reservations have no reader translations to retire.
+Device lease changes and failed table construction also drain residency.
 An unmap pins detached shared objects through wait cancellation so physical
 addresses cannot be reused as unrelated wait keys.
 
 A snapshot shares frames and clears write permission in both views, then
-retires stale write permissions before returning. A concurrent writer that
+retires stale write permissions before returning. A scope-bound sharing
+batch covers the span of actual downgrades, including partial failure.
+An already protected source needs no invalidation. Permission changes
+still validate every interval before skipping a redundant edit. See the
+[unchanged translation measurements](../benchmarks/README.md#unchanged-translations). A concurrent writer that
 misses in the TLB waits for the VM lock. A store through a still-writable
 old translation precedes the last acknowledgment. A fault which replaces a
 COW frame first removes the old translation, waits for readers, then makes

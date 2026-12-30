@@ -805,3 +805,31 @@ commands and 1,536 target acknowledgements or departures. The check
 validates those totals separately in every sample. The mask uses the
 [flat logical model](https://cdrdv2-public.intel.com/835754/253668-sdm-vol-3a.pdf#page=415)
 for up to eight xAPIC destinations.
+
+## Unchanged translations
+
+`XCORE_WORKLOAD=unchanged` runs `vmparallel unchanged`. All CPUs keep
+the same root resident. After 16 warmup rounds the writer repeats three
+operations 128 times each. Readers inspect the live mappings between
+steps. The writer measures only the calls listed below. Reserving a new
+range and dropping the last snapshot are outside the timing window.
+The table gives median per-run p99 TSC at eight CPUs.
+
+| Operation | Previous | Check changes | Previous notifications per run | After |
+| --- | ---: | ---: | --- | ---: |
+| Protect a read-only page as read-only | 7,118 | 388 | 128 batches | 0 |
+| Snapshot a page with an existing COW view | 7,424 | 858 | 128 batches | 0 |
+| Unmap 128 untouched pages | 10,070 | 636 | 128 drains | 0 |
+
+See the [54 samples](unchanged.csv) and [270 control measurements](change-control.csv).
+Median total time for all 384 calls on eight CPUs changed from 2,980,364
+to 223,260. These savings apply when there is no permission to revoke.
+The ordinary shootdown workload still changes permissions. Its median
+elapsed time was 1,776,744 before and 1,807,636 after. The runtime now
+reports full-root evictions of remote residents in `tlb_drains` separately
+from invalidation commands with per-target acknowledgements.
+
+The [host checks](../../tests/ownership.cpp) independently assert no
+notifications for unchanged mappings. They also force a failed snapshot
+across a page-table boundary. It must invalidate precisely the leaf
+already downgraded before rollback can release the partial view.
