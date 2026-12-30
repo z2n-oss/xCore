@@ -6,7 +6,7 @@ toolchain("xc-llvm")
     set_toolset("cc", "clang")
     set_toolset("cxx", "clang++")
     set_toolset("as", "clang")
-    set_toolset("ld", "ld.lld")
+    set_toolset("ld", "ld@ld.lld")
     set_toolset("ar", "llvm-ar")
 toolchain_end()
 set_allowedmodes("debug", "release")
@@ -47,31 +47,15 @@ end
 local function elf(name, script)
     freestanding(name, "x86_64-unknown-none-elf")
         set_filename(name .. ".elf")
-        set_toolset("ld", "ld.lld")
+        set_toolset("ld", "ld@ld.lld")
         add_cxxflags("-fno-pic", "-fno-pie", {force = true})
-        add_ldflags("-T" .. script, "--gc-sections", "-z", "max-page-size=4096",
+        add_ldflags("--gc-sections", "-z", "max-page-size=4096",
                     "--build-id=none", {force = true})
-        add_extrafiles(script)
+        add_files(script)
 end
 
 host_tool("mkimage", "tools/image.cpp")
     add_includedirs("boot/uefi")
-target_end()
-
-freestanding("uefi", "x86_64-pc-windows-msvc")
-    set_filename("BOOTX64.EFI")
-    add_files("boot/uefi/*.cpp", "boot/uefi/*.S")
-    add_cxxflags("-mno-stack-arg-probe", "-mgeneral-regs-only", {force = true})
-    set_toolset("ld", "lld-link")
-    add_ldflags("/subsystem:efi_application", "/entry:efi_main", "/nodefaultlib",
-                "/machine:x64", "/timestamp:0", "/opt:ref",
-                "/alternatename:xc_payload=empty_payload", {force = true})
-target_end()
-
-elf("kernel", "kernel/arch/x86_64/kernel.ld")
-    add_files("kernel/*.cpp", "kernel/arch/x86_64/*.cpp", "kernel/arch/x86_64/*.S")
-    add_includedirs("kernel")
-    add_cxxflags("-mcmodel=kernel", "-mgeneral-regs-only", {force = true})
 target_end()
 
 host_tool("contracts", "tests/contracts.cpp")
@@ -79,37 +63,96 @@ host_tool("contracts", "tests/contracts.cpp")
     add_tests("boot")
 target_end()
 
+elf("kernel", "kernel/arch/x86_64/kernel.ld")
+    set_policy("build.fence", true)
+    add_files("kernel/*.cpp", "kernel/arch/x86_64/*.cpp", "kernel/arch/x86_64/*.S")
+    add_includedirs("kernel")
+    add_cxxflags("-mcmodel=kernel", "-mgeneral-regs-only", {force = true})
+target_end()
+
+-- Both adapters link the same freestanding code with different resource objects.
+freestanding("adapter", "x86_64-pc-windows-msvc")
+    set_kind("object")
+    add_files("boot/uefi/*.cpp", "boot/uefi/*.S")
+    add_cxxflags("-mno-stack-arg-probe", "-mgeneral-regs-only", {force = true})
+target_end()
+
+local function application(name, filename)
+    target(name)
+        set_default(false)
+        set_kind("binary")
+        set_filename(filename)
+        set_toolchains("xc-llvm")
+        set_toolset("ld", "lld-link")
+        add_deps("adapter")
+        add_asflags("--target=x86_64-pc-windows-msvc", {force = true})
+        add_ldflags("/subsystem:efi_application", "/entry:efi_main", "/nodefaultlib",
+                    "/machine:x64", "/timestamp:0", "/opt:ref", {force = true})
+end
+
+application("uefi", "BOOTX64.EFI")
+    add_files("boot/external.S")
+target_end()
+
+target("archive")
+    set_default(false)
+    set_kind("binary")
+    set_filename("boot.xar")
+    set_policy("build.fence", true)
+    add_deps("mkimage")
+    on_link("tools.package")
+target_end()
+
+-- Clang's assembler omits .incbin inputs from its generated dependency file.
+rule("xcore.payload")
+    on_buildcmd_file(function (target, batch, source, opt)
+        local object = target:objectfile(source)
+        table.insert(target:objectfiles(), object)
+        batch:show_progress(opt.progress, "embedding %s", source)
+        batch:compile(source, object)
+        batch:add_depfiles(source, "boot/xcore.cfg", target:dep("kernel"):targetfile(),
+                           target:dep("archive"):targetfile())
+        batch:set_depmtime(os.mtime(object))
+        batch:set_depcache(target:dependfile(object))
+    end)
+rule_end()
+
+application("efi", "xcore.efi")
+    add_deps("kernel", "archive")
+    add_asflags("-Wa,-I$(builddir)/$(mode)", {force = true})
+    add_files("boot/embedded.S", {rules = {"xcore.payload", override = true}})
+    on_run("tools.run")
+    after_clean(function (target)
+        os.rm(path.join(target:targetdir(), "esp/EFI/BOOT/BOOTX64.EFI"))
+    end)
+target_end()
 
 target("image")
-    set_kind("phony")
-    add_deps("kernel", "uefi", "mkimage")
-    on_build(function (target)
-        local args = {path.join(target:targetdir(), "xcore.img"),
-                      target:dep("uefi"):targetfile(), target:dep("kernel"):targetfile(),
-                      "boot/xcore.cfg"}
-        os.vrunv(target:dep("mkimage"):targetfile(), args)
-        local dir = path.absolute(target:targetdir())
-        os.vrunv("clang", {"--target=x86_64-pc-windows-msvc", "-c", path.absolute("boot/embedded.S"),
-                          "-o", "embedded.obj"}, {curdir = dir})
-        local out = path.join(dir, "xcore.efi")
-        local link = {"/subsystem:efi_application", "/entry:efi_main", "/nodefaultlib",
-                      "/machine:x64", "/timestamp:0", "/opt:ref", "/out:" .. out,
-                      path.join(dir, "embedded.obj")}
-        table.join2(link, target:dep("uefi"):objectfiles())
-        os.vrunv("lld-link", link)
-        os.mkdir(path.join(dir, "esp/EFI/BOOT"))
-        os.cp(out, path.join(dir, "esp/EFI/BOOT/BOOTX64.EFI"))
-    end)
-    on_run(function (target)
-        import("tools.run", {rootdir = os.projectdir()})(target, false)
-    end)
+    set_default(false)
+    set_kind("binary")
+    set_filename("xcore.img")
+    add_deps("kernel", "uefi", "mkimage", "archive")
+    on_link("tools.package")
+    on_run("tools.run")
 target_end()
 
-target("efi")
-    set_default(false)
+target("xcore")
     set_kind("phony")
-    add_deps("image")
-    on_run(function (target)
-        import("tools.run", {rootdir = os.projectdir()})(target, true)
-    end)
+    add_deps("image", "efi")
+    on_run("tools.run")
 target_end()
+
+task("lint")
+    set_menu {usage = "xmake lint", description = "Check formatting and run clang-tidy."}
+    on_run(function ()
+        import("lib.detect.find_tool")
+        assert(find_tool("clang-tidy") and find_tool("clang-format"), "LLVM tools required")
+        local files = {}
+        for _, dir in ipairs({"boot", "common", "include", "kernel", "tests", "tools", "user"}) do
+            table.join2(files, os.files(dir .. "/**.cpp"), os.files(dir .. "/**.hpp"))
+        end
+        os.vrunv("clang-format", table.join({"--dry-run", "--Werror"}, files))
+        os.vrunv("clang-tidy", {"--verify-config", "--config-file=.clang-tidy"})
+        os.execv(os.programfile(), {"check", "clang.tidy", "--quiet", "--configfile=.clang-tidy"})
+    end)
+task_end()

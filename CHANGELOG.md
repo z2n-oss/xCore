@@ -10,3 +10,4 @@
 - xmake builds a bootable FAT16 image with a configurable UEFI adapter, a versioned xCore Boot Protocol, a high-half ELF64 kernel and host contract tests.
 - ACPI processor discovery, AP startup, per-CPU descriptor tables and timers, physical frame allocation and isolated page tables.
 - A standalone xCore EFI application embeds the native kernel and boot archive and uses the same boot protocol as the FAT16 image.
+- Independent, incremental image targets and an `xmake lint` task for clang-format and clang-tidy.

@@ -51,6 +51,8 @@ results at each layer.
 | Two- and four-vCPU TCG bring-up | ACPI enumeration and INIT/SIPI startup worked. Each CPU took a local timer interrupt, including after switching to a high-half-only page table. |
 | `clang-format --dry-run --Werror` on C++ sources and headers | Passed with right-aligned pointer declarations. |
 | `llvm-readobj --file-headers --sections build/debug/xcore.efi`, `xmake run efi`, `xmake run image` | Embedded resources and EFI subsystem present. Both images reached the XCBP entry and delivered two local timer interrupts on two CPUs. |
+| xmake dependency audit | Repeated builds dropped from 3.094 s with redundant packing to 0.031 s with no rebuild. Touching the linker script relinked the kernel and both images. Changing only the embedded assembly rebuilt only the single-file image. `xmake clean` removed the archive and both images. `xmake build efi` worked without the FAT16 image. |
+| `xmake lint` | Initial host, adapter and kernel checks passed. A temporary naming violation was rejected by clang-tidy with a nonzero exit code. |
 
 ## Handoff
 

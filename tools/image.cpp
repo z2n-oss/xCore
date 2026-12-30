@@ -9,6 +9,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -29,7 +30,7 @@ Buffer read_file(const std::string &path) {
 Buffer pack(int argc, char **argv) {
     Buffer image(page_size);
     boot::Archive archive{.magic = boot::Archive::signature, .count = 0, .entries = {}};
-    for (int i = 5; i < argc; ++i) {
+    for (int i = 3; i < argc; ++i) {
         const std::string arg(argv[i]);
         const auto split = arg.find('=');
         const auto name = arg.substr(0, split);
@@ -156,28 +157,27 @@ class Volume {
 } // namespace
 
 int main(int argc, char **argv) try {
-    if (argc < 5)
-        throw std::runtime_error("usage: mkimage output loader kernel config [name=path ...]");
-    const auto kernel = read_file(argv[3]);
+    if (argc >= 3 && std::string_view(argv[1]) == "archive") {
+        const auto archive = pack(argc, argv);
+        std::ofstream out(argv[2], std::ios::binary);
+        out.write(reinterpret_cast<const char *>(archive.data()), archive.size());
+        out.close();
+        if (!out)
+            throw std::runtime_error("cannot save boot archive");
+        return 0;
+    }
+    if (argc != 7 || std::string_view(argv[1]) != "volume")
+        throw std::runtime_error("expected archive output [name=path ...] or volume output loader "
+                                 "kernel archive config");
+    const auto kernel = read_file(argv[4]);
     elf::Image image;
-    if (!image.parse({kernel.data(), kernel.size()}, boot::kernel_base,
-                     boot::kernel_base + (64 << 20)))
+    if (!image.parse({kernel.data(), kernel.size()}, boot::kernel_base, boot::kernel_limit))
         throw std::runtime_error("invalid kernel ELF");
-    auto archive = pack(argc, argv);
-    auto config = read_file(argv[4]);
+    auto config = read_file(argv[6]);
     efi::Config parsed;
     if (!parsed.parse({config.data(), config.size()}))
         throw std::runtime_error("invalid adapter config");
-    const auto dir = std::filesystem::path(argv[1]).parent_path();
-    std::ofstream xar(dir / "boot.xar", std::ios::binary);
-    std::ofstream command(dir / "embedded.cfg");
-    xar.write(reinterpret_cast<const char *>(archive.data()), archive.size());
-    command << "init=" << parsed.init;
-    xar.close();
-    command.close();
-    if (!xar || !command)
-        throw std::runtime_error("cannot write embedded resources");
-    Volume(read_file(argv[2]), kernel, archive, config).save(argv[1]);
+    Volume(read_file(argv[3]), kernel, read_file(argv[5]), config).save(argv[2]);
     return 0;
 } catch (const std::exception &error) {
     std::cerr << "mkimage: " << error.what() << '\n';

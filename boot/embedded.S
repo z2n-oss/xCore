@@ -13,7 +13,7 @@ archive_end:
 
 .section .config,"dr"
 command:
-.incbin "embedded.cfg"
+.incbin "boot/xcore.cfg"
 command_end:
 .byte 0
 
