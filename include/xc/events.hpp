@@ -10,6 +10,15 @@ class EventLoop {
     abi::Submissions *sq_;
     const abi::Completions *cq_;
 
+    template <class F> Status enqueue(F write) {
+        const u32 tail = sq_->tail;
+        if (tail - __atomic_load_n(&cq_->submitted, __ATOMIC_ACQUIRE) >= abi::depth)
+            return Status::busy;
+        write(sq_->entries[tail % abi::depth]);
+        __atomic_store_n(&sq_->tail, tail + 1, __ATOMIC_RELEASE);
+        return Status::ok;
+    }
+
   public:
     explicit EventLoop(Rings rings = current_rings())
         : sq_(rings.submissions), cq_(rings.completions) {}
@@ -18,12 +27,17 @@ class EventLoop {
     // entirely local until the next enter operation.
     [[nodiscard]] Status post(Handle port, u64 cookie, const Message &message, Handle memory = {},
                               Rights rights = Rights::read) {
-        const u32 tail = sq_->tail;
-        if (tail - __atomic_load_n(&cq_->submitted, __ATOMIC_ACQUIRE) >= abi::depth)
-            return Status::busy;
-        sq_->entries[tail % abi::depth] = {cookie, port, memory, rights, 0, message};
-        __atomic_store_n(&sq_->tail, tail + 1, __ATOMIC_RELEASE);
-        return Status::ok;
+        return enqueue(
+            [&](abi::Submission &item) { item = {cookie, port, memory, rights, 0, message}; });
+    }
+
+    // A successful reply consumes the token without another event for
+    // this thread. Failure posts rejected_reply with the token and cause.
+    [[nodiscard]] Status post_reply(u64 token, Status status = Status::ok,
+                                    const Message &message = {}) {
+        return enqueue([&](abi::Submission &item) {
+            item = {0, {}, {}, {}, 0, message, abi::SubmissionKind::reply, status, token};
+        });
     }
 
     [[nodiscard]] bool try_pop(Event &event) {

@@ -105,6 +105,10 @@ void stress(Guest &guest, const Config &config) {
         if (config.accelerator == "kvm")
             require(field(parallel, "kernel_parallel_peak=") >= 2,
                     "no overlapping kernel snapshot walks");
+        const auto shared = guest.expect("vmparallel", "VMPARALLEL PASS cpus=" + config.cpus);
+        require(field(shared, "rounds=") == 16 && field(shared, "threads=") == cpus * 4 &&
+                    field(shared, "revoke=") == 14,
+                "translation revocation mismatch");
         auto output = guest.expect("smp stress", "SMP PASS cpus=" + config.cpus);
         require(field(output, "rounds=") == 32 && field(output, "increments=") == cpus * 32 * 256 &&
                     field(output, "TLS destructors=") == cpus * 33,

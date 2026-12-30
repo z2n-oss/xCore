@@ -29,3 +29,4 @@
 - Indexed scheduling and deadlines, direct task lookup, wait queues by address and event source, and hierarchical free-slot maps. Shared memory adapts its page index to object size.
 - Direct IPC delivery to waiting receivers, indexed outstanding calls, and guest checks for wait cancellation, shared aliases and simultaneous snapshot workloads.
 - Per-process VM locking, CPU residency masks, local single-page invalidation and shorter syscall paths. A two-to-eight CPU guest benchmark checks kernel overlap, isolation and resource recovery.
+- Asynchronous replies on the same submission ring as requests, batched reply and wait in echo and tmpfs, a host IPC model and a multi-CPU test for permission revocation and COW.

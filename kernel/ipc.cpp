@@ -73,7 +73,8 @@ void fill(Thread &thread) {
 }
 
 Status submit(Thread &thread, const Submission &sqe) {
-    if (sqe.message.length > max_text || sqe.reserved)
+    if (sqe.action != SubmissionKind::request || sqe.token || sqe.status != Status::ok ||
+        sqe.message.length > max_text || sqe.reserved)
         return Status::invalid;
     auto &sender = *thread.process;
     auto *cap = sender.lookup(sqe.port, Object::port);
@@ -206,6 +207,22 @@ i64 enter(Thread &thread, bool wait, u64 timeout) {
         Submission sqe;
         memcpy(&sqe, &q.sq->entries[head % depth], sizeof(sqe));
         __atomic_store_n(&q.cq->submitted, head + 1, __ATOMIC_RELEASE);
+        if (sqe.action == SubmissionKind::reply) {
+            const bool valid = !sqe.reserved && !sqe.cookie && !sqe.port && !sqe.memory &&
+                               sqe.rights == Rights::none;
+            const auto status =
+                valid ? Status(respond(*thread.process, sqe.token, sqe.status, sqe.message))
+                      : Status::invalid;
+            if (status != Status::ok)
+                q.publish([&](Event &event) {
+                    event = {};
+                    event.kind = Kind::rejected_reply;
+                    event.token = sqe.token;
+                    event.status = status;
+                    return true;
+                });
+            continue;
+        }
         ++stats.submissions;
         auto status = submit(thread, sqe);
         if (status != Status::ok)

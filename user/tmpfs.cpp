@@ -17,12 +17,17 @@ int app_main(const abi::Startup &self) {
         if (loop.wait(e) != Status::ok)
             return 1;
         if (stopping(e))
-            return 0;
+            return loop.flush() == Status::ok ? 0 : 1;
+        if (e.kind == Kind::rejected_reply && e.status == Status::denied)
+            continue; // The client has gone away.
+        if (e.kind != Kind::request)
+            return 1;
         UniqueHandle attached(e.memory);
         if (Op(e.message.op) == Op::crash && e.badge == control)
             __builtin_trap();
         Message out{};
         auto status = files.handle(e.message, out);
-        reply(e.token, status, out);
+        if (loop.post_reply(e.token, status, out) != Status::ok)
+            return 1;
     }
 }

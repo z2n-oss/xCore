@@ -189,6 +189,8 @@ struct Message {
     char text[max_text];
 };
 
+enum class SubmissionKind : u32 { request, reply };
+
 struct Submission {
     u64 cookie;
     Handle port;
@@ -196,9 +198,20 @@ struct Submission {
     Rights rights;
     u32 reserved;
     Message message;
+    SubmissionKind action{SubmissionKind::request};
+    Status status{};
+    u64 token{};
 };
 
-enum class Kind : u32 { request, response, interrupt, forked, exited, notification };
+enum class Kind : u32 {
+    request,
+    response,
+    interrupt,
+    forked,
+    exited,
+    notification,
+    rejected_reply
+};
 
 struct Event {
     u64 cookie, token;
@@ -224,7 +237,7 @@ struct alignas(64) Completions {
     alignas(64) Event entries[depth];
 };
 
-static_assert(sizeof(Message) == 192 && sizeof(Submission) == 216 && sizeof(Event) == 232);
+static_assert(sizeof(Message) == 192 && sizeof(Submission) == 232 && sizeof(Event) == 232);
 static_assert(sizeof(Submissions) <= page_size && sizeof(Completions) <= page_size);
 static_assert((depth & (depth - 1)) == 0);
 

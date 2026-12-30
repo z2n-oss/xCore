@@ -23,6 +23,13 @@ the receiver one reply token bound to the targeted process. A service restart
 rebinds the endpoint, completes old requests with a peer error and invalidates
 old reply tokens. Waiting times out independently of the pending request.
 
+A submission can also carry a reply. Successful replies publish directly
+to the original caller's reserved completion. A rejected reply produces a
+local event with the token and error. The submitter needs room for that
+possible error. Draining a batch and waiting for more service work can
+therefore share one entry. A synchronous reply remains available when the
+service needs the delivery result before changing its own state.
+
 ## Alternatives
 
 A generic queue of file and socket operations would require device and file

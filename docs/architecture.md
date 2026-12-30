@@ -70,6 +70,10 @@ blocking convenience function when it has no other work in flight.
 The kernel validates the handle, copies the request and reserves a completion
 credit. A server receives a single-use reply token. A full queue reports
 backpressure. A timeout ends the wait and leaves admitted work outstanding.
+When a receiver is already waiting, a request can go directly into its
+completion page. Otherwise it stays in the service inbox. A server can
+queue replies with `post_reply`, then submit them with the next `flush` or
+kernel wait. Only rejected replies return events to the server.
 A message can grant fewer rights to a shared memory object. File and driver
 operations live in the [service protocol](../user/protocol.hpp).
 

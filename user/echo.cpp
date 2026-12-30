@@ -14,11 +14,16 @@ int app_main(const abi::Startup &) {
         if (loop.wait(e) != Status::ok)
             return 1;
         if (stopping(e))
-            return 0;
+            return loop.flush() == Status::ok ? 0 : 1;
+        if (e.kind == Kind::rejected_reply && e.status == Status::denied)
+            continue; // The client has gone away.
+        if (e.kind != Kind::request)
+            return 1;
         UniqueHandle memory(e.memory);
         switch (Op(e.message.op)) {
         case Op::ping:
-            reply(e.token, Status::ok, e.message);
+            if (loop.post_reply(e.token, Status::ok, e.message) != Status::ok)
+                return 1;
             break;
         case Op::check_memory: {
             auto read = Mapping::map(memory.get());

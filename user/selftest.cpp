@@ -78,6 +78,19 @@ bool rings() {
         if (loop.try_pop(e))
             return false;
     }
+    // Rejections need exactly one completion each. None of these tokens
+    // has been issued to this process.
+    for (u64 i = 0; i < abi::depth; ++i)
+        if (loop.post_reply(i) != Status::ok)
+            return false;
+    if (loop.post_reply(42) != Status::busy || loop.flush() != Status::ok)
+        return false;
+    for (u64 i = 0; i < abi::depth; ++i)
+        if (!loop.try_pop(e) || e.kind != Kind::rejected_reply || e.status != Status::denied ||
+            e.token != i)
+            return false;
+    if (loop.try_pop(e))
+        return false;
     // Reject impossible producer distances without consuming anything.
     auto *sq = current_rings().submissions;
     const auto saved = sq->tail;

@@ -1,0 +1,547 @@
+#include "../kernel/core.hpp"
+#include <xc/events.hpp>
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <random>
+#include <span>
+#include <source_location>
+
+namespace {
+using namespace kernel;
+
+void require(bool ok, const char *why,
+             std::source_location where = std::source_location::current()) {
+    if (!ok) {
+        std::fprintf(stderr, "IPC check failed at line %u: %s\n", where.line(), why);
+        std::abort();
+    }
+}
+
+alignas(page_size) u8 slab[page_size];
+bool allocated;
+u64 waits[max_threads];
+} // namespace
+
+// Run the real rings, capability table and region allocator on the host.
+// The host supplies one frame for region metadata and explicit wakeups.
+namespace kernel {
+Thread threads[max_threads]{};
+Statistics stats{};
+TicketLock scheduler_lock;
+
+[[noreturn]] void panic(const char *reason) {
+    std::fprintf(stderr, "kernel panic: %s\n", reason);
+    std::abort();
+}
+
+namespace vm {
+u64 allocate() {
+    require(!allocated, "unexpected second frame");
+    allocated = true;
+    return reinterpret_cast<u64>(slab) - boot::direct_base;
+}
+
+void release(u64 pa) {
+    require(allocated && direct(pa) == slab, "foreign or duplicate frame release");
+    allocated = false;
+}
+
+bool under_pressure() {
+    return false;
+}
+
+void Space::destroy() {
+    require(!root(), "unexpected address space");
+}
+
+Result<u64> Space::map(const MapRequest &, Region *, Access) {
+    panic("unexpected mapping");
+}
+} // namespace vm
+
+bool take_interrupt(Process &, Event &) {
+    return false;
+}
+
+bool take_lifecycle(Event &) {
+    return false;
+}
+
+void release_device(Device &, Process &, Handle) {
+    panic("unexpected device");
+}
+
+void Thread::block(Phase reason, u64 timeout) {
+    require(reason == Phase::event && phase == Phase::executing && timeout, "invalid event wait");
+    phase = reason;
+    waits[this - threads] = timeout;
+    if (queue.room()) {
+        wait_queue = &process->receivers;
+        wait_queue->push(*this);
+    }
+}
+
+void Thread::detach() {
+    waits[this - threads] = 0;
+    if (wait_queue) {
+        wait_queue->erase(*this);
+        wait_queue = nullptr;
+    }
+}
+
+void Thread::unblock(i64 value) {
+    require(phase == Phase::event, "double wakeup");
+    detach();
+    frame.rax = value;
+    phase = Phase::executing;
+}
+} // namespace kernel
+
+namespace {
+struct Channel {
+    Process client{}, server{};
+    Handle port{}, memory{};
+    static constexpr u32 badge = 0xfedcbau;
+
+    Channel() {
+        client.life = server.life = Life::running;
+        client.id = 13;
+        server.id = 23;
+        auto listener = make_port(server, true);
+        auto region = client.memory(1);
+        require(listener && region, "create channel");
+        memory = *region;
+        require(client.inherit(server, {*listener, Rights::send, badge}, port) == Status::ok,
+                "grant send right");
+    }
+
+    ~Channel() {
+        require(!stats.in_flight, "pending call survived sender exit");
+        disconnect(server);
+        for (auto *process : {&client, &server})
+            process->vacant.allocated([&](unsigned i) { process->handles[i].clear(*process, i); });
+        require(!stats.handles && !Region::count() && !allocated, "leaked channel resources");
+    }
+};
+
+constexpr Message oversized{0, max_text + 1, {}, {}};
+
+Message payload(u32 id) {
+    Message message{.op = id, .length = max_text, .args = {~u64{id}}, .text = {}};
+    message.text[0] = 'A';
+    message.text[max_text - 1] = 'Z';
+    return message;
+}
+
+u64 cookie(u32 id) {
+    return (u64{id} << 32) | 0x10001;
+}
+
+struct Endpoint {
+    Thread &thread;
+    Submissions sq{};
+    Completions cq{};
+    EventLoop loop{Rings{&sq, &cq}};
+
+    Endpoint(Process &owner, unsigned slot, u32 start = 0) : thread(threads[slot]) {
+        require(thread.phase == Phase::unused, "thread slot already live");
+        thread.process = &owner;
+        thread.phase = Phase::executing;
+        thread.queue.sq = &sq;
+        thread.queue.cq = &cq;
+        sq.tail = sq.consumed = cq.tail = cq.submitted = thread.queue.consumed = start;
+    }
+
+    Endpoint(const Endpoint &) = delete;
+
+    ~Endpoint() {
+        thread.detach();
+        abandon(thread);
+        thread = {};
+    }
+
+    void post(const Channel &c, u32 id, bool attach = false) {
+        require(loop.post(c.port, cookie(id), payload(id), attach ? c.memory : Handle{}) ==
+                    Status::ok,
+                "post request");
+    }
+
+    // Inject malformed user data before the kernel reads the submission.
+    Submission &last_submission() { return sq.entries[(sq.tail - 1) % depth]; }
+
+    void flush() { require(enter(thread, false, 0) == 0, "flush rings"); }
+
+    void wait(u64 timeout = forever) {
+        require(enter(thread, true, timeout) == 0 && thread.phase == Phase::event &&
+                    waits[&thread - threads] == timeout,
+                "wait did not block");
+    }
+
+    Event pop(Kind kind) {
+        Event event{};
+        require(thread.phase == Phase::executing && loop.try_pop(event) && event.kind == kind,
+                "missing or unexpected completion");
+        return event;
+    }
+
+    void empty() {
+        Event event{};
+        require(!loop.try_pop(event), "unexpected completion");
+    }
+
+    Event receive(const Channel &c, u32 id) {
+        const auto event = pop(Kind::request);
+        const auto expected = payload(id);
+        require(event.token && !event.cookie && event.status == Status::ok &&
+                    event.source == c.client.id && event.badge == c.badge &&
+                    !memcmp(&event.message, &expected, sizeof(expected)),
+                "invalid request envelope or payload");
+        return event;
+    }
+
+    void rejected(u64 token, Status status) {
+        const auto event = pop(Kind::rejected_reply);
+        require(event.token == token && event.status == status && !event.memory && !event.cookie,
+                "reply rejection mismatch");
+    }
+
+    void response(u32 id, Status status, const Message &expected = {}) {
+        const auto event = pop(Kind::response);
+        require(event.cookie == cookie(id) && !event.token && !event.memory &&
+                    event.status == status && !memcmp(&event.message, &expected, sizeof(expected)),
+                "response mismatch");
+    }
+};
+
+void direct_delivery() {
+    Channel c;
+    Endpoint rx(c.server, 1), tx(c.client, 0);
+    const auto before = stats;
+    rx.wait(7);
+    tx.post(c, 1, true);
+    tx.wait();
+    const auto request = rx.receive(c, 1);
+    auto *grant = c.server.lookup(request.memory, Object::region);
+    require(grant && grant->rights == Rights::read &&
+                grant->region == c.client.lookup(c.memory)->region &&
+                stats.handles == before.handles + 1,
+            "incorrect memory grant");
+    require(c.client.close(c.memory) == Status::ok && Region::count() == 1,
+            "sender closed receiver's reference");
+    require(respond(c.client, request.token, Status::ok, {}) == result(Status::denied),
+            "wrong process replied");
+    require(respond(c.server, request.token, Status::ok, oversized) == result(Status::invalid),
+            "oversized reply accepted");
+    require(stats.in_flight == 1 && tx.thread.phase == Phase::event, "rejection consumed token");
+    require(respond(c.server, request.token, Status::missing, payload(2)) == 0, "valid reply");
+    require(respond(c.server, request.token, Status::ok, {}) == result(Status::denied),
+            "duplicate reply accepted");
+    tx.response(1, Status::missing, payload(2));
+    tx.empty();
+    require(c.server.close(request.memory) == Status::ok && !Region::count(), "release last grant");
+    require(stats.submissions == before.submissions + 1 && stats.replies == before.replies + 1 &&
+                !stats.in_flight,
+            "direct delivery counters");
+}
+
+void cancellation() {
+    Channel c;
+    Endpoint rx(c.server, 0);
+    const auto baseline = stats.handles;
+    Event delivered{};
+    {
+        Endpoint tx(c.client, max_threads - 1);
+        tx.post(c, 1, true);
+        tx.flush();
+        rx.flush();
+        delivered = rx.receive(c, 1);
+        tx.post(c, 2, true);
+        tx.flush();
+        require(stats.in_flight == 2 && stats.handles == baseline + 2, "pending grants");
+    }
+    require(!stats.in_flight && stats.handles == baseline + 1 &&
+                c.server.close(delivered.memory) == Status::ok,
+            "exit must revoke only undelivered grants");
+
+    Endpoint next(c.client, max_threads - 1);
+    next.post(c, 3);
+    next.flush();
+    rx.flush();
+    auto fresh = rx.receive(c, 3);
+    rx.empty();
+    require(delivered.token != fresh.token &&
+                respond(c.server, delivered.token, Status::ok, {}) == result(Status::denied),
+            "stale reply reached reused thread slot");
+    require(respond(c.server, fresh.token, Status::ok, {}) == 0, "fresh token rejected");
+    next.response(3, Status::ok);
+    next.empty();
+}
+
+void receiver_exit() {
+    Channel c;
+    Endpoint rx(c.server, 1), tx(c.client, 2), other(c.client, 3);
+    const auto before = stats;
+    tx.post(c, 1, true);
+    tx.wait();
+    rx.flush();
+    auto delivered = rx.receive(c, 1);
+    // A client with all credits reserved must still receive every failure.
+    for (u32 i = 0; i < depth; ++i)
+        other.post(c, i + 2, true);
+    other.wait();
+    require(stats.in_flight == depth + 1 && stats.handles == before.handles + depth + 1,
+            "queued grants before disconnect");
+    disconnect(c.server);
+    require(!stats.in_flight && stats.handles == before.handles + 1 &&
+                c.server.close(delivered.memory) == Status::ok,
+            "disconnect grant accounting");
+    require(respond(c.server, delivered.token, Status::ok, {}) == result(Status::denied),
+            "closed receiver retained reply token");
+    tx.response(1, Status::peer_closed);
+    for (u32 i = 0; i < depth; ++i)
+        other.response(i + 2, Status::peer_closed);
+    tx.post(c, 99, true);
+    tx.flush();
+    tx.response(99, Status::peer_closed);
+    rx.flush();
+    rx.empty();
+    require(stats.replies == before.replies &&
+                stats.submissions == before.submissions + depth + 2 &&
+                stats.handles == before.handles,
+            "disconnect counters");
+}
+
+void timeout() {
+    Channel c;
+    Endpoint rx(c.server, 0), tx(c.client, 1);
+    require(enter(rx.thread, true, 0) == result(Status::timeout), "zero wait");
+    rx.wait(2);
+    rx.thread.unblock(result(Status::timeout));
+    tx.post(c, 1);
+    tx.wait(3);
+    rx.empty();
+    tx.thread.unblock(result(Status::timeout));
+    require(stats.in_flight == 1 && enter(tx.thread, true, 0) == result(Status::timeout),
+            "wait timeout cancelled a call");
+    rx.flush();
+    require(respond(c.server, rx.receive(c, 1).token, Status::ok, {}) == 0, "late reply");
+    tx.response(1, Status::ok);
+    tx.wait();
+    c.client.notifications = 0x21;
+    pump(c.client);
+    require(tx.pop(Kind::notification).message.args[0] == 0x21, "notification wakeup");
+    tx.empty();
+}
+
+void backpressure() {
+    static_assert(depth == inbox_size);
+    Channel c;
+    // Both counters cross UINT32_MAX during this batch.
+    Endpoint tx(c.client, 0, ~u32{} - 1), other(c.client, 1), rx(c.server, 2, ~u32{} - 2);
+    const auto before = stats;
+    for (u32 i = 0; i < depth; ++i)
+        tx.post(c, i);
+    require(tx.loop.post(c.port, 1, {}) == Status::busy, "full submission ring");
+    tx.flush();
+    require(stats.in_flight == depth, "admitted batch");
+    other.post(c, 99, true);
+    other.flush();
+    other.response(99, Status::busy);
+    require(stats.handles == before.handles, "full mailbox retained a grant");
+    tx.post(c, depth);
+    require(enter(tx.thread, false, 0) == result(Status::busy), "reserved credits overwritten");
+
+    rx.flush();
+    std::array<u64, depth> tokens{};
+    for (u32 i = 0; i < depth; ++i)
+        tokens[i] = rx.receive(c, i).token;
+    for (u32 i = depth; i; --i)
+        require(rx.loop.post_reply(tokens[i - 1]) == Status::ok, "enqueue out-of-order reply");
+    require(rx.loop.post_reply(0) == Status::busy, "full reply batch");
+    // One entry publishes every reply and waits for the next request.
+    rx.wait(7);
+    tx.flush();
+    require(!stats.in_flight, "unread completions overwritten");
+    for (u32 i = depth; i; --i)
+        tx.response(i - 1, Status::ok);
+
+    // Retrying after consumption must process the deferred SQE exactly once.
+    tx.wait();
+    require(respond(c.server, rx.receive(c, depth).token, Status::ok, {}) == 0, "retry");
+    tx.response(depth, Status::ok);
+    tx.empty();
+    require(stats.submissions == before.submissions + depth + 2 &&
+                stats.replies == before.replies + depth + 1 && !stats.in_flight,
+            "batch counters");
+}
+
+void mixed_replies() {
+    Channel c;
+    Endpoint tx(c.client, 0), rx(c.server, 1);
+    const auto before = stats;
+    tx.post(c, 1);
+    tx.post(c, 2);
+    tx.wait();
+    rx.flush();
+    const auto first = rx.receive(c, 1).token;
+    const auto second = rx.receive(c, 2).token;
+    require(rx.loop.post_reply(second, Status::missing, payload(9)) == Status::ok &&
+                rx.loop.post_reply(second) == Status::ok &&
+                rx.loop.post_reply(~u64{}) == Status::ok &&
+                rx.loop.post_reply(first, Status::ok, oversized) == Status::ok &&
+                rx.loop.post_reply(first) == Status::ok,
+            "submit mixed reply batch");
+    rx.last_submission().memory = c.memory;
+    rx.flush();
+    tx.response(2, Status::missing, payload(9));
+    tx.empty();
+    rx.rejected(second, Status::denied);
+    rx.rejected(~u64{}, Status::denied);
+    rx.rejected(first, Status::invalid);
+    rx.rejected(first, Status::invalid);
+    rx.empty();
+
+    // Failed replies need a completion credit. Drain the saturated CQ
+    // before retrying the unconsumed reply submission.
+    for (u32 i = 0; i < depth; ++i)
+        require(rx.loop.post_reply(0) == Status::ok, "queue invalid reply");
+    rx.flush();
+    require(rx.loop.post_reply(second) == Status::ok && rx.loop.post_reply(first) == Status::ok,
+            "retry reply after rejection");
+    rx.flush();
+    require(stats.in_flight == 1, "reply passed a blocked submission");
+    for (u32 i = 0; i < depth; ++i)
+        rx.rejected(0, Status::denied);
+    rx.flush();
+    rx.rejected(second, Status::denied);
+    rx.empty();
+    tx.response(1, Status::ok);
+    tx.empty();
+    require(!stats.in_flight && stats.submissions == before.submissions + 2 &&
+                stats.replies == before.replies + 2,
+            "rejected replies changed counters");
+}
+
+void invalid_submissions() {
+    Channel c;
+    Endpoint tx(c.client, 0);
+    const auto before = stats;
+    tx.sq.tail = depth + 1;
+    require(enter(tx.thread, false, 0) == result(Status::invalid), "impossible producer distance");
+    tx.sq.tail = 0;
+    tx.sq.consumed = 1;
+    require(enter(tx.thread, false, 0) == result(Status::invalid), "over-consumption");
+    tx.sq.consumed = 0;
+    require(tx.loop.post(c.port, cookie(1), oversized) == Status::ok &&
+                tx.loop.post(c.memory, cookie(2), {}) == Status::ok &&
+                tx.loop.post(c.port, cookie(3), {}, c.memory, Rights::write) == Status::ok &&
+                tx.loop.post(c.port, cookie(4), {}, c.memory, Rights::read | Rights::send) ==
+                    Status::ok,
+            "post malformed requests");
+    tx.post(c, 5);
+    tx.last_submission().token = 1;
+    tx.flush();
+    tx.response(1, Status::invalid);
+    for (u32 i = 2; i <= 4; ++i)
+        tx.response(i, Status::denied);
+    tx.response(5, Status::invalid);
+    require(stats.submissions == before.submissions + 5 && !stats.in_flight &&
+                stats.handles == before.handles,
+            "invalid submission side effects");
+
+    auto &region = *c.client.lookup(c.memory)->region;
+    while (c.server.grant(region, Rights::read)) {
+    }
+    const auto refs = region.refs;
+    tx.post(c, 6, true);
+    tx.flush();
+    tx.response(6, Status::limit);
+    require(!stats.in_flight && region.refs == refs, "failed grant leaked a reference");
+}
+
+// Compare mixed senders against a FIFO with cancellation before and after
+// delivery. Reply order is independent of request order.
+void mixed_senders() {
+    struct Call {
+        u32 sender, id;
+        bool attach;
+        Handle grant{};
+        u64 token{};
+    };
+
+    std::minstd_rand random(0x5843);
+    for (unsigned round = 0; round < 256; ++round) {
+        Channel c;
+        Endpoint a(c.client, 1), b(c.client, 2), rx(c.server, 0);
+        Endpoint *senders[]{&a, &b};
+        const auto before = stats;
+        const auto count = 1 + random() % depth;
+        std::array<Call, depth> storage{};
+        auto batch = std::span(storage).first(count);
+        const auto cancel_early = random() % 3;
+        const auto cancel_late = random() % 3;
+        u32 active = 0, grants = 0, replies = 0;
+        for (auto &call : batch) {
+            call = {u32(random() % 2), u32(random()), bool(random() & 1)};
+            auto &tx = *senders[call.sender];
+            tx.post(c, call.id, call.attach);
+            tx.flush();
+            if (call.sender != cancel_early) {
+                ++active;
+                grants += call.attach;
+            }
+        }
+        if (cancel_early < 2)
+            abandon(senders[cancel_early]->thread);
+        require(stats.in_flight == active && stats.handles == before.handles + grants,
+                "queued cancellation disagrees with model");
+        rx.flush();
+        for (auto &call : batch) {
+            if (call.sender == cancel_early)
+                continue;
+            const auto event = rx.receive(c, call.id);
+            call.grant = event.memory;
+            call.token = event.token;
+        }
+        rx.empty();
+        if (cancel_late < 2)
+            abandon(senders[cancel_late]->thread);
+        std::shuffle(batch.begin(), batch.end(), random);
+        for (const auto &call : batch) {
+            if (call.sender == cancel_early)
+                continue;
+            require(bool(call.grant) == call.attach &&
+                        (!call.attach || c.server.close(call.grant) == Status::ok),
+                    "delivered grant disappeared");
+            const auto status = respond(c.server, call.token, Status::ok, {});
+            if (call.sender == cancel_late) {
+                require(status == result(Status::denied), "late cancellation left a valid token");
+            } else {
+                require(!status, "live token rejected");
+                senders[call.sender]->response(call.id, Status::ok);
+                ++replies;
+            }
+        }
+        a.empty();
+        b.empty();
+        require(!stats.in_flight && stats.handles == before.handles &&
+                    stats.submissions == before.submissions + count &&
+                    stats.replies == before.replies + replies,
+                "mixed sender counters disagree with model");
+    }
+}
+} // namespace
+
+int main() {
+    direct_delivery();
+    cancellation();
+    receiver_exit();
+    timeout();
+    backpressure();
+    mixed_replies();
+    invalid_submissions();
+    mixed_senders();
+    std::puts("IPC lifecycle checks passed");
+}
