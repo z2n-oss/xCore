@@ -1,3 +1,5 @@
+#include "vm.hpp"
+#include "arch/x86_64/platform.hpp"
 #include <xc/boot.hpp>
 #include <xc/archive.hpp>
 #include "log.hpp"
@@ -5,7 +7,7 @@
 
 using namespace kernel;
 
-extern "C" [[noreturn]] void kernel_main(const xc::boot::Info* info) {
+extern "C" [[noreturn]] void kernel_main(const xc::boot::Info *info) {
     if (!info->valid())
         panic("invalid XCBP handoff");
     log("xCore: XCBP accepted, ranges=");
@@ -13,5 +15,7 @@ extern "C" [[noreturn]] void kernel_main(const xc::boot::Info* info) {
     log(" root=");
     hex(info->page_table);
     log("\n");
-    arch::halt();
+    vm::initialize(*info);
+    arch::initialize(*info, vm::kernel_root());
+    arch::start();
 }

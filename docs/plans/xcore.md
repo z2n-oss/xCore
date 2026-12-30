@@ -48,8 +48,10 @@ results at each layer.
 | `xmake`, `llvm-readelf -l build/debug/kernel.elf` | Boot volume built with separate RX, R and RW kernel segments. |
 | `xmake test contracts/boot` | Passed record, archive, ELF and adapter configuration checks. |
 | `timeout 9s xmake run image` | OVMF booted the image and the high-half kernel logged XCBP acceptance with six usable ranges. The initial halt was stopped by the timeout. |
+| Two- and four-vCPU TCG bring-up | ACPI enumeration and INIT/SIPI startup worked. Each CPU took a local timer interrupt, including after switching to a high-half-only page table. |
+| `clang-format --dry-run --Werror` on C++ sources and headers | Passed with right-aligned pointer declarations. |
 
 ## Handoff
 
-The first [XCBP adapter](../adrs/0004-boot-protocol.md) reaches the kernel.
-Next bring up physical frames, isolated address spaces and SMP.
+Processor startup and the supervisor page table work under TCG. Next run
+native programs, dispatch syscalls and connect the scheduler to the timers.

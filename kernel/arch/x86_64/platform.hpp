@@ -1,0 +1,49 @@
+#pragma once
+#include <xc/base.hpp>
+#include <xc/boot.hpp>
+
+namespace kernel::arch {
+using namespace xc;
+inline constexpr unsigned max_cpus = 8;
+inline constexpr unsigned timer_vector = 48, serial_vector = 49, wake_vector = 50;
+inline constexpr unsigned syscall_vector = 256;
+inline constexpr unsigned tick_ms = 5;
+
+struct Frame {
+    u64 r15, r14, r13, r12, r11, r10, r9, r8, rdi, rsi, rbp, rbx, rdx, rcx, rax;
+    u64 vector, error, rip, cs, flags, rsp, ss;
+};
+
+static_assert(sizeof(Frame) == 22 * sizeof(u64) && offsetof(Frame, rip) == 17 * 8);
+
+struct alignas(16) Fpu {
+    u16 control = 0x37f;
+    u8 prefix[22]{};
+    u32 mxcsr = 0x1f80;
+    u8 rest[484]{};
+
+    void save() { asm volatile("fxsave64 %0" : "=m"(*this)); }
+
+    void load() const { asm volatile("fxrstor64 %0" ::"m"(*this)); }
+};
+
+static_assert(sizeof(Fpu) == 512 && offsetof(Fpu, mxcsr) == 24);
+
+void initialize(const boot::Info &info, u64 root);
+[[noreturn]] void start();
+unsigned cpu();
+unsigned cpu_count();
+void wake(unsigned target);
+void end_interrupt();
+void serial_interrupt(bool enable);
+void set_serial_access(bool enable);
+void halt_others();
+void shutdown();
+
+extern "C" [[noreturn]] void resume_user(Frame *frame);
+extern "C" [[noreturn]] void idle();
+} // namespace kernel::arch
+
+namespace kernel {
+[[noreturn]] void enter_scheduler();
+}

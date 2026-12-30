@@ -1,0 +1,273 @@
+#include "platform.hpp"
+#include "acpi.hpp"
+#include "instructions.hpp"
+#include "log.hpp"
+#include <xc/memory.hpp>
+
+namespace kernel::arch {
+namespace {
+struct [[gnu::packed]] Descriptor {
+    u16 limit;
+    u64 base;
+};
+
+struct [[gnu::packed]] Gate {
+    u16 offset, selector;
+    u8 ist, type;
+    u16 middle;
+    u32 high, reserved;
+};
+
+struct [[gnu::packed]] TaskState {
+    u32 reserved0;
+    u64 rsp[3], reserved1, ist[7], reserved2;
+    u16 reserved3, bitmap_offset;
+    // Ports 0..0x3ff followed by the required all-ones sentinel.
+    u8 bitmap[129];
+};
+
+static_assert(offsetof(TaskState, bitmap) == 104);
+
+struct alignas(64) Local {
+    u64 stack_top;
+    u64 user_stack;
+    u32 id;
+    bool online;
+    u64 gdt[7];
+    TaskState tss;
+    alignas(16) u8 emergency[8192];
+    alignas(16) u8 stack[32768];
+};
+
+static_assert(offsetof(Local, user_stack) == 8);
+
+alignas(16) Gate idt[256];
+Local locals[max_cpus];
+Topology topology;
+u64 kernel_table;
+u32 timer_count;
+bool ready;
+bool apic_live;
+constexpr u32 mask = 1 << 16;
+
+extern "C" void load_gdt(const Descriptor *);
+extern "C" void syscall_entry();
+extern "C" u64 isr_table[256];
+extern "C" const u8 ap_start[], ap_long[], ap_params[], ap_gdt[], ap_end[];
+
+volatile u32 &lapic(u32 offset) {
+    return *reinterpret_cast<volatile u32 *>(boot::direct_base + topology.lapic + offset);
+}
+
+void io_write(u32 index, u32 value) {
+    auto *io = reinterpret_cast<volatile u32 *>(boot::direct_base + topology.ioapic);
+    io[0] = index;
+    io[4] = value;
+}
+
+void send(u32 id, u32 data) {
+    while (lapic(0x300) & (1 << 12))
+        relax();
+    lapic(0x310) = id << 24;
+    lapic(0x300) = data;
+}
+
+// PIT channel 2 is used only at boot. The speaker stays disconnected.
+void delay(u16 count) {
+    u8 bits = in8(0x61) & ~3u;
+    out8(0x61, bits);
+    out8(0x43, 0xb0);
+    out8(0x42, count);
+    out8(0x42, count >> 8);
+    out8(0x61, bits | 1);
+    for (u32 n = 0; n < 10000000; ++n)
+        if (in8(0x61) & 0x20)
+            return;
+    panic("PIT unavailable");
+}
+
+void configure(unsigned index) {
+    auto &state = locals[index];
+    state.id = index;
+    state.stack_top = reinterpret_cast<u64>(state.stack + sizeof(state.stack));
+    auto &tss = state.tss;
+    tss.rsp[0] = state.stack_top;
+    tss.ist[0] = reinterpret_cast<u64>(state.emergency + sizeof(state.emergency));
+    tss.bitmap_offset = offsetof(TaskState, bitmap);
+    memset(tss.bitmap, 0xff, sizeof(tss.bitmap));
+    auto base = reinterpret_cast<u64>(&tss);
+    state.gdt[1] = 0x00af9a000000ffff; // kernel code
+    state.gdt[2] = 0x00cf92000000ffff; // kernel data
+    state.gdt[3] = 0x00cff2000000ffff; // user data
+    state.gdt[4] = 0x00affa000000ffff; // user code
+    state.gdt[5] = (sizeof(tss) - 1) | ((base & 0xffffff) << 16) | (0x89ull << 40) |
+                   ((base & 0xff000000) << 32);
+    state.gdt[6] = base >> 32;
+    Descriptor gdtr{sizeof(state.gdt) - 1, reinterpret_cast<u64>(state.gdt)};
+    load_gdt(&gdtr);
+    write_msr(0xc0000101, reinterpret_cast<u64>(&state)); // GS base
+    write_msr(0xc0000102, 0);
+    write_msr(0xc0000080, read_msr(0xc0000080) | 1); // SCE
+    write_msr(0xc0000081, (8ull << 32) | (16ull << 48));
+    write_msr(0xc0000082, reinterpret_cast<u64>(syscall_entry));
+    write_msr(0xc0000084, 0x47700); // mask TF, IF, DF, IOPL, NT, AC
+    Descriptor idtr{sizeof(idt) - 1, reinterpret_cast<u64>(idt)};
+    asm volatile("lidt %0" ::"m"(idtr));
+    u64 cr0, cr4;
+    asm volatile("mov %%cr0, %0; mov %%cr4, %1" : "=r"(cr0), "=r"(cr4));
+    cr0 = (cr0 & ~12ull) | 0x10022;
+    // Use FXSAVE for the exposed x87/SSE state. Do not expose AVX or
+    // user changes to GS base until a matching save/restore path exists.
+    cr4 = (cr4 & ~((1ull << 18) | (1ull << 16) | (1ull << 17))) | 0x600;
+    asm volatile("mov %0, %%cr0; mov %1, %%cr4; fninit" ::"r"(cr0), "r"(cr4) : "memory");
+    switch_root(kernel_table);
+    const u64 base_msr = read_msr(0x1b);
+    if (base_msr & (1u << 10))
+        panic("x2APIC mode unsupported");
+    write_msr(0x1b, base_msr | (1u << 11));
+    lapic(0xf0) = 0x1ff;
+    lapic(0x80) = 0;
+    lapic(0x350) = mask;
+    lapic(0x360) = mask;
+    lapic(0x370) = mask;
+    lapic(0x320) = mask | timer_vector;
+    lapic(0x3e0) = 3; // bus clock divided by 16
+    __atomic_store_n(&state.online, true, __ATOMIC_RELEASE);
+}
+
+[[noreturn]] void launch() {
+    lapic(0x320) = (1 << 17) | timer_vector;
+    lapic(0x380) = timer_count;
+    enter_scheduler();
+}
+
+extern "C" [[noreturn]] void ap_main() {
+    u32 id = lapic(0x20) >> 24;
+    for (unsigned i = 1; i < topology.count; ++i) {
+        if (topology.ids[i] != id)
+            continue;
+        configure(i);
+        while (!__atomic_load_n(&ready, __ATOMIC_ACQUIRE))
+            relax();
+        launch();
+    }
+    panic("unexpected AP");
+}
+
+void bring_up(const boot::Info &info, unsigned index) {
+    struct Params {
+        u32 table, target;
+        u16 selector, limit;
+        u32 gdt;
+        u64 stack, entry;
+    };
+
+    const auto size = reinterpret_cast<usize>(ap_end) - reinterpret_cast<usize>(ap_start);
+    if (size > page_size)
+        panic("oversized AP trampoline");
+    auto *page = reinterpret_cast<u8 *>(boot::direct_base + info.trampoline);
+    memcpy(page, ap_start, size);
+    const auto offset = [](const u8 *ptr) {
+        return reinterpret_cast<usize>(ptr) - reinterpret_cast<usize>(ap_start);
+    };
+    auto &params = *reinterpret_cast<Params *>(page + offset(ap_params));
+    params.table = info.page_table;
+    params.target = info.trampoline + offset(ap_long);
+    params.gdt = info.trampoline + offset(ap_gdt);
+    auto &local = locals[index];
+    params.stack = reinterpret_cast<u64>(local.stack + sizeof(local.stack));
+    params.entry = reinterpret_cast<u64>(ap_main);
+    asm volatile("mfence" ::: "memory");
+    auto id = topology.ids[index];
+    send(id, 0xc500); // INIT, assert
+    delay(11932);
+    send(id, 0x8500); // INIT, deassert
+    const auto sipi = 0x600 | u32(info.trampoline >> 12);
+    send(id, sipi);
+    delay(240);
+    if (!__atomic_load_n(&local.online, __ATOMIC_ACQUIRE))
+        send(id, sipi);
+    for (int t = 0; t < 1000; ++t) {
+        if (__atomic_load_n(&local.online, __ATOMIC_ACQUIRE))
+            return;
+        delay(1193);
+    }
+    panic("AP failed to start");
+}
+} // namespace
+
+unsigned cpu() {
+    u32 index;
+    asm volatile("movl %%gs:16, %0" : "=r"(index));
+    return index;
+}
+
+unsigned cpu_count() {
+    return topology.count;
+}
+
+void serial_interrupt(bool enable) {
+    io_write(0x10 + 2 * topology.serial_pin,
+             serial_vector | topology.serial_flags | (enable ? 0 : mask));
+}
+
+void set_serial_access(bool enable) {
+    locals[cpu()].tss.bitmap[0x3f8 / 8] = enable ? 0 : 0xff;
+}
+
+void wake(unsigned target) {
+    send(topology.ids[target], wake_vector);
+}
+
+void end_interrupt() {
+    lapic(0xb0) = 0;
+}
+
+void halt_others() {
+    if (apic_live)
+        send(0, (3 << 18) | (4 << 8)); // NMI to other processors
+}
+
+void shutdown() {
+    out16(0x604, 0x2000);
+}
+
+void initialize(const boot::Info &info, u64 root) {
+    topology = discover(info.rsdp);
+    kernel_table = root;
+    u32 bsp = lapic(0x20) >> 24;
+    for (unsigned i = 0; i < topology.count; ++i)
+        if (topology.ids[i] == bsp) {
+            topology.ids[i] = topology.ids[0];
+            topology.ids[0] = bsp;
+            break;
+        }
+    if (topology.ids[0] != bsp)
+        panic("missing BSP");
+    for (unsigned i = 0; i < 256; ++i) {
+        auto fn = isr_table[i];
+        idt[i] = {u16(fn), 8, u8(i == 8), 0x8e, u16(fn >> 16), u32(fn >> 32), 0};
+    }
+    out8(0x21, 0xff);
+    out8(0xa1, 0xff);
+    configure(0);
+    apic_live = true;
+    serial_interrupt(false);
+    io_write(0x11 + 2 * topology.serial_pin, bsp << 24);
+    lapic(0x380) = ~0u;
+    delay(11932); // approximately ten milliseconds
+    timer_count = (~0u - lapic(0x390)) / (10 / tick_ms);
+    if (!timer_count)
+        panic("APIC timer calibration");
+    for (unsigned i = 1; i < topology.count; ++i)
+        bring_up(info, i);
+    log("xCore: CPUs online=");
+    hex(topology.count);
+    log("\n");
+}
+
+[[noreturn]] void start() {
+    __atomic_store_n(&ready, true, __ATOMIC_RELEASE);
+    launch();
+}
+} // namespace kernel::arch
