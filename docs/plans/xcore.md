@@ -91,7 +91,8 @@ results at each layer.
 | Process and thread publication | All thirteen release checks passed. The eight-CPU KVM suite then passed ten consecutive runs with stable resource counts and cross-CPU revocation. |
 | Syscall and root switch review | All thirteen checks and six more eight-CPU KVM suites passed. With the same host CPU set, direct root handoff lowered p50 from 8,200 to 7,406 ticks. A sibling handoff took 465 ticks and an empty poll 192. |
 | Process exhaustion | KVM on 2, 4 and 8 CPUs passed four rounds with 26 available slots, one-at-a-time replacement, rejection of stale IDs and six restored resource counts. The ownership test now checks transfer after the source destructor runs. |
+| Deferred idle wakeups | All 13 checks passed under KVM. Two independent streams completed 65,536 requests in a four-CPU median of 25.50M ticks against 45.16M. The two-CPU median was 1.7% slower. |
 
 ## Agent handoff
 
-Compare separate IPC streams and repeat all build and analysis checks.
+Compare batch admission outside the scheduling lock against this baseline.

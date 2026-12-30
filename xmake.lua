@@ -163,6 +163,7 @@ program("cpustate", "pie")
 program("parallel", "pie")
 program("waittest", "pie")
 program("vmparallel", "pie")
+program("streams", "pie")
 
 table.insert(programs, "ld-xcore")
 elf("ld-xcore")

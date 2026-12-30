@@ -16,7 +16,7 @@ struct alignas(64) Cpu {
 };
 
 Cpu cpus[arch::max_cpus];
-u32 idle_cpus;
+u32 idle_cpus, pending_wakes;
 constinit index::Ready<max_threads, arch::max_cpus> ready;
 constinit index::Deadlines<max_threads> timers;
 Waiters words[128];
@@ -74,12 +74,35 @@ void activate(Thread &thread, unsigned index, bool switching = false) {
     select_root(p, index);
 }
 
+// A sender often parks immediately after posting work. Give this CPU
+// first chance to pick the receiver, then notify only idle peers with
+// eligible work left. The APIC writes themselves run outside the lock.
+u32 collect_wakes() {
+    auto candidates = pending_wakes & idle_cpus;
+    pending_wakes = 0;
+    auto useful = ready.count();
+    u32 mask = 0;
+    while (candidates && useful) {
+        const auto cpu = __builtin_ctz(candidates);
+        candidates &= candidates - 1;
+        if (ready.eligible(cpu)) {
+            mask |= 1u << cpu;
+            --useful;
+        }
+    }
+    idle_cpus &= ~mask;
+    return mask;
+}
+
 struct Return {
     arch::Frame *frame{};
     Thread *selected{};
     bool switching{};
+    u32 wakes{};
 
     [[noreturn]] void resume() const {
+        for (auto bits = wakes; bits; bits &= bits - 1)
+            arch::wake(__builtin_ctz(bits));
         if (!frame)
             arch::idle();
         if (selected) {
@@ -165,7 +188,7 @@ Return dispatch(Thread *next, u32 previous_id) {
     if (!next) {
         idle_cpus |= 1u << index;
         arch::select_io({});
-        return {};
+        return {nullptr, nullptr, false, collect_wakes()};
     }
     auto &t = *next;
     auto &p = *t.process;
@@ -176,7 +199,7 @@ Return dispatch(Thread *next, u32 previous_id) {
     t.phase = Phase::executing;
     t.cpu = index;
     ++p.executing;
-    return {&t.frame, &t, switching};
+    return {&t.frame, &t, switching, collect_wakes()};
 }
 } // namespace
 
@@ -226,11 +249,8 @@ void configure_scheduler() {
 void make_ready(Thread &thread) {
     thread.phase = Phase::runnable;
     ready.push(&thread - threads, thread.affinity);
-    if (const auto idle = idle_cpus & thread.affinity) {
-        const auto target = __builtin_ctzll(idle);
-        idle_cpus &= ~(1u << target);
-        arch::wake(target);
-    }
+    if (const auto idle = idle_cpus & ~pending_wakes & thread.affinity)
+        pending_wakes |= 1u << __builtin_ctzll(idle);
 }
 
 usize wake_waiters(Process &p, u64 va, u64 shared_pa, usize limit) {
@@ -345,9 +365,10 @@ static Return transition(arch::Frame *frame) {
         // or remote affinity change sends an IPI to this pinned thread.
         if (!state || (p->life == Life::running && current->phase == Phase::executing &&
                        (current->affinity & (1ull << index)))) {
+            const auto wakes = state ? collect_wakes() : 0;
             state.reset();
             activate(*current, index);
-            return {frame};
+            return {frame, nullptr, false, wakes};
         }
     } else {
         deactivate(local, index);
@@ -402,7 +423,7 @@ static Return transition(arch::Frame *frame) {
             }
             state.reset();
             activate(*next, index, handoff.switching);
-            return {handoff.switching ? handoff.frame : frame};
+            return {handoff.switching ? handoff.frame : frame, nullptr, false, handoff.wakes};
         }
     }
     deactivate(local, index);

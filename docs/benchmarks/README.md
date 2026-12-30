@@ -163,3 +163,23 @@ The host allowed QEMU on CPUs 0,2,4,6,8,10 for two and four workers, and
 on all 12 logical CPUs for eight workers. Each column runs a different
 amount of work. Compare rows within a column. Host scheduling affects
 these results and the workload includes IPC, page copying and barriers.
+
+## Two independent service streams
+
+`XCORE_ACCEL=kvm XCORE_CPUS=4 XCORE_WORKLOAD=streams xmake run scaling`
+starts two client processes pinned to CPUs 0 and 1. Each completes 2,048
+batches of 16 calls. One checks echo payloads, the other checks metadata
+for two read-only directory queries. The parent times their joint progress
+on CPU 0. Each run covers 65,536 completed calls across both services.
+
+| Wake policy | 2 vCPUs | 4 vCPUs | 8 vCPUs |
+| --- | ---: | ---: | ---: |
+| Notify an idle CPU immediately | 23,737,074 | 45,162,502 | 44,468,372 |
+| Notify after the scheduling decision | 24,149,172 | 25,502,338 | 25,402,048 |
+
+These [nine-sample medians](streams.csv) use guest TSC ticks and the same
+host affinity sets as the snapshot test. The sender often parks immediately.
+The local CPU can then pick the receiver. Deferring the idle wake avoids
+sending a cross-CPU interrupt for work that has already been taken.
+The two-vCPU result was 1.7% slower in this run. The four- and eight-vCPU
+runs had idle CPUs available and saved many more interrupts.
