@@ -164,6 +164,42 @@ on all 12 logical CPUs for eight workers. Each column runs a different
 amount of work. Compare rows within a column. Host scheduling affects
 these results and the workload includes IPC, page copying and barriers.
 
+### Physical frame allocation
+
+We repeated the snapshot workload after the IPC changes in `2a5acb1`.
+Each row reports the median of nine runs in guest TSC ticks. The same
+QEMU settings and host CPU sets apply. The [sample file](frames.csv)
+also records the peak number of overlapping snapshot walks.
+
+| Frames per band | 2 workers | 4 workers | 8 workers |
+| --- | ---: | ---: | ---: |
+| One global lock | 12,322,952 | 16,832,778 | 30,435,570 |
+| 1 | 11,438,140 | 11,611,308 | 14,763,502 |
+| 16 | 11,269,392 | 11,503,528 | 14,826,568 |
+| 32 | 11,264,718 | 11,661,124 | 14,757,166 |
+| 64 | 9,623,124 | 9,852,036 | 13,595,708 |
+| 128 | 9,683,730 | 10,556,294 | 13,198,302 |
+| 256 | 10,016,970 | 11,474,866 | 13,790,420 |
+| 512 | 11,287,350 | 11,244,620 | 14,609,702 |
+| 2048 | 11,101,702 | 11,231,600 | 14,491,478 |
+| One global lock, repeated | 12,199,030 | 16,814,694 | 31,119,530 |
+| 64, repeated | 9,620,914 | 10,345,176 | 13,654,108 |
+
+The [allocator](../../kernel/frames.cpp) distributes consecutive bands
+over eight independently locked bitmaps. A CPU prefers its own arena and
+can draw from every other arena. The third `FrameMap` argument sets the
+band size in pages. A 64-page band maps one full bitmap word to adjacent
+physical frames. It gave the lowest medians on two and four CPUs. At
+eight CPUs, 128 pages was about 3% faster. The repeat interleaved the
+global and 64-page builds with the other experiments.
+
+Counts are exact at rest. A statistics call during allocation samples
+eight counters independently. The pressure check first checks whether
+the local count alone exceeds the system reserve. The
+[host test](../../tests/ownership.cpp) exhausts a sparse map and races
+eight threads through local allocation, a shared preferred arena and
+cross-thread releases.
+
 ## Two independent service streams
 
 `XCORE_ACCEL=kvm XCORE_CPUS=4 XCORE_WORKLOAD=streams xmake run scaling`

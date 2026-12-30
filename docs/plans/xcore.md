@@ -93,7 +93,8 @@ results at each layer.
 | Process exhaustion | KVM on 2, 4 and 8 CPUs passed four rounds with 26 available slots, one-at-a-time replacement, rejection of stale IDs and six restored resource counts. The ownership test now checks transfer after the source destructor runs. |
 | Deferred idle wakeups | All 13 checks passed under KVM. Two independent streams completed 65,536 requests in a four-CPU median of 25.50M ticks against 45.16M. The two-CPU median was 1.7% slower. |
 | IPC staging and publication | All 13 KVM and host checks passed. IPC and VM models passed ASan, UBSan and LeakSanitizer. Lint checked 84 entries after making the root handoff precondition explicit, checking the tree successor and removing benchmark copies. A four-CPU stream median fell from 25.50M to 16.31M ticks. Exclusive endpoint locks lost to shared batch validation. |
+| Frame arenas | All 13 KVM and host checks, another eight-CPU suite and the sanitized rollback test passed. Eight band sizes and an interleaved repeat covered 297 synchronized workloads. On eight CPUs the 64-page median fell from 30.44M to 13.60M ticks and the repeat fell from 31.12M to 13.65M. |
 
 ## Agent handoff
 
-Compare frame allocation under parallel snapshots. Check user-mode polling on the serial output path.
+Move expensive final region release outside scheduling state and replace serial transmit polling with interrupt-driven work.

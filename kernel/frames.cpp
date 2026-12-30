@@ -1,6 +1,7 @@
 #include "frames.hpp"
 #include "log.hpp"
-#include "slots.hpp"
+#include "index/frames.hpp"
+#include "arch/x86_64/platform.hpp"
 #include <xc/memory.hpp>
 
 namespace kernel::vm {
@@ -10,10 +11,9 @@ constexpr u64 address_bits = 0x000ffffffffff000ull;
 constexpr usize frame_capacity = boot::physical_limit / page_size;
 constexpr usize counts_per_page = page_size / sizeof(u32);
 
-constinit Slots<frame_capacity, false> available;
-alignas(64) TicketLock frame_lock;
+constinit index::FrameMap<frame_capacity, arch::max_cpus, 64> available;
 u32 *counts[frame_capacity / counts_per_page];
-usize free_pages, reserve;
+usize reserve;
 u64 supervisor;
 
 u32 &references(u64 pa) {
@@ -28,17 +28,15 @@ u32 &references(u64 pa) {
 void make_free(u64 pa) {
     if (!available.give(pa / page_size))
         panic("double frame release");
-    __atomic_store_n(&free_pages, free_count() + 1, __ATOMIC_RELAXED);
 }
 
 // Keep clearing and copying a page out of the allocator critical section.
 // The caller owns the frame exclusively once it leaves the bitmap.
 u64 take_frame() {
-    Guard guard(frame_lock);
-    const auto index = available.take();
+    // During early frame setup GS has no per-CPU base yet.
+    const auto index = available.take(arch::cpu_count() ? arch::cpu() : 0);
     if (index == frame_capacity)
         return 0;
-    __atomic_store_n(&free_pages, free_count() - 1, __ATOMIC_RELAXED);
     return u64(index) * page_size;
 }
 
@@ -108,11 +106,11 @@ u64 kernel_root() {
 }
 
 usize free_count() {
-    return __atomic_load_n(&free_pages, __ATOMIC_RELAXED);
+    return available.size();
 }
 
 bool under_pressure() {
-    return free_count() <= reserve;
+    return available.under_pressure(arch::cpu(), reserve);
 }
 
 u64 allocate() {
@@ -143,9 +141,7 @@ void release(u64 pa) {
     const auto before = __atomic_fetch_sub(&references(pa), 1, __ATOMIC_ACQ_REL);
     if (!before)
         panic("frame reference underflow");
-    if (before == 1) {
-        Guard guard(frame_lock);
+    if (before == 1)
         make_free(pa);
-    }
 }
 } // namespace kernel::vm

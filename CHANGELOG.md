@@ -35,3 +35,4 @@
 - A process stress test covers parallel fork, orphaned children, exit while a sibling creates threads, slot exhaustion, generation reuse and resource recovery.
 - Idle CPUs receive work notifications after local selection, outside the scheduler lock. Two independent service streams measure the effect on IPC.
 - Submission rings stage work per CPU before entering the scheduler. Uniform requests share a permission check and completion batches publish one cursor update. Tests exercise every receiver credit count across a ring wrap.
+- Frame allocation now uses eight independently locked hierarchical bitmaps. The host suite checks sparse memory, contention, remote frees and full recovery.

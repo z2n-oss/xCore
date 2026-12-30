@@ -1,4 +1,7 @@
 #include "../kernel/vm.hpp"
+#include "../kernel/index/frames.hpp"
+#include <barrier>
+#include <thread>
 #include "../kernel/log.hpp"
 #include "../kernel/arch/x86_64/platform.hpp"
 #include <cstdio>
@@ -35,6 +38,53 @@ u32 &refs(u64 pa) {
     auto i = (pa - address(0)) / page_size;
     require(i && i < 128 && address(i) == pa, "foreign frame");
     return references[i];
+}
+
+void frame_map() {
+    constexpr unsigned cpus = 8, band = 64, frames = 4096;
+    kernel::index::FrameMap<frames, cpus, band> map;
+    require(!map.give(frames) && map.take(0) == frames, "frame set bounds");
+    for (unsigned i = 0; i < frames; i += 7)
+        require(map.give(i) && !map.give(i), "duplicate free frame");
+    const auto sparse = (frames + 6) / 7;
+    require(map.size() == sparse && map.under_pressure(0, sparse) &&
+                !map.under_pressure(1, sparse - 1),
+            "sparse watermark");
+    bool seen[frames]{};
+    for (unsigned i = 0; i < sparse; ++i) {
+        const auto frame = map.take(3);
+        require(frame < frames && frame % 7 == 0 && !seen[frame], "sparse frame fallback");
+        seen[frame] = true;
+    }
+    require(!map.size() && map.take(3) == frames, "exhaust sparse frame set");
+    for (unsigned i = 0; i < frames; ++i)
+        require(map.give(i), "add dense frame");
+
+    // A different CPU returns each batch. The next allocation round must
+    // see the full set again, including when everybody prefers one arena.
+    unsigned held[cpus][frames / cpus]{};
+    std::barrier phase(cpus);
+    std::jthread workers[cpus];
+    for (unsigned cpu = 0; cpu < cpus; ++cpu) {
+        workers[cpu] = std::jthread([&, cpu] {
+            for (unsigned round = 0; round < 12; ++round) {
+                for (auto &frame : held[cpu]) {
+                    frame = map.take(round % 2 ? 0 : cpu);
+                    require(frame < frames, "concurrent allocation");
+                    if (!(round % 2))
+                        require(frame / band % cpus == cpu, "arena locality");
+                }
+                phase.arrive_and_wait();
+                require(!map.size() && map.take(cpu) == frames, "all frames in use");
+                phase.arrive_and_wait();
+                for (auto frame : held[(cpu + 1) % cpus])
+                    require(map.give(frame), "cross-CPU frame return");
+                phase.arrive_and_wait();
+                require(map.size() == frames, "restored free count");
+                phase.arrive_and_wait();
+            }
+        });
+    }
 }
 
 void empty() {
@@ -257,6 +307,7 @@ bool unique(u64 pa) {
 } // namespace kernel::vm
 
 int main() {
+    frame_map();
     owners();
     empty();
     split();
@@ -272,5 +323,6 @@ int main() {
         require(limit > 1, "failure injection was ineffective");
         empty();
     }
-    std::puts("ownership, partial allocation, range split and COW rollback passed");
+    std::puts(
+        "parallel frames, ownership, partial allocation, range split and COW rollback passed");
 }
