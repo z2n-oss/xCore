@@ -13,7 +13,10 @@
 #include <vector>
 #include <utility>
 
+#include <xc/ownership.hpp>
+#include <dirent.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <poll.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
@@ -59,6 +62,20 @@ struct Config {
         return dir / "checks" / (mode + "-" + accelerator + extension);
     }
 };
+
+// The KVM overlap checks need simultaneous host execution. Running every
+// QEMU configuration at once oversubscribes small hosts. Serialize guests
+// in one build directory, including benchmark drivers. Host tests can run
+// concurrently. The directory descriptor closes on exec and on test exit.
+[[nodiscard]] inline auto reserve_machine(const Config &config) {
+    xc::UniqueResource<DIR *, closedir> directory(opendir((config.dir / "checks").c_str()));
+    if (!directory)
+        system_error("open checks directory");
+    while (flock(dirfd(directory.get()), LOCK_EX) < 0)
+        if (errno != EINTR)
+            system_error("reserve QEMU execution slot");
+    return directory;
+}
 
 class Pipe {
     int fd_[2];

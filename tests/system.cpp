@@ -120,6 +120,7 @@ void stress(Guest &guest, const Config &config) {
                 field(completed, "tlb_full=") > field(initial, "tlb_full="),
             "translation invalidation accounting\n" + initial + completed);
     guest.expect("channels cancel", "CHANNELS CANCEL PASS replied=1 cancelled=15");
+    guest.expect("channels stress", "CHANNELS STRESS PASS cpus=" + config.cpus);
     for (bool cross : {false, true}) {
         const auto command = cross ? "channels cross" : "channels";
         channel_sample(guest.expect(command, "CHANNELS PASS cpus=" + config.cpus), cpus, cross);
@@ -323,6 +324,7 @@ int main(int argc, char **argv) try {
     // watchdog also covers process creation and output writes.
     alarm(180);
     Config config{argv[1], argv[2], argv[3], argv[4], argv[5], {"qemu-system-x86_64"}};
+    auto machine = reserve_machine(config);
     config.qemu.insert(config.qemu.end(), argv + 6, argv + argc);
     std::cout << config.mode << " with " << config.accelerator << " on " << config.cpus
               << " CPUs, serial transcript " << config.path(".serial.txt") << '\n';

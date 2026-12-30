@@ -22,10 +22,25 @@ You can also run one case, for example `xmake test system/volume`.
 | `contracts/boot` | XCBP records, the boot archive and adapter configuration |
 | `runtime-contracts/elf` | ELF layout, dynamic metadata, relocations and TLS |
 | `service-contracts/services` | Manifest validation, dependencies, simulated time, retries, stale events and shutdown order |
+| `serial-contracts/uart` | UART service queue and interrupt behavior |
+| `ipc-contracts/ipc` | Ring credits, cancellation, grants, capability lifetime and reply tokens |
+| `local-contracts/local` | CPU-owned FIFO and concurrent remote posts |
+| `shootdown-contracts/shootdown` | Translation invalidation, acknowledgment and departure |
+| `ownership/rollback` | VM rollback, reclamation and shared page publication |
+| `index-bench/indexes`, `scheduler-bench/scheduler` | Compare range, ready and timer indexes with reference models |
+| `pages-bench/pages`, `frames-bench/frames` | Validate page storage and frame allocator candidates |
 | `system/services` | Real jobs, launch and stop deadlines, repeated failures, dependency blocking and manual control |
 | `system/volume` | Two CPUs, separate files, shell and tmpfs operations, recovery, preemption, SMP stress, measurement and a second clean boot |
 | `system/efi` | Four CPUs, embedded boot resources, applications, parallel work and reclamation |
+| `system/smp` | Eight CPUs, cross-CPU posting, translation revocation, migration and parallel stress |
 | `system/loader` | Truncated and incompatible ELF files, missing interpreter or library, a missing symbol and an invalid relocation, followed by valid launches |
+
+The test and benchmark drivers run one guest at a time in each build
+directory. Five simultaneous guests would request 18 vCPUs. Oversubscription
+can prevent two snapshot walks from overlapping even when the guest
+has made both workers runnable. KVM tests require an observed overlap
+and work best on a host with at least two available CPUs. Host contract
+tests can run in parallel with a guest.
 
 Each guest test runs in a headless QEMU process. The [driver](../tests/guest.hpp)
 sends serial commands, checks their echo and reads to the next prompt with a
@@ -34,6 +49,11 @@ deadline. The guest powers off through the supervisor. Look in
 `volume-tcg.serial.txt` contains the first session and
 `volume-tcg-fresh.serial.txt` shows the new boot. These files are overwritten
 when you repeat that test with the same accelerator and mode.
+
+Before the repeated workload, `channels stress` sends batches of one
+through sixteen messages. It forces timeouts, changes affinity, closes
+a listener with unread grants, reopens it and rejects stale tokens.
+The second pass compares page counts after the initial demand faults.
 
 The stress test warms the system, then runs two rounds of the application
 suite and `smp stress`. Each stress run includes 32 rounds of shared

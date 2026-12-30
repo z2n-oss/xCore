@@ -364,13 +364,211 @@ bool run(Team &team, Mode mode, u64 &elapsed) {
     elapsed = end - begin;
     return team.signal(release);
 }
+
+// Exercise each batch width once locally and once across CPUs, including
+// both sides of the kernel's threshold for bulk request and reply handling.
+constexpr u32 turns = 2 * width;
+
+template <bool server> bool exchange(Channel &c, u32 cpus) {
+    auto &team = c.team;
+    Event event;
+    if constexpr (server) {
+        // No request can arrive before this wait expires. The client then
+        // submits a request, times out and migrates before we can answer.
+        if (c.loop.wait(event, 1) != Status::timeout || !team.signal(start) || !team.wait(queued))
+            return team.fail("request timeout");
+    } else if (!team.wait(start)) {
+        return false;
+    }
+    u64 stale{};
+    for (u32 turn = 0; turn < turns; ++turn) {
+        const auto count = 1 + (turn / 2 * 5) % width;
+        // Hold the server on this CPU for both turns. The local replies
+        // and the following cross-CPU requests share a single enter call.
+        const bool remote = !server && (!turn || (turn & 1));
+        const auto core = (turn / 2 + unsigned(remote)) % cpus;
+        if (set_affinity(1ull << core) != Status::ok || !pinned(core))
+            return team.fail("migration");
+        if constexpr (!server) {
+            if (turn % 8 == 5)
+                sleep_ms(1);
+            for (u32 i = 0; i < count; ++i) {
+                const auto cookie = c.base(turn) + i;
+                if (c.loop.post(c.port, cookie, c.payload(cookie, c.client)) != Status::ok)
+                    return team.fail("partial submission");
+            }
+            if (!turn && (c.loop.wait(event, 1) != Status::timeout ||
+                          set_affinity(1) != Status::ok || !pinned(0) || !team.signal(queued)))
+                return team.fail("reply timeout");
+        }
+        u64 tokens[width];
+        u32 seen = 0;
+        for (u32 i = 0; i < count; ++i) {
+            // Either side may win the race with the deadline. A timeout
+            // leaves the request live, so never retransmit it.
+            const auto status = c.loop.wait(event, 1);
+            if (status != Status::ok && (status != Status::timeout || !c.receive(event)))
+                return team.fail("event wait");
+            const auto slot = server ? i : count - i - 1;
+            if (!c.check<server>(event, turn, seen) || event.message.args[0] != c.base(turn) + slot)
+                return team.fail("batch order");
+            if constexpr (server)
+                tokens[i] = event.token;
+        }
+        if constexpr (server) {
+            if (stale && reply(stale) != Status::denied)
+                return team.fail("stale token");
+            stale = tokens[0];
+            if (turn % 8 == 3)
+                sleep_ms(1);
+            for (u32 i = count; i; --i)
+                if (c.loop.post_reply(tokens[i - 1], Status::ok,
+                                      c.payload(c.base(turn) + i - 1, c.server)) != Status::ok)
+                    return team.fail("partial reply");
+            // The next timed wait submits these replies. After the final
+            // turn the server waits for the first request of the close test.
+        }
+    }
+    return true;
+}
+
+bool wait_for_disconnect(Channel &c) {
+    const auto first = c.base(turns);
+    if (c.loop.post(c.port, first, c.payload(first, c.client)) != Status::ok ||
+        c.loop.flush() != Status::ok || !c.team.wait(answered))
+        return c.team.fail("accepted request");
+    auto object = create_memory(1);
+    if (!object)
+        return c.team.fail("grant allocation");
+    for (u32 i = 1; i < width; ++i)
+        if (c.loop.post(c.port, first + i, {}, object->get()) != Status::ok)
+            return c.team.fail("queued grant");
+    if (c.loop.flush() != Status::ok)
+        return c.team.fail("grant submission");
+    object->reset();
+    if (!c.team.signal(done))
+        return false;
+    Event event;
+    u32 seen = 0;
+    for (u32 i = 0; i < width; ++i)
+        if (!c.receive(event) || !c.check<false>(event, turns, seen, Status::peer_closed))
+            return false;
+    // A replacement listener must never receive traffic from the old handle.
+    seen = 0;
+    return c.team.wait(release) && c.loop.post(c.port, c.base(turns + 1), {}) == Status::ok &&
+           c.receive(event) && event.cookie == c.base(turns + 1) &&
+           c.check<false>(event, turns + 1, seen, Status::peer_closed) && !c.loop.try_pop(event);
+}
+
+bool session(Team &team, UniqueHandle &listener, u32 cpus, bool abandon) {
+    const auto server = environment().pid;
+    const auto child = team.spawn();
+    if (!child)
+        return team.fail("stress fork");
+    Channel c{team, 0, server, *child ? *child : environment().pid, listener.get()};
+    if (!*child) {
+        const bool ok =
+            c.connect() && (abandon ? c.submit(0) && c.loop.flush() == Status::ok &&
+                                          team.signal(ready) && team.wait(ready)
+                                    : exchange<false>(c, cpus) && wait_for_disconnect(c));
+        if (!ok)
+            team.fail("stress client");
+        exit_process(ok ? 0 : 1);
+    }
+    ScopeExit reap{[&] { team.reap(*child); }};
+    Event event;
+    if (!abandon) {
+        u32 seen = 0;
+        if (!exchange<true>(c, cpus) || !c.receive(event) || !c.check<true>(event, turns, seen) ||
+            !team.signal(answered) || !team.wait(done))
+            return team.fail("disconnect gate");
+        // One consumed token and fifteen queued grants are still in flight.
+        listener.reset();
+        auto next = create_channel();
+        if (!next || next->get() == c.port || reply(event.token) != Status::denied)
+            return team.fail("replace listener");
+        listener.reset(next->release());
+        return team.signal(release);
+    }
+    // Prepare replies in the SQ, then let the requester exit before entering
+    // the kernel. Every rejected reply must retain its original token.
+    const auto *sq = current_rings().submissions;
+    const auto first = sq->tail;
+    if (!c.drain<true>(0) || !team.signal(ready, 1u << abi::max_cpus) || !team.wait(ready))
+        return team.fail("abandon gate");
+    team.reap(*child);
+    reap.release();
+    if (team.stopped() || c.loop.flush() != Status::ok)
+        return team.fail("abandoned batch");
+    for (u32 i = 0; i < width; ++i)
+        if (!c.loop.try_pop(event) || event.kind != Kind::rejected_reply || event.memory ||
+            event.cookie || !event.token || event.status != Status::denied ||
+            event.token != sq->entries[(first + i) % width].token)
+            return team.fail("abandoned token");
+    return c.loop.wait(event, 0) == Status::timeout || team.fail("residual event");
+}
+
+bool stress_server(Team &team, u32 cpus) {
+    auto before = statistics();
+    for (u32 pass = 0; pass < 2; ++pass) {
+        memset(team.flags, 0, sizeof(team.flags));
+        auto listener = create_channel();
+        if (!listener || !session(team, *listener, cpus, false) || team.stopped() ||
+            !session(team, *listener, cpus, true))
+            return team.fail("session");
+        listener->reset();
+        const auto deadline = clock_ms() + watchdog_ms;
+        for (;;) {
+            const auto after = statistics();
+            if (after.processes == before.processes && after.threads == before.threads &&
+                after.handles == before.handles && after.in_flight == before.in_flight &&
+                after.memory_objects == before.memory_objects &&
+                (!pass || after.free_pages == before.free_pages)) {
+                before = after; // Include lazy code and stack pages after warmup.
+                break;
+            }
+            if (clock_ms() >= deadline)
+                return team.fail("resource drift");
+            sleep_ms(1);
+        }
+    }
+    return true;
+}
+
+bool stress(Team &team, u32 cpus) {
+    // Bound wait_process in a separate controller. Both endpoints must
+    // remain single-threaded to exercise the CPU-local handoff.
+    u32 finished{};
+    Thread watchdog;
+    auto expire = [](void *arg) -> i32 {
+        auto &word = *static_cast<u32 *>(arg);
+        (void)wait_word(word, 0, 2 * watchdog_ms);
+        if (!__atomic_load_n(&word, __ATOMIC_ACQUIRE))
+            exit_process(125);
+        return 0;
+    };
+    if (watchdog.start(expire, &finished) != Status::ok)
+        return team.fail("watchdog");
+    ScopeExit finish{[&] {
+        __atomic_store_n(&finished, 1, __ATOMIC_RELEASE);
+        wake_word(finished);
+    }};
+    const auto server = team.spawn();
+    if (!server)
+        return team.fail("server fork");
+    if (!*server)
+        exit_process(stress_server(team, cpus) ? 0 : 1);
+    team.reap(*server);
+    return !team.stopped();
+}
 } // namespace
 
 int app_main(const abi::Startup &startup) {
     const auto cpus = statistics().cpus;
     const auto cross = equal(startup.args, "cross");
     const auto cancel = equal(startup.args, "cancel");
-    if ((startup.args[0] && !cross && !cancel) || cpus < 2 || cpus > abi::max_cpus) {
+    const auto stressing = equal(startup.args, "stress");
+    if ((startup.args[0] && !cross && !cancel && !stressing) || cpus < 2 || cpus > abi::max_cpus) {
         line("CHANNELS FAIL stage=configuration");
         return 1;
     }
@@ -385,9 +583,17 @@ int app_main(const abi::Startup &startup) {
         return 1;
     }
     memory->reset();
-    auto &team = *::new (mapping->data()) Team{cancel ? 1u : cpus};
+    auto &team = *::new (mapping->data()) Team{cancel || stressing ? 1u : cpus};
     u64 elapsed{};
     Text<256> out;
+    if (stressing) {
+        if (!stress(team, cpus)) {
+            line(out.append("CHANNELS STRESS FAIL stage=").append(team.diagnostic()).c_str());
+            return 1;
+        }
+        line(out.append("CHANNELS STRESS PASS cpus=").decimal(cpus).c_str());
+        return 0;
+    }
     const auto mode = cancel ? Mode::cancel : cross ? Mode::cross : Mode::local;
     if (!run(team, mode, elapsed) || team.stopped()) {
         line(out.append(cancel ? "CHANNELS CANCEL FAIL stage=" : "CHANNELS FAIL stage=")

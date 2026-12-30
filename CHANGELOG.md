@@ -51,6 +51,7 @@
 - CPU-owned slab lists support remote returns and low-memory borrowing. The allocator benchmark compares two atomic bitmaps and two hot-word caches against the striped frame map.
 - Capability metadata and mapping requests read only their process's handle table. Mapping retains the referenced region before releasing the lock.
 - VM-owned area pools and acquire/release publication of resident shared pages remove pool and region locks from common mapping and fault paths.
+- The `channels stress` regression covers timed waits, migration, endpoint reuse, late messages and grant reclamation. QEMU drivers now reserve one guest slot per build directory.
 
 ### Fixed
 

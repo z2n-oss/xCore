@@ -9,6 +9,7 @@ int main(int argc, char **argv) try {
     std::signal(SIGPIPE, SIG_IGN);
     alarm(120);
     Config config{argv[1], argv[2], argv[3], argv[4], {}, {"qemu-system-x86_64"}};
+    auto machine = reserve_machine(config);
     config.qemu.insert(config.qemu.end(), argv + 5, argv + argc);
     std::cout << "Profiling " << config.accelerator << " on " << config.cpus << " CPUs\n";
     Guest guest(config);
