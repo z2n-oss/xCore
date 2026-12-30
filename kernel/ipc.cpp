@@ -86,9 +86,15 @@ class [[nodiscard]] Publication {
     Publication(const Publication &) = delete;
     Publication &operator=(const Publication &) = delete;
 
-    ~Publication() {
-        if (tail_ != begin_)
+    ~Publication() { commit(); }
+
+    // A remote CPU can dispatch the woken thread immediately. Commit the
+    // visible prefix before transferring ownership to its ready queue.
+    void commit() {
+        if (tail_ != begin_) {
             __atomic_store_n(&queue_.cq->tail, tail_, __ATOMIC_RELEASE);
+            begin_ = tail_;
+        }
     }
 
     bool room() const { return tail_ - queue_.consumed + queue_.reserved < depth; }
@@ -262,6 +268,7 @@ Status submit(Thread &thread, const Submission &sqe) {
     if (receiver) {
         Publication output(receiver->queue);
         deliver(thread, server, badge, sqe, attachment, &output);
+        output.commit();
         receiver->unblock(0);
     } else {
         deliver(thread, server, badge, sqe, attachment, nullptr);
@@ -293,6 +300,7 @@ bool send_batch(Thread &thread, const Submission *items, u32 count) {
         Publication output(receiver->queue);
         while (i < count && output.room())
             deliver(thread, server, badge, items[i++], {}, &output);
+        output.commit();
         receiver->unblock(0);
     }
     for (; i < count; ++i)
@@ -325,6 +333,7 @@ bool reply_batch(Process &server, const Submission *items, u32 count) {
         unlink(r);
         output.response(cookie, item.status, item.message);
     }
+    output.commit();
     if (origin.phase == Phase::event)
         origin.unblock(0);
 

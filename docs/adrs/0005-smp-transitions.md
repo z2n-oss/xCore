@@ -11,23 +11,36 @@ interrupt from the owner. Waiting with the old root active can deadlock.
 
 ## Decision
 
-Each CPU has an interrupt stack, TSS, timer and current thread. An executing
-thread pins its process. A per-process VM lock protects mapping records,
-page-table mutations and re-entry. A shared scheduling lock orders ready
-queues, waits, process state and IPC delivery. Acquire VM before scheduling
-state. The dispatcher pins the next thread and saves the outgoing register
-state before releasing the scheduling lock. When already holding the source
-VM lock, a sibling can keep the same root. For another process, a single
-nonblocking attempt at its VM lock allows a direct root switch. On failure,
-drop the active root and release scheduling state before waiting. Private
-construction and teardown need no competing VM lock. Typed pools, shared
-objects and the frame bitmap have their own locks.
+A scheduled thread belongs to exactly one CPU, either in its registers or
+in its private FIFO. The assignment pins the process until the owner
+saves the old state and transfers or drops the slot. A local yield or
+preemption can choose the next thread without acquiring shared state.
+Siblings can keep their current root and I/O map. A change to a device
+lease forces all residents to reload that map.
 
-A register-only query and an unchanged empty poll have no wait points. For a call that needs VM access, try
-the lock once while the CPU is still using the caller's root. On contention,
-switch to the supervisor root and clear the CPU's residency bit before waiting.
-An uncontended operation can return through the live trap frame without a
-root switch. An interrupt leaves the user root before entering the scheduler.
+Other CPUs post complete thread slots through a bitmap. A second bitmap
+requests an owner check after a stop or an affinity change. Repeated
+signals coalesce. Only the owner edits its FIFO. The idle transition and
+the decision to notify a sleeping CPU share a lock. The sending CPU
+accumulates a mask and sends interrupts after dropping the lock.
+A busy CPU can donate one eligible thread at the next timer tick.
+
+Each CPU owns a deadline tree. Remote cancellation clears a tag on the
+waiting thread. The old owner ignores stale expirations. A new deadline
+on that same CPU replaces the old slot. The BSP publishes the common
+clock. No global ready queue or timer scan runs at each tick.
+
+The shared scheduling lock still orders process state, placement, blocking
+transitions, handle checks and IPC delivery. A per-process VM lock protects
+address ranges, page-table edits and re-entry. A caller needing both takes
+the VM lock first. The dispatcher can try a destination VM lock once. On
+failure it releases scheduling state before waiting. No CPU waits for a VM
+lock with its old root active.
+
+A thread already owns its resident submission pages. Entering the kernel
+to route a batch requires no VM lock. A CPU waiting for shared scheduling
+state without the VM lock polls for translation revocation with interrupts
+masked. It can leave the old root without either lock.
 
 Before changing or retiring a translation, keep re-entry closed with the VM
 lock. For a single replacement cached only on this CPU, update the leaf and
@@ -35,15 +48,11 @@ invalidate that page locally. Otherwise leave the root, notify all resident
 peers, wait for their bits to clear, then edit the tree. Drop a frame reference
 only after the old translation is retired.
 
-Schedule the oldest eligible thread at each quantum. A nonblocking call can
-continue on its current CPU. A waiter releases the CPU and stays indexed by
-its wake source and optional deadline. A cross-CPU wake targets an eligible
-idle CPU.
-
 ## Alternatives
 
 A single transition lock simplifies ordering but serializes unrelated page
-faults. Locking individual page-table nodes would need a separate protocol
+faults. A central eligible-thread index still shared one cache line across
+simultaneous yields. Locking individual page-table nodes would need a separate protocol
 for range edits, COW and safe node reclamation.
 
 ## Consequences

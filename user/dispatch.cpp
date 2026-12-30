@@ -184,6 +184,50 @@ i32 run(void *argument) {
     return ok && team.meet(worker.index, team.move ? 3 : 2) ? 0 : 1;
 }
 
+// Begin with a single busy CPU. Widen the workers' masks while they
+// are runnable. Extra CPUs must claim work even without a new wakeup.
+bool spread(Team &team) {
+    struct Load {
+        u32 seen{1}, done{};
+    } load;
+
+    const auto work = [](void *arg) -> i32 {
+        auto &state = *static_cast<Load *>(arg);
+        u32 last = 0;
+        while (!__atomic_load_n(&state.done, __ATOMIC_ACQUIRE)) {
+            const auto here = cpu();
+            if (last != here) {
+                __atomic_fetch_or(&state.seen, 1u << here, __ATOMIC_RELEASE);
+                last = here;
+            }
+            asm volatile("pause" ::: "memory");
+        }
+        return 0;
+    };
+    Thread peers[abi::max_cpus];
+    ScopeExit stop{[&] { __atomic_store_n(&load.done, 1, __ATOMIC_RELEASE); }};
+    const auto all = (1u << team.cpus) - 1;
+    for (unsigned i = 1; i < team.cpus; ++i)
+        if (peers[i].start(work, &load, 1) != Status::ok)
+            return team.fail("spread start");
+    for (unsigned i = 1; i < team.cpus; ++i)
+        if (set_affinity(all, peers[i].id()) != Status::ok)
+            return team.fail("spread affinity");
+    const auto until = clock_ms() + watchdog_ms;
+    while (__atomic_load_n(&load.seen, __ATOMIC_ACQUIRE) != all) {
+        if (clock_ms() >= until)
+            return team.fail("idle CPU");
+        yield();
+    }
+    __atomic_store_n(&load.done, 1, __ATOMIC_RELEASE);
+    for (unsigned i = 1; i < team.cpus; ++i) {
+        auto outcome = peers[i].join();
+        if (!outcome || *outcome)
+            return team.fail("spread join");
+    }
+    return true;
+}
+
 bool exercise(Team &team) {
     Worker workers[capacity]{{&team, 0}};
     Thread helpers[capacity];
@@ -263,7 +307,7 @@ int app_main(const abi::Startup &startup) {
     ScopeExit restore{[&] { (void)set_affinity(original); }};
     if (!team.move)
         memset(samples, 0, sizeof(samples));
-    if (exercise(team))
+    if ((!team.move || spread(team)) && exercise(team))
         return 0;
     line(Text<96>{}.append("DISPATCH FAIL stage=").append(team.error).c_str());
     return 1;

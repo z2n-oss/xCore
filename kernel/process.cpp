@@ -41,58 +41,6 @@ bool publish(Process &process, Startup &start) {
     return true;
 }
 
-Result<u32> prepare(Process &p, Process *parent, const Launch &spec, Guard &state) {
-    Startup start{};
-    start.pid = p.id;
-    p.image = start.image = spec.image;
-    memcpy(start.args, spec.args, sizeof(start.args));
-    p.supervisor = !parent;
-    if (!parent)
-        start.authority = p.authority();
-    else if (spec.archive && !parent->authorized(spec.archive, Rights::boot_files))
-        return std::unexpected(Status::denied);
-    if (parent) {
-        for (usize i = 0; i < grant_count; ++i) {
-            if (!spec.grants[i].handle)
-                continue;
-            auto status = p.inherit(*parent, spec.grants[i], start.handles[i]);
-            if (status != Status::ok)
-                return std::unexpected(status);
-        }
-        if (spec.listen) {
-            auto *cap = parent->lookup(spec.listen, Object::port);
-            if (!cap || !has(cap->rights, Rights::bind))
-                return std::unexpected(Status::denied);
-            if (cap->port->server)
-                return std::unexpected(Status::busy);
-            p.listener = cap->port;
-        }
-    }
-    // This slot remains invisible to process lookup until every mapping
-    // and the initial thread are ready. The parent's VM lock pins grants.
-    const auto entry = state.unlocked([&]() -> Result<u64> {
-        if (!p.space.create(p.supervisor || spec.listen || spec.archive))
-            return std::unexpected(Status::no_memory);
-        trace::record(trace::Op::open, p.space.root(), p.image);
-        auto address = load_program(p, volume, !parent || spec.archive, start);
-        if (address && !publish(p, start))
-            return std::unexpected(Status::no_memory);
-        return address;
-    });
-    if (!entry)
-        return std::unexpected(entry.error());
-    const auto tid = new_thread(p, *entry, p.startup, (1ull << arch::cpu_count()) - 1, state);
-    if (!tid)
-        return tid;
-    p.life = Life::running;
-    if (p.listener)
-        p.listener->server = &p;
-    if (p.supervisor)
-        supervisor = &p;
-    ++stats.processes;
-    return p.id;
-}
-
 // IDs encode the slot and its generation. A slot whose next ID would wrap
 // is retired, so a delayed operation can never select a newer occupant.
 void recycle(Process &p) {
@@ -164,6 +112,84 @@ void start_thread(Thread *thread) {
     ++p.live_threads;
     ++stats.threads;
     make_ready(*thread);
+}
+
+Result<NewThread> build_thread(Process &p, u64 entry, u64 arg, u64 mask, Guard &state) {
+    if (p.thread_count >= threads_per_process)
+        return std::unexpected(Status::limit);
+    if (!mask || mask >> arch::cpu_count())
+        return std::unexpected(Status::invalid);
+    auto thread = reserve_thread(p);
+    if (!thread)
+        return std::unexpected(Status::limit);
+    // Phase::unused hides the slot from lookup. Other threads can still
+    // stop this process while we construct the stack and queue pair.
+    const auto status = state.unlocked([&] {
+        if (!p.space.physical(entry, Access::execute))
+            return Status::invalid;
+        thread->affinity = mask;
+        return thread->install(entry, arg) ? Status::ok : Status::no_memory;
+    });
+    if (status != Status::ok)
+        return std::unexpected(status);
+    if (p.life == Life::stopping)
+        return std::unexpected(Status::cancelled);
+    return thread;
+}
+
+Result<u32> prepare(Process &p, Process *parent, const Launch &spec, Guard &state) {
+    Startup start{};
+    start.pid = p.id;
+    p.image = start.image = spec.image;
+    memcpy(start.args, spec.args, sizeof(start.args));
+    p.supervisor = !parent;
+    if (!parent)
+        start.authority = p.authority();
+    else if (spec.archive && !parent->authorized(spec.archive, Rights::boot_files))
+        return std::unexpected(Status::denied);
+    if (parent) {
+        for (usize i = 0; i < grant_count; ++i) {
+            if (!spec.grants[i].handle)
+                continue;
+            auto status = p.inherit(*parent, spec.grants[i], start.handles[i]);
+            if (status != Status::ok)
+                return std::unexpected(status);
+        }
+        if (spec.listen) {
+            auto *cap = parent->lookup(spec.listen, Object::port);
+            if (!cap || !has(cap->rights, Rights::bind))
+                return std::unexpected(Status::denied);
+            if (cap->port->server)
+                return std::unexpected(Status::busy);
+            p.listener = cap->port;
+        }
+    }
+    // This slot remains invisible to process lookup until every mapping
+    // and the initial thread are ready. The parent's VM lock pins grants.
+    const auto entry = state.unlocked([&]() -> Result<u64> {
+        if (!p.space.create(p.supervisor || spec.listen || spec.archive))
+            return std::unexpected(Status::no_memory);
+        trace::record(trace::Op::open, p.space.root(), p.image);
+        auto address = load_program(p, volume, !parent || spec.archive, start);
+        if (address && !publish(p, start))
+            return std::unexpected(Status::no_memory);
+        return address;
+    });
+    if (!entry)
+        return std::unexpected(entry.error());
+    auto thread = build_thread(p, *entry, p.startup, (1ull << arch::cpu_count()) - 1, state);
+    if (!thread)
+        return std::unexpected(thread.error());
+    p.life = Life::running;
+    if (p.listener)
+        p.listener->server = &p;
+    if (p.supervisor)
+        supervisor = &p;
+    ++stats.processes;
+    // Publishing a runnable slot lets a remote CPU execute immediately.
+    // Finish the process and bind the listener before posting its first slot.
+    start_thread(thread->release());
+    return p.id;
 }
 
 void orphan(Process &child) {
@@ -303,27 +329,11 @@ bool Thread::install(u64 entry, u64 arg) {
 }
 
 Result<u32> new_thread(Process &p, u64 entry, u64 arg, u64 mask, Guard &state) {
-    if (p.thread_count >= threads_per_process)
-        return std::unexpected(Status::limit);
-    if (!mask || mask >> arch::cpu_count())
-        return std::unexpected(Status::invalid);
-    auto thread = reserve_thread(p);
+    auto thread = build_thread(p, entry, arg, mask, state);
     if (!thread)
-        return std::unexpected(Status::limit);
-    // Phase::unused hides the slot from lookup. Other threads can still
-    // stop this process while we construct the stack and queue pair.
-    const auto status = state.unlocked([&] {
-        if (!p.space.physical(entry, Access::execute))
-            return Status::invalid;
-        thread->affinity = mask;
-        return thread->install(entry, arg) ? Status::ok : Status::no_memory;
-    });
-    if (status != Status::ok)
-        return std::unexpected(status);
-    if (p.life == Life::stopping)
-        return std::unexpected(Status::cancelled);
-    const auto id = thread->id;
-    start_thread(thread.release());
+        return std::unexpected(thread.error());
+    const auto id = (*thread)->id;
+    start_thread(thread->release());
     return id;
 }
 
@@ -473,10 +483,10 @@ void Process::stop(Guard &state, i32 code, const arch::Frame *fault, u64 address
     members.each([&](unsigned slot) {
         auto &t = threads[slot];
         t.detach();
-        if (t.phase == Phase::executing && t.cpu != arch::cpu())
-            reschedule(t.cpu);
+        if (t.phase == Phase::scheduled)
+            reconsider(t);
     });
-    if (!executing)
+    if (!assigned)
         reclaim(state);
 }
 
@@ -486,7 +496,7 @@ void Process::reset(Guard &state, RetiredRegions &retired) {
         retired.drain();
         space.destroy();
     });
-    executing = thread_count = live_threads = 0;
+    assigned = thread_count = live_threads = 0;
     startup = stack_size = 0;
     interrupts = 0;
     notifications = 0;
@@ -496,7 +506,7 @@ void Process::reset(Guard &state, RetiredRegions &retired) {
 }
 
 void Process::reclaim(Guard &state) {
-    if (executing)
+    if (assigned)
         panic("reclaim of active address space");
     RetiredRegions retired;
     disconnect(*this, retired);

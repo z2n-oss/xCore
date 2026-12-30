@@ -94,7 +94,7 @@ void release_device(Device &, Process &, Handle) {
 }
 
 void Thread::block(Phase reason, u64 timeout) {
-    require(reason == Phase::event && phase == Phase::executing && timeout, "invalid event wait");
+    require(reason == Phase::event && phase == Phase::scheduled && timeout, "invalid event wait");
     phase = reason;
     waits[this - threads] = timeout;
     if (queue.room()) {
@@ -115,7 +115,7 @@ void Thread::unblock(i64 value) {
     require(phase == Phase::event, "double wakeup");
     detach();
     frame.rax = value;
-    phase = Phase::executing;
+    phase = Phase::scheduled;
 }
 } // namespace kernel
 
@@ -190,7 +190,7 @@ struct Endpoint {
     Endpoint(Process &owner, unsigned slot, u32 start = 0) : thread(threads[slot]) {
         require(thread.phase == Phase::unused, "thread slot already live");
         thread.process = &owner;
-        thread.phase = Phase::executing;
+        thread.phase = Phase::scheduled;
         thread.queue.sq = &sq;
         thread.queue.cq = &cq;
         sq.tail = sq.consumed = cq.tail = cq.submitted = thread.queue.consumed = start;
@@ -223,7 +223,7 @@ struct Endpoint {
 
     Event pop(Kind kind) {
         Event event{};
-        require(thread.phase == Phase::executing && loop.try_pop(event) && event.kind == kind,
+        require(thread.phase == Phase::scheduled && loop.try_pop(event) && event.kind == kind,
                 "missing or unexpected completion");
         return event;
     }

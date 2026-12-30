@@ -175,7 +175,7 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
     case Call::stats: {
         auto snapshot = stats;
         state.reset();
-        snapshot.cpus = arch::cpu_count();
+        read_cpu_stats(snapshot);
         snapshot.parallel_peak = peak_users();
         snapshot.kernel_parallel_peak =
             __atomic_load_n(&vm::counters.snapshot_peak, __ATOMIC_RELAXED);
@@ -238,10 +238,8 @@ bool handle_control(Thread &t, arch::Frame &frame, Guard &state) {
                 return 0;
             __atomic_store_n(&other->affinity, b, __ATOMIC_RELEASE);
             __atomic_store_n(&other->queue.cq->thread.affinity, b, __ATOMIC_RELEASE);
-            if (other->phase == Phase::runnable)
-                make_ready(*other);
-            if (other->phase == Phase::executing && other != &t && !(b & (1ull << other->cpu)))
-                reschedule(other->cpu);
+            if (other->phase == Phase::scheduled && other != &t && !(b & (1ull << other->cpu)))
+                reconsider(*other);
             return 0;
         });
     case Call::wait_process:
@@ -251,13 +249,9 @@ bool handle_control(Thread &t, arch::Frame &frame, Guard &state) {
             auto *cap = p.lookup(Handle{u32(a)}, Object::region);
             return cap ? i64(cap->region->length) : result(Status::denied);
         });
-    case Call::yield:
     case Call::sleep:
         return route([&] {
-            if (Call(frame.rax) == Call::sleep && a)
-                t.block(Phase::sleep, a);
-            else
-                make_ready(t);
+            t.block(Phase::sleep, a);
             return 0;
         });
     default:

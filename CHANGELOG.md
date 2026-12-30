@@ -45,6 +45,7 @@
 - Page tables track occupied entries, reuse COW destination paths and invalidate individual pages when a local table survives. Protected slots survive partial unmaps.
 - Use `xmake run locks` to count contention in a separate kernel. The `contend` command reports throughput inputs and latency percentiles for concurrent clients, yields and word handoffs.
 - Register-only task operations and IPC can keep the active root without taking the address-space lock. Senders own queued storage and endpoints admit up to 128 waiting requests. The shell includes dispatch, migration and shootdown workloads.
+- Each CPU owns its ready FIFO and timers. Siblings rotate without a shared lock. Cross-CPU notifications coalesce, and idle CPUs receive eligible work from busy peers.
 
 ### Fixed
 

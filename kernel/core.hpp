@@ -105,7 +105,9 @@ struct Queue {
 
 using Waiters = index::List<Thread>;
 
-enum class Phase : u8 { unused, runnable, executing, event, word, sleep, join, child, exited };
+// Scheduled threads are either executing or waiting on exactly one CPU.
+// Only that CPU moves a thread between its local queue and the registers.
+enum class Phase : u8 { unused, scheduled, event, word, sleep, join, child, exited };
 
 struct Thread {
     Phase phase;
@@ -117,6 +119,7 @@ struct Thread {
     Waiters *wait_queue;
     index::Links<Thread> links;
     u32 cpu;
+    u32 timer_cpu{arch::max_cpus};
     u64 affinity;
     u64 word_pa;
     u64 word_va;
@@ -143,7 +146,7 @@ struct Process {
     bool supervisor;
     arch::IoRange io;
     u32 devices;
-    u32 executing;
+    u32 assigned;
     u32 thread_count, live_threads;
     Slots<max_threads, false> members, word_waits;
     Waiters receivers;
@@ -207,7 +210,8 @@ usize wake_waiters(Process &p, u64 va, u64 shared_pa, usize limit);
 i64 wait_process(Thread &caller, u64 pid);
 void end_thread(Thread &thread, i32 status, Guard &state);
 void make_ready(Thread &thread);
-void reschedule(unsigned cpu);
+void reconsider(Thread &thread);
+void read_cpu_stats(Statistics &out);
 void acquire_tasks(Guard &state);
 bool handle_control(Thread &thread, arch::Frame &frame, Guard &state);
 void handle_syscall(Thread &thread, arch::Frame &frame, Guard &state);

@@ -95,6 +95,10 @@ host_tool("ipc-contracts", "tests/ipc.cpp")
     add_tests("ipc")
 target_end()
 
+host_tool("local-contracts", "tests/local.cpp")
+    add_tests("local")
+target_end()
+
 host_tool("ownership", "tests/ownership.cpp")
     add_files("kernel/vm.cpp", "kernel/tables.cpp", "kernel/region.cpp")
     add_tests("rollback")

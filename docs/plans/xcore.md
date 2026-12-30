@@ -107,7 +107,8 @@ results at each layer.
 | Concurrent tracing | The index test now reads snapshots during eight concurrent appends. It passed with TSan. Separate KVM profile boots produced 7,642 records on four CPUs and 10,822 on eight CPUs. |
 | SMP control | All 14 KVM and host tests passed including the new workload. The production kernel contains no lock report. Nine uninstrumented runs per CPU count and separate lock profiles show 72,549 queued VM lock acquisitions on eight CPUs and 93,618 acquisitions of the scheduler lock under a VM lock. |
 | VM-independent calls and sender storage | Fourteen tests passed including same-core handoff pairs, rebalancing, 20 remap lengths, concurrent COW stores and remote write denial. The [mailbox sweep](../benchmarks/mailbox.csv) compares 216 measurements. Eight-CPU IPC batch p99 rose from 177,142 to 1,125,220 ticks after just dropping the VM lock. Retaining the active root and allowing eight batches per endpoint brought this to 98,266 and 92,294 on repeat. The host test fills the inbox, cancels a middle sender and verifies FIFO delivery. |
+| CPU ownership | All 15 tests passed on both KVM and TCG and five further eight-CPU KVM runs passed. The host queue model passed ASan, UBSan, LeakSanitizer and TSan. Guest checks include idle redistribution, repeated migrations and rearming a timer after a remote wake. [Handoffs](../benchmarks/README.md#cpu-ownership) on eight CPUs went from 12,371,280 to 1,657,478 ticks with balancing. IPC notification publication, I/O lease activation and startup now account for immediate remote dispatch. |
 
 ## Agent handoff
 
-Move ready ownership, migration and routine timer handling to CPU-local structures. The current dispatch, contention, stream and shoot control series used a production kernel with 128 sender-backed credits per endpoint.
+Measure targeted translation invalidation, narrow the remaining lock nesting during cancellation and test CPU-local allocation candidates.

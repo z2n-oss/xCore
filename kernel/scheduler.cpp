@@ -1,6 +1,6 @@
 #include "trace.hpp"
 #include "sync.hpp"
-#include "index/ready.hpp"
+#include "index/local.hpp"
 #include "index/deadlines.hpp"
 #include "core.hpp"
 #include "arch/x86_64/instructions.hpp"
@@ -9,17 +9,67 @@ namespace kernel {
 alignas(64) TicketLock scheduler_lock{contention::Group::scheduler};
 
 namespace {
+// Each CPU owns its registers, FIFO, deadlines and counters. Senders
+// publish slots through two independent sets of coalesced notifications.
+// An assignment pins the process until the receiving CPU gives it up.
 struct alignas(64) Cpu {
-    Thread *current;
-    vm::Residency *active;
-    u64 fs_base;
+    Thread *current{};
+    vm::Residency *active{};
+    u64 fs_base{};
+    u64 switches{}, ticks{}, preemptions{};
+    u32 notifications{};
+    index::LocalQueue<max_threads> ready;
+    index::Deadlines<max_threads> timers;
+    index::Signals<max_threads> posted, changes;
+
+    void enqueue(unsigned slot) {
+        if (!ready.push(slot))
+            panic("duplicate runnable slot");
+    }
+
+    void admit() {
+        posted.drain([&](unsigned slot) { enqueue(slot); });
+    }
+
+    Thread *take(unsigned index) {
+        trace::record(trace::Op::schedule, 0, index, ready.count(), ready.count(),
+                      arch::cpu_count());
+        const auto slot = ready.take();
+        return slot == max_threads ? nullptr : &threads[slot];
+    }
 };
 
-Cpu cpus[arch::max_cpus];
+constinit Cpu cpus[arch::max_cpus]{};
 abi::Clock *clock_page;
-u32 idle_cpus, pending_wakes;
-constinit index::Ready<max_threads, arch::max_cpus> ready;
-constinit index::Deadlines<max_threads> timers;
+
+// Placement is protected by scheduler state. A local rotation leaves
+// every assignment intact and does not write any of these cache lines.
+struct Placement {
+    unsigned load[arch::max_cpus]{};
+
+    // Only scheduler transitions write the mask. Timer interrupts can
+    // use a stale hint, since placement is rechecked before a transfer.
+    u32 idle() const { return __atomic_load_n(&idle_, __ATOMIC_RELAXED); }
+
+    void set_idle(u32 mask, bool parked) {
+        const auto before = idle();
+        const auto after = parked ? before | mask : before & ~mask;
+        if (after != before)
+            __atomic_store_n(&idle_, after, __ATOMIC_RELAXED);
+    }
+
+  private:
+    alignas(64) u32 idle_{};
+} placement;
+
+void increment(u64 &counter) {
+    __atomic_store_n(&counter, __atomic_load_n(&counter, __ATOMIC_RELAXED) + 1, __ATOMIC_RELAXED);
+}
+
+u64 now() {
+    return __atomic_load_n(&clock_page->uptime_ms, __ATOMIC_ACQUIRE);
+}
+
 Waiters words[128];
 
 Waiters &bucket(const Process &p, u64 va, u64 shared_pa) {
@@ -40,8 +90,8 @@ void deactivate(Cpu &local, unsigned index) {
     active->leave(index);
 }
 
-// The destination VM lock protects re-entry. A direct handoff owns both
-// VM locks until the CPU stops using the outgoing translation.
+// The destination VM lock protects re-entry. A direct handoff retains
+// the outgoing residency bit until CR3 no longer uses its translations.
 void select_root(Process &p, unsigned index) {
     auto &local = cpus[index];
     auto *old = __atomic_load_n(&local.active, __ATOMIC_RELAXED);
@@ -79,24 +129,62 @@ void activate(Thread &thread, unsigned index, bool switching = false) {
     select_root(p, index);
 }
 
-// A sender often parks immediately after posting work. Give this CPU
-// first chance to pick the receiver, then notify only idle peers with
-// eligible work left. The APIC writes themselves run outside the lock.
+// Parking and posting the first slot share scheduler state. Coalesce
+// notifications per destination and ring the APIC after dropping the lock.
 u32 collect_wakes() {
-    auto candidates = pending_wakes & idle_cpus;
-    pending_wakes = 0;
-    auto useful = ready.count();
-    u32 mask = 0;
-    while (candidates && useful) {
-        const auto cpu = __builtin_ctz(candidates);
-        candidates &= candidates - 1;
-        if (ready.eligible(cpu)) {
-            mask |= 1u << cpu;
-            --useful;
-        }
+    auto &local = cpus[arch::cpu()];
+    const auto pending = local.notifications;
+    local.notifications = 0;
+    return pending;
+}
+
+unsigned choose(const Thread &thread, unsigned index) {
+    const auto mask = u32(thread.affinity);
+    if (!(mask & (mask - 1)))
+        return __builtin_ctz(mask);
+    // A client and its service usually alternate. Leave them on the
+    // CPU that just sent the request unless it has a backlog.
+    if (thread.phase == Phase::event && (mask & (1u << index)) && placement.load[index] <= 1)
+        return index;
+    if (auto idle = mask & placement.idle())
+        return __builtin_ctz(idle);
+    auto best = unsigned(__builtin_ctz(mask));
+    for (auto bits = mask & (mask - 1); bits; bits &= bits - 1) {
+        const auto i = unsigned(__builtin_ctz(bits));
+        if (placement.load[i] < placement.load[best])
+            best = i;
     }
-    idle_cpus &= ~mask;
-    return mask;
+    return best;
+}
+
+void assign(Thread &thread, unsigned index) {
+    const auto target = choose(thread, index);
+    const auto slot = unsigned(&thread - threads);
+    ++placement.load[target];
+    ++thread.process->assigned;
+    thread.phase = Phase::scheduled;
+    if (thread.cpu != target) {
+        thread.cpu = target;
+        __atomic_store_n(&thread.queue.cq->thread.cpu, target, __ATOMIC_RELEASE);
+    }
+    auto &cpu = cpus[target];
+    if (index == target) {
+        cpu.enqueue(slot);
+        return;
+    }
+    if (!cpu.posted.post(slot))
+        panic("duplicate remote assignment");
+    if (const auto idle = placement.idle() & (1u << target)) {
+        cpus[index].notifications |= idle;
+        placement.set_idle(idle, false);
+    }
+}
+
+void unassign(Process &process, unsigned index) {
+    if (!process.assigned || !placement.load[index])
+        panic("missing CPU assignment");
+    --process.assigned;
+    --placement.load[index];
 }
 
 struct Return {
@@ -174,57 +262,97 @@ bool local_call(arch::Frame &frame, Thread &t, unsigned index) {
     return true;
 }
 
-Thread *pick(unsigned cpu) {
-#ifdef XCORE_PROFILE
-    trace::record(trace::Op::schedule, 0, cpu, ready.count(), ready.eligible(cpu),
-                  arch::cpu_count());
-#endif
-    const auto slot = ready.take(cpu);
-    return slot == max_threads ? nullptr : &threads[slot];
+void tick(unsigned index) {
+    auto &cpu = cpus[index];
+    increment(cpu.ticks);
+    if (cpu.current)
+        increment(cpu.preemptions);
+    if (!index)
+        __atomic_store_n(&clock_page->uptime_ms, now() + arch::tick_ms, __ATOMIC_RELEASE);
 }
 
-void tick(unsigned cpu) {
-    ++stats.timer_irqs[cpu];
-    if (cpu)
-        return;
-    stats.uptime_ms += arch::tick_ms;
-    __atomic_store_n(&clock_page->uptime_ms, stats.uptime_ms, __ATOMIC_RELEASE);
+// Only the arming CPU edits its tree. A remote wake clears the ownership
+// tag under scheduler state. A new wait on the same CPU replaces the slot.
+// At most one stale leaf per CPU and slot can survive migration.
+void expire(unsigned index) {
+    const auto time = now();
+    auto &timers = cpus[index].timers;
     for (;;) {
-        const auto slot = timers.expired(stats.uptime_ms);
+        const auto slot = timers.expired(time);
         if (slot == max_threads)
-            break;
+            return;
+        timers.erase(slot);
         auto &t = threads[slot];
-        t.unblock(t.phase == Phase::sleep ? 0 : result(Status::timeout));
+        if (t.timer_cpu == index) {
+            t.timer_cpu = arch::max_cpus;
+            t.unblock(t.phase == Phase::sleep ? 0 : result(Status::timeout));
+        }
     }
 }
 
-Return dispatch(Thread *next, u32 previous_id) {
-    auto index = arch::cpu();
-    auto &local = cpus[index];
-    // All kernel code, including the memory primitives, is built with
-    // -mgeneral-regs-only. Save a live context only at a real handoff.
-    const bool switching = local.current != next;
-    if (switching && local.current && local.current->phase != Phase::unused)
-        local.current->fpu.save();
-    local.current = next;
+void save(Thread &thread, const arch::Frame &frame) {
+    thread.frame = frame;
+    thread.fpu.save();
+}
+
+// A local rotation changes neither ownership nor the runnable set.
+// No shared lock, remote counter, or CR3 write is needed for siblings.
+Return rotate(arch::Frame *frame, unsigned index) {
+    auto &cpu = cpus[index];
+    auto &old = *cpu.current;
+    auto *next = cpu.take(index);
+    if (!next)
+        return {frame};
+    save(old, *frame);
+    cpu.enqueue(&old - threads);
+    cpu.current = next;
+    increment(cpu.switches);
+    if (next->process == old.process) {
+        restore_thread(*next, index, true);
+        return {&next->frame};
+    }
+    deactivate(cpu, index);
+    return {&next->frame, next, true};
+}
+
+// Process stop and affinity changes at the owner. The running thread
+// is handled separately since its live state can still be in registers.
+void reconsider_ready(unsigned index, Guard &state) {
+    auto &cpu = cpus[index];
+    while (cpu.changes.pending()) {
+        cpu.admit();
+        cpu.changes.drain([&](unsigned slot) {
+            // A previous callback can reap a process and drop the
+            // scheduler lock. Admit any slots published during that gap.
+            if (!cpu.ready.contains(slot)) {
+                cpu.admit();
+                if (!cpu.ready.contains(slot))
+                    return;
+            }
+            auto &t = threads[slot];
+            auto &p = *t.process;
+            if (p.life == Life::running && (t.affinity & (1ull << index)))
+                return;
+            cpu.ready.erase(slot);
+            unassign(p, index);
+            if (p.life == Life::running)
+                assign(t, index);
+            else if (!p.assigned)
+                p.reclaim(state);
+        });
+    }
+}
+
+Return dispatch(Thread *next, unsigned index) {
+    auto &cpu = cpus[index];
+    cpu.current = next;
     if (!next) {
-        idle_cpus |= 1u << index;
+        placement.set_idle(1u << index, true);
         arch::select_io({});
         return {nullptr, nullptr, false, collect_wakes()};
     }
-    auto &t = *next;
-    auto &p = *t.process;
-    if (t.id != previous_id) {
-        ++stats.context_switches;
-        ++stats.switches[index];
-    }
-    t.phase = Phase::executing;
-    if (t.cpu != index) {
-        t.cpu = index;
-        __atomic_store_n(&t.queue.cq->thread.cpu, index, __ATOMIC_RELEASE);
-    }
-    ++p.executing;
-    return {&t.frame, &t, switching, collect_wakes()};
+    increment(cpu.switches);
+    return {&next->frame, next, true, collect_wakes()};
 }
 } // namespace
 
@@ -278,20 +406,30 @@ void acquire_tasks(Guard &state) {
     });
 }
 
-void reschedule(unsigned cpu) {
-    arch::wake(cpu);
+void reconsider(Thread &thread) {
+    const auto target = thread.cpu;
+    if (cpus[target].changes.post(&thread - threads) && target != arch::cpu())
+        cpus[arch::cpu()].notifications |= 1u << target;
 }
 
 void configure_scheduler(abi::Clock &clock) {
     clock_page = &clock;
-    ready.configure(arch::cpu_count());
 }
 
 void make_ready(Thread &thread) {
-    thread.phase = Phase::runnable;
-    ready.push(&thread - threads, thread.affinity);
-    if (const auto idle = idle_cpus & ~pending_wakes & thread.affinity)
-        pending_wakes |= 1u << __builtin_ctzll(idle);
+    assign(thread, arch::cpu());
+}
+
+void read_cpu_stats(Statistics &out) {
+    out.cpus = arch::cpu_count();
+    out.uptime_ms = now();
+    for (unsigned i = 0; i < out.cpus; ++i) {
+        auto &cpu = cpus[i];
+        out.timer_irqs[i] = __atomic_load_n(&cpu.ticks, __ATOMIC_RELAXED);
+        out.switches[i] = __atomic_load_n(&cpu.switches, __ATOMIC_RELAXED);
+        out.context_switches += out.switches[i];
+        out.preemptions += __atomic_load_n(&cpu.preemptions, __ATOMIC_RELAXED);
+    }
 }
 
 usize wake_waiters(Process &p, u64 va, u64 shared_pa, usize limit) {
@@ -310,8 +448,6 @@ usize wake_waiters(Process &p, u64 va, u64 shared_pa, usize limit) {
 
 void Thread::detach() {
     const auto slot = this - threads;
-    if (phase == Phase::runnable)
-        ready.erase(slot);
     if (wait_queue) {
         wait_queue->erase(*this);
         wait_queue = nullptr;
@@ -322,7 +458,9 @@ void Thread::detach() {
         waiting_for->waiter = nullptr;
         waiting_for = nullptr;
     }
-    timers.erase(slot);
+    if (timer_cpu == arch::cpu())
+        cpus[timer_cpu].timers.erase(slot);
+    timer_cpu = arch::max_cpus;
 }
 
 void Thread::unblock(i64 value) {
@@ -346,15 +484,21 @@ void Thread::block(Phase reason, u64 timeout) {
         wait_queue = &process->receivers;
     if (wait_queue)
         wait_queue->push(*this);
-    if (timeout < forever - stats.uptime_ms)
-        timers.set(slot, stats.uptime_ms + timeout);
+    const auto start = now();
+    if (timeout < forever - start) {
+        timer_cpu = arch::cpu();
+        cpus[timer_cpu].timers.set(slot, start + timeout);
+    }
 }
 
 [[noreturn]] void enter_scheduler() {
     Return start;
     {
         Guard guard(scheduler_lock);
-        start = dispatch(pick(arch::cpu()), 0);
+        const auto index = arch::cpu();
+        reconsider_ready(index, guard);
+        cpus[index].admit();
+        start = dispatch(cpus[index].take(index), index);
     }
     start.resume();
 }
@@ -384,11 +528,41 @@ static Return transition(arch::Frame *frame) {
         hex(address);
         panic("kernel exception");
     }
+    const bool timer = vector == arch::timer_vector;
+    const bool yielding = syscall && (Call(frame->rax) == Call::yield ||
+                                      (Call(frame->rax) == Call::sleep && !frame->rdi));
+    const bool rotating = timer || yielding;
+    if (timer) {
+        arch::end_interrupt();
+        tick(index);
+    }
+    if (yielding)
+        frame->rax = 0;
+    // Drain before checking control messages. A cancellation for any
+    // newly admitted slot must be observed before selecting that slot.
+    if (rotating && current)
+        local.admit();
+    // Donate at most one task per quantum when other CPUs go idle
+    // after an earlier placement. Never inspect a peer's private FIFO.
+    const bool balance = timer && current && local.ready.count() &&
+                         (__atomic_load_n(&current->affinity, __ATOMIC_ACQUIRE) & placement.idle());
+    if (rotating && !balance && !local.changes.pending() &&
+        (!timer || local.timers.earliest() > now())) {
+        if (current)
+            return rotate(frame, index);
+        if (!local.posted.pending())
+            return {};
+    }
+
     Guard state;
     Guard memory;
     auto *p = current ? current->process : nullptr;
-    const auto previous = current ? current->id : 0;
-    if (p && (syscall || vector == 14)) {
+    if (rotating) {
+        acquire_tasks(state);
+        placement.set_idle(1u << index, false);
+        if (timer)
+            expire(index);
+    } else if (p && (syscall || vector == 14)) {
         if (!syscall || !handle_control(*current, *frame, state)) {
             // Drop the root before waiting for a writer that may be revoking it.
             if (!memory.try_acquire(p->vm_lock)) {
@@ -405,9 +579,10 @@ static Return transition(arch::Frame *frame) {
 
         // A private VM operation has no scheduling side effects. A stop
         // or remote affinity change sends an IPI to this pinned thread.
-        if (!state || (p->life == Life::running && current->phase == Phase::executing &&
-                       (current->affinity & (1ull << index)))) {
-            const auto wakes = state ? collect_wakes() : 0;
+        if (!state ||
+            (!local.changes.pending() && p->life == Life::running &&
+             current->phase == Phase::scheduled && (current->affinity & (1ull << index)))) {
+            const auto wakes = collect_wakes();
             state.reset();
             if (memory)
                 activate(*current, index);
@@ -418,11 +593,8 @@ static Return transition(arch::Frame *frame) {
     } else {
         deactivate(local, index);
         state.acquire(scheduler_lock);
-        idle_cpus &= ~(1u << index);
-        if (vector == arch::timer_vector) {
-            arch::end_interrupt();
-            tick(index);
-        } else if (vector >= arch::irq_base && vector < arch::irq_base + arch::irq_count) {
+        placement.set_idle(1u << index, false);
+        if (vector >= arch::irq_base && vector < arch::irq_base + arch::irq_count) {
             interrupt(vector - arch::irq_base);
             arch::end_interrupt();
         } else if (vector == arch::wake_vector) {
@@ -435,45 +607,68 @@ static Return transition(arch::Frame *frame) {
             panic("unassigned kernel interrupt");
         }
     }
-    Thread *next = nullptr;
-    if (p) {
-        --p->executing;
-        if (p->life == Life::stopping) {
-            deactivate(local, index);
-            if (!p->executing)
-                p->reclaim(state);
-        } else if (current->phase == Phase::executing) {
-            if (vector == arch::timer_vector || !(current->affinity & (1ull << index))) {
-                if (vector == arch::timer_vector)
-                    ++stats.preemptions;
-                make_ready(*current);
-            } else {
-                next = current;
+    // A slot stays assigned across temporary lock drops in the syscall.
+    // Complete migration only after saving the live register file. Reap
+    // can drop scheduler state, so recheck the caller after each batch.
+    for (;;) {
+        if (local.current && (p->life != Life::running || current->phase != Phase::scheduled ||
+                              (balance && (current->affinity & placement.idle())) ||
+                              !(current->affinity & (1ull << index)))) {
+            local.current = nullptr;
+            unassign(*p, index);
+            if (p->life == Life::stopping) {
+                deactivate(local, index);
+                memory.reset();
+                if (!p->assigned)
+                    p->reclaim(state);
+            } else if (current->phase != Phase::unused && current->phase != Phase::exited) {
+                save(*current, *frame);
+                if (current->phase == Phase::scheduled)
+                    assign(*current, index);
             }
         }
+        if (!local.changes.pending())
+            break;
+        // Never retain an unassigned root or its guard while reaping
+        // another process, which can allow a slot to be recycled.
+        deactivate(local, index);
+        if (!local.current)
+            memory.reset();
+        reconsider_ready(index, state);
     }
-    if (!next)
-        next = pick(index);
-    if (current && current->phase != Phase::unused && (current != next || !memory))
-        current->frame = *frame;
-    const auto handoff = dispatch(next, previous);
-    if (p && next && !memory && local.active && next->process == p) {
-        state.reset();
-        restore_thread(*next, index, handoff.switching);
-        return {handoff.switching ? handoff.frame : frame, nullptr, false, handoff.wakes};
-    }
-    if (p && next && (memory || next->process != p)) {
-        Guard destination;
-        // A sibling can keep the root. For a different destination make
-        // one nonblocking attempt. A queued VM writer always takes priority.
-        if (next->process == p || destination.try_acquire(next->process->vm_lock)) {
-            if (destination) {
-                select_root(*next->process, index);
-                memory.reset();
-            }
+
+    local.admit();
+    if (local.current) {
+        if (!rotating || !local.ready.count()) {
+            const auto wakes = collect_wakes();
             state.reset();
-            activate(*next, index, handoff.switching);
-            return {handoff.switching ? handoff.frame : frame, nullptr, false, handoff.wakes};
+            if (memory)
+                activate(*current, index);
+            return {frame, local.active ? nullptr : current, false, wakes};
+        }
+        save(*current, *frame);
+        local.enqueue(current - threads);
+    }
+    auto *next = local.take(index);
+    const auto handoff = dispatch(next, index);
+    if (next && p && next->process == p && (memory || local.active)) {
+        state.reset();
+        if (memory)
+            activate(*next, index, true);
+        else
+            restore_thread(*next, index, true);
+        return {handoff.frame, nullptr, false, handoff.wakes};
+    }
+    if (next && local.active) {
+        Guard destination;
+        // No blocking VM acquisition under scheduler state. A direct root
+        // switch also retires the unassigned caller's final residency bit.
+        if (destination.try_acquire(next->process->vm_lock)) {
+            select_root(*next->process, index);
+            memory.reset();
+            state.reset();
+            activate(*next, index, true);
+            return {handoff.frame, nullptr, false, handoff.wakes};
         }
     }
     deactivate(local, index);

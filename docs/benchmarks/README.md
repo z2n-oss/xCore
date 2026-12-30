@@ -85,14 +85,18 @@ affinity distributions. Thread identities and queue history are synthetic.
 Medians below are host nanoseconds per operation, including changes to the
 ready set. None of the host timings include a real context switch.
 
+The table below and the original trace replay evaluate the shared
+scheduler. Current profiles record the eligible depth on the requesting
+CPU. See [CPU ownership](#cpu-ownership) for the comparison in QEMU.
+
 A compact queue holds up to eight slot and mask pairs. Larger sets promote
 to shared and CPU-specific FIFO queues, with arrival order breaking ties.
 The compact implementation measured 2.23 to 2.37 ns on both reconstructions
 against 25.75 to 27.66 for a slot scan. A single FIFO was close for small
 sets, but took 180.30 ns with 96 ineligible threads against 2.07 for the
-selected queue. The latter costs 2,664 bytes across all eight CPUs.
+old shared queue. The latter costs 2,664 bytes across all eight CPUs.
 
-A 912-byte tournament tree indexes deadlines directly by thread slot. Each
+Each CPU now uses a 912-byte tournament tree to index deadlines directly by thread slot. Each
 change visits at most seven levels. A tick checks the minimum first. The
 synthetic tests include expirations, cancellations and reinsertion.
 
@@ -106,6 +110,74 @@ synthetic tests include expirations, cancellations and reinsertion.
 The heap wins for a few timers. A scan amortizes well when almost every
 tick changes many timers. The tournament bounds cancellation and avoids
 scanning all 96 thread slots on a quiet tick.
+
+## CPU ownership
+
+Run these workloads from a release build. Repeat with two and four CPUs.
+Use the [same CPU sets](#parallel-snapshots) for all candidates.
+
+```sh
+XCORE_ACCEL=kvm XCORE_CPUS=8 XCORE_WORKLOAD=dispatch xmake run scaling
+XCORE_ACCEL=kvm XCORE_CPUS=8 XCORE_WORKLOAD=contend xmake run scaling
+XCORE_ACCEL=kvm XCORE_CPUS=8 xmake run locks
+```
+
+[Dispatch](../../user/dispatch.cpp) runs two threads per CPU. They alternate
+1,024 times each, verify the peer's sequence after each yield, and check
+their thread IDs and TLS on every return. Elapsed time covers all pairs
+together. The latency column measures a thread's time to yield and
+observe the peer's acknowledgement. Both use TSC ticks. The [raw runs](handoffs.csv)
+give nine samples per configuration. Each column below is a median.
+The shared scheduler is the control at `81eb8cf`.
+
+| CPUs | Handoffs | Shared elapsed | Local elapsed | Local with balancing | Shared p99 | Balanced p99 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 4,096 | 2,062,778 | 1,150,696 | 1,158,612 | 2,114 | 1,070 |
+| 4 | 8,192 | 5,385,584 | 1,321,588 | 1,289,562 | 5,742 | 1,252 |
+| 8 | 16,384 | 12,371,280 | 1,642,258 | 1,657,478 | 13,124 | 1,606 |
+
+The CPU-local queue trades global arrival ordering for FIFO order within
+each CPU. Remote posts that arrive in the same bitmap drain are admitted
+in slot order. A timer can move work to an eligible idle CPU. The separate
+`dispatch move` test starts all workers on one CPU, widens their affinity
+and requires progress on every CPU. It also moves active threads between
+timer trees and then runs them with unrestricted affinity.
+
+[Contend](../../user/contend.cpp) runs one client per CPU in one address
+space. Each client sends 128 batches of 16 echo requests, yields 2,048
+times and participates in 256 word handoffs. It checks every cookie,
+response and payload. The [measurements](contention.csv) include nearest-rank
+p50, p95 and p99 for a batch including retries, groups of 16 yields and
+one handoff iteration. On eight CPUs median total time fell from 27.36
+million ticks to 19.22 million. The benefit was concentrated in yields.
+Echo and wake time rose in this run.
+
+The earlier [mailbox sweep](mailbox.csv) exposed a regression when
+clients stopped taking the VM lock. On eight CPUs the baseline IPC batch
+p99 of 177,142 ticks rose to 1,125,220 when callers left the root on every
+contested scheduler entry. Polling for revocation during the wait reduced
+that to 909,342. Moving queued data to sender slots allowed us to test
+16, 32, 64 and 128 credits with the same storage cost. The median retry
+counts were 36,064, 29,040, 13,264 and zero. The 128-credit run measured
+98,266 ticks at p99, and the repeat measured 92,294. Two CPUs saw no
+retries at any depth.
+
+### Reading the lock report
+
+The [instrumented image](../../bench/locks.cpp) runs three rounds of
+`contend`, `parallel`, `streams` and `vmparallel`. Its [report](locks.csv)
+includes boot and shutdown. Each CPU counts lock acquisitions, unsuccessful
+try-locks and blocking acquisitions that had to wait. Wait time starts
+when the owner first observes contention. Held time ends before unlock.
+The last columns count acquisitions while another lock group is held.
+A successful nonblocking attempt also counts as a nested acquisition.
+
+On eight CPUs the baseline recorded 93,618 scheduler acquisitions under a
+VM lock, compared with 8,569 in the balanced build. Total queued VM waits
+fell from 72,549 to 14,986. The scheduler still orders IPC routing and
+blocking. Timings sum across CPUs and include probe overhead. Use the
+ordinary scaling build for throughput comparisons. These counters and
+timestamps are absent from that build.
 
 ## Slots and shared pages
 

@@ -45,6 +45,12 @@ let processes explicitly share memory under capability control.
 Provide a CPU mask per thread, address-based wait and wake operations in the
 kernel, and mutexes and condition variables in the user library.
 
+Give CPUs ownership of their ready queues and deadlines. Keep local
+handoffs free of global locks. Batch cross-CPU work and release retired
+resources only after outstanding users have finished. Compare changes on
+KVM with two, four and eight CPUs, including contention, sustained throughput
+and tail latency. Use the software emulator for fallback correctness checks.
+
 Implement only tmpfs as a runtime file system. Firmware accesses a host-built
 FAT32 boot volume before the kernel starts. Seed read-only boot files from the image and provide a
 writable directory tree in RAM. A file service restart in the same boot

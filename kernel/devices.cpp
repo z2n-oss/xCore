@@ -90,7 +90,12 @@ i64 Process::use_device(Handle handle, Object kind) {
     if (kind == Object::io_ports) {
         if (io.count && device.owner != this)
             return result(Status::conflict);
-        io = {device.range.first, device.range.count};
+        if (!io.count) {
+            io = {device.range.first, device.range.count};
+            // A sibling handoff can retain both CR3 and the I/O map.
+            // Force every resident to reload its task-state bitmap.
+            space.residents().revoke();
+        }
     } else {
         // A second edge may already be queued while the driver handles
         // the first one. Keep that line masked until the queued delivery.
@@ -106,7 +111,7 @@ void release_device(Device &device, Process &p, Handle handle) {
     if (device.owner == &p && device.lease == handle) {
         if (device.range.kind == Object::io_ports) {
             p.io = {};
-            if (p.executing)
+            if (p.assigned)
                 p.space.residents().revoke();
         } else {
             const auto line = device.range.first;

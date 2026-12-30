@@ -126,6 +126,50 @@ bool expiry() {
            next.check();
 }
 
+bool rearm() {
+    // CPU 0 wakes a timed wait armed on CPU 1. The next wait on this
+    // same slot must survive the old deadline, both locally and after
+    // migrating to a different timer tree.
+    struct Case {
+        u64 mask;
+        u32 first{}, next{}, entered{};
+    };
+
+    auto test = [](void *arg) -> i32 {
+        auto &state = *static_cast<Case *>(arg);
+        __atomic_store_n(&state.entered, 1, __ATOMIC_RELEASE);
+        if (wait_word(state.first, 0, 60) != Status::ok || set_affinity(state.mask) != Status::ok ||
+            (1ull << cpu()) != state.mask)
+            return 1;
+        const auto start = clock_ms();
+        return wait_word(state.next, 0, 120) == Status::timeout && clock_ms() - start >= 120 ? 0
+                                                                                             : 1;
+    };
+    for (auto mask : {1u, 2u}) {
+        Case state{mask};
+        Thread worker;
+        if (worker.start(test, &state, 2) != Status::ok)
+            return false;
+        const auto until = clock_ms() + watchdog_ms;
+        for (;;) {
+            if (__atomic_load_n(&state.entered, __ATOMIC_ACQUIRE)) {
+                const auto count = wake_word(state.first);
+                if (count == 1)
+                    break;
+                if (count < 0)
+                    return false;
+            }
+            if (clock_ms() >= until)
+                return false;
+            yield();
+        }
+        auto result = worker.join();
+        if (!result || *result || wake_word(state.first) != 0 || wake_word(state.next) != 0)
+            return false;
+    }
+    return true;
+}
+
 bool keys() {
     auto page = Mapping::allocate(1);
     auto object = create_memory(1);
@@ -225,11 +269,8 @@ int app_main(const abi::Startup &) {
         bool (*run)();
     };
 
-    constexpr Test tests[] = {{"empty", empty_wake},
-                              {"expiry", expiry},
-                              {"keys", keys},
-                              {"cancel", cancel},
-                              {"processes", processes}};
+    constexpr Test tests[] = {{"empty", empty_wake}, {"expiry", expiry}, {"rearm", rearm},
+                              {"keys", keys},        {"cancel", cancel}, {"processes", processes}};
     for (auto test : tests)
         if (!test.run()) {
             Text<64> failure;

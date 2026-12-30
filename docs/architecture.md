@@ -64,11 +64,15 @@ and the [hosted FIFO tests](../tests/serial.cpp).
 
 ## When two threads run together
 
-Each CPU has its own timer, kernel stack and current thread. A runnable
-thread's affinity mask determines which CPUs may select it. The scheduler
-picks the oldest eligible thread. User code can run on multiple CPUs at once.
-Each process has a VM lock. Faults and snapshots in separate address spaces
-can overlap. The scheduler still orders run queues and wakeups.
+Each CPU owns a ready queue, a timer tree and a current thread. Two
+runnable siblings can alternate without taking a shared lock. To move a
+thread, the owner saves its registers and posts its slot to the other
+CPU. A busy CPU can share work with an idle peer when affinity permits.
+
+A shared lock protects process state, blocking, placement and IPC routing.
+A separate VM lock protects each address space. Faults and snapshots in
+different processes can overlap. Submitting requests from an existing
+thread's rings needs no VM lock.
 
 A CPU can keep its current address space across a short call. Before waiting
 for a VM lock, it switches to the supervisor root and clears its residency
@@ -87,7 +91,8 @@ The kernel validates the handle, copies the request and reserves a completion
 credit. A server receives a single-use reply token. A full queue reports
 backpressure. A timeout ends the wait and leaves admitted work outstanding.
 When a receiver is already waiting, a request can go directly into its
-completion page. Otherwise it stays in the service inbox. A server can
+completion page. Otherwise the sender supplies a stable slot in the
+service inbox. The inbox admits up to 128 queued requests. A server can
 queue replies with `post_reply`, then submit them with the next `flush` or
 kernel wait. Only rejected replies return events to the server.
 The [service loop](../user/service_loop.hpp) drains a full submission
