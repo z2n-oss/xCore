@@ -166,10 +166,12 @@ i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
         return p.map(request);
     }
     case Call::unmap:
-    case Call::protect: {
-        if (call == Call::protect && c > u32(Access::all))
+    case Call::protect:
+    case Call::seal: {
+        if (call != Call::unmap && c > u32(Access::all))
             return result(Status::invalid);
-        auto status = call == Call::unmap ? p.space.unmap(a, b) : p.space.protect(a, b, Access(c));
+        auto status = call == Call::unmap ? p.space.unmap(a, b)
+                                          : p.space.protect(a, b, Access(c), call == Call::seal);
         if (status == Status::ok && (call == Call::unmap || !c))
             p.cancel_waits(a, b);
         return result(status);

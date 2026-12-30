@@ -62,9 +62,10 @@ results at each layer.
 | VM and loader refactor, dual-core TCG | The kernel and host boot checks passed. The default LLD segment layout booted all services. The static PIE self-test applied 11 base-relative relocations and passed authority, rings, sharing and reclamation checks. Two warmed runs ended at 52,355 free pages and 10 handles. A tmpfs restart preserved a new file. |
 | Early clang-tidy check of the new allocator | Flagged a possible null pointer and the required spelling of the standard C++ aligned allocation type. Added an explicit null check and a narrowly scoped ABI naming exception. Also guarded the raw VM and dynamic table results. The subsequent lint pass covered 33 entries. |
 | Repeated guest VM and fork checks | Sparse 1 TiB private and 128 GiB shared ranges, split protection and unmap, memory snapshots, kernel writes through COW, C++ heap, inherited TLS and handles, fresh rings, late wait, fault status and multithreaded fork passed. Three consecutive suite runs returned to 52,319 free pages, 10 handles and five live threads. |
+| Native interpreter, two CPUs | Readelf showed only libchain.so in the PIE's dependencies and only libseed.so in libchain's dependencies. Three launches passed symbol, relocation, TLS, constructor and finalizer checks. Running welcome.txt returned an invalid-image error and hello ran next. Both host contracts and lint on 41 entries passed. |
 
 ## Handoff
 
 The interactive services and static PIE now use the interval allocator and
-native thread pointer. Complete the user interpreter and SMP workload,
+native thread pointer. Complete the SMP workload and benchmarks,
 automate serial sessions for both images and record quantitative results.

@@ -15,3 +15,4 @@
 - A user-mode serial shell with native applications, process control, crash diagnostics and a supervised tmpfs that retains files across service restarts within a boot.
 - Address-space intervals, sparse anonymous and shared memory, partial unmapping, protection changes, copy-on-write snapshots and native fork and wait.
 - ELF program-header loading, per-thread FS.base, a freestanding C++ allocator and a port plan for a future libc.
+- A user-mode ELF interpreter resolves transitive shared libraries, relocations, TLS and startup and termination callbacks from the boot archive.

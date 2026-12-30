@@ -60,6 +60,11 @@ inline Status protect_range(u64 address, u64 length, Access access) {
     return as_status(detail::invoke(abi::Call::protect, address, length, u32(access)));
 }
 
+// Permanently reduce the maximum access of the current mapping.
+inline Status seal_range(u64 address, u64 length, Access access) {
+    return as_status(detail::invoke(abi::Call::seal, address, length, u32(access)));
+}
+
 class Mapping {
     u64 base_{}, size_{};
 

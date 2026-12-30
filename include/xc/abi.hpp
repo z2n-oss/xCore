@@ -90,6 +90,7 @@ enum class Call : u64 {
     map,
     unmap,
     protect,
+    seal,
     snapshot,
     fork_process,
     wait_process,

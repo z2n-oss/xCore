@@ -1,0 +1,44 @@
+#pragma once
+#include <xc/image.hpp>
+#include <xc/link.hpp>
+#include <xc/symbols.hpp>
+
+namespace linker {
+using namespace xc;
+
+struct Object {
+    elf::Image image;
+    elf::Dynamic dynamic;
+    elf::Symbols symbols;
+    u64 bias;
+    u32 file;
+    bool visited;
+
+    bool open(Bytes data, u32 index, const abi::Startup *program);
+    bool seal(bool main) const;
+    bool lifecycle(link::Module &module) const;
+};
+
+struct Definition {
+    const elf::Symbol *symbol;
+    usize module;
+    u64 value;
+};
+
+class Scope {
+    const Object *objects_;
+    const link::Context &context_;
+    const char *missing_{};
+
+    bool lookup(usize index, u32 symbol, Definition &result);
+    bool apply(usize index, const elf::Rela &entry);
+
+  public:
+    Scope(const Object *objects, const link::Context &context)
+        : objects_(objects), context_(context) {}
+
+    bool relocate(usize index);
+
+    const char *missing() const { return missing_; }
+};
+} // namespace linker

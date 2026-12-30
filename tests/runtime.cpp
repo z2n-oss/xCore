@@ -1,0 +1,190 @@
+#include <xc/archive.hpp>
+#include <xc/image.hpp>
+#include <xc/link.hpp>
+#include <xc/pager.hpp>
+#include <xc/symbols.hpp>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace {
+using namespace xc;
+using namespace xc::elf;
+
+void check(bool ok, const char *description) {
+    if (!ok) {
+        std::fprintf(stderr, "runtime contract failed: %s\n", description);
+        std::exit(EXIT_FAILURE);
+    }
+}
+
+struct Fixture {
+    alignas(8) u8 data[page_size]{};
+
+    template <class T> T *at(usize address) { return reinterpret_cast<T *>(data + address); }
+
+    Header &header() { return *at<Header>(0); }
+
+    Segment *segments() { return at<Segment>(sizeof(Header)); }
+
+    DynamicEntry *tags() { return at<DynamicEntry>(0x940); }
+
+    Bytes file() const { return {data, sizeof(data)}; }
+
+    Fixture() {
+        auto &h = header();
+        std::memcpy(h.ident, "\177ELF\2\1\1", 7);
+        h.type = shared;
+        h.machine = 62;
+        h.version = 1;
+        h.entry = 0x1610;
+        h.ehsize = h.phoff = sizeof(h);
+        h.phentsize = sizeof(Segment);
+        h.phnum = 7;
+        auto *ph = segments();
+        ph[0] = {Segment::interp, 4, 0x280, 0x280, 0, 15, 15, 1};
+        std::memcpy(data + 0x280, "/boot/ld-xcore", 15);
+        ph[1] = {Segment::load, 4, 0, 0, 0, 0x600, 0x600, page_size};
+        ph[2] = {Segment::load, 5, 0x610, 0x1610, 0, 0x200, 0x200, page_size};
+        ph[3] = {Segment::load, 6, 0x900, 0x2900, 0, 0x500, 0x700, page_size};
+        ph[4] = {Segment::tls, 4, 0x900, 0x2900, 0, 32, 64, 64};
+        ph[5] = {Segment::dynamic, 6, 0x940, 0x2940, 0, 0x100, 0x100, 8};
+        ph[6] = {Segment::relro, 4, 0x900, 0x2900, 0, 0x500, 0x700, 1};
+        auto *d = tags();
+        d[0] = {Tag::strings, 0x300};
+        d[1] = {Tag::strings_size, 12};
+        d[2] = {Tag::symbols, 0x330};
+        d[3] = {Tag::symbol_size, sizeof(Symbol)};
+        d[4] = {Tag::hash, 0x390};
+        d[5] = {Tag::needed, 1};
+        d[6] = {Tag::rela, 0x2b00};
+        d[7] = {Tag::rela_entry, sizeof(Rela)};
+        d[8] = {Tag::rela_size, sizeof(Rela)};
+        d[9] = {Tag::relr, 0x2b40};
+        d[10] = {Tag::relr_entry, sizeof(u64)};
+        d[11] = {Tag::relr_size, 2 * sizeof(u64)};
+        std::memcpy(data + 0x300, "\0dep.so\0fun", 12);
+        at<Symbol>(0x330)[1] = {8, 0x12, 0, 1, 0x1610, 8};
+        auto *hash = at<u32>(0x390);
+        hash[0] = 1;
+        hash[1] = 2;
+        hash[2] = 1;
+        *at<Rela>(0xb00) = {0x2c00, 8, 0x1610};
+        at<u64>(0xb40)[0] = 0x2c10;
+        at<u64>(0xb40)[1] = 0b1011;
+    }
+};
+
+void parsing() {
+    Fixture input;
+    Image image;
+    check(image.parse_user(input.file()), "dynamic PIE");
+    check(!image.parse(input.file(), page_size, 0x10000), "kernel profile");
+    check(!image.parse_user(input.file(), Role::interpreter), "recursive interpreter");
+    check(image.phdr(0x9000) == 0x9040 && image.span() == 3 * page_size &&
+              image.alignment() == page_size,
+          "biased program headers");
+    check(image.contains(0x1610, 3, Segment::exec) && !image.contains(0x1610, 3, Segment::write) &&
+              image.contains(0x2fff, 1, Segment::write) && !image.bytes_at(0x2fff).size,
+          "memory and file bounds");
+    check(equal(image.interpreter(), "/boot/ld-xcore"), "interpreter path");
+    check(seal_relro(image, 0x9000,
+                     [](u64 base, u64 length, Access access) {
+                         return base == 0xb000 && length == page_size && access == Access::read;
+                     }),
+          "read-only after relocation");
+
+    const auto reject = [&](auto mutate, const char *what) {
+        Fixture candidate = input;
+        mutate(candidate);
+        Image invalid;
+        check(!invalid.parse_user(candidate.file()), what);
+    };
+    reject([](auto &v) { v.header().machine = 183; }, "wrong machine");
+    reject([](auto &v) { v.header().type = 1; }, "relocatable object file");
+    reject([](auto &v) { v.header().phnum = 0xffff; }, "truncated program headers");
+    reject([](auto &v) { v.header().entry = 0x1400; }, "entry in padding");
+    reject([](auto &v) { v.data[0x28e] = 'x'; }, "unterminated interpreter");
+    reject([](auto &v) { v.data[0x284] = 0; }, "embedded interpreter terminator");
+    reject([](auto &v) { v.segments()[2].align = 33; }, "segment alignment");
+    reject([](auto &v) { ++v.segments()[2].offset; }, "incongruent load");
+    reject([](auto &v) { v.segments()[3].vaddr = 0x1900; }, "overlap on the same page");
+    reject([](auto &v) { v.segments()[3].flags = 7; }, "write and execute");
+    reject([](auto &v) { v.segments()[3].memsz = ~u64{}; }, "virtual overflow");
+    reject([](auto &v) { v.segments()[4].filesz = 128; }, "oversized TLS template");
+    reject([](auto &v) { v.segments()[4].vaddr = 0x800; }, "unbacked TLS image");
+    reject([](auto &v) { v.segments()[5].offset = 0xff0; }, "unbacked dynamic table");
+    reject([](auto &v) { v.segments()[6].memsz = 0x2000; }, "oversized RELRO");
+    input.segments()[0] = {};
+    input.header().entry = 0;
+    check(image.parse_user(input.file(), Role::library), "DSO without an entry");
+    check(!image.parse_user(input.file()), "non-executable DSO");
+}
+
+void tables() {
+    Fixture file;
+    Image image;
+    Dynamic dynamic;
+    Symbols symbols;
+    check(image.parse_user(file.file()) && dynamic.parse(image) && symbols.parse(image, dynamic),
+          "dynamic tags and symbol bounds");
+    check(symbols.find("fun") && !symbols.find("other") && !symbols.at(2) && !symbols.string(12),
+          "symbol lookup");
+    check(dynamic.dependencies([&](u64 name) { return equal(symbols.string(name), "dep.so"); }),
+          "dependency list");
+    u64 relocs = 0;
+    check(dynamic.relocations([&](const Rela &entry) {
+        ++relocs;
+        return entry.type() == Relocation::relative && entry.offset == 0x2c00 &&
+               entry.addend == 0x1610;
+    }) && relocs == 1,
+          "RELA relocation");
+    u64 destinations[] = {0x2c10, 0x2c18, 0x2c28};
+    usize i = 0;
+    check(dynamic.packed([&](u64 offset) { return i < 3 && destinations[i++] == offset; }) &&
+              i == 3,
+          "RELR address and bitmap");
+    file.at<u64>(0xb40)[0] = 3;
+    check(!dynamic.packed([](u64) { return true; }), "RELR bitmap without a cursor");
+    file.at<u32>(0x390)[4] = 1;
+    check(!symbols.find("other"), "bounded symbol chain");
+    file.at<u32>(0x390)[1] = 0xfffffff0;
+    check(!symbols.parse(image, dynamic), "truncated hash table");
+    file.at<u32>(0x390)[1] = 2;
+    file.data[0x30b] = 'x';
+    check(!symbols.parse(image, dynamic), "unterminated string table");
+    file.tags()[8].value = 25;
+    check(!dynamic.parse(image), "partial relocation");
+    file.tags()[8].value = sizeof(Rela);
+    file.tags()[6].value = 0x2ff8;
+    check(!dynamic.parse(image), "relocation table in zero-fill");
+    file.tags()[6].value = 0x2b00;
+    file.tags()[12] = {Tag::textrel, 0};
+    check(!dynamic.parse(image), "text relocation");
+    for (usize n = 0; n < 16; ++n)
+        file.tags()[n] = {Tag::needed, 1};
+    check(!dynamic.parse(image), "missing dynamic terminator");
+}
+
+void storage() {
+    xc::link::Layout layout;
+    u64 offset = 0;
+    check(layout.add({0x1040, 8, 48, 64}, offset) && offset == 64, "main thread block");
+    check(layout.add({0x3020, 32, 8192, 256}, offset) && offset >= 8192 + 64 &&
+              (-offset % 256) == 32 && layout.alignment == 256,
+          "aligned DSO thread block");
+    check(!layout.add({0, 8, 7, 1}, offset) && !layout.add({0, 8, 64, 11}, offset) &&
+              !layout.add({0, 8, ~u64{}, 8}, offset),
+          "invalid TLS layout");
+    check(valid_access(Access::read_execute) && !valid_access(Access::all) &&
+              !allows(Access::read, Access::write),
+          "page access");
+}
+} // namespace
+
+int main() {
+    parsing();
+    tables();
+    storage();
+    std::puts("runtime contracts passed");
+}

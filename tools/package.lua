@@ -15,7 +15,9 @@ function main(target, opt)
     if target:name() == "archive" then
         input("boot/welcome.txt", "welcome.txt")
         for _, name in ipairs(table.wrap(target:values("programs"))) do
-            input(target:dep(name):targetfile(), name)
+            local dependency = target:dep(name)
+            local file = dependency:targetfile()
+            input(file, dependency:is_shared() and path.filename(file) or name)
         end
     else
         for _, name in ipairs({"uefi", "kernel", "archive"}) do

@@ -48,3 +48,74 @@ adapter for a foreign runtime will target POSIX source compatibility.
 
 Runtime loading after startup, a deployed pager, the full POSIX process
 contract, porting Bash and porting a third-party libc remain future work.
+
+## Current native interface
+
+### Memory
+
+The [VM records](../../include/xc/abi.hpp) use byte lengths, offsets and
+addresses in 4 KiB units. Address zero selects placement. An exact address
+must be free. A mapping may request a power-of-two alignment and a page-aligned
+residue within it. This lets a loader preserve the congruence of the load
+bias. The native constructor for a memory object takes a page count.
+
+Use [Mapping](../../include/xc/objects.hpp) for whole-range ownership.
+Release ownership to manage separate pieces with map_range, protect_range,
+seal_range and unmap_range. A range edit checks for holes and preallocates
+split records before changing any page. Access is none, read, read/write or
+read/execute. A seal sets the ceiling of future protections on that mapping.
+Closing an object capability leaves existing mappings alive.
+
+Snapshot accepts private anonymous ranges. Fork copies the caller's context
+and capabilities and gives the child two empty queue pages at the same virtual
+addresses. Drain the caller's submissions, completions and reply credits
+before forking. The supervisor, serial owner and listening servers cannot
+fork. A parent can collect its own child once, including after the child has
+exited. The supervisor receives separate birth and death notifications. A
+parent exit releases the collection obligation. User locks held by other
+threads remain the application's responsibility.
+
+The [reserved pager records](../../include/xc/pager.hpp) identify a request,
+mapping generation, byte offset and access. A future supply operation must
+bind the response to that live request, consume it once and check the attached
+memory capability against the requested and granted access. Replacement,
+unmapping and process death must cancel obsolete requests. There is no active
+user pager in this milestone.
+
+### Executables and threads
+
+The x86-64 profile uses little-endian ELF64. The image reader follows the
+[gABI program headers](https://gabi.xinuos.com/elf/08-pheader.html) and
+[dynamic table](https://gabi.xinuos.com/elf/08-dynamic.html). Load segments
+may start mid-page. Their rounded page ranges must be disjoint, readable and
+free of simultaneous write and execute permission. Entry must name file-backed
+executable bytes. A library can omit the entry. The UEFI adapter has a
+separate aligned high-half ET_EXEC profile.
+
+The process entry receives a read-only Startup record and queue pointers.
+Program headers, entry, load bias and PT_TLS describe the program. The
+interpreter receives a read-only boot archive and follows DT_NEEDED by file
+name or absolute path under /boot. It passes a process-local link context in
+RCX to the native CRT. RCX is zero for static programs. Each subsequent native
+thread receives its argument and its own queue addresses in RDI, RSI and RDX.
+
+The [dynamic linker](../../user/linker/) resolves eagerly. It supports SysV
+and [GNU hash tables](https://maskray.me/blog/glibc-and-dt-gnu-hash), global
+and weak definitions, unresolved weak references and executable-first lookup.
+Supported x86-64 RELA operations include RELATIVE, 64, GLOB_DAT, JUMP_SLOT,
+PC32, 32, 32S, SIZE64, DTPMOD64, DTPOFF64 and TPOFF64. RELR handles packed
+relative offsets. Static PIE and the interpreter use only relative fixups.
+The linker seals library segments and GNU_RELRO before entering program code.
+Symbol versioning, IFUNC, COPY, text relocations and late loading are outside
+the current profile.
+
+The [CRT](../../user/runtime.cpp) uses x86-64 variant II
+[TLS](https://uclibc.org/docs/tls.pdf). Each thread has its own mapping.
+Static TLS blocks precede an aligned thread pointer. Module IDs start at one
+and include the main executable. The CRT calls preinitializers, then runs
+initializers in dependency order. Normal termination drains thread and C++
+exit callbacks and runs finalizers in reverse order. A direct exit syscall
+skips language cleanup. The [allocator](../../user/heap.cpp) provides new and
+delete including sized and aligned forms. The fallible allocate_bytes returns
+null on failure. With exceptions disabled, a failed new exits with code 125.
+Link or startup failure uses code 126.
