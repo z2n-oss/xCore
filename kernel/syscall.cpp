@@ -182,6 +182,7 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
         if (b == other->affinity)
             return 0;
         __atomic_store_n(&other->affinity, b, __ATOMIC_RELEASE);
+        __atomic_store_n(&other->queue.cq->thread.affinity, b, __ATOMIC_RELEASE);
         if (other->phase == Phase::runnable)
             make_ready(*other);
         if (other->phase == Phase::executing && other != &t && !(b & (1ull << other->cpu)))

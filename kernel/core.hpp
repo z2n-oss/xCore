@@ -196,7 +196,7 @@ extern TicketLock scheduler_lock;
 u32 peak_users();
 
 void bootstrap(const boot::Info &info);
-void configure_scheduler();
+void configure_scheduler(abi::Clock &clock);
 Process *find_process(u64 pid);
 bool take_lifecycle(Event &event);
 Thread *find_thread(Thread &self, u64 id);

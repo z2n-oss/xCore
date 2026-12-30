@@ -15,9 +15,19 @@ Slots<max_threads> free_threads;
 Slots<max_processes, false> births, deaths;
 const boot::Archive *images;
 boot::Range volume;
+[[clang::no_destroy]] constinit vm::OwnedFrame clock_page;
 
-bool publish(Process &process, const Startup &start) {
+bool publish(Process &process, Startup &start) {
     auto &space = process.space;
+    if (!start.clock_address) {
+        auto address = space.expose({clock_page.get(), page_size});
+        if (!address)
+            return false;
+        start.clock_address = *address;
+    }
+    // The fork path inherits the mapping at its original virtual address.
+    if (space.physical(start.clock_address) != clock_page.get())
+        return false;
     if (!process.startup)
         process.startup = space.find(page_size);
     auto base = process.startup;
@@ -148,6 +158,7 @@ NewThread reserve_thread(Process &p) {
 
 void start_thread(Thread *thread) {
     auto &p = *thread->process;
+    thread->queue.cq->thread = {thread->id, 0, thread->affinity};
     p.members.give(thread - threads);
     ++p.thread_count;
     ++p.live_threads;
@@ -211,7 +222,10 @@ bool take_lifecycle(Event &event) {
 }
 
 void bootstrap(const boot::Info &info) {
-    configure_scheduler();
+    clock_page.reset(vm::allocate());
+    if (!clock_page)
+        panic("cannot allocate clock page");
+    configure_scheduler(*vm::direct<abi::Clock>(clock_page.get()));
     volume = info.archive;
     images = vm::direct<boot::Archive>(volume.start);
     if (!images->valid(volume.size))

@@ -134,6 +134,22 @@ bool run() {
         set_thread_pointer(~u64{}) != Status::invalid || thread_pointer() != tp)
         return false;
 
+    if (!series.measure(
+            "view_self", [] { return thread_id(); }, [id](i64 v) { return v == id; }) ||
+        !series.measure("view_core", [] { return cpu(); }) ||
+        !series.measure(
+            "view_affinity", [] { return affinity(); }, [](i64 v) { return v == 1; }) ||
+        !series.measure(
+            "view_clock", [] { return clock_ms(); },
+            [&](i64 now) {
+                if (now < time)
+                    return false;
+                time = now;
+                return true;
+            }) ||
+        invoke(Call::clock) < time)
+        return false;
+
     auto rings = current_rings();
     const auto empty = [&] {
         const auto *cq = rings.completions;

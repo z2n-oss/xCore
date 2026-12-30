@@ -94,20 +94,11 @@ Result<u64> load_program(Process &process, boot::Range volume, bool expose_archi
         expose_archive = true;
     }
     if (expose_archive) {
-        info.archive = space.find(volume.size);
-        if (!info.archive)
-            return std::unexpected(Status::no_memory);
+        auto archive_address = space.expose(volume);
+        if (!archive_address)
+            return std::unexpected(archive_address.error());
+        info.archive = *archive_address;
         info.archive_bytes = volume.size;
-        auto status = space.insert({info.archive,
-                                    info.archive + volume.size,
-                                    Access::read,
-                                    Access::read,
-                                    vm::Use::archive,
-                                    false,
-                                    {},
-                                    volume.start});
-        if (status != Status::ok)
-            return std::unexpected(status);
     }
     return entry;
 }

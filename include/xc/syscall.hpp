@@ -8,6 +8,7 @@ struct Rings {
 };
 
 Rings current_rings();
+const abi::Startup &environment();
 
 namespace detail {
 [[noreturn]] void run_thread(i32 (*entry)(void *), void *argument, Rings rings);
@@ -29,15 +30,16 @@ inline Status as_status(i64 value) {
 }
 
 inline u64 clock_ms() {
-    return detail::invoke(abi::Call::clock);
+    const auto *clock = reinterpret_cast<const abi::Clock *>(environment().clock_address);
+    return __atomic_load_n(&clock->uptime_ms, __ATOMIC_ACQUIRE);
 }
 
 inline unsigned cpu() {
-    return detail::invoke(abi::Call::core);
+    return __atomic_load_n(&current_rings().completions->thread.cpu, __ATOMIC_ACQUIRE);
 }
 
 inline u32 thread_id() {
-    return detail::invoke(abi::Call::self);
+    return current_rings().completions->thread.id;
 }
 
 inline u64 thread_pointer() {
@@ -89,5 +91,4 @@ inline abi::Statistics statistics() {
     __builtin_trap();
 }
 
-const abi::Startup &environment();
 } // namespace xc

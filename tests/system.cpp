@@ -56,6 +56,8 @@ void recovery(Guest &guest) {
     guest.expect("fault page", "fault vector=14");
     guest.expect("fault nx", "fault vector=14");
     guest.expect("fault text", "fault vector=14");
+    guest.expect("fault clock", "fault vector=14");
+    guest.expect("fault info", "fault vector=14");
     guest.expect("fault invalid", "fault vector=6");
     guest.expect("hello recovered", "Hello, recovered!");
 }
@@ -139,8 +141,9 @@ void stress(Guest &guest, const Config &config) {
 void syscall_measurements(Guest &guest) {
     const auto text = guest.expect("sysbench", "SYSBENCH PASS");
     for (const std::string name :
-         {"timer", "self", "core", "clock", "tls", "set_tls", "affinity", "enter", "poll",
-          "describe", "stats", "wake", "wait_mismatch", "protect", "yield"}) {
+         {"timer", "self", "core", "clock", "tls", "set_tls", "affinity", "view_self", "view_core",
+          "view_affinity", "view_clock", "enter", "poll", "describe", "stats", "wake",
+          "wait_mismatch", "protect", "yield"}) {
         const auto tag = "syscall op=" + name + " cpu=0 n=1024 ";
         contains(text, tag);
         const auto start = text.find(tag);

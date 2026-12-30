@@ -16,6 +16,7 @@ struct alignas(64) Cpu {
 };
 
 Cpu cpus[arch::max_cpus];
+abi::Clock *clock_page;
 u32 idle_cpus, pending_wakes;
 constinit index::Ready<max_threads, arch::max_cpus> ready;
 constinit index::Deadlines<max_threads> timers;
@@ -142,7 +143,7 @@ bool local_call(arch::Frame &frame, Thread &t, unsigned index) {
         frame.rax = index;
         break;
     case Call::clock:
-        frame.rax = __atomic_load_n(&stats.uptime_ms, __ATOMIC_RELAXED);
+        frame.rax = __atomic_load_n(&clock_page->uptime_ms, __ATOMIC_ACQUIRE);
         break;
     case Call::get_thread_pointer:
         frame.rax = t.thread_pointer;
@@ -182,7 +183,8 @@ void tick(unsigned cpu) {
     ++stats.timer_irqs[cpu];
     if (cpu)
         return;
-    __atomic_store_n(&stats.uptime_ms, stats.uptime_ms + arch::tick_ms, __ATOMIC_RELAXED);
+    stats.uptime_ms += arch::tick_ms;
+    __atomic_store_n(&clock_page->uptime_ms, stats.uptime_ms, __ATOMIC_RELEASE);
     for (;;) {
         const auto slot = timers.expired(stats.uptime_ms);
         if (slot == max_threads)
@@ -213,7 +215,10 @@ Return dispatch(Thread *next, u32 previous_id) {
         ++stats.switches[index];
     }
     t.phase = Phase::executing;
-    t.cpu = index;
+    if (t.cpu != index) {
+        t.cpu = index;
+        __atomic_store_n(&t.queue.cq->thread.cpu, index, __ATOMIC_RELEASE);
+    }
     ++p.executing;
     return {&t.frame, &t, switching, collect_wakes()};
 }
@@ -258,7 +263,8 @@ void reschedule(unsigned cpu) {
     arch::wake(cpu);
 }
 
-void configure_scheduler() {
+void configure_scheduler(abi::Clock &clock) {
+    clock_page = &clock;
     ready.configure(arch::cpu_count());
 }
 

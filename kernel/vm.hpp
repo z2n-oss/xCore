@@ -96,7 +96,7 @@ class [[nodiscard]] RegionRef {
     Region &operator*() const { return *region_; }
 };
 
-enum class Use : u8 { anonymous, shared, image, archive, startup, stack, guard, ring };
+enum class Use : u8 { anonymous, shared, image, borrowed, startup, stack, guard, ring };
 
 struct Area;
 using AreaIndex = index::Packed<index::RedBlack, 127>::Table<Area>;
@@ -152,6 +152,7 @@ class Space {
     const Area *lookup(u64 va);
     u64 find(u64 length, u64 alignment = page_size, u64 phase = 0, u64 minimum = user_min) const;
     Status insert(Area area);
+    [[nodiscard]] Result<u64> expose(boot::Range range);
     [[nodiscard]] Result<u64> map(const abi::MapRequest &request, Region *object, Access maximum);
 
     Status unmap(u64 base, u64 length, bool internal = false) {

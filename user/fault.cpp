@@ -9,6 +9,10 @@ int app_main(const abi::Startup &startup) {
         asm volatile("movq (%0), %%rax" ::"r"(u64{0}) : "rax", "memory");
     } else if (equal(startup.args, "text")) {
         asm volatile("movb $0, (%0)" ::"r"(&app_main) : "memory");
+    } else if (equal(startup.args, "clock")) {
+        asm volatile("movq $0, (%0)" ::"r"(startup.clock_address) : "memory");
+    } else if (equal(startup.args, "info")) {
+        asm volatile("movl $0, (%0)" ::"r"(&current_rings().completions->thread.id) : "memory");
     } else if (equal(startup.args, "nx")) {
         u8 data = 0xc3;
         asm volatile("call *%0" ::"r"(&data) : "memory");

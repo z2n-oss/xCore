@@ -78,6 +78,8 @@ class ConditionVariable {
 };
 
 inline u64 affinity(u32 id = 0) {
+    if (!id)
+        return __atomic_load_n(&current_rings().completions->thread.affinity, __ATOMIC_ACQUIRE);
     return detail::invoke(abi::Call::affinity, id, 0);
 }
 

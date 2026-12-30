@@ -168,11 +168,18 @@ struct TlsImage {
     u64 address, initialized, size, alignment;
 };
 
+// The kernel writes only this value in a page shared read-only by every
+// process. It advances at the same granularity as native wait deadlines.
+struct Clock {
+    u64 uptime_ms;
+};
+
 struct Startup {
     u32 pid;
     u32 image;
     u64 archive;
     u64 archive_bytes;
+    u64 clock_address;
     u64 load_bias, entry, phdr;
     u64 interpreter_bias;
     u32 phnum, phentsize;
@@ -231,10 +238,18 @@ struct alignas(64) Submissions {
     alignas(64) Submission entries[depth];
 };
 
+// Isolate scheduling data from both hot cursors and completion payloads.
+// The current thread can read each field independently without a trap.
+struct alignas(64) ThreadInfo {
+    u32 id, cpu;
+    u64 affinity;
+};
+
 struct alignas(64) Completions {
     u32 submitted;
     u32 tail;
     alignas(64) Event entries[depth];
+    ThreadInfo thread;
 };
 
 static_assert(sizeof(Message) == 192 && sizeof(Submission) == 232 && sizeof(Event) == 232);

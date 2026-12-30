@@ -95,6 +95,27 @@ Status Space::insert(Area area) {
     return Status::ok;
 }
 
+// The owner guarantees that these boot-lifetime frames outlive every
+// address space. Fork inherits their addresses and never takes a COW copy.
+Result<u64> Space::expose(boot::Range range) {
+    if (!range.valid())
+        return std::unexpected(Status::invalid);
+    const auto base = find(range.size);
+    if (!base)
+        return std::unexpected(Status::no_memory);
+    const auto status = insert({base,
+                                base + range.size,
+                                Access::read,
+                                Access::read,
+                                Use::borrowed,
+                                false,
+                                {},
+                                range.start});
+    if (status != Status::ok)
+        return std::unexpected(status);
+    return base;
+}
+
 Result<u64> Space::map(const abi::MapRequest &request, Region *object, Access maximum) {
     if (!valid_access(request.access) || !valid_alignment(request.alignment, request.phase) ||
         request.offset % page_size || (!object && request.offset))
@@ -208,7 +229,7 @@ bool Space::clone_into(Space &child) {
             continue;
         if (child.insert(*area) != Status::ok)
             return false;
-        if (!area->object && area->use != Use::archive &&
+        if (!area->object && area->use != Use::borrowed &&
             !pages_.share(area->begin, area->end, child.pages_, area->begin))
             return false;
     }
@@ -249,7 +270,7 @@ u64 Space::populate(const Area &area, u64 page) {
     if (!can_allocate())
         return 0;
     const auto offset = area.offset + page - area.begin;
-    const auto owned = !area.object && area.use != Use::archive;
+    const auto owned = !area.object && area.use != Use::borrowed;
     OwnedFrame frame{owned ? allocate() : 0};
     const auto pa = area.object ? area.object->frame(offset, true) : owned ? frame.get() : offset;
     if (!pa)

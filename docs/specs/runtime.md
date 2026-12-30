@@ -67,13 +67,29 @@ read/execute. A seal sets the ceiling of future protections on that mapping.
 Closing an object capability leaves existing mappings alive.
 
 Snapshot accepts private anonymous ranges. Fork copies the caller's context
-and capabilities and gives the child two empty queue pages at the same virtual
-addresses. Drain the caller's submissions, completions and reply credits
+and capabilities. The child sees empty queues and a new thread ID at the
+same virtual addresses. Drain the caller's submissions, completions and reply credits
 before forking. The supervisor, device holders and listening servers cannot
 fork. A parent can collect its own child once, including after the child has
 exited. The supervisor receives separate birth and death notifications. A
 parent exit releases the collection obligation. User locks held by other
 threads remain the application's responsibility.
+
+### Reading execution state
+
+The clock address in `Startup` maps a single read-only physical page into
+every process. CPU 0 publishes elapsed milliseconds at each timer tick. The
+clock is monotonic across migrations and fork. Its resolution is 5 ms.
+The read-only completion page also holds a separate cache line with the
+thread ID, current CPU and affinity mask. The kernel publishes changes on
+migration and affinity updates. Each field is an independent observation.
+A later migration can make a CPU observation stale immediately.
+
+After TLS setup, the C++ library reads these values without a system call.
+The ring pointers live in ordinary thread-local storage. FS.base stays
+available as the thread pointer. Early runtime code can use the raw
+`clock`, `self`, `core` and `affinity` calls. The kernel retains authority
+over scheduling and never trusts the application to supply its own state.
 
 The [reserved pager records](../../include/xc/pager.hpp) identify a request,
 mapping generation, byte offset and access. A future supply operation must

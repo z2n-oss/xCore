@@ -38,3 +38,4 @@
 - Frame allocation now uses eight independently locked hierarchical bitmaps. The host suite checks sparse memory, contention, remote frees and full recovery.
 - Handle installation and final shared-page reclamation now leave the scheduler available while allocating slabs or destroying regions, including pending grants on disconnect.
 - Local affinity queries and thread pointer changes avoid the scheduler. Waking an uncontended private word validates its mapping without instantiating a page.
+- The native C++ runtime reads the clock, thread ID, CPU and affinity from kernel-published read-only mappings. Native entry points remain available during startup.

@@ -48,6 +48,12 @@ bool rights() {
 }
 
 bool rings() {
+    const u64 views[] = {environment().clock_address, detail::address(current_rings().completions)};
+    for (auto page : views)
+        if (!page || protect_range(page, page_size, Access::read_write) != Status::denied ||
+            unmap_range(page, page_size) != Status::denied ||
+            detail::invoke(abi::Call::stats, page) != i32(Status::fault))
+            return false;
     EventLoop loop;
     Event e;
     if (loop.wait(e, 0) != Status::timeout || loop.wait(e, 10) != Status::timeout)

@@ -110,14 +110,15 @@ i32 worker(void *argument) {
         const auto mask = 1ull << target;
         const auto before = clock_ms();
         if (!state.observe(Call::affinity, 0, mask).matches(0) ||
-            !state.observe(Call::core).matches(target) || affinity() != mask)
+            !state.observe(Call::core).matches(target) || cpu() != target || affinity() != mask ||
+            !state.observe(Call::affinity).matches(mask))
             return 2;
         if (!state.observe(Call::self).matches(tid) ||
             !state.observe(Call::get_thread_pointer).matches(i64(mine.tp)))
             return 3;
         const auto now = state.observe(Call::clock);
-        if (!now.intact || now.result < i64(before) || !state.observe(Call::yield).matches(0) ||
-            !state.current())
+        if (!now.intact || now.result < i64(before) || i64(clock_ms()) < now.result ||
+            !state.observe(Call::yield).matches(0) || !state.current())
             return 4;
     }
     return 0;
@@ -153,13 +154,15 @@ bool peers() {
 
 bool fork_state() {
     const auto pid = environment().pid;
+    const auto before = clock_ms();
     const auto tid = thread_id();
     Pattern state(2);
     const auto forked = state.observe(Call::fork_process);
     if (forked.result < 0 || forked.result > 0xffffffff)
         return false;
     if (!forked.result) {
-        if (!forked.intact || !state.current() || environment().pid == pid || thread_id() == tid)
+        if (!forked.intact || !state.current() || environment().pid == pid || thread_id() == tid ||
+            !state.observe(Call::self).matches(thread_id()) || clock_ms() < before)
             exit_process(1);
         Pattern child(3);
         exit_process(child.observe(Call::yield).matches(0) && child.current() ? 0 : 2);
