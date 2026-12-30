@@ -16,3 +16,4 @@
 - Address-space intervals, sparse anonymous and shared memory, partial unmapping, protection changes, copy-on-write snapshots and native fork and wait.
 - ELF program-header loading, per-thread FS.base, a freestanding C++ allocator and a port plan for a future libc.
 - A user-mode ELF interpreter resolves transitive shared libraries, relocations, TLS and startup and termination callbacks from the boot archive.
+- Apache License 2.0 and attribution to Z2N Open Source in the repository and both boot images.

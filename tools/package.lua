@@ -14,6 +14,8 @@ function main(target, opt)
     end
     if target:name() == "archive" then
         input("boot/welcome.txt", "welcome.txt")
+        input("LICENSE", "LICENSE")
+        input("NOTICE", "NOTICE")
         for _, name in ipairs(table.wrap(target:values("programs"))) do
             local dependency = target:dep(name)
             local file = dependency:targetfile()
