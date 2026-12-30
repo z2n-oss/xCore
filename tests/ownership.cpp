@@ -214,6 +214,65 @@ void independent() {
             "independent unmap under pressure");
 }
 
+void table_occupancy() {
+    static_assert(!std::is_copy_constructible_v<PageTable>);
+    constexpr auto base = 1ull << 39;
+    constexpr auto span = 512 * page_size;
+    OwnedFrame frame(allocate());
+    PageTable tree;
+    require(tree.create() && !tree.create(), "page tree lifecycle");
+    const auto baseline = free_count();
+
+    // No partial subtree may remain on failure at any of the three levels.
+    for (int limit = 0; limit < 3; ++limit) {
+        budget = limit;
+        require(!tree.insert(base, frame.get(), Access::read, false) && free_count() == baseline,
+                "page table allocation rollback");
+    }
+    budget = -1;
+    for (unsigned i = 0; i < 512; ++i) {
+        auto access = i % 2 ? Access::none : Access::read;
+        require(tree.insert(base + i * page_size, frame.get(), access, false), "fill leaf table");
+    }
+    const auto last = base + span - page_size;
+    require(free_count() + 3 == baseline && !tree.insert(last, frame.get(), Access::read, false) &&
+                !tree.acquire(last, false, false),
+            "protected leaf still occupies its slot");
+    tree.change(base, last, Access::none, true);
+    require(free_count() + 3 == baseline, "protected leaf keeps ancestors");
+    tree.change(last, base + span, Access::read, false);
+    require(tree.acquire(last, false, false) == frame.get(), "restore last leaf");
+    tree.change(last, base + span, Access::none, true);
+    require(free_count() == baseline, "last leaf releases all ancestors");
+
+    // Offset the copy by one page so its target table changes independently
+    // of the source. Mix present, inaccessible and never-faulted slots.
+    constexpr auto target = 2 * base + page_size;
+    constexpr auto count = 1025u;
+    constexpr auto length = count * page_size;
+    unsigned mapped = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        if (i % 7 == 3)
+            continue;
+        retain(frame.get());
+        require(tree.insert(base + i * page_size, frame.get(),
+                            i % 2 ? Access::none : Access::read_write, true),
+                "sparse COW setup");
+        ++mapped;
+    }
+    require(tree.share(base, base + length, tree, target) && refs(frame.get()) == 1 + 2 * mapped,
+            "COW across non-aligned table boundaries");
+    tree.change(base, base + length, Access::none, true);
+    tree.change(target, target + length, Access::read, false);
+    for (unsigned i = 0; i < count; ++i) {
+        const auto expected = i % 7 == 3 ? 0 : frame.get();
+        require(tree.acquire(target + i * page_size, false, false) == expected,
+                "copied sparse slot");
+    }
+    tree.change(target, target + length, Access::none, true);
+    require(free_count() == baseline && unique(frame.get()), "bulk leaf pruning");
+}
+
 bool snapshot(int limit) {
     constexpr auto start = 1ull << 40;
     constexpr auto span = (1ull << 21) + page_size;
@@ -314,6 +373,8 @@ int main() {
     empty();
     independent();
     empty();
+    table_occupancy();
+    empty();
     for (auto scenario : {install, snapshot}) {
         int limit = 0;
         while (!scenario(limit)) {
@@ -323,6 +384,6 @@ int main() {
         require(limit > 1, "failure injection was ineffective");
         empty();
     }
-    std::puts(
-        "parallel frames, ownership, partial allocation, range split and COW rollback passed");
+    std::puts("parallel frames, ownership, page tables, partial allocation, range split and COW "
+              "rollback passed");
 }

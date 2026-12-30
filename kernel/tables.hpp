@@ -34,12 +34,23 @@ class Residency {
 class PageTable {
     u64 root_{};
 
-    u64 *walk(u64 va, bool create, u64 *skip = nullptr);
-    void prune(u64 va);
+    struct Path;
+    enum class Walk { lookup, install, erase };
+    template <Walk mode> u64 *walk(u64 va, Path &path, u64 *skip = nullptr);
+    u64 *lookup(u64 va, u64 *skip = nullptr);
     template <class F> bool visit(u64 base, u64 end, bool erase, F fn);
 
   public:
     Residency residents;
+
+    PageTable() = default;
+    PageTable(const PageTable &) = delete;
+    PageTable &operator=(const PageTable &) = delete;
+
+    ~PageTable() {
+        if (root_)
+            destroy();
+    }
 
     u64 root() const { return root_; }
 

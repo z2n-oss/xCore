@@ -100,7 +100,8 @@ results at each layer.
 | Asynchronous UART | All 14 release tests passed with KVM and TCG. The serial model passed ASan, UBSan and LeakSanitizer with blocked writes, FIFO limits, exhaustion, clock wrap and cancellation. A guest transferred all 11,357 license bytes, normalized for serial newlines, before responding to the next queued command. |
 | Service reply loop | All 14 KVM and host checks and lint passed. Repeating the service suite twice and the eight-CPU suite once passed. An early build let a self-restart notice precede the acknowledgement. The supervisor now acknowledges it immediately. The test repeats shell restarts three times. Sanitized host coverage includes a full SQ and CQ together and deadline accounting after revoked tokens. |
 | Page-table control | All 14 checks passed. A new guest test covers 512 contiguous leaves, 512 scattered leaves and 32 snapshots. Warming the first sparse test before measuring prevents an executable page fault from skewing exact reclamation counts. The scaling driver captured nine control samples per topology. |
+| Page-table reclamation | All 14 checks passed with KVM, followed by a second eight-CPU run. Host ownership passed ASan, UBSan, LeakSanitizer and TSan. The [six builds](../benchmarks/README.md#page-table-reclamation) cover 162 guest samples. The selected checked build reduced two-CPU dense drop from 967,064 to 301,172 ticks. Tests exercise all 512 slots, protected leaves, allocation failure at each level and offset sparse snapshots. |
 
 ## Agent handoff
 
-Compare table occupancy counts and COW walks against the scan control.
+Audit remaining syscall and asynchronous operation costs, then refresh the guide and reproduce end-to-end measurements.

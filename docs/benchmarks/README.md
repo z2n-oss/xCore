@@ -241,3 +241,45 @@ cost more than it saved in this workload. The remaining rows build on
 per-CPU staging with a single routing critical section. The last two
 rows are close enough that the difference could be host noise. Keeping
 one permission check implementation also reduces the cost of reviewing it.
+
+## Page-table reclamation
+
+Run `XCORE_ACCEL=kvm XCORE_CPUS=4 XCORE_WORKLOAD=tables xmake run scaling`.
+The [guest](../../user/vmtest.cpp) pins one client to CPU 0. It creates,
+writes, verifies and releases 512 one-page mappings, first in one leaf
+table and then in 512 different tables. The sparse offset cycles through
+all 512 slots. A separate loop creates and releases 32 COW snapshots of
+512 populated pages, checking one byte of each snapshot without forcing
+a copy. The measurements include address-space operations and traps.
+
+The [162 samples](tables.csv) cover nine iterations of each build with
+two, four and eight KVM CPUs. These are median TSC ticks for the full
+loops on two CPUs. Each column uses its own median.
+
+| Build | Dense add | Dense drop | Sparse add | Sparse drop | Snapshots | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Scan | 1,079,004 | 967,064 | 1,266,146 | 1,103,672 | 713,510 | 5,127,280 |
+| Counts | 1,082,012 | 859,928 | 1,257,058 | 902,840 | 757,940 | 4,854,676 |
+| Path | 1,090,108 | 858,864 | 1,277,920 | 898,668 | 660,522 | 4,789,346 |
+| Local | 1,073,714 | 312,882 | 1,247,660 | 879,738 | 651,414 | 4,163,118 |
+| Batched | 1,080,310 | 304,818 | 1,268,568 | 885,734 | 648,720 | 4,182,726 |
+| Checked | 1,092,348 | 301,172 | 1,270,516 | 882,070 | 655,224 | 4,194,960 |
+
+The scan control at `d097a52` walked the path again and searched up to
+512 entries at each level to decide which tables were empty. The counts
+build keeps the number of nonzero children in bits 52–61 of the incoming
+non-leaf entry. See the [Intel SDM, volume 3A, tables 4-14, 4-16 and 4-18](https://www.intel.la/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-3a-part-1-manual.pdf#page=128)
+for the ignored bits in four-level paging. Protected, non-present leaves
+still occupy their slots.
+
+The extra bookkeeping slowed snapshots. The path build reuses the
+destination walk up to the next 2 MiB boundary. Local adds single-page
+invalidation when the leaf table survives and only the calling CPU holds
+the address space. Reclaiming a table or changing a remote translation
+still requires revocation. Batching count updates during snapshots saved
+little and complicated failure handling. The [selected implementation](../../kernel/tables.cpp)
+uses local invalidation with immediate updates and checked arithmetic.
+Its four- and eight-CPU totals were 4,225,908 and 4,265,132 ticks, compared
+with 5,169,948 and 5,142,278 for the scan. This workload measures a single
+client under different topologies. See the parallel workloads above for
+contention.

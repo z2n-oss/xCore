@@ -42,3 +42,4 @@
 - The serial service sends bounded bursts on transmit interrupts, queues up to 16 writes and preserves input for replacement readers. A pipeline test compares a full file with the archive while the next command is already queued.
 - The supervisor, echo, tmpfs and terminal share batched reply handling with bounded backpressure. Restart and readiness acknowledgements precede notifications and publication. Condition waits restore their lock on scope exit.
 - The guest compares dense and sparse page-table reclamation with equal-sized mapping sets and a separate COW loop. All guest benchmarks share the same fenced timing primitive.
+- Page tables track occupied entries, reuse COW destination paths and invalidate individual pages when a local table survives. Protected slots survive partial unmaps.
