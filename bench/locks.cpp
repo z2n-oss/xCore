@@ -43,7 +43,7 @@ int main(int argc, char **argv) try {
     Report report;
     std::memcpy(&report, bytes.data() + pos, sizeof(report));
 
-    constexpr const char *names[] = {"scheduler", "vm", "region", "pool", "frames", "ready"};
+    constexpr const char *names[] = {"scheduler", "vm", "region", "pool", "frames", "handles"};
     static_assert(std::size(names) == groups);
     std::cout
         << "accelerator,cpus,group,acquired,queued,try_busy,wait_tsc,held_tsc,max_wait,max_hold";

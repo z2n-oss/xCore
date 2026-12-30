@@ -156,6 +156,9 @@ struct Process {
     u32 word_wait_count;
     TicketLock vm_lock{contention::Group::vm};
     vm::Space space;
+    // Installation and removal also hold scheduling state. Read-only
+    // clients can pin a region or copy metadata with just this table lock.
+    alignas(64) TicketLock table_lock{contention::Group::handles};
     Capability handles[max_handles];
     Slots<max_handles> vacant;
     u64 startup;

@@ -178,7 +178,7 @@ void split() {
     require(space.create(false), "space creation");
     constexpr auto start = 16 * page_size;
     auto backing = Region::create(5 * page_size);
-    require(backing && space.map({.address = start}, backing.get(), Access::read_write) == start,
+    require(backing && space.map({.address = start}, backing, Access::read_write) == start,
             "shared range");
     for (usize i = 2; i < Pool<Area>::capacity; ++i) {
         const auto base = (32 + i * 2) * page_size;
@@ -206,7 +206,7 @@ void independent() {
     Space space;
     require(space.create(false), "space creation");
     for (usize i = 0; i < Pool<Area>::capacity; ++i)
-        require(space.map({.length = page_size}, nullptr, Access::all) == (i + 1) * page_size,
+        require(space.map({.length = page_size}, {}, Access::all) == (i + 1) * page_size,
                 "consecutive mappings");
     budget = 0;
     constexpr auto base = 2 * page_size;
@@ -302,7 +302,7 @@ void retirement() {
     Space space;
     require(space.create(false), "retirement space");
     auto backing = Region::create(page_size);
-    require(backing && space.map({.address = base}, backing.get(), Access::read_write) == base,
+    require(backing && space.map({.address = base}, backing, Access::read_write) == base,
             "retirement shared word");
     const auto pa = space.physical(base);
     require(pa != 0, "resident shared word");
@@ -385,7 +385,7 @@ bool snapshot(int limit) {
     constexpr auto span = (1ull << 21) + page_size;
     Space space;
     require(space.create(false) &&
-                space.map({.length = span, .address = start}, nullptr, Access::all) == start,
+                space.map({.length = span, .address = start}, {}, Access::all) == start,
             "sparse snapshot source");
     auto first = space.physical(start, Access::write);
     auto last = space.physical(start + span - page_size, Access::write);

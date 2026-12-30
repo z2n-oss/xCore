@@ -18,6 +18,7 @@ Handle install(Process &process, Object type, u32 badge, Rights rights, void *ob
     trace::record(trace::Op::handle, 0, i, max_handles);
     if (i == max_handles)
         return {};
+    Guard table(process.table_lock);
     auto &cap = process.handles[i];
     ++cap.generation;
     cap.kind = type;
@@ -42,17 +43,23 @@ Handle install(Process &process, Object type, u32 badge, Rights rights, void *ob
 void Capability::clear(Process &owner, u32 index, RetiredRegions &retired) {
     if (kind == Object::none)
         return;
-    if (kind == Object::region)
+    const auto previous = kind;
+    {
+        // Make the slot invisible before dropping the reference. The
+        // routing lock excludes installation until this slot is returned.
+        Guard table(owner.table_lock);
+        kind = Object::none;
+    }
+    if (previous == Object::region)
         retired.drop(*region);
-    if (kind == Object::port && !--port->refs) {
+    if (previous == Object::port && !--port->refs) {
         auto &pool = port->anonymous ? local : managed;
         pool.available.give(port - pool.ports);
     }
-    if (kind == Object::io_ports || kind == Object::interrupt) {
+    if (previous == Object::io_ports || previous == Object::interrupt) {
         release_device(*device, owner, Handle{(generation << 8) | (index + 1)});
         --owner.devices;
     }
-    kind = Object::none;
     // Exhausted generations never wrap to a previously valid handle.
     if (generation < 0x7fffff)
         owner.vacant.give(index);
@@ -187,14 +194,14 @@ Result<Handle> Process::memory(usize pages) {
 
 Result<u64> Process::map(const MapRequest &request) {
     if (!request.memory)
-        return space.map(request, nullptr, Access::all);
-    Guard state(scheduler_lock);
+        return space.map(request, {}, Access::all);
+    Guard table(table_lock);
     auto *cap = lookup(request.memory, Object::region);
     if (!cap || !has(cap->rights, Rights::read))
         return std::unexpected(Status::denied);
     const auto maximum = has(cap->rights, Rights::write) ? Access::read_write : Access::read;
     vm::RegionRef object{cap->region};
-    state.reset();
-    return space.map(request, object.get(), maximum);
+    table.reset();
+    return space.map(request, static_cast<vm::RegionRef &&>(object), maximum);
 }
 } // namespace kernel

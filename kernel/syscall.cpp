@@ -76,6 +76,17 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
         return result(p.close(Handle{u32(a)}));
     case Call::create_memory:
         return encode(p.memory(a));
+    case Call::describe_handle: {
+        Guard table(p.table_lock);
+        auto *cap = p.lookup(Handle{u32(a)});
+        if (!cap)
+            return result(Status::denied);
+        HandleInfo info{{cap->kind, 0, 0}, cap->rights, cap->badge};
+        if (cap->kind == Object::io_ports || cap->kind == Object::interrupt)
+            info.resource = cap->device->range;
+        table.reset();
+        return p.space.store(b, info) ? 0 : result(Status::fault);
+    }
     case Call::map: {
         MapRequest request;
         if (!p.space.fetch(a, request))
@@ -192,16 +203,6 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
     }
     case Call::fork_process:
         return encode(fork_process(t, frame, state));
-    case Call::describe_handle: {
-        auto *cap = p.lookup(Handle{u32(a)});
-        if (!cap)
-            return result(Status::denied);
-        HandleInfo info{{cap->kind, 0, 0}, cap->rights, cap->badge};
-        if (cap->kind == Object::io_ports || cap->kind == Object::interrupt)
-            info.resource = cap->device->range;
-        state.reset();
-        return p.space.store(b, info) ? 0 : result(Status::fault);
-    }
     case Call::claim: {
         if (!p.authorized(Handle{u32(a)}, Rights::hardware))
             return result(Status::denied);
@@ -249,11 +250,12 @@ bool handle_control(Thread &t, arch::Frame &frame, Guard &state) {
         });
     case Call::wait_process:
         return route([&] { return wait_process(t, a); });
-    case Call::memory_size:
-        return route([&] {
-            auto *cap = p.lookup(Handle{u32(a)}, Object::region);
-            return cap ? i64(cap->region->length) : result(Status::denied);
-        });
+    case Call::memory_size: {
+        Guard table(p.table_lock);
+        auto *cap = p.lookup(Handle{u32(a)}, Object::region);
+        frame.rax = cap ? i64(cap->region->length) : result(Status::denied);
+        return true;
+    }
     case Call::sleep:
         return route([&] {
             t.block(Phase::sleep, a);

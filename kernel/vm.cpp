@@ -116,7 +116,7 @@ Result<u64> Space::expose(boot::Range range) {
     return base;
 }
 
-Result<u64> Space::map(const abi::MapRequest &request, Region *object, Access maximum) {
+Result<u64> Space::map(const abi::MapRequest &request, RegionRef object, Access maximum) {
     if (!valid_access(request.access) || !valid_alignment(request.alignment, request.phase) ||
         request.offset % page_size || (!object && request.offset))
         return std::unexpected(Status::invalid);
@@ -140,7 +140,7 @@ Result<u64> Space::map(const abi::MapRequest &request, Region *object, Access ma
         return std::unexpected(Status::no_memory);
     auto status =
         insert({base, base + length, request.access, maximum, object ? Use::shared : Use::anonymous,
-                false, RegionRef{object}, request.offset});
+                false, static_cast<RegionRef &&>(object), request.offset});
     if (status != Status::ok)
         return std::unexpected(status);
     return base;

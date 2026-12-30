@@ -3,6 +3,8 @@
 #include <xc/events.hpp>
 #include <algorithm>
 #include <array>
+#include <barrier>
+#include <thread>
 #include <cstdio>
 #include <cstdlib>
 #include <random>
@@ -25,6 +27,7 @@ alignas(page_size) u8 pages[64][page_size];
 Slots<64> frames;
 unsigned allocated;
 u64 waits[max_threads];
+std::barrier lookup_gate(2);
 } // namespace
 
 // Run the real rings, capability table and region allocator on the host.
@@ -76,8 +79,11 @@ void Space::destroy() {
     require(!root(), "unexpected address space");
 }
 
-Result<u64> Space::map(const MapRequest &, Region *, Access) {
-    panic("unexpected mapping");
+Result<u64> Space::map(const MapRequest &, RegionRef pin, Access maximum) {
+    require(pin && maximum == Access::read_write, "mapping rights snapshot");
+    lookup_gate.arrive_and_wait();
+    lookup_gate.arrive_and_wait();
+    return pin->length;
 }
 } // namespace vm
 
@@ -440,6 +446,29 @@ void cancellation() {
     require(respond(c.server, fresh.token, Status::ok, {}) == 0, "fresh token rejected");
     next.response(3, Status::ok);
     next.empty();
+}
+
+void mapping_pin() {
+    Process owner{};
+    owner.life = Life::running;
+    auto original = owner.memory(1);
+    require(original.has_value(), "original mapping handle");
+    const MapRequest request{.memory = *original};
+    std::jthread mapper(
+        [&] { require(owner.map(request) == page_size, "mapping changed after handle reuse"); });
+    lookup_gate.arrive_and_wait();
+    Guard table;
+    require(table.try_acquire(owner.table_lock), "mapping retained the handle lock");
+    table.reset();
+    require(owner.close(*original) == Status::ok, "close mapped handle");
+    auto replacement = owner.memory(2);
+    require(replacement && *replacement != *original && Region::count() == 2 &&
+                owner.map(request) == std::unexpected(Status::denied),
+            "stale mapping handle or premature object release");
+    lookup_gate.arrive_and_wait();
+    mapper.join();
+    require(Region::count() == 1 && owner.close(*replacement) == Status::ok && !Region::count(),
+            "region retained after mapping finished");
 }
 
 void private_endpoints() {
@@ -870,6 +899,7 @@ int main() {
     direct_delivery();
     last_grants();
     cancellation();
+    mapping_pin();
     private_endpoints();
     worker_exit();
     receiver_exit();

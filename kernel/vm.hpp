@@ -172,7 +172,7 @@ class Space {
     u64 find(u64 length, u64 alignment = page_size, u64 phase = 0, u64 minimum = user_min) const;
     Status insert(Area area);
     [[nodiscard]] Result<u64> expose(boot::Range range);
-    [[nodiscard]] Result<u64> map(const abi::MapRequest &request, Region *object, Access maximum);
+    [[nodiscard]] Result<u64> map(const abi::MapRequest &request, RegionRef object, Access maximum);
 
     Status unmap(u64 base, u64 length, bool internal = false, RetiredAreas *removed = nullptr) {
         return change(base, length, Access::none, true, internal, false, removed);

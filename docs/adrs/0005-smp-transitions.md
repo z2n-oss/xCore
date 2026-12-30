@@ -37,6 +37,12 @@ the VM lock first. The dispatcher can try a destination VM lock once. On
 failure it releases scheduling state before waiting. No CPU waits for a VM
 lock with its old root active.
 
+Changes to the handle table take the table lock inside scheduling state.
+A read can instead take only the process's table lock. A map operation
+takes its own reference there, then drops the lock before inserting the
+mapping. Removal hides the slot before dropping the old reference. No
+reader waits on scheduler state while holding the table lock.
+
 A thread already owns its resident submission pages. Entering the kernel
 to route a batch requires no VM lock. A CPU waiting for shared scheduling
 state without the VM lock polls for translation revocation with interrupts
