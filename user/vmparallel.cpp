@@ -502,6 +502,109 @@ bool measure(u32 cpus, u64 *ticks) {
     });
 }
 
+constexpr u32 sweep_samples = 128;
+
+// Time a batch with a warm translation on each CPU. Read the resulting
+// mapping on every core so the cost of refilling unrelated entries is
+// visible in the round-trip time as well as the writer's own latency.
+bool sweep_case(u32 cpus, u32 pages, bool freeze, u64 &total) {
+    auto region = Mapping::allocate(pages);
+    if (!region)
+        return false;
+    constexpr u32 words = page_size / sizeof(u64);
+    auto *data = region->data<volatile u64>();
+    Mapping copy;
+    u64 writer[sweep_samples]{}, readers[sweep_samples]{};
+    if (!together(cpus, [&](Lane &lane) {
+            const auto id = lane.id;
+            const auto peer = (id + 1) % cpus;
+            for (auto &r = lane.round; r < warmup + sweep_samples; ++r) {
+                for (u32 i = 0; i < pages; ++i)
+                    data[i * words + id * stride] = tag(r, id, i);
+                if (!lane.meet())
+                    return false;
+                u64 begin = 0, done = 0;
+                if (!id) {
+                    begin = benchmark::timestamp();
+                    if (freeze) {
+                        auto result = region->snapshot();
+                        if (!result)
+                            return lane.fail("snapshot");
+                        copy = std::move(*result);
+                    } else if (region->protect(Access::read) != Status::ok) {
+                        return lane.fail("downgrade");
+                    }
+                    done = benchmark::timestamp();
+                }
+                if (!lane.meet())
+                    return false;
+                const auto *check = freeze ? copy.data<volatile u64>() : data;
+                for (u32 i = 0; i < pages; ++i)
+                    if (check[i * words + peer * stride] != tag(r, peer, i) ||
+                        data[i * words + peer * stride] != tag(r, peer, i))
+                        return lane.fail("readback");
+                if (!lane.meet())
+                    return false;
+                if (!id) {
+                    const auto end = benchmark::timestamp();
+                    if (end <= done || done <= begin)
+                        return lane.fail("clock");
+                    if (r >= warmup) {
+                        writer[r - warmup] = done - begin;
+                        readers[r - warmup] = end - begin;
+                        total += end - begin;
+                    }
+                    if (freeze && copy.unmap() != Status::ok)
+                        return lane.fail("release");
+                    if (region->protect(Access::read_write) != Status::ok)
+                        return lane.fail("restore");
+                }
+                if (!lane.meet())
+                    return false;
+            }
+            return true;
+        }))
+        return false;
+    auto a = benchmark::percentiles(writer, sweep_samples);
+    auto b = benchmark::percentiles(readers, sweep_samples);
+    Text<208> out;
+    line(out.append(freeze ? "snapshot" : "protect")
+             .decimal(pages)
+             .append(" writer_p50=")
+             .decimal(a.p50)
+             .append(" writer_p95=")
+             .decimal(a.p95)
+             .append(" writer_p99=")
+             .decimal(a.p99)
+             .append(" readers_p50=")
+             .decimal(b.p50)
+             .append(" readers_p95=")
+             .decimal(b.p95)
+             .append(" readers_p99=")
+             .decimal(b.p99)
+             .c_str());
+    return true;
+}
+
+int sweep(u32 cpus) {
+    u64 total = 0;
+    constexpr u32 sizes[] = {1, 2, 4, 8, 15, 16, 32, 64};
+    for (auto n : sizes)
+        if (!sweep_case(cpus, n, false, total))
+            return 1;
+    if (!sweep_case(cpus, 1, true, total) || !sweep_case(cpus, 32, true, total))
+        return 1;
+    Text<128> out;
+    line(out.append("SWEEP PASS cpus=")
+             .decimal(cpus)
+             .append(" samples=")
+             .decimal(sweep_samples)
+             .append(" elapsed_tsc=")
+             .decimal(total)
+             .c_str());
+    return 0;
+}
+
 int run(u32 cpus) {
     u64 ticks[samples]{};
     if (!publish(cpus) || !remap(cpus) || !revoke(1, cpus) || !revoke(2, cpus) ||
@@ -544,6 +647,8 @@ int app_main(const abi::Startup &startup) {
         return 1;
     }
     ScopeExit restore{[&] { (void)set_affinity(mask); }};
+    if (equal(startup.args, "sweep"))
+        return shoot::sweep(cpus);
     if (equal(startup.args, "shoot"))
         return shoot::run(cpus);
     if (!exercise(cpus))

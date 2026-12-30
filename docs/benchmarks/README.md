@@ -1,4 +1,4 @@
-# Choosing kernel indexes
+# Kernel benchmarks
 
 ## Address ranges
 
@@ -347,11 +347,81 @@ still occupy their slots.
 The extra bookkeeping slowed snapshots. The path build reuses the
 destination walk up to the next 2 MiB boundary. Local adds single-page
 invalidation when the leaf table survives and only the calling CPU holds
-the address space. Reclaiming a table or changing a remote translation
-still requires revocation. Batching count updates during snapshots saved
+the address space. That build still drained residency when reclaiming a table or
+changing a remote translation. The next experiment replaces that barrier. Batching count updates during snapshots saved
 little and complicated failure handling. The [selected implementation](../../kernel/tables.cpp)
 uses local invalidation with immediate updates and checked arithmetic.
 Its four- and eight-CPU totals were 4,225,908 and 4,265,132 ticks, compared
 with 5,169,948 and 5,142,278 for the scan. This workload measures a single
 client under different topologies. See the parallel workloads above for
 contention.
+
+## Translation invalidation
+
+Run `XCORE_ACCEL=kvm XCORE_CPUS=8 XCORE_WORKLOAD=shoot xmake run scaling`.
+Change the workload to `sweep` to compare lengths or to `parallel` to
+measure independent address spaces. Each boot warms up once and runs the
+workload nine more times. The tables report column medians of the nine
+runs, in guest TSC ticks. Every percentile is calculated inside the guest.
+The host CPU sets were 0,2,4,6,8,10 for two and four CPUs and 0–11 for
+eight CPUs. Scheduling and the use of SMT affect the tails.
+
+### A page shared by all CPUs
+
+`vmparallel shoot` checks COW publication as multiple writers fault on one
+page, remaps 20 lengths at the same address and attempts a remote store
+after a permission downgrade. It then measures 256 single-page write
+revocations after 16 warmups. Every CPU has touched the page. A real
+process can have a smaller resident set.
+
+| Kernel | Two CPUs p50 / p99 | Four CPUs p50 / p99 | Eight CPUs p50 / p99 |
+| --- | ---: | ---: | ---: |
+| Evict residents, `d195a8d` | 6,548 / 6,866 | 13,810 / 19,614 | 27,764 / 32,938 |
+| Directed invalidation per peer | 5,124 / 5,440 | 12,312 / 16,294 | 26,644 / 31,952 |
+| One APIC command for all peers | 5,170 / 5,306 | 6,136 / 6,298 | 7,710 / 8,182 |
+| Selected | 4,988 / 5,168 | 6,232 / 11,928 | 7,016 / 7,450 |
+| Selected, repeat boot | 5,046 / 5,190 | 6,164 / 9,080 | 7,334 / 8,458 |
+
+The [single-page data](shootdown.csv) also cover deferred retirement,
+per-CPU counters and the compact IPI path. The shorthand applies only
+when the target set is exactly all other online CPUs. A subset uses
+directed messages. The compact path skips writing a destination field
+that the APIC ignores and handles evictions on the VM interrupt vector.
+The four-CPU p99 varied and was lowest in the earlier shorthand build.
+
+### Refill costs and snapshots
+
+`vmparallel sweep` runs 16 warmups and 128 samples at each size. The
+writer measures the operation itself. The readers column ends after all
+participants have verified a peer's data and crossed a barrier. Snapshot
+readers check both views. The last column sums the reader intervals across
+all ten cases. The [full sweep](invalidation.csv) includes all sizes and
+topologies. These are the eight-CPU medians.
+
+| Variant | Protect 64 writer p50 | Protect 64 readers p50 / p99 | Snapshot 32 readers p50 | Total |
+| --- | ---: | ---: | ---: | ---: |
+| Batched | 8,124 | 98,522 / 108,474 | 35,892 | 44,682,038 |
+| Compact IPI | 8,016 | 98,858 / 108,546 | 15,576 | 39,229,302 |
+| Retain A/D bits | 7,810 | 11,080 / 12,048 | 15,214 | 13,660,422 |
+| Preset A/D bits | 7,560 | 10,716 / 11,676 | 14,936 | 13,372,804 |
+| Retain and publish after sharing | 7,562 | 10,782 / 11,962 | 11,018 | 12,231,236 |
+| Publish, up to four INVLPGs | 7,534 | 10,768 / 11,688 | 11,078 | 11,765,886 |
+| Publish, always reload CR3 | 8,470 | 11,460 / 12,634 | 11,678 | 12,623,726 |
+| Selected | 7,490 | 10,586 / 12,126 | 11,046 | 11,914,944 |
+| Selected, repeat boot | 8,436 | 11,506 / 13,348 | 11,802 | 12,610,148 |
+
+Changing only permissions had cleared the accessed and dirty bits. The
+first readers then incurred page-table writes. Preserving those bits
+eliminated most of the cost. Presetting them also helped first touches
+in the [parallel COW workload](vm-cow.csv). On eight CPUs its median
+fell from 12,475,844 ticks with compact IPIs to 9,174,706 with preset
+bits. The selected build sets accessed on present entries and dirty on
+writable leaves, publishes after sharing, and invalidates up to four
+pages individually. It took 9,331,460 ticks and 9,317,194 on repeat.
+
+Four pages is a measured compromise. At eight CPUs, going from a
+15-page limit to four reduced the 15-page reader p50 from 10,888 to
+8,934. Always reloading increased the single-page reader p50 from
+8,080 to 9,152 in that comparison. The reload variant had a small total
+advantage on two CPUs. Recheck the cutoff when changing the APIC, PCID
+or paging policy.

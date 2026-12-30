@@ -1,5 +1,6 @@
 #pragma once
 #include "frames.hpp"
+#include "tlb.hpp"
 #include "index/ranges.hpp"
 #include <xc/abi.hpp>
 
@@ -7,7 +8,24 @@ namespace kernel::vm {
 inline constexpr u64 user_min = index::minimum_address, user_end = index::end_address;
 
 struct Counters {
-    u64 demand_faults, cow_copies;
+    // Interrupts are masked and only the owner updates these fields.
+    // Readers sample them independently without contending on each fault.
+    struct LocalCount {
+        u64 value{};
+
+        u64 read() const { return __atomic_load_n(&value, __ATOMIC_RELAXED); }
+
+        void add(u64 n = 1) { __atomic_store_n(&value, read() + n, __ATOMIC_RELAXED); }
+    };
+
+    struct alignas(64) Events {
+        LocalCount demand_faults, cow_copies;
+        LocalCount batches, targets, acknowledged, departures, ipis, full;
+    };
+
+    Events per_cpu[abi::max_cpus];
+    Events &local();
+
     u32 active_snapshots, snapshot_peak;
 };
 
@@ -18,6 +36,8 @@ extern Counters counters;
 class Residency {
     u32 mask_{};
     u32 evict_{};
+    Shootdown request_;
+    u32 targets_{};
 
   public:
     void enter(unsigned cpu) { __atomic_fetch_or(&mask_, 1u << cpu, __ATOMIC_RELEASE); }
@@ -30,8 +50,36 @@ class Residency {
     // lock. Poll the same request at each such wait point.
     bool evicting() const { return __atomic_load_n(&evict_, __ATOMIC_ACQUIRE); }
 
+    void service(unsigned cpu);
+    [[nodiscard]] bool issue(u64 address, usize pages);
+    void finish();
     void revoke();
     void replace(u64 va, u64 &translation, u64 value);
+};
+
+// A short unmap can overlap remote invalidation with the area-index edits.
+// A contiguous run of at most 64 leaves crosses at most one boundary at
+// each level. No allocation, even when an unmap is reclaiming the last RAM.
+class [[nodiscard]] Retirement {
+  public:
+    static constexpr unsigned max_leaves = 64;
+
+  private:
+    static_assert(max_leaves <= 512);
+    static constexpr unsigned capacity = max_leaves + 2 * 3;
+    u64 frames_[capacity];
+    unsigned used_{};
+    Residency *pending_{};
+    bool detached_{};
+
+  public:
+    Retirement() = default;
+    Retirement(const Retirement &) = delete;
+    Retirement &operator=(const Retirement &) = delete;
+    ~Retirement();
+
+    void add(u64 pa, bool table = false);
+    void publish(Residency &residents, u64 first, usize pages);
 };
 
 // One lower-half x86-64 page tree per address space. A private leaf owns
@@ -43,7 +91,8 @@ class PageTable {
     enum class Walk { lookup, install, erase };
     template <Walk mode> u64 *walk(u64 va, Path &path, u64 *skip = nullptr);
     u64 *lookup(u64 va, u64 *skip = nullptr);
-    template <class F> bool visit(u64 base, u64 end, bool erase, F fn);
+    template <class F>
+    bool visit(u64 base, u64 end, bool erase, F fn, Retirement *retired = nullptr);
 
   public:
     Residency residents;
@@ -63,7 +112,7 @@ class PageTable {
     void destroy();
     bool insert(u64 va, u64 pa, Access access, bool owned);
     u64 acquire(u64 va, bool writing, bool allow_allocation);
-    void change(u64 base, u64 end, Access access, bool erase);
+    void change(u64 base, u64 end, Access access, bool erase, Retirement &retired);
     bool share(u64 base, u64 end, PageTable &child, u64 destination);
 };
 } // namespace kernel::vm

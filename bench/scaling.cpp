@@ -19,7 +19,24 @@ int main(int argc, char **argv) try {
         const char *name, *command, *marker, *fields;
     };
 
-    constexpr Scenario scenarios[] = {
+    constexpr const char *ranges[] = {"protect1",  "protect2",  "protect4",  "protect8",
+                                      "protect15", "protect16", "protect32", "protect64",
+                                      "snapshot1", "snapshot32"};
+    const auto for_ranges = [&](auto fn) {
+        for (auto range : ranges)
+            for (auto role : {"writer", "readers"})
+                for (auto percentile : {"p50", "p95", "p99"})
+                    fn(std::string(range), std::string(role) + "_" + percentile);
+    };
+    std::string sweep_fields;
+    for_ranges([&](const auto &range, const auto &key) {
+        if (!sweep_fields.empty())
+            sweep_fields += ',';
+        sweep_fields += range + "_" + key;
+    });
+
+    const Scenario scenarios[] = {
+        {"sweep", "vmparallel sweep", "SWEEP", sweep_fields.c_str()},
         {"parallel", "parallel", "PARALLEL", "snapshots,writes,echoes,kernel_peak"},
         {"streams", "streams", "STREAMS", "echo,tmpfs"},
         {"tables", "vmtest tables", "TABLES", "dense_add,dense_drop,sparse_add,sparse_drop,share"},
@@ -51,6 +68,21 @@ int main(int argc, char **argv) try {
         samples[i] = field(text, "elapsed_tsc=");
         require(samples[i], "no elapsed ticks");
         std::cout << config.accelerator << ',' << cpus << ',' << i + 1 << ',' << samples[i] << ',';
+        if (workload == "sweep") {
+            require(field(text, "samples=") == 128, "incomplete shootdown sweep");
+            unsigned i = 0;
+            std::array<uint64_t, std::size(ranges) * 6> values{};
+            for_ranges([&](const auto &range, const auto &key) {
+                auto pos = text.find(range + " ");
+                require(pos != text.npos, "missing shootdown range");
+                const auto value = field(text.substr(pos, text.find('\n', pos) - pos), key + "=");
+                require(value && (i % 3 == 0 || values[i - 1] <= value),
+                        "invalid shootdown latency");
+                values[i++] = value;
+            });
+            emit(values);
+            continue;
+        }
         if (workload == "contend") {
             emit(contention_sample(text, cpus));
             continue;

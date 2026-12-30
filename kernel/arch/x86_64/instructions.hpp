@@ -33,6 +33,11 @@ inline void switch_root(u64 root) {
     asm volatile("mov %0, %%cr3" ::"r"(root) : "memory");
 }
 
+inline void flush_root() {
+    u64 root;
+    asm volatile("movq %%cr3, %0; movq %0, %%cr3" : "=&r"(root)::"memory");
+}
+
 inline void invalidate(u64 va) {
     asm volatile("invlpg (%0)" ::"r"(va) : "memory");
 }

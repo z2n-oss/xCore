@@ -22,6 +22,8 @@ struct alignas(page_size) Page {
 Page pages[128]{};
 u32 references[128]{};
 int budget = -1;
+bool simulate_remote, pending;
+usize published_count;
 
 void require(bool value, const char *why) {
     if (!value) {
@@ -214,12 +216,64 @@ void independent() {
             "independent unmap under pressure");
 }
 
+void retirement() {
+    static_assert(!std::is_copy_constructible_v<Retirement>);
+    static_assert(!std::is_copy_constructible_v<RetiredAreas>);
+    PageTable table;
+    require(table.create(), "retirement root");
+    const auto before = free_count();
+    // The worst case detaches six ancestors at a 512 GiB boundary.
+    constexpr auto count = Retirement::max_leaves;
+    constexpr auto base = (1ull << 39) - page_size;
+    constexpr auto size = count * page_size;
+    for (unsigned i = 0; i < count; ++i)
+        require(table.insert(base + i * page_size, allocate(), Access::read_write, true),
+                "retirement setup");
+    simulate_remote = true;
+    budget = 0;
+    {
+        Retirement retired;
+        table.change(base, base + size, Access::read, false, retired);
+        require(pending && published_count == count, "batched protection");
+    }
+    require(!pending, "protect left a request pending");
+    {
+        Retirement retired;
+        table.change(base, base + size, Access::none, true, retired);
+        require(pending && !published_count && !table.acquire(base, false, false),
+                "unlink before flushing cached ancestors");
+        require(free_count() + count + 6 == before, "early release during invalidation");
+    }
+    require(!pending && free_count() == before, "release after remote acknowledgments");
+    budget = -1;
+    Space space;
+    require(space.create(false), "retirement space");
+    auto backing = Region::create(page_size);
+    require(backing && space.map({.address = base}, backing.get(), Access::read_write) == base,
+            "retirement shared word");
+    const auto pa = space.physical(base);
+    require(pa != 0, "resident shared word");
+    backing = {};
+    {
+        RetiredAreas removed;
+        require(space.unmap(base, page_size, false, &removed) == Status::ok && !pending &&
+                    !space.lookup(base) && refs(pa) && Region::count() == 1,
+                "wait identity held until cancellation");
+    }
+    require(!Region::count() && !refs(pa), "shared word reclaimed");
+    simulate_remote = false;
+}
+
 void table_occupancy() {
     static_assert(!std::is_copy_constructible_v<PageTable>);
     constexpr auto base = 1ull << 39;
     constexpr auto span = 512 * page_size;
     OwnedFrame frame(allocate());
     PageTable tree;
+    auto change = [&](u64 from, u64 to, Access access, bool erase) {
+        Retirement retired;
+        tree.change(from, to, access, erase, retired);
+    };
     require(tree.create() && !tree.create(), "page tree lifecycle");
     const auto baseline = free_count();
 
@@ -238,11 +292,11 @@ void table_occupancy() {
     require(free_count() + 3 == baseline && !tree.insert(last, frame.get(), Access::read, false) &&
                 !tree.acquire(last, false, false),
             "protected leaf still occupies its slot");
-    tree.change(base, last, Access::none, true);
+    change(base, last, Access::none, true);
     require(free_count() + 3 == baseline, "protected leaf keeps ancestors");
-    tree.change(last, base + span, Access::read, false);
+    change(last, base + span, Access::read, false);
     require(tree.acquire(last, false, false) == frame.get(), "restore last leaf");
-    tree.change(last, base + span, Access::none, true);
+    change(last, base + span, Access::none, true);
     require(free_count() == baseline, "last leaf releases all ancestors");
 
     // Offset the copy by one page so its target table changes independently
@@ -262,14 +316,14 @@ void table_occupancy() {
     }
     require(tree.share(base, base + length, tree, target) && refs(frame.get()) == 1 + 2 * mapped,
             "COW across non-aligned table boundaries");
-    tree.change(base, base + length, Access::none, true);
-    tree.change(target, target + length, Access::read, false);
+    change(base, base + length, Access::none, true);
+    change(target, target + length, Access::read, false);
     for (unsigned i = 0; i < count; ++i) {
         const auto expected = i % 7 == 3 ? 0 : frame.get();
         require(tree.acquire(target + i * page_size, false, false) == expected,
                 "copied sparse slot");
     }
-    tree.change(target, target + length, Access::none, true);
+    change(target, target + length, Access::none, true);
     require(free_count() == baseline && unique(frame.get()), "bulk leaf pruning");
 }
 
@@ -300,6 +354,10 @@ bool snapshot(int limit) {
 } // namespace
 
 namespace kernel {
+unsigned arch::cpu() {
+    return 0;
+}
+
 [[noreturn]] void panic(const char *reason) {
     std::fprintf(stderr, "kernel panic: %s\n", reason);
     std::abort();
@@ -315,7 +373,21 @@ bool under_pressure() {
     return false;
 }
 
-void Residency::revoke() {}
+void Residency::revoke() {
+    require(!pending, "revoke while invalidating");
+}
+
+bool Residency::issue(u64, usize count) {
+    require(!pending, "overlapping batch");
+    published_count = count;
+    pending = simulate_remote;
+    return pending;
+}
+
+void Residency::finish() {
+    require(pending, "unpaired finish");
+    pending = false;
+}
 
 void Residency::replace(u64, u64 &translation, u64 value) {
     translation = value;
@@ -372,6 +444,8 @@ int main() {
     split();
     empty();
     independent();
+    empty();
+    retirement();
     empty();
     table_occupancy();
     empty();

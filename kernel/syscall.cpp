@@ -89,12 +89,16 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
             return result(Status::invalid);
         const bool cancel =
             (call == Call::unmap || !c) && __atomic_load_n(&p.word_wait_count, __ATOMIC_ACQUIRE);
-        if (cancel)
-            state.acquire(scheduler_lock);
-        auto status = call == Call::unmap ? p.space.unmap(a, b)
+        // The VM lock excludes new waits on this range. Keep shared
+        // identities alive through cancellation, but never wait for a TLB
+        // acknowledgment or free the final object under scheduler state.
+        vm::RetiredAreas removed;
+        auto status = call == Call::unmap ? p.space.unmap(a, b, false, cancel ? &removed : nullptr)
                                           : p.space.protect(a, b, Access(c), call == Call::seal);
-        if (status == Status::ok && cancel)
+        if (status == Status::ok && cancel) {
+            Guard tasks(scheduler_lock);
             p.cancel_waits(a, b);
+        }
         return result(status);
     }
     case Call::snapshot:
@@ -181,8 +185,6 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
             __atomic_load_n(&vm::counters.snapshot_peak, __ATOMIC_RELAXED);
         snapshot.free_pages = vm::free_count();
         snapshot.memory_objects = Region::count();
-        snapshot.demand_faults = __atomic_load_n(&vm::counters.demand_faults, __ATOMIC_RELAXED);
-        snapshot.cow_copies = __atomic_load_n(&vm::counters.cow_copies, __ATOMIC_RELAXED);
         return p.space.store(a, snapshot) ? 0 : result(Status::fault);
     }
     case Call::fork_process:

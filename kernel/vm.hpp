@@ -122,13 +122,32 @@ struct Area {
     }
 };
 
+// Detached areas pin shared frames until invalidation and any physical
+// wait-key cancellations have completed. Use the detached list nodes to
+// avoid allocating a second list while under memory pressure.
+class [[nodiscard]] RetiredAreas {
+    Area *head_{};
+
+  public:
+    RetiredAreas() = default;
+    RetiredAreas(const RetiredAreas &) = delete;
+    RetiredAreas &operator=(const RetiredAreas &) = delete;
+    ~RetiredAreas();
+
+    void add(Area *area) {
+        area->next = head_;
+        head_ = area;
+    }
+};
+
 class Space {
     PageTable pages_;
     AreaIndex ranges_{};
     Area *recent_{};
     bool system_{};
 
-    Status change(u64 base, u64 length, Access access, bool erase, bool internal, bool seal);
+    Status change(u64 base, u64 length, Access access, bool erase, bool internal, bool seal,
+                  RetiredAreas *removed = nullptr);
     Area *split(Area &left, Pool<Area>::Item right, u64 position);
     void coalesce(Area *first, u64 end);
     u64 populate(const Area &area, u64 page);
@@ -155,8 +174,8 @@ class Space {
     [[nodiscard]] Result<u64> expose(boot::Range range);
     [[nodiscard]] Result<u64> map(const abi::MapRequest &request, Region *object, Access maximum);
 
-    Status unmap(u64 base, u64 length, bool internal = false) {
-        return change(base, length, Access::none, true, internal, false);
+    Status unmap(u64 base, u64 length, bool internal = false, RetiredAreas *removed = nullptr) {
+        return change(base, length, Access::none, true, internal, false, removed);
     }
 
     Status protect(u64 base, u64 length, Access access, bool seal = false) {

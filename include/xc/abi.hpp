@@ -262,6 +262,7 @@ struct Statistics {
     u64 processes, threads, memory_objects, handles, in_flight;
     u64 submissions, replies, context_switches, preemptions;
     u64 demand_faults, cow_copies, forks;
+    u64 tlb_batches, tlb_targets, tlb_acknowledged, tlb_departures, tlb_ipis, tlb_full;
     u64 switches[max_cpus];
     u64 timer_irqs[max_cpus];
     u32 cpus;

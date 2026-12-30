@@ -42,11 +42,37 @@ to route a batch requires no VM lock. A CPU waiting for shared scheduling
 state without the VM lock polls for translation revocation with interrupts
 masked. It can leave the old root without either lock.
 
-Before changing or retiring a translation, keep re-entry closed with the VM
-lock. For a single replacement cached only on this CPU, update the leaf and
-invalidate that page locally. Otherwise leave the root, notify all resident
-peers, wait for their bits to clear, then edit the tree. Drop a frame reference
-only after the old translation is retired.
+### Translation lifetime
+
+The VM lock excludes new residents and serializes writers. A CPU records
+its departure only after changing CR3. A writer updates the PTEs, publishes
+one [command](../../kernel/tlb.hpp) with release ordering and sends an
+interrupt to the other residents. When all the other CPUs are targets the
+local APIC can notify them with one command. Each peer acquires the command,
+invalidates its translations and clears its own bit with release ordering.
+A peer can instead leave the root. A late interrupt consults the current
+root and the current command. It carries no pointer into a retired tree.
+
+Invalidate up to four pages individually on this target. Reload CR3 for
+larger runs and when unlinking paging structures. See the
+[range measurements](../benchmarks/README.md#translation-invalidation).
+The writer overlaps the wait with interval updates. It can retire up to
+64 consecutive leaves and six ancestors on the stack. Larger unmaps,
+device lease changes and failed table construction drain residency first.
+An unmap pins detached shared objects through wait cancellation so physical
+addresses cannot be reused as unrelated wait keys.
+
+A snapshot shares frames and clears write permission in both views, then
+retires stale write permissions before returning. A concurrent writer that
+misses in the TLB waits for the VM lock. A store through a still-writable
+old translation precedes the last acknowledgment. A fault which replaces a
+COW frame first removes the old translation, waits for readers, then makes
+the new frame writable. The ordering prevents old readers from missing a
+store to the new frame.
+
+The current RAM-only runtime does not consume accessed or dirty bits.
+Populate the accessed bit on present entries and the dirty bit on writable
+leaves. Revisit this choice before implementing paging or writeback.
 
 ## Alternatives
 

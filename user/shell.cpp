@@ -299,6 +299,20 @@ class Shell {
             .append(" kernel_parallel_peak=")
             .decimal(s.kernel_parallel_peak);
         line(text.c_str());
+        text.clear();
+        text.append("tlb_batches=")
+            .decimal(s.tlb_batches)
+            .append(" tlb_targets=")
+            .decimal(s.tlb_targets)
+            .append(" tlb_acks=")
+            .decimal(s.tlb_acknowledged)
+            .append(" tlb_departures=")
+            .decimal(s.tlb_departures)
+            .append(" tlb_ipis=")
+            .decimal(s.tlb_ipis)
+            .append(" tlb_full=")
+            .decimal(s.tlb_full);
+        line(text.c_str());
         for (unsigned i = 0; i < s.cpus; ++i) {
             text.clear();
             text.append("cpu")

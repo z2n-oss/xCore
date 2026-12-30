@@ -69,7 +69,9 @@ void io_write(u32 index, u32 value) {
 void send(u32 id, u32 data) {
     while (lapic(0x300) & (1 << 12))
         relax();
-    lapic(0x310) = id << 24;
+    // In shorthand mode the destination field is ignored.
+    if (!(data & (3u << 18)))
+        lapic(0x310) = id << 24;
     lapic(0x300) = data;
 }
 
@@ -236,8 +238,19 @@ void select_io(IoRange range) {
     local.io = range;
 }
 
-void wake(unsigned target) {
-    send(topology.ids[target], wake_vector);
+unsigned notify_peers(u32 targets, unsigned vector) {
+    // Order publications, including PTE edits, before the APIC write.
+    asm volatile("mfence" ::: "memory");
+    if (targets == (((1u << topology.count) - 1) & ~(1u << cpu()))) {
+        send(0, (3u << 18) | vector);
+        return 1;
+    }
+    unsigned sent = 0;
+    for (; targets; targets &= targets - 1) {
+        send(topology.ids[__builtin_ctz(targets)], vector);
+        ++sent;
+    }
+    return sent;
 }
 
 void end_interrupt() {

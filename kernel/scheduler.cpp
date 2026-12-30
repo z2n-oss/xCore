@@ -194,8 +194,8 @@ struct Return {
     u32 wakes{};
 
     [[noreturn]] void resume() const {
-        for (auto bits = wakes; bits; bits &= bits - 1)
-            arch::wake(__builtin_ctz(bits));
+        if (wakes)
+            arch::notify_peers(wakes, arch::wake_vector);
         if (!frame)
             arch::idle();
         if (selected) {
@@ -372,27 +372,12 @@ void vm::Residency::revoke() {
     if (!pending)
         return;
     __atomic_store_n(&evict_, 1, __ATOMIC_RELEASE);
-    for (; pending; pending &= pending - 1)
-        arch::wake(__builtin_ctz(pending));
+    arch::notify_peers(pending, arch::tlb_vector);
     // Re-entry needs the VM lock held by the caller. Departing CPUs
     // release their bits before waiting for that lock or the scheduler.
     while (readers())
         arch::relax();
     __atomic_store_n(&evict_, 0, __ATOMIC_RELEASE);
-}
-
-void vm::Residency::replace(u64 va, u64 &translation, u64 value) {
-    const auto active = readers();
-    if (active && active == (1u << arch::cpu())) {
-        // Only this CPU has cached the old page. The VM lock prevents
-        // new readers until the replacement and invalidation are complete.
-        translation = value;
-        arch::invalidate(va);
-        return;
-    }
-    if (active)
-        revoke();
-    translation = value;
 }
 
 void acquire_tasks(Guard &state) {
@@ -401,8 +386,12 @@ void acquire_tasks(Guard &state) {
     const auto index = arch::cpu();
     auto &local = cpus[index];
     state.acquire(scheduler_lock, [&] {
-        if (local.active && local.active->evicting())
-            deactivate(local, index);
+        if (local.active) {
+            if (local.active->evicting())
+                deactivate(local, index);
+            else
+                local.active->service(index);
+        }
     });
 }
 
@@ -429,6 +418,15 @@ void read_cpu_stats(Statistics &out) {
         out.switches[i] = __atomic_load_n(&cpu.switches, __ATOMIC_RELAXED);
         out.context_switches += out.switches[i];
         out.preemptions += __atomic_load_n(&cpu.preemptions, __ATOMIC_RELAXED);
+        const auto &events = vm::counters.per_cpu[i];
+        out.demand_faults += events.demand_faults.read();
+        out.cow_copies += events.cow_copies.read();
+        out.tlb_batches += events.batches.read();
+        out.tlb_targets += events.targets.read();
+        out.tlb_acknowledged += events.acknowledged.read();
+        out.tlb_departures += events.departures.read();
+        out.tlb_ipis += events.ipis.read();
+        out.tlb_full += events.full.read();
     }
 }
 
@@ -511,6 +509,21 @@ static Return transition(arch::Frame *frame) {
     auto &local = cpus[index];
     auto *current = local.current;
     const auto vector = frame->vector;
+    if (vector == arch::tlb_vector) {
+        if (local.active && local.active->evicting()) {
+            deactivate(local, index);
+            arch::end_interrupt();
+            // Re-entry waits only on this root's VM lock. An independent
+            // wake IPI still handles stops and ownership transfers.
+            return {frame, current};
+        }
+        if (local.active)
+            local.active->service(index);
+        arch::end_interrupt();
+        // A delayed IPI can also reach the idle loop. Resume by parking
+        // again instead of returning past HLT on its kernel stack.
+        return {current ? frame : nullptr};
+    }
     const bool syscall = current && vector == arch::syscall_vector && frame->rip < vm::user_end &&
                          frame->rsp < vm::user_end;
     if (syscall && local_call(*frame, *current, index))

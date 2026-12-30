@@ -109,7 +109,16 @@ void stress(Guest &guest, const Config &config) {
     require(field(move, "workers=") == cpus * 2 && field(move, "rounds=") == 32 &&
                 field(move, "migrations=") == cpus * 64 && field(move, "unbound=") == cpus * 256,
             "migration and unbound workload");
+    const auto initial = guest.command("stats");
     dispatch_sample(guest.expect("vmparallel shoot", "SHOOT PASS cpus=" + config.cpus), cpus, true);
+    const auto completed = guest.command("stats");
+    const auto batches = field(completed, "tlb_batches=");
+    const auto targets = field(completed, "tlb_targets=");
+    const auto ipis = field(completed, "tlb_ipis=");
+    require(batches > field(initial, "tlb_batches=") && batches <= ipis && ipis <= targets &&
+                targets == field(completed, "tlb_acks=") + field(completed, "tlb_departures=") &&
+                field(completed, "tlb_full=") > field(initial, "tlb_full="),
+            "translation invalidation accounting\n" + initial + completed);
     const auto streams = guest.expect("streams", "STREAMS PASS cpus=" + config.cpus);
     require(field(streams, "batch=") == 16 && field(streams, "echo=") == 32768 &&
                 field(streams, "tmpfs=") == 32768 && field(streams, "elapsed_tsc="),

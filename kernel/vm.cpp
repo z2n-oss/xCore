@@ -167,7 +167,16 @@ void Space::coalesce(Area *first, u64 end) {
     }
 }
 
-Status Space::change(u64 base, u64 length, Access access, bool erase, bool internal, bool seal) {
+RetiredAreas::~RetiredAreas() {
+    while (head_) {
+        auto *area = head_;
+        head_ = head_->next;
+        Areas::put(area);
+    }
+}
+
+Status Space::change(u64 base, u64 length, Access access, bool erase, bool internal, bool seal,
+                     RetiredAreas *removed) {
     if (!valid_range(base, length) || !valid_access(access))
         return Status::invalid;
     const auto end = base + length;
@@ -201,7 +210,11 @@ Status Space::change(u64 base, u64 length, Access access, bool erase, bool inter
     }
     if (suffix)
         split(*last, static_cast<Areas::Item &&>(suffix), end);
-    pages_.change(base, end, access, erase);
+    // Reverse destruction waits for translation retirement before dropping
+    // the final area reference. The caller may pin areas across cancellation.
+    RetiredAreas local;
+    Retirement retired;
+    pages_.change(base, end, access, erase, retired);
     for (auto *node = first; node && node->begin < end;) {
         auto *next = node->next;
         if (erase) {
@@ -209,7 +222,7 @@ Status Space::change(u64 base, u64 length, Access access, bool erase, bool inter
             if (next)
                 next->joins_previous = false;
             ranges_.erase(node);
-            Areas::put(node);
+            (removed ? *removed : local).add(node);
         } else {
             node->access = access;
             if (seal)
@@ -223,7 +236,12 @@ Status Space::change(u64 base, u64 length, Access access, bool erase, bool inter
 }
 
 bool Space::clone_into(Space &child) {
-    residents().revoke();
+    // The child stays private until all parent write permissions retire.
+    // A writer faulting meanwhile cannot pass this address-space lock.
+    ScopeExit protect{[&] {
+        if (residents().issue(0, 0))
+            residents().finish();
+    }};
     for (auto *area = ranges_.first(); area; area = area->next) {
         if (area->use == Use::ring || area->use == Use::startup)
             continue;
@@ -251,8 +269,14 @@ Result<u64> Space::snapshot(u64 base, u64 length) {
     const auto dest = find(length);
     if (!dest || !can_allocate())
         return std::unexpected(Status::no_memory);
-    residents().revoke();
     Reservation pending(*this, dest);
+    // Share only frame references while peers can still store to the old
+    // pages. The last invalidation is the snapshot's commit point. Also
+    // flush on failure, before rolling back a partially installed view.
+    ScopeExit protect{[&] {
+        if (residents().issue(base, length / page_size))
+            residents().finish();
+    }};
     for (auto cursor = base; cursor < end;) {
         const auto *source = lookup(cursor);
         const auto limit = min(source->end, end);
@@ -285,7 +309,7 @@ u64 Space::populate(const Area &area, u64 page) {
     if (!pages_.insert(page, pa, area.access, owned))
         return 0;
     (void)frame.release();
-    __atomic_fetch_add(&counters.demand_faults, 1, __ATOMIC_RELAXED);
+    counters.local().demand_faults.add();
     return pa;
 }
 

@@ -1,18 +1,28 @@
 #include "tables.hpp"
+#include "arch/x86_64/platform.hpp"
 #include "log.hpp"
 #include <xc/memory.hpp>
 
 namespace kernel::vm {
-Counters counters;
+constinit Counters counters{};
+
+Counters::Events &Counters::local() {
+    return per_cpu[arch::cpu()];
+}
 
 namespace {
 constexpr u64 present = 1, writable = 2, user = 4, private_page = 512;
+// No pager or writeback policy consumes A/D yet. Mark present leaves
+// accessed, and writable leaves dirty. This keeps the hardware walkers
+// from taking exclusive ownership of the same cache line after a shootdown.
+constexpr u64 accessed = 1u << 5, dirty = 1u << 6;
 constexpr u64 nx = 1ull << 63, address_bits = 0x000ffffffffff000ull;
 
 u64 leaf(u64 pa, Access access, bool owned) {
     const auto write = allows(access, Access::write) && (!owned || unique(pa));
-    return pa | user | (owned ? private_page : 0) | (access != Access::none ? present : 0) |
-           (write ? writable : 0) | (allows(access, Access::execute) ? 0 : nx);
+    return pa | user | (owned ? private_page : 0) |
+           (access != Access::none ? present | accessed : 0) | (write ? writable | dirty : 0) |
+           (allows(access, Access::execute) ? 0 : nx);
 }
 
 void free_tree(u64 pa, unsigned level) {
@@ -29,6 +39,27 @@ void free_tree(u64 pa, unsigned level) {
     release(pa);
 }
 } // namespace
+
+Retirement::~Retirement() {
+    if (pending_)
+        pending_->finish();
+    while (used_)
+        release(frames_[--used_]);
+}
+
+void Retirement::add(u64 pa, bool table) {
+    if (used_ == capacity)
+        panic("unmap retirement overflow");
+    detached_ |= table;
+    frames_[used_++] = pa;
+}
+
+void Retirement::publish(Residency &residents, u64 first, usize pages) {
+    // Clearing a non-leaf can also invalidate paging-structure caches for
+    // adjacent addresses. In that case reload the whole root on each CPU.
+    if (residents.issue(first, detached_ ? 0 : pages))
+        pending_ = &residents;
+}
 
 bool PageTable::create() {
     if (root_)
@@ -59,8 +90,6 @@ struct PageTable::Path {
     u64 *links[3];
     unsigned depth{};
 
-    bool last() const { return (*links[depth - 1] & mask) == unit; }
-
     void added() const {
         if (!depth)
             return;
@@ -72,7 +101,7 @@ struct PageTable::Path {
 
     // No incoming link is recorded for the PML4 root itself. A failed
     // construction can leave an empty suffix. Unwind it with removed = 0.
-    void prune(unsigned removed) {
+    void prune(unsigned removed, Retirement *retired = nullptr) {
         while (depth) {
             auto &link = *links[--depth];
             if ((link & mask) < removed * unit)
@@ -82,7 +111,10 @@ struct PageTable::Path {
                 return;
             const auto pa = link & address_bits;
             link = 0;
-            release(pa);
+            if (retired)
+                retired->add(pa, true);
+            else
+                release(pa);
             removed = 1;
         }
     }
@@ -104,7 +136,7 @@ template <PageTable::Walk mode> u64 *PageTable::walk(u64 va, Path &path, u64 *sk
                     path.prune(0);
                     return nullptr;
                 }
-                entry = pa | present | writable | user;
+                entry = pa | present | writable | user | accessed;
                 path.added();
             } else {
                 if (skip)
@@ -154,9 +186,9 @@ u64 PageTable::acquire(u64 va, bool writing, bool allow_allocation) {
             residents.replace(va, *entry, leaf(copy, Access::read_write, true));
             release(pa);
             pa = copy;
-            __atomic_fetch_add(&counters.cow_copies, 1, __ATOMIC_RELAXED);
+            counters.local().cow_copies.add();
         } else {
-            *entry |= writable;
+            *entry |= writable | dirty;
         }
     }
     return pa;
@@ -164,7 +196,7 @@ u64 PageTable::acquire(u64 va, bool writing, bool allow_allocation) {
 
 // Skip absent subtrees in a sparse range. Prune once per populated leaf
 // table, including a partially mapped final table.
-template <class F> bool PageTable::visit(u64 base, u64 end, bool erase, F fn) {
+template <class F> bool PageTable::visit(u64 base, u64 end, bool erase, F fn, Retirement *retired) {
     while (base < end) {
         u64 next = end;
         Path path;
@@ -183,47 +215,45 @@ template <class F> bool PageTable::visit(u64 base, u64 end, bool erase, F fn) {
             ++removed;
         }
         if (erase && removed)
-            path.prune(removed);
+            path.prune(removed, retired);
     }
     return true;
 }
 
-void PageTable::change(u64 base, u64 end, Access access, bool erase) {
-    if (erase && end - base == page_size) {
-        Path path;
-        auto *entry = walk<Walk::erase>(base, path);
-        if (!entry || !*entry)
-            return;
-        const auto previous = *entry;
-        // Keep the root when the table survives. Revoking the last
-        // translation must also retire all cached ancestors before reuse.
-        if (path.last()) {
-            residents.revoke();
-            *entry = 0;
-        } else {
-            residents.replace(base, *entry, 0);
-        }
-        if (previous & private_page)
-            release(previous & address_bits);
-        path.prune(1);
-        return;
-    }
-    if (!erase && end - base == page_size) {
-        auto *entry = lookup(base);
-        if (entry && *entry)
-            residents.replace(base, *entry,
-                              leaf(*entry & address_bits, access, *entry & private_page));
-        return;
-    }
-    residents.revoke();
-    visit(base, end, erase, [&](u64, u64 &entry) {
+void PageTable::change(u64 base, u64 end, Access access, bool erase, Retirement &retired) {
+    const auto count = (end - base) / page_size;
+    // Long unmaps instead drain residency once. This bounds temporary
+    // storage and avoids sending a train of IPIs for a sparse range.
+    const bool drain = erase && count > Retirement::max_leaves;
+    if (drain)
+        residents.revoke();
+    bool changed = false;
+    auto edit = [&](u64, u64 &entry) {
         const auto owned = (entry & private_page) != 0;
         const auto pa = entry & address_bits;
-        if (erase && owned)
-            release(pa);
+        if (erase && owned) {
+            if (drain)
+                release(pa);
+            else
+                retired.add(pa);
+        }
         entry = erase ? 0 : leaf(pa, access, owned);
+        changed = true;
         return true;
-    });
+    };
+    if (count == 1) {
+        Path path;
+        auto *entry = erase ? walk<Walk::erase>(base, path) : lookup(base);
+        if (!entry || !*entry)
+            return;
+        edit(base, *entry);
+        if (erase)
+            path.prune(1, &retired);
+    } else {
+        visit(base, end, erase, edit, drain ? nullptr : &retired);
+    }
+    if (changed && !drain)
+        retired.publish(residents, base, count);
 }
 
 bool PageTable::share(u64 base, u64 end, PageTable &child, u64 destination) {
@@ -261,7 +291,7 @@ bool PageTable::share(u64 base, u64 end, PageTable &child, u64 destination) {
         if (*target)
             panic("overlapping COW ranges");
         retain(pa);
-        entry &= ~writable;
+        entry &= ~(writable | dirty);
         *target = entry;
         path.added();
         return true;

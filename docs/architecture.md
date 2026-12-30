@@ -76,8 +76,10 @@ thread's rings needs no VM lock.
 
 A CPU can keep its current address space across a short call. Before waiting
 for a VM lock, it switches to the supervisor root and clears its residency
-bit. A writer can invalidate one local translation or ask the other resident
-CPUs to leave before retiring a mapping. See the
+bit. A writer publishes an invalidation to the CPUs that still hold that root.
+They can discard a few cached translations and keep running. The writer
+edits its interval index while they work. It reuses an old frame only after
+each peer has acknowledged or switched away. See the
 [SMP](adrs/0005-smp-transitions.md) and [memory](adrs/0007-memory.md) decisions.
 
 ## How messages move

@@ -5,7 +5,7 @@
 namespace kernel::arch {
 using namespace xc;
 inline constexpr unsigned max_cpus = 8;
-inline constexpr unsigned timer_vector = 48, wake_vector = 50;
+inline constexpr unsigned timer_vector = 48, tlb_vector = 49, wake_vector = 50;
 inline constexpr unsigned irq_base = 64, irq_count = 16, max_pins = 24;
 inline constexpr unsigned syscall_vector = 256;
 inline constexpr unsigned tick_ms = 5;
@@ -46,7 +46,7 @@ void initialize(const boot::Info &info, u64 root);
 [[noreturn]] void start();
 unsigned cpu();
 unsigned cpu_count();
-void wake(unsigned target);
+unsigned notify_peers(u32 targets, unsigned vector);
 void end_interrupt();
 
 struct IoRange {

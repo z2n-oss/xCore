@@ -99,6 +99,10 @@ host_tool("local-contracts", "tests/local.cpp")
     add_tests("local")
 target_end()
 
+host_tool("shootdown-contracts", "tests/shootdown.cpp")
+    add_tests("shootdown")
+target_end()
+
 host_tool("ownership", "tests/ownership.cpp")
     add_files("kernel/vm.cpp", "kernel/tables.cpp", "kernel/region.cpp")
     add_tests("rollback")
