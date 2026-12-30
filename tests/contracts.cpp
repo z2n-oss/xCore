@@ -9,7 +9,7 @@
 namespace {
 using namespace xc;
 
-void require(bool condition, const char* what) {
+void require(bool condition, const char *what) {
     if (condition)
         return;
     std::fprintf(stderr, "contract failed: %s\n", what);
@@ -33,21 +33,21 @@ void handoff() {
     require(good.valid(), "valid XCBP");
     ++good.minor;
     require(good.valid(), "compatible minor");
-    const auto reject = [&](auto mutate, const char* what) {
+    const auto reject = [&](auto mutate, const char *what) {
         auto candidate = good;
         mutate(candidate);
         require(!candidate.valid(), what);
     };
-    reject([](auto& h) { h.magic ^= 1; }, "magic");
-    reject([](auto& h) { ++h.major; }, "major version");
-    reject([](auto& h) { h.bytes = 112; }, "truncated range list");
-    reject([](auto& h) { h.count = 241; }, "range count");
-    reject([](auto& h) { h.usable[1] = h.usable[0]; }, "overlapping memory");
-    reject([](auto& h) { h.usable[0] = h.kernel; }, "kernel alias");
-    reject([](auto& h) { h.archive = h.kernel; }, "module overlap");
-    reject([](auto& h) { h.trampoline = 0x100000; }, "SIPI address");
-    reject([](auto& h) { h.usable[0].size = -4096ull; }, "range overflow");
-    reject([](auto& h) { h.init[31] = 'x'; }, "unterminated init");
+    reject([](auto &h) { h.magic ^= 1; }, "magic");
+    reject([](auto &h) { ++h.major; }, "major version");
+    reject([](auto &h) { h.bytes = 112; }, "truncated range list");
+    reject([](auto &h) { h.count = 241; }, "range count");
+    reject([](auto &h) { h.usable[1] = h.usable[0]; }, "overlapping memory");
+    reject([](auto &h) { h.usable[0] = h.kernel; }, "kernel alias");
+    reject([](auto &h) { h.archive = h.kernel; }, "module overlap");
+    reject([](auto &h) { h.trampoline = 0x100000; }, "SIPI address");
+    reject([](auto &h) { h.usable[0].size = -4096ull; }, "range overflow");
+    reject([](auto &h) { h.init[31] = 'x'; }, "unterminated init");
 }
 
 void archive() {
@@ -67,7 +67,7 @@ void archive() {
 
 void executable() {
     alignas(8) u8 buffer[2 * page_size]{};
-    auto& h = *reinterpret_cast<elf::Header*>(buffer);
+    auto &h = *reinterpret_cast<elf::Header *>(buffer);
     std::memcpy(h.ident, "\177ELF\2\1\1", 7);
     h.type = 2;
     h.machine = 62;
@@ -76,7 +76,7 @@ void executable() {
     h.ehsize = h.phoff = sizeof(h);
     h.phentsize = sizeof(elf::Segment);
     h.phnum = 1;
-    auto& segment = *reinterpret_cast<elf::Segment*>(buffer + h.phoff);
+    auto &segment = *reinterpret_cast<elf::Segment *>(buffer + h.phoff);
     segment = {1, 5, page_size, page_size, 0, 16, page_size, page_size};
     elf::Image image;
     auto valid = [&] { return image.parse({buffer, sizeof(buffer)}, page_size, 0x10000); };
@@ -95,9 +95,9 @@ void executable() {
 }
 
 void configuration() {
-    auto parse = [](const char* text) {
+    auto parse = [](const char *text) {
         efi::Config config;
-        return config.parse({reinterpret_cast<const u8*>(text), std::strlen(text)});
+        return config.parse({reinterpret_cast<const u8 *>(text), std::strlen(text)});
     };
     require(parse("kernel=K\r\narchive=A\ninit=other"), "alternate init");
     require(!parse("kernel=K\narchive=A\n"), "missing init");

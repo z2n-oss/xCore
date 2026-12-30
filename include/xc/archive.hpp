@@ -19,7 +19,7 @@ struct Archive {
             return false;
         usize next = page_size;
         for (u32 i = 0; i < count; ++i) {
-            auto& e = entries[i];
+            auto &e = entries[i];
             if (!e.name[0] || e.name[31] || e.offset < next || e.offset % page_size ||
                 e.offset > size || e.size > size - e.offset)
                 return false;
@@ -31,8 +31,8 @@ struct Archive {
     Bytes file(u32 index) const {
         if (index >= count)
             return {};
-        auto& e = entries[index];
-        return {reinterpret_cast<const u8*>(this) + e.offset, e.size};
+        auto &e = entries[index];
+        return {reinterpret_cast<const u8 *>(this) + e.offset, e.size};
     }
 };
 

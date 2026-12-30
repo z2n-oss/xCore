@@ -31,7 +31,7 @@ constexpr usize max(usize a, usize b) {
 }
 
 struct Bytes {
-    const u8* data;
+    const u8 *data;
     usize size;
 
     constexpr bool contains(usize offset, usize length) const {

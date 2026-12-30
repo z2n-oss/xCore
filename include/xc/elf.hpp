@@ -21,8 +21,8 @@ static_assert(sizeof(Header) == 64 && sizeof(Segment) == 56);
 
 // xCore's static images have disjoint, page-aligned load segments.
 class Image {
-    const Header* header_ = nullptr;
-    const Segment* segments_ = nullptr;
+    const Header *header_ = nullptr;
+    const Segment *segments_ = nullptr;
     Bytes file_{};
     usize end_ = 0;
 
@@ -30,7 +30,7 @@ class Image {
     bool parse(Bytes file, usize first, usize limit) {
         if (!file.contains(0, sizeof(Header)) || reinterpret_cast<usize>(file.data) % 8)
             return false;
-        auto& h = *reinterpret_cast<const Header*>(file.data);
+        auto &h = *reinterpret_cast<const Header *>(file.data);
         constexpr u8 magic[] = {0x7f, 'E', 'L', 'F', 2, 1, 1};
         for (usize i = 0; i < sizeof(magic); ++i)
             if (h.ident[i] != magic[i])
@@ -39,11 +39,11 @@ class Image {
             h.phentsize != sizeof(Segment) || h.phnum > 32 || h.phoff % 8 ||
             !file.contains(h.phoff, h.phnum * sizeof(Segment)))
             return false;
-        auto* ph = reinterpret_cast<const Segment*>(file.data + h.phoff);
+        auto *ph = reinterpret_cast<const Segment *>(file.data + h.phoff);
         usize next = first;
         bool executable = false;
         for (usize i = 0; i < h.phnum; ++i) {
-            const auto& s = ph[i];
+            const auto &s = ph[i];
             if (s.type == 2 || s.type == 3 || s.type == 7)
                 return false;
             if (s.type != 1)
@@ -72,7 +72,7 @@ class Image {
 
     template <class F> bool load(F visit) const {
         for (usize i = 0; i < header_->phnum; ++i) {
-            const auto& s = segments_[i];
+            const auto &s = segments_[i];
             if (s.type == 1 && s.memsz && !visit(s, file_.data + s.offset))
                 return false;
         }

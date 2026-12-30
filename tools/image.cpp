@@ -14,18 +14,18 @@ namespace {
 using namespace xc;
 using Buffer = std::vector<u8>;
 
-Buffer read_file(const std::string& path) {
+Buffer read_file(const std::string &path) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in || in.tellg() < 0)
         throw std::runtime_error("cannot open " + path);
     Buffer bytes(static_cast<usize>(in.tellg()));
     in.seekg(0);
-    if (!in.read(reinterpret_cast<char*>(bytes.data()), bytes.size()))
+    if (!in.read(reinterpret_cast<char *>(bytes.data()), bytes.size()))
         throw std::runtime_error("cannot read " + path);
     return bytes;
 }
 
-Buffer pack(int argc, char** argv) {
+Buffer pack(int argc, char **argv) {
     Buffer image(page_size);
     boot::Archive archive{.magic = boot::Archive::signature, .count = 0, .entries = {}};
     for (int i = 5; i < argc; ++i) {
@@ -40,7 +40,7 @@ Buffer pack(int argc, char** argv) {
             if (name == archive.entries[j].name)
                 throw std::runtime_error("duplicate " + name);
         auto bytes = read_file(arg.substr(split + 1));
-        auto& entry = archive.entries[archive.count++];
+        auto &entry = archive.entries[archive.count++];
         std::memcpy(entry.name, name.data(), name.size());
         entry.offset = image.size();
         entry.size = bytes.size();
@@ -99,14 +99,14 @@ class Volume {
         dword(offset + 28, length);
     }
 
-    void file(usize offset, const char (&name)[12], const Buffer& bytes) {
+    void file(usize offset, const char (&name)[12], const Buffer &bytes) {
         const u16 first = allocate(bytes.size());
         entry(offset, name, first, bytes.size());
         std::memcpy(&disk_[address(first)], bytes.data(), bytes.size());
     }
 
   public:
-    Volume(const Buffer& efi, const Buffer& kernel, const Buffer& archive, const Buffer& config) {
+    Volume(const Buffer &efi, const Buffer &kernel, const Buffer &archive, const Buffer &config) {
         std::memcpy(disk_.data(),
                     "\xeb\x3c\x90"
                     "XCORE   ",
@@ -142,10 +142,10 @@ class Volume {
         file(root + 96, "XCORE   CFG", config);
     }
 
-    void save(const std::string& path) const {
+    void save(const std::string &path) const {
         const auto tmp = path + ".tmp";
         std::ofstream out(tmp, std::ios::binary);
-        out.write(reinterpret_cast<const char*>(disk_.data()), disk_.size());
+        out.write(reinterpret_cast<const char *>(disk_.data()), disk_.size());
         out.close();
         if (!out)
             throw std::runtime_error("cannot write " + tmp);
@@ -154,7 +154,7 @@ class Volume {
 };
 } // namespace
 
-int main(int argc, char** argv) try {
+int main(int argc, char **argv) try {
     if (argc < 5)
         throw std::runtime_error("usage: mkimage output loader kernel config [name=path ...]");
     const auto kernel = read_file(argv[3]);
@@ -164,7 +164,7 @@ int main(int argc, char** argv) try {
         throw std::runtime_error("invalid kernel ELF");
     Volume(read_file(argv[2]), kernel, pack(argc, argv), read_file(argv[4])).save(argv[1]);
     return 0;
-} catch (const std::exception& error) {
+} catch (const std::exception &error) {
     std::cerr << "mkimage: " << error.what() << '\n';
     return 1;
 }

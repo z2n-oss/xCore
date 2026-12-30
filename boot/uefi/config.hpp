@@ -20,7 +20,7 @@ struct Config {
                 --end;
             if (begin == end || bytes.data[begin] == '#')
                 continue;
-            auto field = [&](const char* prefix, auto& out) {
+            auto field = [&](const char *prefix, auto &out) {
                 auto p = begin;
                 while (*prefix)
                     if (p == end || bytes.data[p++] != *prefix++)

@@ -1,6 +1,7 @@
 # Agent instructions
 
 - Write repository content and commit messages in English.
+- Format C++ with [the project clang-format configuration](.clang-format). Keep pointers right-aligned (`Type *name`).
 - Start with the [documentation map](docs/README.md). Save decisions, progress, and check results as you work so others can resume without the chat.
 - Update this file when project-wide rules change. Keep it brief. Put details and less frequent instructions in `docs/`.
 - Edit an architecture decision record (ADR) freely until its first SemVer release commit. After that, [supersede it with a new ADR](docs/adrs/README.md) and leave the original untouched.
