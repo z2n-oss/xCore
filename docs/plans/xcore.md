@@ -53,8 +53,10 @@ results at each layer.
 | `llvm-readobj --file-headers --sections build/debug/xcore.efi`, `xmake run efi`, `xmake run image` | Embedded resources and EFI subsystem present. Both images reached the XCBP entry and delivered two local timer interrupts on two CPUs. |
 | xmake dependency audit | Repeated builds dropped from 3.094 s with redundant packing to 0.031 s with no rebuild. Touching the linker script relinked the kernel and both images. Changing only the embedded assembly rebuilt only the single-file image. `xmake clean` removed the archive and both images. `xmake build efi` worked without the FAT16 image. |
 | `xmake lint` | Initial host, adapter and kernel checks passed. A temporary naming violation was rejected by clang-tidy with a nonzero exit code. |
+| Initial ring 3 check, two vCPUs | A static user ELF read system statistics, spawned a thread pinned to CPU 1, joined it with result 1 and requested a clean QEMU shutdown. Lint passed 18 translation unit entries. |
 
 ## Handoff
 
-Processor startup and the supervisor page table work under TCG. Next run
-native programs, dispatch syscalls and connect the scheduler to the timers.
+User code, syscall dispatch and thread lifecycle work. Test the
+[message rings](../adrs/0006-async-rings.md) with separate user servers, then
+exercise preemption and concurrent reclamation under load.

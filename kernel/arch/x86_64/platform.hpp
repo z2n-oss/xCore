@@ -17,9 +17,9 @@ struct Frame {
 static_assert(sizeof(Frame) == 22 * sizeof(u64) && offsetof(Frame, rip) == 17 * 8);
 
 struct alignas(16) Fpu {
-    u16 control = 0x37f;
+    u16 control{};
     u8 prefix[22]{};
-    u32 mxcsr = 0x1f80;
+    u32 mxcsr{};
     u8 rest[484]{};
 
     void save() { asm volatile("fxsave64 %0" : "=m"(*this)); }

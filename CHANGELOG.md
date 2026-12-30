@@ -11,3 +11,4 @@
 - ACPI processor discovery, AP startup, per-CPU descriptor tables and timers, physical frame allocation and isolated page tables.
 - A standalone xCore EFI application embeds the native kernel and boot archive and uses the same boot protocol as the FAT16 image.
 - Independent, incremental image targets and an `xmake lint` task for clang-format and clang-tidy.
+- Native static ELF programs, user threads, CPU affinity, address-based waits, shared pages, per-thread IPC rings and a freestanding C++ runtime.

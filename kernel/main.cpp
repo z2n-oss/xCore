@@ -1,3 +1,4 @@
+#include "core.hpp"
 #include "vm.hpp"
 #include "arch/x86_64/platform.hpp"
 #include <xc/boot.hpp>
@@ -17,5 +18,6 @@ extern "C" [[noreturn]] void kernel_main(const xc::boot::Info *info) {
     log("\n");
     vm::initialize(*info);
     arch::initialize(*info, vm::kernel_root());
+    bootstrap(*info);
     arch::start();
 }

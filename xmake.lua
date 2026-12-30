@@ -35,7 +35,6 @@ local function freestanding(name, triple)
         set_toolchains("xc-llvm")
         set_default(false)
         set_kind("binary")
-        add_files("common/memory.cpp")
         add_cxxflags("--target=" .. triple, "-ffreestanding", "-fno-exceptions",
                      "-fno-rtti", "-fno-stack-protector", "-mno-red-zone",
                      "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
@@ -65,7 +64,7 @@ target_end()
 
 elf("kernel", "kernel/arch/x86_64/kernel.ld")
     set_policy("build.fence", true)
-    add_files("kernel/*.cpp", "kernel/arch/x86_64/*.cpp", "kernel/arch/x86_64/*.S")
+    add_files("common/memory.cpp", "kernel/*.cpp", "kernel/arch/x86_64/*.cpp", "kernel/arch/x86_64/*.S")
     add_includedirs("kernel")
     add_cxxflags("-mcmodel=kernel", "-mgeneral-regs-only", {force = true})
 target_end()
@@ -73,7 +72,7 @@ target_end()
 -- Both adapters link the same freestanding code with different resource objects.
 freestanding("adapter", "x86_64-pc-windows-msvc")
     set_kind("object")
-    add_files("boot/uefi/*.cpp", "boot/uefi/*.S")
+    add_files("common/memory.cpp", "boot/uefi/*.cpp", "boot/uefi/*.S")
     add_cxxflags("-mno-stack-arg-probe", "-mgeneral-regs-only", {force = true})
 target_end()
 
@@ -94,12 +93,27 @@ application("uefi", "BOOTX64.EFI")
     add_files("boot/external.S")
 target_end()
 
+freestanding("runtime", "x86_64-unknown-none-elf")
+    set_kind("object")
+    add_files("common/memory.cpp", "user/runtime.cpp")
+    add_cxxflags("-fno-pic", "-fno-pie", {force = true})
+target_end()
+
+local programs = {"init"}
+for _, name in ipairs(programs) do
+    elf(name, "user/user.ld")
+        add_deps("runtime")
+        add_files("user/" .. name .. ".cpp")
+    target_end()
+end
+
 target("archive")
     set_default(false)
     set_kind("binary")
     set_filename("boot.xar")
     set_policy("build.fence", true)
-    add_deps("mkimage")
+    add_deps("mkimage", programs)
+    set_values("programs", programs)
     on_link("tools.package")
 target_end()
 

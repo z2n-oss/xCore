@@ -1,0 +1,37 @@
+# ADR-0006 — Give each thread a pair of message rings
+
+- **Decided on** 2026-12-30
+- **Supersedes** None
+
+## Context
+
+[Asynchronous service boundaries](0002-user-services.md) require batching,
+bounded memory, waitable events and a client-visible result when a server dies.
+The microkernel has no reason to interpret file or terminal operations.
+
+## Decision
+
+Each thread has a writable submission page and a read-only completion page.
+The user C++ event loop publishes an ordered batch and consumes events with
+acquire/release operations. A single entry into the kernel submits work,
+collects available events and optionally waits with a timeout.
+
+Copy entries into kernel-owned state before acting on them. Check the distance
+between monotonic producer and consumer indices and validate capabilities and
+message lengths. Reserve completion space before accepting a request. Give
+the receiver one reply token bound to the targeted process. A service restart
+rebinds the endpoint, completes old requests with a peer error and invalidates
+old reply tokens. Waiting times out independently of the pending request.
+
+## Alternatives
+
+A generic queue of file and socket operations would require device and file
+policy in the kernel. Direct, writable peer queues would make admission,
+revocation and failure notification depend on a cooperating peer. A polling
+kernel worker would consume a processor during idle periods.
+
+## Consequences
+
+A submitted request consumes one credit until it completes. A slow receiver
+can apply backpressure. One event loop owns each pair. Inline messages are
+bounded. Explicit, attenuated memory grants carry larger data.

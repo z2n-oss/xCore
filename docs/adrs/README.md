@@ -10,6 +10,8 @@ Use an ADR to explain a choice that affects future work, such as a public interf
 | [ADR-0002 — Isolate services behind asynchronous capabilities](0002-user-services.md) | Unreleased | |
 | [ADR-0003 — Keep tmpfs data alive for one boot](0003-tmpfs-lifetime.md) | Unreleased | |
 | [ADR-0004 — Separate boot adapters from the kernel with XCBP](0004-boot-protocol.md) | Unreleased | |
+| [ADR-0005 — Serialize kernel transitions and run users in parallel](0005-smp-transitions.md) | Unreleased | |
+| [ADR-0006 — Give each thread a pair of message rings](0006-async-rings.md) | Unreleased | |
 
 ## Recording a decision
 
