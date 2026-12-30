@@ -1,5 +1,6 @@
 #include "protocol.hpp"
 #include "uart.hpp"
+#include "service_loop.hpp"
 #include <xc/objects.hpp>
 
 namespace {
@@ -58,19 +59,9 @@ class Uart {
 class Console {
     Uart uart_;
     Handle irq_;
-    EventLoop loop_;
+    ServiceLoop<> loop_;
     serial::Receiver input_;
     serial::Transmitter output_;
-
-    void complete(u64 token, Status status) {
-        // One interrupt may complete several earlier writes. If all SQ
-        // slots are occupied, submit the prefix before trying this token.
-        if (loop_.post_reply(token, status) == Status::busy) {
-            (void)loop_.flush();
-            if (loop_.post_reply(token, status) == Status::busy)
-                (void)reply(token, status);
-        }
-    }
 
     void read() {
         input_.pump(uart_,
@@ -83,17 +74,17 @@ class Console {
         if (op == Op::print) {
             const auto status = output_.submit(event.token, event.message, clock_ms());
             if (status != Status::ok)
-                complete(event.token, status);
+                loop_.respond(event.token, status);
         } else if (event.badge != control) {
-            complete(event.token, Status::denied);
+            loop_.respond(event.token, Status::denied);
         } else if (op == Op::input) {
             if (const auto previous = input_.replace(event.token))
-                complete(previous, Status::cancelled);
+                loop_.respond(previous, Status::cancelled);
             read();
         } else if (op == Op::crash) {
             __builtin_trap();
         } else {
-            complete(event.token, Status::unsupported);
+            loop_.respond(event.token, Status::unsupported);
         }
     }
 
@@ -105,7 +96,7 @@ class Console {
             return 1;
         uart_.interrupts(true, false);
         read();
-        const auto done = [this](u64 token, Status status) { complete(token, status); };
+        const auto done = [this](u64 token, Status status) { loop_.respond(token, status); };
         for (;;) {
             Event event{};
             const auto status = loop_.wait(event, output_.delay(clock_ms()));
@@ -114,7 +105,7 @@ class Console {
                 if (stopping(event)) {
                     output_.cancel(Status::cancelled, done);
                     if (const auto token = input_.replace(0))
-                        complete(token, Status::cancelled);
+                        loop_.respond(token, Status::cancelled);
                     return loop_.flush() == Status::ok ? 0 : 1;
                 }
                 if (interrupt) {
@@ -125,7 +116,7 @@ class Console {
                     read();
                 } else if (event.kind == Kind::request) {
                     request(event);
-                } else if (event.kind != Kind::rejected_reply || event.status != Status::denied) {
+                } else {
                     return 1;
                 }
             } else if (status != Status::timeout) {

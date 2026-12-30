@@ -90,6 +90,12 @@ When a receiver is already waiting, a request can go directly into its
 completion page. Otherwise it stays in the service inbox. A server can
 queue replies with `post_reply`, then submit them with the next `flush` or
 kernel wait. Only rejected replies return events to the server.
+The [service loop](../user/service_loop.hpp) drains a full submission
+prefix and retries once. If there is still no space, it replies directly
+to the one unqueued token. A revoked token ends that client's operation.
+Discarding such an event preserves the original wait deadline. Readiness,
+shell self-restart, shutdown and input delivery use immediate acknowledgements
+because later actions depend on their ordering or outcome.
 A message can grant fewer rights to a shared memory object. File and driver
 operations live in the [service protocol](../user/protocol.hpp).
 

@@ -1,5 +1,6 @@
 #pragma once
 #include <xc/syscall.hpp>
+#include <xc/ownership.hpp>
 
 namespace xc {
 inline Status wait_word(u32 &word, u32 expected, u64 timeout = forever) {
@@ -41,6 +42,12 @@ class [[nodiscard]] LockGuard {
     friend class ConditionVariable;
     Mutex &mutex_;
 
+    void park(u32 &sequence, u32 observed) {
+        mutex_.unlock();
+        ScopeExit reacquire{[this] { mutex_.lock(); }};
+        (void)wait_word(sequence, observed);
+    }
+
   public:
     explicit LockGuard(Mutex &mutex) : mutex_(mutex) { mutex_.lock(); }
 
@@ -69,10 +76,7 @@ class ConditionVariable {
 
     template <class Predicate> void wait(LockGuard &locked, Predicate ready) {
         while (!ready()) {
-            u32 observed = __atomic_load_n(&sequence_, __ATOMIC_ACQUIRE);
-            locked.mutex_.unlock();
-            wait_word(sequence_, observed);
-            locked.mutex_.lock();
+            locked.park(sequence_, __atomic_load_n(&sequence_, __ATOMIC_ACQUIRE));
         }
     }
 };

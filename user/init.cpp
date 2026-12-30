@@ -1,3 +1,4 @@
+#include "service_loop.hpp"
 #include "supervisor/lifecycle.hpp"
 #include "supervisor/policy.hpp"
 
@@ -19,6 +20,7 @@ struct Pending {
 class Supervisor {
     const boot::Archive &archive_;
     Policy policy_;
+    ServiceLoop<> loop_;
     Lifecycle services_;
     Child children_[32]{};
     Pending control_waiters_[capacity]{};
@@ -50,7 +52,7 @@ class Supervisor {
         const auto old = *slot;
         *slot = {};
         if (old.waiter)
-            reply(old.waiter, event.status, event.message);
+            loop_.respond(old.waiter, event.status, event.message);
         if (old.unit == application)
             return;
         if (old.unit == shell_) {
@@ -91,9 +93,9 @@ class Supervisor {
         }
     }
 
-    void describe_unit(u64 token, u32 i) const {
+    void describe_unit(u64 token, u32 i) {
         if (i >= services_.count()) {
-            reply(token);
+            loop_.respond(token);
             return;
         }
         const auto &unit = services_.unit(i);
@@ -133,7 +135,7 @@ class Supervisor {
         out.args[1] = s.runs;
         out.args[2] = (u64(s.failures) << 32) | s.restarts;
         out.args[3] = s.kills;
-        reply(token, Status::ok, out);
+        loop_.respond(token, Status::ok, out);
     }
 
     u64 finish_controls(u64 now) {
@@ -152,9 +154,9 @@ class Supervisor {
                 continue;
             }
             if (waiting)
-                reply(pending.token, Status::timeout);
+                loop_.respond(pending.token, Status::timeout);
             else if (pending.previous && s.state != State::running)
-                reply(pending.token, Status::peer_closed);
+                loop_.respond(pending.token, Status::peer_closed);
             else
                 describe_unit(pending.token, i);
             pending = {};
@@ -171,7 +173,7 @@ class Supervisor {
         }
         const auto index = services_.find(m.text);
         if (index < 0) {
-            reply(event.token, Status::missing);
+            loop_.respond(event.token, Status::missing);
             return;
         }
         const auto i = u32(index);
@@ -181,7 +183,7 @@ class Supervisor {
         }
         auto &pending = control_waiters_[i];
         if (pending.token) {
-            reply(event.token, Status::busy);
+            loop_.respond(event.token, Status::busy);
             return;
         }
         if (op != Op::wait_replacement) {
@@ -189,8 +191,14 @@ class Supervisor {
                              : op == Op::unit_stop ? Command::stop
                                                    : Command::restart;
             const auto status = services_.command(i, cmd, clock_ms());
-            if (status != Status::ok || (i == shell_ && cmd == Command::restart)) {
-                reply(event.token, status);
+            if (status != Status::ok) {
+                loop_.respond(event.token, status);
+                return;
+            }
+            if (i == shell_ && cmd == Command::restart) {
+                // The next drive() can notify this same caller to stop.
+                // Commit its response before delivering the notification.
+                (void)reply(event.token);
                 return;
             }
         }
@@ -198,7 +206,7 @@ class Supervisor {
                    op == Op::wait_replacement ? u32(m.args[0]) : 0};
     }
 
-    void list_tasks(u64 token, u64 cursor) const {
+    void list_tasks(u64 token, u64 cursor) {
         Message response{};
         for (u64 i = cursor; i <= sizeof(children_) / sizeof(Child); ++i) {
             const auto *slot = i == 0 ? nullptr : &children_[i - 1];
@@ -214,7 +222,7 @@ class Supervisor {
             response.length = length(name);
             break;
         }
-        reply(token, Status::ok, response);
+        loop_.respond(token, Status::ok, response);
     }
 
     void handle(Event &event) {
@@ -228,14 +236,13 @@ class Supervisor {
                               : services_.ready(slot->unit, event.source, clock_ms());
             // Complete the ready request before exposing the endpoint. An
             // incoming client must not get ahead of this reply in the ring.
-            reply(event.token, status);
-            if (status == Status::ok)
+            if (reply(event.token, status) == Status::ok && status == Status::ok)
                 policy_.publish(services_.unit(slot->unit), event.source, true);
             return;
         }
         if (event.badge != control || event.source != services_.instance(shell_).pid ||
             services_.shutting_down()) {
-            reply(event.token, Status::denied);
+            loop_.respond(event.token, Status::denied);
             return;
         }
         switch (Op(m.op)) {
@@ -243,17 +250,17 @@ class Supervisor {
             char *cursor = m.text;
             const auto index = archive_.find(word(cursor));
             if (index < 0 || reserved(archive_.entries[index].name)) {
-                reply(event.token, index < 0 ? Status::missing : Status::denied);
+                loop_.respond(event.token, index < 0 ? Status::missing : Status::denied);
                 return;
             }
             const bool background = m.args[0];
             auto pid = start(index, cursor, application, background ? 0 : event.token);
             if (pid < 0)
-                reply(event.token, Status(pid));
+                loop_.respond(event.token, Status(pid));
             else if (background) {
                 Message response{};
                 response.args[0] = pid;
-                reply(event.token, Status::ok, response);
+                loop_.respond(event.token, Status::ok, response);
             }
             return;
         }
@@ -265,7 +272,7 @@ class Supervisor {
             const auto status = !slot || !slot->pid         ? Status::missing
                                 : slot->unit == application ? Policy::stop(slot->pid, true)
                                                             : Status::denied;
-            reply(event.token, status);
+            loop_.respond(event.token, status);
             return;
         }
         case Op::unit_status:
@@ -276,14 +283,16 @@ class Supervisor {
             control_unit(event);
             return;
         case Op::shutdown:
-            reply(event.token);
+            // Acknowledge the shell before service shutdown starts.
+            if (reply(event.token) != Status::ok)
+                return;
             services_.shutdown();
             for (const auto &slot : children_)
                 if (slot.pid && slot.unit == application)
                     Policy::stop(slot.pid, true);
             return;
         default:
-            reply(event.token, Status::unsupported);
+            loop_.respond(event.token, Status::unsupported);
         }
     }
 
@@ -297,12 +306,11 @@ class Supervisor {
         shell_ = services_.find("shell");
         for (u32 i = 0; i < services_.count(); ++i)
             images_[i] = archive_.find(services_.unit(i).image);
-        EventLoop loop;
         for (;;) {
             drive();
             auto delay = finish_controls(clock_ms());
             Event event;
-            const auto status = loop.wait(event, delay);
+            const auto status = loop_.wait(event, delay);
             if (status == Status::timeout)
                 continue;
             if (status != Status::ok)

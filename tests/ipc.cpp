@@ -1,4 +1,5 @@
 #include "../kernel/core.hpp"
+#include "../user/service_loop.hpp"
 #include <xc/events.hpp>
 #include <algorithm>
 #include <array>
@@ -250,6 +251,92 @@ struct Endpoint {
                 "response mismatch");
     }
 };
+
+void service_pressure() {
+    Channel c;
+    Endpoint rx(c.server, 0), first(c.client, 1), last(c.client, 2), queued(c.client, 3);
+
+    struct Simulated {
+        Endpoint &rx;
+        u64 &time, &remaining;
+        unsigned &direct;
+
+        Status post_reply(u64 token, Status status, const Message &message) {
+            return rx.loop.post_reply(token, status, message);
+        }
+
+        Status flush() { return Status(enter(rx.thread, false, 0)); }
+
+        Status immediate(u64 token, Status status, const Message &message) {
+            ++direct;
+            return Status(respond(*rx.thread.process, token, status, message));
+        }
+
+        u64 now() const { return time; }
+
+        Status wait(Event &event, u64 delay) {
+            remaining = delay;
+            if (!rx.loop.try_pop(event))
+                return Status::timeout;
+            ++time;
+            return Status::ok;
+        }
+    };
+
+    u64 time = forever - 1, remaining = 0;
+    unsigned direct = 0;
+    services::ServiceLoop loop{Simulated{rx, time, remaining, direct}};
+    u64 tokens[depth]{};
+    for (unsigned i = 0; i < depth; ++i)
+        first.post(c, i);
+    first.flush();
+    rx.flush();
+    for (unsigned i = 0; i < depth; ++i)
+        tokens[i] = rx.receive(c, i).token;
+    last.post(c, 42);
+    last.flush();
+    rx.flush();
+    const auto extra = rx.receive(c, 42);
+
+    // Keep all completions occupied while 17 older calls become ready.
+    for (unsigned i = 0; i < depth; ++i)
+        queued.post(c, i + 100);
+    queued.flush();
+    rx.flush();
+    for (unsigned i = 0; i < depth; ++i)
+        loop.respond(tokens[i], Status::ok, payload(i));
+    loop.respond(extra.token, Status::missing, payload(42));
+    require(direct == 1, "full CQ must use exactly one direct reply");
+    last.response(42, Status::missing, payload(42));
+    first.empty();
+
+    for (unsigned i = 0; i < depth; ++i)
+        tokens[i] = rx.receive(c, i + 100).token;
+    for (auto token : tokens)
+        loop.respond(token);
+    require(direct == 1 && loop.flush() == Status::ok, "prefix flush did not recover");
+    for (unsigned i = 0; i < depth; ++i) {
+        first.response(i, Status::ok, payload(i));
+        queued.response(i + 100, Status::ok);
+    }
+    first.empty();
+    last.empty();
+    queued.empty();
+    rx.empty();
+    require(!stats.in_flight, "leaked service credits");
+
+    // Rejected completions consume time, even across clock wrap.
+    for (unsigned i = 0; i < 3; ++i)
+        loop.respond(tokens[i]);
+    require(loop.flush() == Status::ok, "late reply flush");
+    Event event{};
+    require(loop.wait(event, 5) == Status::timeout && remaining == 2,
+            "a cancelled client restarted the full timeout");
+    loop.respond(tokens[0]);
+    rx.last_submission().port = c.port;
+    require(loop.flush() == Status::ok && loop.wait(event) == Status::invalid,
+            "server hid a malformed reply");
+}
 
 void direct_delivery() {
     Channel c;
@@ -651,6 +738,7 @@ void mixed_senders() {
 } // namespace
 
 int main() {
+    service_pressure();
     direct_delivery();
     last_grants();
     cancellation();

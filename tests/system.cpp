@@ -198,7 +198,14 @@ void services(Guest &guest) {
     guest.expect("cat /tmp/note", "durable-for-one-boot");
     guest.expect("svc restart tmpfs", "restarts=2 failures=0 kills=0");
     guest.expect("svc restart serial", "running  last=stopped");
-    guest.expect("svc restart shell", "Type 'help' for commands.");
+    for (unsigned i = 0; i < 3; ++i) {
+        const auto restart = guest.expect("svc restart shell", "Type 'help' for commands.");
+        require(!restart.contains("error:"), "a stop notice overtook the shell's reply");
+        const auto shell = guest.expect("svc status shell", "shell  service  running");
+        require(field(shell, "runs=") == i + 2 && !field(shell, "kills=") &&
+                    !field(shell, "failures="),
+                "shell did not restart cleanly");
+    }
     guest.expect("svc restart boot-check", "complete  last=success");
     guest.expect("svc start sample", "scheduled  last=success");
     const auto until = Clock::now() + 5s;
