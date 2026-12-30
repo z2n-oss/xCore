@@ -114,7 +114,8 @@ results at each layer.
 | Frame alternatives and CPU-owned pools | All 17 KVM tests passed. The concurrent pool test passed TSan, ASan, UBSan and LeakSanitizer. IPC lifecycle tests also passed ASan, UBSan and LeakSanitizer. [Host and KVM trials](../benchmarks/README.md#frame-ownership-and-typed-pools) include 810 guest samples. Keep the physical frame map. Sharding the typed pools reduced queued pool locks from 34,393 to 126 in three eight-CPU aliases rounds. |
 | Mapping authority | All 17 KVM tests passed. A TSan-checked test paused a mapper, closed and reused its capability slot and confirmed that the in-flight mapping kept its own reference. In three eight-CPU aliases rounds, scheduler acquisitions fell from 19,953 to 1,546. None of the 19,507 handle table acquisitions queued. |
 | Shared page publication | 17 KVM tests passed. TSan, ASan, UBSan and LeakSanitizer passed the host test with eight workers on nine object shapes. [Aliases](../benchmarks/README.md#shared-mappings) covers 405 KVM observations. Eight-CPU elapsed median fell from 10,347,736 to 5,277,278 guest ticks, with radix resident p99 down from 4,570 to 1,446. |
+| Parallel snapshot coordination | A two-vCPU KVM run completed all work but recorded no overlapping walks. A host simulation reproduced the early release. Two-stage rendezvous retained the peak assertion and recorded first-run peaks of 2, 4 and 8 in the next concurrent suite. |
 
 ## Agent handoff
 
-Prioritize independent same-CPU and cross-CPU IPC, keeping control actions, timer expiry and cancellation ordered. Review shared-word waits separately.
+Measure bounded IPC admission and cross-CPU posting. Check the parallel workload again with repeated KVM and fallback boots.

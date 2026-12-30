@@ -54,6 +54,8 @@
 
 ### Fixed
 
+- The parallel snapshot test waits for every worker to resume before each measured round, even on a busy host.
+
 - Exiting a receiver thread cancels unread requests and returns their grants while preserving tokens already taken by the service.
 
 - Native fork coordinates the C++ allocator and destructor registry while another thread is using them. The child can allocate and run its TLS and exit callbacks.

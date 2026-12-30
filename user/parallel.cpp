@@ -20,6 +20,7 @@ struct Team {
     struct alignas(64) Gate {
         u32 word;
         u32 running;
+        u32 ready;
     };
 
     Gate gates[rounds + 2];
@@ -66,18 +67,28 @@ struct Team {
         }
         if (value & stopped)
             return false;
-        // A wake makes a peer runnable. Give it a bounded chance to reach
-        // the syscall alongside us. A delayed vCPU may still proceed later.
-        if (index && index <= rounds) {
-            auto &running = gates[index].running;
-            __atomic_fetch_or(&running, 1u << id, __ATOMIC_ACQ_REL);
-            for (unsigned spins = 0; spins < 4096; ++spins) {
-                if (__atomic_load_n(&running, __ATOMIC_ACQUIRE) == all)
-                    break;
-                asm volatile("pause" ::: "memory");
+        if (!index || index > rounds)
+            return true;
+        // A wake only makes a peer runnable. First wait for every worker
+        // to resume in user mode, then have each acknowledge that it saw
+        // the whole team before anyone issues the snapshot syscall.
+        const auto deadline = clock_ms() + watchdog_ms;
+        auto meet = [&](u32 &mask, const char *stage) {
+            auto seen = __atomic_or_fetch(&mask, 1u << id, __ATOMIC_ACQ_REL);
+            // Keep the launch poll in guest user mode. In particular, a
+            // long PAUSE loop can cause a VM exit just before the walk.
+            for (unsigned spins = 0; seen != all; ++spins) {
+                if ((spins & 8191) == 8191) {
+                    if (aborted())
+                        return false;
+                    if (clock_ms() >= deadline)
+                        return fail(id, stage);
+                }
+                seen = __atomic_load_n(&mask, __ATOMIC_ACQUIRE);
             }
-        }
-        return true;
+            return !aborted();
+        };
+        return meet(gates[index].running, "resume") && meet(gates[index].ready, "launch");
     }
 };
 
