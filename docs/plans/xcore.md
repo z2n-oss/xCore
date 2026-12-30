@@ -1,4 +1,7 @@
-# Plan for xCore
+# xCore implementation log for coding agents
+
+This log records development checkpoints. For instructions and current results,
+read the [first boot guide](../guide.md) and [verification guide](../verification.md).
 
 ## Objective
 
@@ -12,11 +15,11 @@ and verify it with C++23, assembly, Clang/LLVM, xmake and headless QEMU.
       [service boundaries](../adrs/0002-user-services.md).
 - [x] Finalize the program, thread, recovery and measurement contracts.
 - [x] Boot a freestanding kernel through OVMF under TCG.
-- [ ] Bring up private address spaces, traps, timer preemption and at least
+- [x] Bring up private address spaces, traps, timer preemption and at least
       two processors executing user code.
 - [x] Deliver capability-authorized asynchronous IPC and user service supervision.
 - [x] Start the serial driver, file system, shell and standalone programs.
-- [ ] Implement the [expanded runtime](../specs/runtime.md) including demand
+- [x] Implement the [expanded runtime](../specs/runtime.md) including demand
       paging, COW, fork, user TLS and dynamic linking.
 - [ ] Verify the agreed system and document how to reproduce the checks.
 
@@ -44,7 +47,7 @@ results at each layer.
 | --- | --- |
 | Initial repository inspection | The initial tree contains workflow documents and templates. There is no implementation or build configuration. |
 | `pacman -Q`, `command -v` | Clang/LLVM/LLD 23.1.7, xmake 3.1.3, QEMU 11.2.0 for x86, OVMF and Python 3 are available. |
-| `qemu-system-x86_64 -accel help`, `ls -l /dev/kvm` | TCG is available. The host has no KVM device. |
+| `qemu-system-x86_64 -accel help`, `ls -l /dev/kvm` | TCG is available. The restricted development sandbox hides /dev/kvm. A later QMP check in the host environment confirmed that KVM is present and enabled. |
 | QMP `query-cpus-fast` with `-machine q35 -accel tcg,thread=multi -cpu max -smp 2` and OVMF | The emulator exposes two distinct vCPU threads. Guest-side scheduling remains to be tested. |
 | OVMF without a disk, `-bios /usr/share/edk2/x64/OVMF.4m.fd -display none -monitor none -serial stdio` | Firmware printed the expected missing boot device diagnostic on COM1. Stopped by the 9 s preflight timeout. |
 | `xmake`, `llvm-readelf -l build/debug/kernel.elf` | Boot volume built with separate RX, R and RW kernel segments. |
@@ -53,7 +56,7 @@ results at each layer.
 | Two- and four-vCPU TCG bring-up | ACPI enumeration and INIT/SIPI startup worked. Each CPU took a local timer interrupt, including after switching to a high-half-only page table. |
 | `clang-format --dry-run --Werror` on C++ sources and headers | Passed with right-aligned pointer declarations. |
 | `llvm-readobj --file-headers --sections build/debug/xcore.efi`, `xmake run efi`, `xmake run image` | Embedded resources and EFI subsystem present. Both images reached the XCBP entry and delivered two local timer interrupts on two CPUs. |
-| xmake dependency audit | Repeated builds dropped from 3.094 s with redundant packing to 0.031 s with no rebuild. Touching the linker script relinked the kernel and both images. Changing only the embedded assembly rebuilt only the single-file image. `xmake clean` removed the archive and both images. `xmake build efi` worked without the FAT16 image. |
+| xmake dependency audit | Repeated builds dropped from 3.094 s with redundant packing to 0.031 s with no rebuild. Touching the linker script relinked the kernel and both images. Changing only the embedded assembly rebuilt only the single-file image. `xmake clean` removed the archive and both images. `xmake build efi` worked without the separate-file image. |
 | `xmake lint` | Initial host, adapter and kernel checks passed. A temporary naming violation was rejected by clang-tidy with a nonzero exit code. |
 | Initial ring 3 check, two vCPUs | A static user ELF read system statistics, spawned a thread pinned to CPU 1, joined it with result 1 and requested a clean QEMU shutdown. Lint passed 18 translation unit entries. |
 | Interactive q35 TCG session, two CPUs | `hello console` printed its PID. Created, appended, listed and removed a tmpfs file. Replacing the file, serial, echo and shell services raised their restart counts to 1 and preserved the file. A boot-file write returned read-only. |
@@ -63,9 +66,12 @@ results at each layer.
 | Early clang-tidy check of the new allocator | Flagged a possible null pointer and the required spelling of the standard C++ aligned allocation type. Added an explicit null check and a narrowly scoped ABI naming exception. Also guarded the raw VM and dynamic table results. The subsequent lint pass covered 33 entries. |
 | Repeated guest VM and fork checks | Sparse 1 TiB private and 128 GiB shared ranges, split protection and unmap, memory snapshots, kernel writes through COW, C++ heap, inherited TLS and handles, fresh rings, late wait, fault status and multithreaded fork passed. Three consecutive suite runs returned to 52,319 free pages, 10 handles and five live threads. |
 | Native interpreter, two CPUs | Readelf showed only libchain.so in the PIE's dependencies and only libseed.so in libchain's dependencies. Three launches passed symbol, relocation, TLS, constructor and finalizer checks. Running welcome.txt returned an invalid-image error and hello ran next. Both host contracts and lint on 41 entries passed. |
+| Two and four CPU TCG stress | Each CPU completed pinned handshakes, thread-local checks, cross-CPU migration, contended locks, IPC and COW. Thirty-two rounds gave 16,384 and 32,768 locked increments with 66 and 132 TLS destructors, including warm-up. |
+| Host KVM, q35, two CPUs, 256 MiB | QMP reported enabled and present. Booted to the serial shell. The IPC, VM, fork, dynamic, SMP stress and benchmark programs passed. The tmpfs and echo services recovered, followed by a normal application and shutdown. |
+| Initial automated TCG run | All five checks passed including the second boot and a dedicated loader fixture image. The final xmake wait lasted exactly 180 s although the guest had exited. Moved the outer watchdog to the host driver and kept independent serial deadlines. |
+| Firmware packaging change | Switched the host-generated volume to FAT32. QEMU's virtual directory mode with forced FAT32 did not boot through OVMF. The standalone EFI file booted from a temporary one-file FAT32 volume generated by the same host packer. |
+| Optimized and debug builds | All five host and QEMU checks passed with TCG and with KVM, including both boot paths. The style check passed for 44 translation unit entries. |
 
-## Handoff
+## Agent handoff
 
-The interactive services and static PIE now use the interval allocator and
-native thread pointer. Complete the SMP workload and benchmarks,
-automate serial sessions for both images and record quantitative results.
+The first interactive system boots through both supported paths. Extract a service lifecycle from the original supervisor. Recheck both accelerators and document measurements after the change.

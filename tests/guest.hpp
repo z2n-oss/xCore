@@ -1,0 +1,234 @@
+#pragma once
+#include <charconv>
+#include <chrono>
+#include <cerrno>
+#include <csignal>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <vector>
+
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+namespace checks {
+namespace fs = std::filesystem;
+using namespace std::chrono_literals;
+using Clock = std::chrono::steady_clock;
+using Arguments = std::vector<std::string>;
+
+inline void require(bool valid, const std::string &description) {
+    if (!valid)
+        throw std::runtime_error(description);
+}
+
+inline void contains(std::string_view text, std::string_view expected) {
+    if (text.find(expected) == std::string_view::npos)
+        throw std::runtime_error("missing '" + std::string(expected) + "' in '" +
+                                 std::string(text) + "'");
+}
+
+[[noreturn]] inline void system_error(const char *what) {
+    throw std::system_error(errno, std::generic_category(), what);
+}
+
+inline uint64_t field(std::string_view text, std::string_view name) {
+    const auto pos = text.find(name);
+    require(pos != text.npos, "missing field " + std::string(name));
+    text.remove_prefix(pos + name.size());
+    uint64_t number{};
+    const auto result = std::from_chars(text.data(), text.data() + text.size(), number);
+    require(result.ec == std::errc{}, "invalid number after " + std::string(name));
+    return number;
+}
+
+struct Config {
+    std::string mode, cpus, accelerator;
+    fs::path dir, firmware_config;
+    Arguments qemu;
+
+    fs::path path(const std::string &extension) const {
+        return dir / "checks" / (mode + "-" + accelerator + extension);
+    }
+};
+
+class Pipe {
+    int fd_[2];
+
+  public:
+    Pipe() {
+        if (pipe2(fd_, O_CLOEXEC) < 0)
+            system_error("pipe");
+    }
+
+    Pipe(const Pipe &) = delete;
+    Pipe &operator=(const Pipe &) = delete;
+
+    ~Pipe() {
+        close_end(0);
+        close_end(1);
+    }
+
+    int read_fd() const { return fd_[0]; }
+
+    int write_fd() const { return fd_[1]; }
+
+    void close_end(int which) {
+        if (fd_[which] != -1)
+            close(fd_[which]);
+        fd_[which] = -1;
+    }
+};
+
+inline pid_t spawn(Arguments arguments, int input = STDIN_FILENO, int output = STDOUT_FILENO) {
+    std::vector<char *> argv;
+    for (auto &arg : arguments)
+        argv.push_back(arg.data());
+    argv.push_back(nullptr);
+    const auto parent = getpid();
+    const auto pid = fork();
+    if (pid < 0)
+        system_error("fork");
+    if (pid)
+        return pid;
+    // Do not leave a headless guest behind on test cancellation.
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent || dup2(input, STDIN_FILENO) < 0 ||
+        dup2(output, STDOUT_FILENO) < 0 || dup2(output, STDERR_FILENO) < 0)
+        _exit(126);
+    std::signal(SIGPIPE, SIG_DFL);
+    execvp(argv[0], argv.data());
+    _exit(127);
+}
+
+inline bool exited(pid_t &pid, std::chrono::seconds timeout) {
+    auto deadline = Clock::now() + timeout;
+    for (;;) {
+        int status;
+        const auto result = waitpid(pid, &status, WNOHANG);
+        if (result == pid) {
+            pid = -1;
+            return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+        }
+        if (result < 0 && errno != EINTR)
+            system_error("waitpid");
+        if (Clock::now() >= deadline)
+            return false;
+        poll(nullptr, 0, 10);
+    }
+}
+
+inline void terminate(pid_t pid) {
+    if (pid <= 0)
+        return;
+    kill(pid, SIGKILL);
+    while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
+    }
+}
+
+class Guest {
+    static constexpr std::string_view prompt = "xcore> ";
+    Pipe input_, output_;
+    std::ofstream transcript_;
+    std::string pending_;
+    pid_t pid_{-1};
+
+    void send(std::string line) {
+        line += '\r';
+        for (size_t offset = 0; offset < line.size();) {
+            const auto count = write(input_.write_fd(), line.data() + offset, line.size() - offset);
+            if (count < 0 && errno == EINTR)
+                continue;
+            if (count <= 0)
+                system_error("write serial");
+            offset += count;
+        }
+    }
+
+    std::string until(std::string_view marker, std::chrono::seconds timeout) {
+        const auto deadline = Clock::now() + timeout;
+        for (;;) {
+            const auto end = pending_.find(marker);
+            if (end != pending_.npos) {
+                auto result = pending_.substr(0, end);
+                pending_.erase(0, end + marker.size());
+                return result;
+            }
+            const auto remaining =
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now())
+                    .count();
+            require(remaining > 0, "timeout waiting for " + std::string(marker) + "\n" + pending_);
+            pollfd serial{output_.read_fd(), POLLIN, 0};
+            const auto ready = poll(&serial, 1, int(remaining));
+            if (!ready || (ready < 0 && errno == EINTR))
+                continue;
+            if (ready < 0)
+                system_error("poll serial");
+            char bytes[4096];
+            const auto n = read(serial.fd, bytes, sizeof(bytes));
+            if (n < 0 && errno == EINTR)
+                continue;
+            require(n > 0, "QEMU disconnected\n" + pending_);
+            for (ssize_t i = 0; i < n; ++i) {
+                if (bytes[i] == '\r')
+                    continue;
+                pending_.push_back(bytes[i]);
+                transcript_.put(bytes[i]);
+            }
+            transcript_.flush();
+            require(pending_.size() <= 1024 * 1024, "unbounded console output");
+        }
+    }
+
+  public:
+    explicit Guest(const Config &config, const std::string &suffix = "")
+        : transcript_(config.path(suffix + ".serial.txt")) {
+        require(bool(transcript_), "cannot create transcript");
+        pid_ = spawn(config.qemu, input_.read_fd(), output_.write_fd());
+        input_.close_end(0);
+        output_.close_end(1);
+    }
+
+    Guest(const Guest &) = delete;
+    Guest &operator=(const Guest &) = delete;
+
+    ~Guest() { terminate(pid_); }
+
+    void boot(const std::string &cpus) {
+        const auto welcome = until(prompt, 45s);
+        contains(welcome, "xCore  |  x86_64  |  " + cpus + " CPUs");
+    }
+
+    std::string command(const std::string &line) {
+        send(line);
+        auto response = until(prompt, 30s);
+        require(response.starts_with(line + "\n"),
+                "bad command echo for " + line + "\n" + response);
+        response.erase(0, line.size() + 1);
+        return response;
+    }
+
+    std::string expect(const std::string &line, const std::string &part) {
+        auto text = command(line);
+        contains(text, part);
+        return text;
+    }
+
+    void quiet(const std::string &line) {
+        auto response = command(line);
+        require(response.empty(), line + " failed\n" + response);
+    }
+
+    void shutdown() {
+        send("shutdown");
+        until("Shutting down xCore", 10s);
+        require(exited(pid_, 10s), "guest did not power off cleanly");
+    }
+};
+} // namespace checks

@@ -42,6 +42,12 @@ bool rings() {
     Event e;
     if (loop.wait(e, 0) != Status::timeout || loop.wait(e, 10) != Status::timeout)
         return false;
+    // A zero deadline submits work. Timing out the wait does not cancel
+    // the accepted request or discard its completion credit.
+    if (loop.post(service(echo), 92, message(Op::ping)) != Status::ok ||
+        loop.wait(e, 0) != Status::timeout || loop.wait(e, 2000) != Status::ok || e.cookie != 92 ||
+        e.status != Status::ok)
+        return false;
     for (unsigned round = 0; round < 8; ++round) {
         auto ping = message(Op::ping);
         for (u64 i = 0; i < abi::depth; ++i) {

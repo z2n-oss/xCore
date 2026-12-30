@@ -225,6 +225,16 @@ class Shell {
             .append(" replies=")
             .decimal(s.replies);
         line(text.c_str());
+        text.clear();
+        text.append("pages_populated=")
+            .decimal(s.demand_faults)
+            .append(" cow_copies=")
+            .decimal(s.cow_copies)
+            .append(" forks=")
+            .decimal(s.forks)
+            .append(" parallel_peak=")
+            .decimal(s.parallel_peak);
+        line(text.c_str());
         for (unsigned i = 0; i < s.cpus; ++i) {
             text.clear();
             text.append("cpu")
@@ -246,6 +256,7 @@ class Shell {
             print("Files    pwd  cd  ls  mkdir  touch  write  append  cat  rm  rmdir\n"
                   "Tasks    ps  run NAME [ARGS]  bg NAME [ARGS]  kill PID\n"
                   "System   stats  crash tmpfs|serial|echo|shell  shutdown\n"
+                  "Checks   selftest  vmtest  forktest  dynamic  smp [stress]  bench\n"
                   "Try      hello xCore  |  ls /boot  |  run fault page\n");
         } else if (equal(cmd, "pwd"))
             line(cwd_);

@@ -1,0 +1,108 @@
+#pragma once
+#include "guest.hpp"
+#include <xc/archive.hpp>
+#include <xc/dynamic.hpp>
+#include <cstring>
+
+namespace checks {
+class Fixtures {
+    using Buffer = std::vector<xc::u8>;
+    Buffer bytes_;
+    xc::boot::Archive index_{};
+
+    template <class F> void add(std::string_view name, F change) {
+        const auto source = index_.find("dynamic");
+        require(source >= 0 && index_.count < index_.capacity,
+                "missing fixture program or capacity");
+        const auto file = index_.entries[source];
+        Buffer copy(bytes_.begin() + file.offset, bytes_.begin() + file.offset + file.size);
+        xc::elf::Image image;
+        xc::elf::Dynamic dynamic;
+        require(image.parse_user({copy.data(), copy.size()}) && dynamic.parse(image),
+                "cannot inspect test program");
+        change(copy, image, dynamic);
+        auto &record = index_.entries[index_.count++];
+        require(name.size() < sizeof(record.name), "fixture name too long");
+        record = {};
+        std::memcpy(record.name, name.data(), name.size());
+        record.offset = bytes_.size();
+        record.size = copy.size();
+        bytes_.insert(bytes_.end(), copy.begin(), copy.end());
+        bytes_.resize(xc::align_up(bytes_.size()));
+    }
+
+    static void replace(Buffer &copy, const xc::u8 *at, const char *replacement) {
+        auto offset = size_t(at - copy.data());
+        const auto n = std::strlen(replacement);
+        require(offset < copy.size() && n < copy.size() - offset && !copy[offset + n],
+                "unexpected string size");
+        std::memcpy(copy.data() + offset, replacement, n);
+    }
+
+  public:
+    void build(const Config &config) {
+        using xc::elf::Tag;
+        std::ifstream input(config.dir / "boot.xar", std::ios::binary | std::ios::ate);
+        require(input && input.tellg() >= std::streamoff(sizeof(index_)),
+                "cannot read boot archive");
+        bytes_.resize(size_t(input.tellg()));
+        input.seekg(0);
+        input.read(reinterpret_cast<char *>(bytes_.data()), bytes_.size());
+        std::memcpy(&index_, bytes_.data(), sizeof(index_));
+        require(input && index_.valid(bytes_.size()), "invalid boot archive");
+
+        // Only the test volume receives these variants. Production boot
+        // artifacts and all original files remain unchanged.
+        add("short-elf", [](Buffer &copy, const auto &, const auto &) {
+            copy.resize(sizeof(xc::elf::Header) - 1);
+        });
+        add("wrong-machine", [](Buffer &copy, const auto &, const auto &) {
+            reinterpret_cast<xc::elf::Header *>(copy.data())->machine = 183;
+        });
+        add("missing-interp", [](Buffer &copy, const auto &image, const auto &) {
+            require(image.interpreter(), "missing interpreter");
+            replace(copy, reinterpret_cast<const xc::u8 *>(image.interpreter()), "/boot/ld-ghost");
+        });
+        add("missing-lib", [](Buffer &copy, const auto &image, const auto &dynamic) {
+            const auto table = image.bytes_at(dynamic.value(Tag::strings));
+            const auto name = dynamic.value(Tag::needed);
+            require(table.contains(name, 12) &&
+                        std::memcmp(table.data + name, "libchain.so", 12) == 0,
+                    "unexpected dependency");
+            replace(copy, table.data + name, "libghost.so");
+        });
+        add("missing-symbol", [](Buffer &copy, const auto &image, const auto &dynamic) {
+            const auto table = image.bytes_at(dynamic.value(Tag::strings));
+            const auto size = dynamic.value(Tag::strings_size);
+            require(size <= table.size, "bad strings");
+            for (size_t i = 0; i + 8 <= size; ++i) {
+                if (std::memcmp(table.data + i, "combine", 8) == 0) {
+                    replace(copy, table.data + i, "no_func");
+                    return;
+                }
+            }
+            throw std::runtime_error("expected imported function");
+        });
+        add("bad-relocation", [](Buffer &copy, const auto &image, const auto &dynamic) {
+            const auto table = image.bytes_at(dynamic.value(Tag::rela));
+            require(table.size >= sizeof(xc::elf::Rela), "missing relocation");
+            const auto offset = table.data - copy.data();
+            reinterpret_cast<xc::elf::Rela *>(copy.data() + offset)->offset = ~xc::u64{};
+        });
+
+        require(index_.valid(bytes_.size()), "invalid test fixture archive");
+        std::memcpy(bytes_.data(), &index_, sizeof(index_));
+        std::ofstream file(config.path(".xar"), std::ios::binary);
+        file.write(reinterpret_cast<const char *>(bytes_.data()), bytes_.size());
+        file.close();
+        require(bool(file), "cannot write test fixture archive");
+        pid_t tool = spawn({config.dir / "mkimage", "volume", config.path(".img"),
+                            config.dir / "BOOTX64.EFI", config.dir / "kernel.elf",
+                            config.path(".xar"), config.firmware_config});
+        if (!exited(tool, 15s)) {
+            terminate(tool);
+            throw std::runtime_error("test fixture packaging failed");
+        }
+    }
+};
+} // namespace checks

@@ -18,3 +18,5 @@
 - A user-mode ELF interpreter resolves transitive shared libraries, relocations, TLS and startup and termination callbacks from the boot archive.
 - Apache License 2.0 and attribution to Z2N Open Source in the repository and both boot images.
 - The launcher selects KVM when available and can explicitly use multi-threaded TCG.
+- Guest checks for timer preemption, pinned parallel user threads, migration, thread-local destructors and IPC and scheduling performance.
+- Headless QEMU tests for both boot paths, clean reboot, service replacement and link failures.
