@@ -60,16 +60,20 @@ constexpr bool stopping(const Event &e) {
     return e.kind == Kind::notification && (e.message.args[0] & stop_requested);
 }
 
-inline Status print_bytes(const char *s, usize bytes) {
-    while (bytes) {
+inline Status print_bytes(const char *s, usize bytes, bool newline = false) {
+    while (bytes || newline) {
         auto m = message(Op::print);
         m.length = min(bytes, abi::max_text);
         memcpy(m.text, s, m.length);
+        s += m.length;
+        bytes -= m.length;
+        if (newline && m.length < abi::max_text) {
+            m.text[m.length++] = '\n';
+            newline = false;
+        }
         auto status = request(service(terminal), m).status;
         if (status != Status::ok)
             return status;
-        s += m.length;
-        bytes -= m.length;
     }
     return Status::ok;
 }
@@ -79,9 +83,7 @@ inline Status print(const char *s) {
 }
 
 inline void line(const char *s) {
-    Text<256> text;
-    text.append(s).append('\n');
-    print(text.c_str());
+    (void)print_bytes(s, length(s), true);
 }
 
 inline void report(Status status) {

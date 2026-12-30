@@ -78,9 +78,9 @@ class [[nodiscard]] Retirement {
 
   private:
     static_assert(max_leaves <= 512);
-    static constexpr unsigned capacity = max_leaves + 2 * 3;
-    u64 frames_[capacity];
-    unsigned used_{};
+    static_assert(max_leaves + 2 * 3 <= FrameBatch::capacity);
+    FrameBatch frames_;
+    bool drained_{};
     Residency *pending_{};
     bool detached_{};
 
@@ -90,6 +90,7 @@ class [[nodiscard]] Retirement {
     Retirement &operator=(const Retirement &) = delete;
     ~Retirement();
 
+    void drain(Residency &residents);
     void add(u64 pa, bool table = false);
     void publish(Residency &residents, u64 first, usize pages);
 };

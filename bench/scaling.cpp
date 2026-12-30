@@ -48,6 +48,7 @@ int main(int argc, char **argv) try {
     };
     const auto alias_fields = fields(alias_groups);
     const auto sparse_fields = fields(sparse_groups);
+    const auto reclaim_fields = fields(reclaim_groups);
     const auto cpus = std::stoul(config.cpus);
     std::string target_columns;
     for (unsigned n = 1; n < cpus; ++n)
@@ -64,6 +65,7 @@ int main(int argc, char **argv) try {
         {"targets", "targets", "TARGETS", target_columns.c_str()},
         {"aliases", "aliases", "ALIASES", alias_fields.c_str()},
         {"sweep", "vmparallel sweep", "SWEEP", sweep_fields.c_str()},
+        {"reclaim", "parallel reclaim", "RECLAIM", reclaim_fields.c_str()},
         {"parallel", "parallel", "PARALLEL", "snapshots,writes,echoes,kernel_peak"},
         {"streams", "streams", "STREAMS", "echo,tmpfs"},
         {"tables", "vmtest tables", "TABLES", "dense_add,dense_drop,sparse_add,sparse_drop,share"},
@@ -102,6 +104,10 @@ int main(int argc, char **argv) try {
         std::cout << config.accelerator << ',' << cpus << ',' << i + 1 << ',' << samples[i] << ',';
         if (workload == "channels" || workload == "cross") {
             emit(channel_sample(text, cpus, workload == "cross"));
+            continue;
+        }
+        if (workload == "reclaim") {
+            emit(reclaim_sample(text, cpus));
             continue;
         }
         if (workload == "relays") {

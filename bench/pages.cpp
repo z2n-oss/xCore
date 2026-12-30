@@ -92,6 +92,10 @@ class Arena {
     static inline unsigned used_{}, reusable_{};
 
   public:
+    struct Batch {
+        void add(u64 pa) { Arena::release(pa); }
+    };
+
     static inline int budget = -1;
 
     [[gnu::noinline]] static u64 allocate() {

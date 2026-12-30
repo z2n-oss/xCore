@@ -63,6 +63,12 @@ u64 allocate() {
     return reinterpret_cast<u64>(pages[slot]) - boot::direct_base;
 }
 
+void FrameBatch::flush() {
+    for (unsigned i = 0; i < count_; ++i)
+        release(frames_[i]);
+    count_ = 0;
+}
+
 void release(u64 pa) {
     TaskGuard unlocked;
     require(unlocked.try_acquire(scheduler_lock), "final free under the scheduler lock");

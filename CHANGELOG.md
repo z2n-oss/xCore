@@ -61,8 +61,11 @@
 - Targeted xAPIC multicast for wakeups and translation invalidations. Guest benchmarks vary the active CPU subset and fault distinct keys in sparse shared memory.
 - COW and permission changes invalidate only changed translations. Empty reservations can be removed without evicting remote readers. Statistics separate root drains from ordinary shootdowns.
 - Sparse shared objects distribute inserts across independent partitions. A remap can find any published frame without entering the writer queue.
+- Batched physical returns group retired private and shared frames by arena. The `parallel reclaim` workload checks local, interleaved and last-mapping returns.
 
 ### Fixed
+
+- Serial lines can span arbitrary message boundaries without losing the tail of a long report.
 
 - Conditional ticket acquisition checks both counters atomically across wrap. Blocking-only allocator locks retain a single-store release.
 

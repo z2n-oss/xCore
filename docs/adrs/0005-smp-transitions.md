@@ -152,6 +152,17 @@ Device lease changes and failed table construction also drain residency.
 An unmap pins detached shared objects through wait cancellation so physical
 addresses cannot be reused as unrelated wait keys.
 
+The retirement object owns a fixed frame batch. Its destructor finishes
+remote invalidation before the batch can drop a reference. Once residency
+is drained or the root is already private to destruction, full batches
+can return immediately. Count each private mapping as a distinct reference.
+A retain borrows a live owner's reference. An acquire load of one while
+surrendering that exclusive reference permits a plain atomic store of
+zero. Concurrent owners use an atomic decrement. Only a zero count can
+reach the free bitmap. A single-arena batch takes one lock. Mixed batches
+group by owner, holding only one lock at a time. See the
+[return trials](../benchmarks/README.md#returning-physical-frames).
+
 A snapshot shares frames and clears write permission in both views, then
 retires stale write permissions before returning. A scope-bound sharing
 batch covers the span of actual downgrades, including partial failure.

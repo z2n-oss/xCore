@@ -12,6 +12,8 @@ class RegionRef;
 
 struct Region {
     struct Backend {
+        using Batch = FrameBatch;
+
         static u64 allocate() { return vm::allocate(); }
 
         static u64 *data(u64 pa) { return direct<u64>(pa); }

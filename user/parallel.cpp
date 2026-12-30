@@ -13,7 +13,7 @@ constexpr u64 watchdog_ms = 10000;
 
 // Every stage gets its own arrival mask. Fast peers can enter the next
 // stage without resetting a word that another process may still be reading.
-struct Team {
+template <u32 stages> struct TeamState {
     static constexpr u32 sleeping = 1u << 30, stopped = 1u << 31;
     static_assert(abi::max_cpus < 30);
 
@@ -23,7 +23,7 @@ struct Team {
         u32 ready;
     };
 
-    Gate gates[rounds + 2];
+    Gate gates[stages + 2];
     u32 failed;
     u32 lane;
     char stage[32];
@@ -67,11 +67,11 @@ struct Team {
         }
         if (value & stopped)
             return false;
-        if (!index || index > rounds)
+        if (!index || index > stages)
             return true;
         // A wake only makes a peer runnable. First wait for every worker
         // to resume in user mode, then have each acknowledge that it saw
-        // the whole team before anyone issues the snapshot syscall.
+        // the whole team before anyone issues the measured syscall.
         const auto deadline = clock_ms() + watchdog_ms;
         auto meet = [&](u32 &mask, const char *stage) {
             auto seen = __atomic_or_fetch(&mask, 1u << id, __ATOMIC_ACQ_REL);
@@ -92,6 +92,7 @@ struct Team {
     }
 };
 
+using Team = TeamState<rounds>;
 static_assert(sizeof(Team) <= page_size);
 
 u64 tag(u32 id, u32 generation, u32 page) {
@@ -187,11 +188,119 @@ void report(const abi::Statistics &stats, u64 elapsed) {
         .decimal(stats.kernel_parallel_peak);
     line(output.c_str());
 }
-} // namespace
 
-int app_main(const abi::Startup &) {
+// Exercise a short retirement, a drained root, frames interleaved across
+// two owners and the final mapping of a shared object. Every worker has
+// its own address space. Only the unmap call contributes to the quantiles.
+enum Pass : u32 { small, dense, mixed, shared_object, passes };
+
+constexpr unsigned repetitions = 64;
+
+struct Returns : TeamState<passes * repetitions> {
+    struct alignas(64) Series {
+        u64 ticks[abi::max_cpus * repetitions];
+    };
+
+    Series samples[passes];
+};
+
+Result<Mapping> reserve(u32 pass, u32 count) {
+    if (pass != shared_object)
+        return Mapping::allocate(count);
+    auto handle = create_memory(count);
+    if (!handle)
+        return std::unexpected(handle.error());
+    // The mapping becomes the last owner when this handle leaves scope.
+    return Mapping::map(handle->get(), true);
+}
+
+bool reclaim(Returns &team, u32 id, u32 cpus, u64 &elapsed) {
+    const auto original = affinity();
+    if (!original || set_affinity(1ull << id) != Status::ok)
+        return team.fail(id, "pin");
+    ScopeExit restore{[&] {
+        if (set_affinity(original) != Status::ok)
+            team.fail(id, "restore");
+    }};
+    u32 current = id;
+    constexpr auto stride = page_size / sizeof(u64);
+    for (auto &series : team.samples)
+        for (u32 i = 0; i < repetitions; ++i)
+            series.ticks[id * repetitions + i] = 0;
+    if (!team.arrive(0, id, cpus))
+        return false;
+    const auto start = benchmark::timestamp();
+    for (u32 pass = 0; pass < passes; ++pass) {
+        const u32 count = pass == small ? 64 : pages;
+        for (u32 round = 0; round < repetitions; ++round) {
+            const auto step = pass * repetitions + round + 1;
+            auto area = reserve(pass, count);
+            if (!area)
+                return team.fail(id, "reserve");
+            auto *base = area->data<volatile u64>();
+            for (u32 parity = 0; parity < 2; ++parity) {
+                if (pass == mixed && parity) {
+                    current = (current + 1) % cpus;
+                    if (set_affinity(1ull << current) != Status::ok)
+                        return team.fail(id, "move");
+                }
+                if (cpu() != current)
+                    return team.fail(id, "placement");
+                for (u32 i = parity; i < count; i += 2) {
+                    const auto tail = (i + 1) * stride - 1;
+                    if (base[i * stride] || base[tail])
+                        return team.fail(id, "reuse");
+                    base[i * stride] = tag(id, step, i);
+                    base[tail] = ~tag(id, step, i);
+                }
+            }
+            for (u32 i = 0; i < count; ++i)
+                if (base[i * stride] != tag(id, step, i) ||
+                    base[(i + 1) * stride - 1] != ~tag(id, step, i))
+                    return team.fail(id, "alias");
+            if (!team.arrive(step, id, cpus))
+                return false;
+            const auto before = benchmark::timestamp();
+            const auto status = area->unmap();
+            const auto end = benchmark::timestamp();
+            if (status != Status::ok || end <= before)
+                return team.fail(id, "drop");
+            team.samples[pass].ticks[id * repetitions + round] = end - before;
+        }
+    }
+    if (!team.arrive(passes * repetitions + 1, id, cpus))
+        return false;
+    const auto end = benchmark::timestamp();
+    elapsed = end - start;
+    return end > start || team.fail(id, "clock");
+}
+
+void report_returns(Returns &team, u32 cpus, u64 elapsed) {
+    constexpr const char *names[]{"short", "dense", "mixed", "shared"};
+    Text<640> text;
+    text.append("RECLAIM PASS cpus=")
+        .decimal(cpus)
+        .append(" maps=")
+        .decimal(passes * repetitions * cpus)
+        .append(" elapsed_tsc=")
+        .decimal(elapsed);
+    for (u32 i = 0; i < passes; ++i) {
+        const auto sample = benchmark::percentiles(team.samples[i].ticks, cpus * repetitions);
+        const auto field = [&](const char *suffix, u64 ticks) {
+            text.append(" ").append(names[i]).append(suffix).decimal(ticks);
+        };
+        field("_p50=", sample.p50);
+        field("_p95=", sample.p95);
+        field("_p99=", sample.p99);
+    }
+    text.append(" verified_pages=").decimal((64 + 3 * pages) * repetitions * cpus);
+    if (text.truncated() || print_bytes(text.c_str(), text.size(), true) != Status::ok)
+        (void)team.fail(0, "report");
+}
+
+template <class Group, class Work, class Report> int run(Work work, Report summary) {
     const auto cpus = statistics().cpus;
-    auto object = create_memory(1);
+    auto object = create_memory(align_up(sizeof(Group)) / page_size);
     if (cpus < 2 || cpus > abi::max_cpus || !object) {
         line("PARALLEL FAIL stage=setup");
         return 1;
@@ -202,7 +311,7 @@ int app_main(const abi::Startup &) {
         return 1;
     }
     object->reset();
-    auto &team = *::new (shared->data()) Team{};
+    auto &team = *::new (shared->data()) Group{};
     u64 elapsed{};
     {
         u32 children[abi::max_cpus]{};
@@ -221,12 +330,12 @@ int app_main(const abi::Startup &) {
             }
             if (!*pid) {
                 reap.release(); // The parent owns every wait, including older siblings.
-                return worker(team, id, cpus, elapsed) ? 0 : 1;
+                return work(team, id, cpus, elapsed) ? 0 : 1;
             }
             children[id] = *pid;
         }
         const auto mask = affinity();
-        if (!team.aborted() && worker(team, 0, cpus, elapsed) && affinity() != mask)
+        if (!team.aborted() && work(team, 0, cpus, elapsed) && affinity() != mask)
             team.fail(0, "restore");
     }
     if (team.aborted()) {
@@ -238,6 +347,17 @@ int app_main(const abi::Startup &) {
                  .c_str());
         return 1;
     }
-    report(statistics(), elapsed);
-    return 0;
+    summary(team, cpus, elapsed);
+    return team.aborted() ? 1 : 0;
+}
+} // namespace
+
+int app_main(const abi::Startup &startup) {
+    if (equal(startup.args, "reclaim"))
+        return run<Returns>(reclaim, report_returns);
+    if (startup.args[0]) {
+        line("usage: parallel [reclaim]");
+        return 1;
+    }
+    return run<Team>(worker, [](Team &, u32, u64 elapsed) { report(statistics(), elapsed); });
 }

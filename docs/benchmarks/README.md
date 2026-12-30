@@ -894,3 +894,52 @@ runs. At two CPUs a first pass showed a 5.6% elapsed regression. Across
 [four more boots per kernel](sparse-dual.csv), alternating the order,
 the medians were 2,103,501 and 2,105,486 ticks. First-fault p99 still
 rose from 1,846 to 2,206. The advantage grows with writer concurrency.
+
+### Returning physical frames
+
+Run `XCORE_ACCEL=kvm XCORE_CPUS=8 XCORE_WORKLOAD=reclaim xmake run scaling`
+and repeat with `locks`. The shell command is `parallel reclaim`.
+One pinned process per CPU repeats each case 64 times. Each checks zero
+on reuse and validates a unique mark at both ends of every page before a
+rendezvous. Only the unmap enters the latency samples. Total elapsed time
+also covers faults, affinity changes and synchronization.
+
+- **Short** detaches 64 private pages. A batch can also retain six ancestors.
+- **Dense** returns 256 private pages allocated on the current CPU.
+- **Mixed** faults even pages, moves to the next CPU and faults odd pages.
+- **Shared** drops the last mapping of a 256-page shared object. The
+  handle has already been closed.
+
+[Unmap measurements](reclaim.csv) and [parallel snapshot controls](reclaim-parallel.csv)
+cover nine iterations at each CPU count. The table shows median per-run p99
+TSC ticks before and after batching.
+
+| vCPUs | Short | Dense | Mixed | Shared |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 | 3,626 → 2,732 | 15,958 → 6,560 | 71,806 → 8,606 | 11,792 → 8,280 |
+| 4 | 4,572 → 3,026 | 11,034 → 7,254 | 57,910 → 9,126 | 15,986 → 9,180 |
+| 8 | 6,146 → 4,186 | 19,596 → 11,734 | 72,536 → 13,910 | 23,096 → 14,618 |
+
+The [separate lock build](reclaim-locks.csv) counted 2,571,591 frame lock
+acquisitions and 133,712 queued turns in three eight-CPU rounds including
+boot. The final design recorded 1,319,540 and 2,180. Most of the remaining
+acquisitions are allocations. Including all the work between releases,
+median eight-CPU elapsed time fell from 101,648,522 to 97,750,168 ticks.
+The COW and echo workload changed from 9,115,342 to 9,040,958.
+
+The initial `private` experiment batches only private pages and table
+teardown. The subsequent trials also batch shared page destruction.
+`runs` groups consecutive returns to one arena. `words` accumulates a
+word of the physical free bitmap per owner. `positions` groups positions in
+the input with a temporary mask per owner. The `last` variants use an
+acquire load to recognize a reference with no possible competing owner.
+The remaining trials keep that optimization. `direct` skips grouping on
+single-arena batches and otherwise uses position masks. `hybrid-word`
+uses word grouping on the mixed path. Numeric suffixes give the batch
+size for already retired translations. The selected repeat uses 64.
+
+Runs left the mixed p99 at 67,154 ticks on eight CPUs even after optimizing
+the last reference. Word merging made that case faster, but increased dense
+p99 to 17,668. The hybrid using word merging worked well on eight CPUs and
+cost more on the two-CPU mixed case. Position masks with the single-arena
+shortcut improved all four cases across the tested range.

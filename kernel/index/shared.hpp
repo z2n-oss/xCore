@@ -49,10 +49,14 @@ class SharedPages {
         unsigned used{};
         u64 present{};
 
-        ~Bucket() {
+        // Keep the batch off the recursive path through child blocks.
+        [[gnu::noinline]] ~Bucket() {
+            if (!used)
+                return;
+            typename Backend::Batch batch;
             for (auto &cell : cells)
                 if (cell.frame)
-                    Backend::release(cell.frame);
+                    batch.add(cell.frame);
         }
 
         template <bool write> Probe probe(u64 page, u64 hash) {

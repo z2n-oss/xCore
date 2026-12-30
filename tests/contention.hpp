@@ -23,11 +23,14 @@ inline constexpr const char *alias_groups[] = {
     "map",        "unmap",       "tiny_first", "tiny_hot",     "direct_first",
     "direct_hot", "radix_first", "radix_hot",  "sparse_first", "sparse_hot"};
 
+inline constexpr const char *reclaim_groups[]{"short", "dense", "mixed", "shared"};
+
 inline constexpr const char *sparse_groups[]{"first", "remap", "hot", "hit", "map", "unmap"};
 
 template <size_t N>
-inline auto mapping_sample(std::string_view text, uint64_t cpus, const char *const (&groups)[N]) {
-    require(field(text, "maps=") == cpus * 768 && field(text, "elapsed_tsc="),
+inline auto mapping_sample(std::string_view text, uint64_t cpus, const char *const (&groups)[N],
+                           uint64_t maps = 768) {
+    require(field(text, "maps=") == cpus * maps && field(text, "elapsed_tsc="),
             "incomplete shared mappings");
     std::array<uint64_t, N * 3> sample{};
     unsigned pos = 0;
@@ -37,7 +40,7 @@ inline auto mapping_sample(std::string_view text, uint64_t cpus, const char *con
             sample[pos++] = field(text, key + suffix);
         require(sample[pos - 3] && sample[pos - 3] <= sample[pos - 2] &&
                     sample[pos - 2] <= sample[pos - 1],
-                "unordered alias latencies");
+                "unordered mapping latencies");
     }
     return sample;
 }
@@ -45,6 +48,12 @@ inline auto mapping_sample(std::string_view text, uint64_t cpus, const char *con
 inline auto alias_sample(std::string_view text, uint64_t cpus) {
     require(field(text, "offsets=") == 384, "missing alias offsets");
     return mapping_sample(text, cpus, alias_groups);
+}
+
+inline auto reclaim_sample(std::string_view text, uint64_t cpus) {
+    require(field(text, "verified_pages=") == (64 + 3 * 256) * 64 * cpus,
+            "incomplete reclaim report");
+    return mapping_sample(text, cpus, reclaim_groups, 4 * 64);
 }
 
 inline auto sparse_sample(std::string_view text, uint64_t cpus) {

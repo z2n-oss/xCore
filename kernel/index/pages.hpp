@@ -162,14 +162,14 @@ template <class Backend, unsigned Inline = 2, unsigned BranchBits = 3> class Pag
         return result;
     }
 
-    static void destroy(u64 pa, unsigned height) {
+    static void destroy(u64 pa, unsigned height, typename Backend::Batch &batch) {
         if (height) {
             auto *entries = Backend::data(pa);
             for (unsigned i = 0; i < fanout; ++i)
                 if (entries[i])
-                    destroy(entries[i], height - bits);
+                    destroy(entries[i], height - bits, batch);
         }
-        Backend::release(pa);
+        batch.add(pa);
     }
 
     [[gnu::noinline]] u64 initialize(u64 page, u64 capacity) {
@@ -229,9 +229,12 @@ template <class Backend, unsigned Inline = 2, unsigned BranchBits = 3> class Pag
                 Sparse::destroy(roots_[0]);
                 return;
             }
+        if (!capacity_)
+            return;
+        typename Backend::Batch batch;
         for (auto root : roots_)
             if (root)
-                destroy(root, height_);
+                destroy(root, height_, batch);
     }
 
     [[nodiscard]] u64 frame(u64 page, u64 capacity, bool allow_allocation) {

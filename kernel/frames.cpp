@@ -9,14 +9,14 @@ namespace {
 constexpr u64 present = 1, writable = 2, large = 128, nx = 1ull << 63;
 constexpr u64 address_bits = 0x000ffffffffff000ull;
 constexpr usize frame_capacity = boot::physical_limit / page_size;
-constexpr usize counts_per_page = page_size / sizeof(u32);
+constexpr usize counts_per_page = page_size / sizeof(FrameReferences);
 
 constinit index::FrameMap<frame_capacity, arch::max_cpus, 64> available;
-u32 *counts[frame_capacity / counts_per_page];
+FrameReferences *counts[frame_capacity / counts_per_page];
 usize reserve;
 u64 supervisor;
 
-u32 &references(u64 pa) {
+FrameReferences &references(u64 pa) {
     if (!pa || pa % page_size || pa >= boot::physical_limit)
         panic("bad frame");
     const auto index = pa / page_size;
@@ -43,7 +43,7 @@ u64 take_frame() {
 u64 obtain() {
     const auto pa = take_frame();
     if (pa)
-        __atomic_store_n(&references(pa), 1, __ATOMIC_RELAXED);
+        references(pa).open();
     return pa;
 }
 
@@ -86,7 +86,7 @@ void initialize(const boot::Info &info) {
             if (!pa)
                 panic("no memory for frame reference counts");
             memset(direct(pa), 0, page_size);
-            counts[j] = direct<u32>(pa);
+            counts[j] = direct<FrameReferences>(pa);
         }
     }
     reserve = min(free_count() / 32, 1024);
@@ -128,20 +128,29 @@ u64 duplicate(u64 source) {
 }
 
 void retain(u64 pa) {
-    const auto before = __atomic_fetch_add(&references(pa), 1, __ATOMIC_RELAXED);
-    if (!before || before == ~u32{})
-        panic("frame reference overflow");
+    references(pa).retain();
 }
 
 bool unique(u64 pa) {
-    return __atomic_load_n(&references(pa), __ATOMIC_ACQUIRE) == 1;
+    return references(pa).unique();
 }
 
 void release(u64 pa) {
-    const auto before = __atomic_fetch_sub(&references(pa), 1, __ATOMIC_ACQ_REL);
-    if (!before)
-        panic("frame reference underflow");
-    if (before == 1)
+    if (references(pa).drop())
         make_free(pa);
+}
+
+void FrameBatch::flush() {
+    if (count_ == 1)
+        release(frames_[0]);
+    else {
+        unsigned returned = 0;
+        for (unsigned i = 0; i < count_; ++i)
+            if (references(frames_[i]).drop())
+                frames_[returned++] = frames_[i] / page_size;
+        if (!available.give_many(frames_, returned))
+            panic("duplicate frame in batch");
+    }
+    count_ = 0;
 }
 } // namespace kernel::vm

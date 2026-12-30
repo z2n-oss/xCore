@@ -50,6 +50,41 @@ u32 &refs(u64 pa) {
     return references[i];
 }
 
+void reference_drops() {
+    constexpr unsigned cpus = kernel::arch::max_cpus;
+    FrameReferences count{};
+    std::barrier phase(cpus);
+    bool final[cpus]{};
+    std::jthread workers[cpus];
+    for (unsigned cpu = 0; cpu < cpus; ++cpu) {
+        workers[cpu] = std::jthread([&, cpu] {
+            for (unsigned round = 0; round < 1024; ++round) {
+                if (!cpu) {
+                    count.open();
+                    require(count.unique(), "new frame");
+                    for (unsigned i = 1; i < cpus; ++i)
+                        count.retain();
+                }
+                phase.arrive_and_wait();
+                // Keep one reference until this worker has returned all
+                // its temporary COW views. Peers leave in varying orders.
+                for (unsigned n = (round + cpu) % 8; n; --n) {
+                    count.retain();
+                    require(!count.unique() && !count.drop(), "early frame reclamation");
+                }
+                final[cpu] = count.drop();
+                phase.arrive_and_wait();
+                if (!cpu) {
+                    unsigned winners = 0;
+                    for (bool last : final)
+                        winners += last;
+                    require(winners == 1 && !count.unique(), "lost or repeated last reference");
+                }
+            }
+        });
+    }
+}
+
 void frame_map() {
     constexpr unsigned cpus = 8, band = 64, frames = 4096;
     kernel::index::FrameMap<frames, cpus, band> map;
@@ -67,12 +102,17 @@ void frame_map() {
         seen[frame] = true;
     }
     require(!map.size() && map.take(3) == frames, "exhaust sparse frame set");
+    u64 invalid[] = {frames};
+    require(map.give_many(nullptr, 0) && !map.give_many(invalid, 1), "batch bounds");
+    u64 dense[frames];
     for (unsigned i = 0; i < frames; ++i)
-        require(map.give(i), "add dense frame");
+        dense[i] = i * 127 % frames;
+    require(map.give_many(dense, frames) && map.size() == frames, "shuffled batch");
+    require(!map.give_many(dense, frames) && map.size() == frames, "batch duplicate");
 
     // A different CPU returns each batch. The next allocation round must
     // see the full set again, including when everybody prefers one arena.
-    unsigned held[cpus][frames / cpus]{};
+    u64 held[cpus][frames / cpus]{};
     std::barrier phase(cpus);
     std::jthread workers[cpus];
     for (unsigned cpu = 0; cpu < cpus; ++cpu) {
@@ -87,8 +127,12 @@ void frame_map() {
                 phase.arrive_and_wait();
                 require(!map.size() && map.take(cpu) == frames, "all frames in use");
                 phase.arrive_and_wait();
-                for (auto frame : held[(cpu + 1) % cpus])
-                    require(map.give(frame), "cross-CPU frame return");
+                auto &remote = held[(cpu + 1) % cpus];
+                if (round % 3)
+                    require(map.give_many(remote, frames / cpus), "cross-CPU batch return");
+                else
+                    for (auto frame : remote)
+                        require(map.give(unsigned(frame)), "cross-CPU frame return");
                 phase.arrive_and_wait();
                 require(map.size() == frames, "restored free count");
                 phase.arrive_and_wait();
@@ -285,8 +329,8 @@ void shared_publication() {
         auto region = Region::create(count * page_size);
         require(region && !region->frame(count * page_size, true), "shared bounds");
         std::barrier phase(cpus);
-        std::jthread workers[cpus];
         u64 answers[cpus]{};
+        std::jthread workers[cpus];
         for (unsigned cpu = 0; cpu < cpus; ++cpu) {
             workers[cpu] = std::jthread([&, cpu, ref = region] {
                 owner_cpu = cpu;
@@ -681,6 +725,12 @@ void retain(u64 pa) {
     ++refs(pa);
 }
 
+void FrameBatch::flush() {
+    for (unsigned i = 0; i < count_; ++i)
+        release(frames_[i]);
+    count_ = 0;
+}
+
 void release(u64 pa) {
     std::lock_guard guard(frame_guard);
     require(refs(pa) != 0, "double release");
@@ -693,6 +743,7 @@ bool unique(u64 pa) {
 } // namespace kernel::vm
 
 int main() {
+    reference_drops();
     frame_map();
     owners();
     empty();

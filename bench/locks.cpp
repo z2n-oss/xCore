@@ -1,5 +1,5 @@
 #include "../kernel/contention.hpp"
-#include "../tests/guest.hpp"
+#include "../tests/contention.hpp"
 #include <cstring>
 #include <cstdlib>
 
@@ -36,6 +36,14 @@ int main(int argc, char **argv) try {
         }
         if (workload == "shoot") {
             guest.expect("vmparallel shoot", "SHOOT PASS cpus=" + config.cpus);
+            continue;
+        }
+        if (workload == "reclaim" || workload == "parallel") {
+            if (workload == "reclaim")
+                reclaim_sample(guest.expect("parallel reclaim", "RECLAIM PASS cpus=" + config.cpus),
+                               std::stoul(config.cpus));
+            else
+                guest.expect("parallel", "PARALLEL PASS cpus=" + config.cpus);
             continue;
         }
         if (workload == "relays") {

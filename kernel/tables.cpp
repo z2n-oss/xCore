@@ -25,33 +25,39 @@ u64 leaf(u64 pa, Access access, bool owned) {
            (allows(access, Access::execute) ? 0 : nx);
 }
 
-void free_tree(u64 pa, unsigned level) {
+void free_tree(u64 pa, unsigned level, FrameBatch &frames) {
     auto *entries = direct<u64>(pa);
     for (usize i = 0; i < (level == 4 ? 256u : 512u); ++i) {
         auto entry = entries[i];
         if (!entry)
             continue;
         if (level > 1)
-            free_tree(entry & address_bits, level - 1);
+            free_tree(entry & address_bits, level - 1, frames);
         else if (entry & private_page)
-            release(entry & address_bits);
+            frames.add(entry & address_bits);
     }
-    release(pa);
+    frames.add(pa);
 }
 } // namespace
 
 Retirement::~Retirement() {
     if (pending_)
         pending_->finish();
-    while (used_)
-        release(frames_[--used_]);
+    // The FrameBatch member cannot release the final references until
+    // after this destructor body has obtained every acknowledgment.
+}
+
+void Retirement::drain(Residency &residents) {
+    residents.revoke();
+    drained_ = true;
 }
 
 void Retirement::add(u64 pa, bool table) {
-    if (used_ == capacity)
-        panic("unmap retirement overflow");
     detached_ |= table;
-    frames_[used_++] = pa;
+    if (drained_)
+        frames_.add(pa);
+    else
+        frames_.defer(pa);
 }
 
 void Retirement::publish(Residency &residents, u64 first, usize pages) {
@@ -74,8 +80,10 @@ bool PageTable::create() {
 void PageTable::destroy() {
     if (residents.readers())
         panic("resident page table destroyed");
-    if (root_)
-        free_tree(root_, 4);
+    if (root_) {
+        FrameBatch frames;
+        free_tree(root_, 4, frames);
+    }
     root_ = 0;
 }
 
@@ -235,13 +243,9 @@ void PageTable::change(u64 base, u64 end, Access access, bool erase, Retirement 
         // An untouched reservation has no translation to evict. Drain
         // once before modifying or freeing the first actual leaf.
         if (drain && !changed)
-            residents.revoke();
-        if (erase && owned) {
-            if (drain)
-                release(pa);
-            else
-                retired.add(pa);
-        }
+            retired.drain(residents);
+        if (erase && owned)
+            retired.add(pa);
         entry = updated;
         changed = true;
         return true;
@@ -255,7 +259,7 @@ void PageTable::change(u64 base, u64 end, Access access, bool erase, Retirement 
         if (erase)
             path.prune(1, &retired);
     } else {
-        visit(base, end, erase, edit, drain ? nullptr : &retired);
+        visit(base, end, erase, edit, &retired);
     }
     if (changed && !drain)
         retired.publish(residents, base, count);

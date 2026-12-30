@@ -145,6 +145,7 @@ void stress(Guest &guest, const Config &config) {
     target_sample(guest.expect("targets", "TARGETS PASS cpus=" + config.cpus), cpus);
     sparse_sample(guest.expect("sparse", "SPARSE PASS cpus=" + config.cpus), cpus);
     sparse_sample(guest.expect("sparse stride", "STRIDE PASS cpus=" + config.cpus), cpus);
+    reclaim_sample(guest.expect("parallel reclaim", "RECLAIM PASS cpus=" + config.cpus), cpus);
     alias_sample(guest.expect("aliases", "ALIASES PASS cpus=" + config.cpus), cpus);
     const auto streams = guest.expect("streams", "STREAMS PASS cpus=" + config.cpus);
     require(field(streams, "batch=") == 16 && field(streams, "echo=") == 32768 &&
