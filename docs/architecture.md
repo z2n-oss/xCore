@@ -1,0 +1,85 @@
+# How xCore runs a command
+
+Start at the [serial prompt](guide.md) and type `hello Alice`. This short
+path crosses most of the system.
+
+1. The serial driver receives an interrupt event. It reads the UART and
+   replies to the shell's outstanding input request.
+2. The shell parses the command and sends a launch request to the supervisor.
+   Its control capability authorizes the operation.
+3. The supervisor finds `hello` in the boot archive, selects the new
+   process's capabilities and asks the kernel to start the image.
+4. The kernel creates an address space, establishes the initial stack and
+   message rings and schedules a user thread. The C++ runtime installs TLS,
+   runs constructors and calls `app_main`.
+5. The program sends its greeting to the serial service. When it exits, the
+   kernel reclaims the process and emits an exit event. The supervisor
+   completes the original launch request, and the shell prints a new prompt.
+
+## Who owns what
+
+| Component | Responsibility | Source |
+| --- | --- | --- |
+| Firmware adapter | Read separate files or embedded sections, establish CPU state and hand off XCBP | [UEFI](../boot/uefi/main.cpp) |
+| Microkernel | Address spaces, threads, preemption, interrupts, capabilities, IPC and initial ELF mappings | [Kernel](../kernel/) |
+| Supervisor | Launch policy, capability grants, service replacement and tmpfs backing memory | [init](../user/init.cpp) |
+| Serial service | COM1 register access, interrupt acknowledgement and terminal I/O | [serial](../user/serial.cpp) |
+| File service | Directory lookup, file operations, read-only archive and RAM tree | [tmpfs](../user/tmpfs.hpp) |
+| Shell | Command parsing and current working directory | [shell](../user/shell.cpp) |
+| Runtime | Symbol resolution, TLS, C++ lifetime and dynamic allocation | [linker](../user/linker/), [CRT](../user/runtime.cpp), [heap](../user/heap.cpp) |
+
+## When a service disappears
+
+Run `crash tmpfs`. The file service receives a control request and takes an
+invalid-instruction fault. The kernel stops the process, detaches its endpoint
+and completes pending calls with a peer-disconnected status. It informs the
+supervisor. The supervisor restarts the service with the original endpoint
+and a handle to the original memory object. The client can then submit a
+fresh request.
+
+Each mutable file slot has two copies. A writer prepares the inactive copy,
+then publishes one selector. A failure before publication leaves the old
+copy visible. A failure after publication but before a reply can leave a
+completed write whose caller never received confirmation. An application
+should check the result before repeating an append. See the
+[tmpfs decision](adrs/0003-tmpfs-lifetime.md).
+
+## When two threads run together
+
+Each CPU has its own timer, kernel stack and current thread. A runnable
+thread's affinity mask determines which CPUs may select it. The scheduler
+picks the oldest eligible thread. User code can run on multiple CPUs at once.
+A fair ticket lock currently serializes kernel transitions, so contention
+can increase with CPU count.
+
+A CPU drops its user address space on a trap before taking the lock.
+Removing access to a page requires any other CPU using the same root to
+leave it. That lets the kernel reclaim page tables and replace private COW
+translations without leaving stale user access. See the
+[SMP](adrs/0005-smp-transitions.md) and [memory](adrs/0007-memory.md) decisions.
+
+## How messages move
+
+The [event loop](../include/xc/events.hpp) owns a writable submission ring
+and a read-only completion ring. Each holds 16 entries. A client can submit a
+batch, do other work and collect completions by cookie. It can also use a
+blocking convenience function when it has no other work in flight.
+
+The kernel validates the handle, copies the request and reserves a completion
+credit. A server receives a single-use reply token. A full queue reports
+backpressure. A timeout ends the wait and leaves admitted work outstanding.
+A message can grant fewer rights to a shared memory object. File and driver
+operations live in the [service protocol](../user/protocol.hpp).
+
+## Limits of this baseline
+
+The initial system targets QEMU q35, x86-64, UEFI and a direct map of the
+first 4 GiB. It uses 4 KiB pages, a 5 ms timer quantum, up to 32 process
+slots, 96 thread slots, 16 threads per process and 48 capability slots per
+process. The RAM tree contains 64 slots including the root, boot and tmp
+directories. A writable file holds up to 4096 bytes.
+
+The supervisor is the root of the service tree. Losing it or taking a fatal
+kernel exception stops the system. Tolerating a corrupt supervisor, restoring
+files across power loss, and running existing POSIX binaries are outside the
+current [scope](specs/xcore.md).

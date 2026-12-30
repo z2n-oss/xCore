@@ -1,0 +1,124 @@
+# First boot
+
+This guide takes you from a checkout to a running xCore shell. Commands in
+`sh` blocks run on the host. Commands after `xcore>` run inside the guest.
+
+## Prepare the host
+
+Use x86-64 Linux with a C++23 host standard library and the following tools.
+The package names in the right column apply to Arch Linux.
+
+| Purpose | Tools | Arch packages |
+| --- | --- | --- |
+| Build | xmake 3.x, Clang, LLD and LLVM | `xmake clang lld llvm` |
+| Run | QEMU for x86-64 and UEFI firmware | `qemu-base edk2-ovmf` |
+| Check style | clang-format and clang-tidy | `clang` |
+
+The build uses xmake Lua, C++23 and assembly. It runs offline. QEMU uses a
+serial terminal, 256 MiB of guest RAM, two virtual CPUs and a q35 machine.
+The default firmware path is `/usr/share/edk2/x64/OVMF.4m.fd`. If your
+distribution stores a compatible OVMF image elsewhere, set the path first.
+
+```sh
+export XCORE_OVMF=/path/to/OVMF.fd
+```
+
+## Build and run
+
+From the repository root, run the following commands.
+
+```sh
+xmake
+xmake run image
+```
+
+The first build also compiles the host packaging tool. Firmware messages
+appear on the terminal. When the shell is ready it shows a banner and the
+`xcore>` prompt. Type `help` for a short command list.
+
+| Command | Artifact under `build/debug/` | How it boots |
+| --- | --- | --- |
+| `xmake run image` | `xcore.img` | A read-only FAT32 firmware volume holds the UEFI adapter, configuration, kernel and archive as separate files. |
+| `xmake run efi` | `xcore.efi` | A single EFI application embeds the kernel, archive and configuration. QEMU exposes it at the UEFI fallback path on a temporary FAT32 volume. |
+
+Firmware reads FAT32 before entering the kernel. xCore receives an in-memory
+boot archive and uses only tmpfs at runtime. The FAT32 format belongs to the
+host packaging tool.
+
+Both paths use the [same handoff to the kernel](specs/boot.md). The EFI
+file uses xCore's own section names. Use `xmake build image` or
+`xmake build efi` to build just one format.
+
+The default accelerator is `auto`. The launcher checks whether it can open
+`/dev/kvm` for reading and writing, and selects KVM with the host CPU model
+when available. Otherwise it uses multi-threaded TCG with the max CPU model.
+You can choose explicitly and run with 2–8 CPUs.
+
+```sh
+XCORE_ACCEL=kvm XCORE_CPUS=4 xmake run image
+XCORE_ACCEL=tcg xmake run efi
+```
+
+To use an optimized build, run `xmake f -m release` followed by `xmake`.
+The artifacts move to `build/release/`. Return to the default with
+`xmake f -m debug` and rebuild.
+
+## Take a tour
+
+### Files and recovery
+
+```text
+xcore> cat /boot/welcome.txt
+xcore> mkdir /tmp/demo
+xcore> cd /tmp/demo
+xcore> write log first
+xcore> append log -second
+xcore> ls
+xcore> cat log
+first-second
+xcore> crash tmpfs
+tmpfs disconnected, replacement ready
+xcore> cat log
+first-second
+xcore> rm log
+xcore> cd ..
+xcore> rmdir demo
+```
+
+The file service owns a directory tree in RAM. The supervisor keeps a handle
+to that memory across service failures. Rebooting starts a fresh tree.
+Files under `/boot` are read-only. Use `touch` to create an empty file and
+`pwd` to show the current directory. The shell accepts plain ASCII and splits
+commands at spaces. It has no pipelines, quoting or redirection.
+
+### Processes and diagnostics
+
+| Guest command | What to expect |
+| --- | --- |
+| `ps` | Process IDs, roles and service restart counts |
+| `hello Alice` or `run hello Alice` | A standalone executable prints a greeting, process ID and CPU |
+| `bg spin` | A CPU-bound background process prints its assigned PID through the shell |
+| `kill 12` | Stops application PID 12. Use the PID from your own session. |
+| `fault page` | A test process touches the null page. The shell reports vector 14 and stays usable. |
+| `crash serial`, `crash echo` or `crash shell` | The supervisor replaces one service. A new shell starts in the root directory. |
+| `stats` | CPU timer counts, scheduling, memory, capabilities, IPC and COW counters |
+| `selftest`, `vmtest`, `forktest` | IPC and access checks, memory checks, process duplication and collection |
+| `dynamic` | Loads two shared libraries and checks TLS and C++ initialization and cleanup |
+| `smp stress` or `bench` | Parallel user work or IPC and scheduling measurements |
+| `shutdown` | Powers off the guest and returns to the host terminal |
+
+## Troubleshooting
+
+- **Missing firmware.** Check `XCORE_OVMF` in the same shell used to start xmake.
+- **KVM initialization failed.** Verify that the current environment exposes
+  `/dev/kvm`. A container or sandbox may hide the device. Use
+  `XCORE_ACCEL=tcg` to run with software emulation.
+- **No prompt.** Check the emulator terminal for firmware messages and
+  `build/debug/image.log` or `build/debug/efi.log` for the kernel debug port.
+  The serial driver starts in user space after the kernel has initialized the CPUs.
+- **A program cannot load.** Run `ls /boot` to check the image contents.
+  Programs are native xCore ELF64 files. The current [runtime](specs/runtime.md)
+  implements a specific x86-64 ABI and relocation set.
+
+Continue with the [architecture tour](architecture.md) or the
+[verification guide](verification.md).

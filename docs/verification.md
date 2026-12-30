@@ -1,0 +1,86 @@
+# Verifying xCore
+
+Start with a working [build](guide.md). The tests use the same kernel,
+programs and QEMU settings as the interactive shell. The loader test adds
+invalid programs to a private copy of the archive.
+
+## Run the suite
+
+```sh
+xmake
+xmake test
+xmake lint
+```
+
+Use `XCORE_ACCEL=tcg xmake test` to verify software emulation even on a
+KVM host. Use `XCORE_ACCEL=kvm xmake test` to require hardware acceleration.
+You can also run one case, for example `xmake test system/volume`.
+
+| Test | What it checks |
+| --- | --- |
+| `contracts/boot` | XCBP records, the boot archive and adapter configuration |
+| `runtime-contracts/elf` | ELF layout, dynamic metadata, relocations and TLS |
+| `system/volume` | Two CPUs, separate files, shell and tmpfs operations, recovery, preemption, SMP stress, measurement and a second clean boot |
+| `system/efi` | Four CPUs, embedded boot resources, applications, parallel work and reclamation |
+| `system/loader` | Truncated and incompatible ELF files, missing interpreter or library, a missing symbol and an invalid relocation, followed by valid launches |
+
+Each guest test runs in a headless QEMU process. The [driver](../tests/guest.hpp)
+sends serial commands, checks their echo and reads to the next prompt with a
+deadline. The guest powers off through the supervisor. Look in
+`build/<mode>/checks/` for the serial transcript and kernel log. For example,
+`volume-tcg.serial.txt` contains the first session and
+`volume-tcg-fresh.serial.txt` shows the new boot. These files are overwritten
+when you repeat that test with the same accelerator and mode.
+
+The stress test warms the system, then runs two rounds of the application
+suite and `smp stress`. Each stress run includes 32 rounds of shared
+increments, affinity changes, thread-local data and destructors, IPC and
+copy-on-write mappings. It checks counts for each CPU and compares live
+processes, threads, free pages, memory objects, handles and outstanding
+requests after each run. A separate workload keeps three CPU-bound programs
+busy on two CPUs and checks timer preemption.
+
+## Reading the performance numbers
+
+Run the following on a quiet host to collect three samples per accelerator.
+
+```sh
+xmake f -m release
+xmake
+XCORE_ACCEL=tcg xmake test system/volume
+XCORE_ACCEL=kvm xmake test system/volume
+```
+
+The [benchmark](../user/bench.cpp) pins its client to CPU 0. It performs 64
+warm-up calls, measures 1,024 echo round trips with fenced TSC reads and
+reports nearest-rank percentiles. It then submits groups of 1 and 16 requests,
+draining each group before submitting another. Throughput counts successful
+request/reply pairs per guest second. Each sampling window lasts at least
+250 ms on the guest's 5 ms clock, checked every 64 completions.
+
+Two threads on CPU 0 each yield 4,096 times. The scheduling column divides
+elapsed virtual TSC ticks by the change in the CPU's dispatch counter during
+the timed loop. It includes system calls, other runnable work and timer
+interrupts. This measures the full yield path. Neither the round-trip nor
+the scheduling result is a wall-clock duration in nanoseconds.
+
+### Reference run
+
+These observations come from an x86-64 Arch Linux host with Clang, LLD and
+LLVM 23.1.7, xmake 3.1.3, QEMU 11.2.0 and edk2-ovmf 202611. The release
+build used q35, 256 MiB and two vCPUs. KVM used the host CPU model and
+multi-threaded TCG used the max CPU model. The two virtual clocks can differ.
+Treat the results as observations for this setup. The tests enforce
+correctness and ordered percentiles without a throughput or latency target.
+
+| Accelerator | Sample | p50 ticks | p95 ticks | p99 ticks | RPC/s (batch 1) | RPC/s (batch 16) | Ticks/dispatch |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| KVM | 1 | 11,690 | 12,002 | 12,180 | 219,648 | 739,584 | 1,900 |
+| KVM | 2 | 11,816 | 12,176 | 12,370 | 219,904 | 740,096 | 1,903 |
+| KVM | 3 | 12,002 | 12,414 | 12,694 | 219,392 | 739,584 | 1,872 |
+| TCG | 1 | 112,414 | 121,146 | 170,652 | 22,528 | 64,256 | 30,668 |
+| TCG | 2 | 112,448 | 120,132 | 170,350 | 22,784 | 64,256 | 30,666 |
+| TCG | 3 | 112,484 | 120,448 | 160,784 | 22,784 | 64,000 | 30,163 |
+
+Both throughput columns count individual completed round trips per guest
+second.

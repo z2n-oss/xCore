@@ -1,0 +1,78 @@
+<div align="center">
+
+<img src="docs/assets/xcore.svg" width="100%" alt="xCore by Z2N Open Source">
+
+**A C++23 microkernel operating system for x86-64**
+
+[First boot](docs/guide.md) · [Architecture](docs/architecture.md) · [Tests and results](docs/verification.md) · [Documentation](docs/README.md)
+
+</div>
+
+xCore runs a serial shell, a file service and a device driver in separate
+user processes. You can crash the file service, watch its supervisor replace
+it and read back a file you just wrote. The whole session runs in headless
+QEMU.
+
+## Boot in a terminal
+
+On x86-64 Linux, install xmake 3.x, Clang, LLVM, LLD, QEMU for x86-64 and
+OVMF. The [setup guide](docs/guide.md) includes the Arch Linux package names
+and the firmware override.
+
+```sh
+xmake
+xmake run image
+```
+
+Wait for `xcore>`. The launcher selects KVM when it can open `/dev/kvm`
+and uses multi-threaded TCG otherwise. Run `xmake run efi` to boot the
+standalone EFI application.
+
+## Try a service restart
+
+```text
+xcore> write /tmp/note hello
+xcore> crash tmpfs
+tmpfs disconnected, replacement ready
+xcore> cat /tmp/note
+hello
+```
+
+The file lives in RAM for one boot. Use `ps` to see the replacement
+process, `dynamic` to run a program with shared libraries and `smp stress`
+to exercise the scheduler. Type `shutdown` to exit QEMU.
+
+## Explore the design
+
+| Start here | What to look for |
+| --- | --- |
+| [Microkernel](kernel/) | Per-process address spaces, demand paging, copy-on-write fork and preemptive SMP scheduling |
+| [IPC](include/xc/events.hpp) | Per-thread submission and completion rings with capability checks and one-shot replies |
+| [User services](user/) | The supervisor, COM1 driver, volatile file system and shell |
+| [Native runtime](docs/specs/runtime.md) | C++ objects, threads, TLS, static PIE and a user-space ELF interpreter |
+| [Boot protocol](docs/specs/boot.md) | Two UEFI image formats and one versioned kernel handoff |
+
+## Check a change
+
+```sh
+xmake test
+xmake lint
+```
+
+The tests exercise host contracts and real serial sessions. Lint runs
+clang-format and clang-tidy. See the [verification guide](docs/verification.md)
+for individual checks and performance measurements.
+
+## Project status
+
+xCore is in early development. The native ABI can change. The current target
+is QEMU q35 with UEFI and 2–8 virtual CPUs. Persistent storage, networking,
+graphics, POSIX compatibility and physical hardware support are future work.
+The [libc plan](docs/plans/libc.md) describes the next runtime milestones.
+
+[Z2N Open Source](https://github.com/z2n-oss) publishes xCore under the
+[Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for attribution.
+
+---
+
+**For coding agents** · [Repository instructions](AGENTS.md) · [Implementation log and handoff](docs/plans/xcore.md)

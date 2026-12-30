@@ -6,11 +6,12 @@
 ## Context
 
 The [first xCore system](../specs/xcore.md) needs a reproducible way to boot
-and interact on an Arch Linux host with no display and no KVM device.
+and interact in headless environments, including those without access to KVM.
 
 ## Decision
 
-Target QEMU's q35 machine with TCG, OVMF and COM1. Use the x64 UEFI removable
+Target QEMU's q35 machine with OVMF and COM1. Use KVM when available and
+keep multi-threaded TCG as a required test path. Use the x64 UEFI removable
 media path. Keep firmware interaction in the boot layer. Follow the
 [UEFI boot services contract](https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html)
 when obtaining the memory map, retrying a stale map key and handing control to

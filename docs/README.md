@@ -1,27 +1,41 @@
-# Documentation map
+# xCore documentation
 
-Use the [agent instructions](../AGENTS.md) for project-wide rules. Keep this map current when directories or workflows change.
+## Start here
 
-| Location | Purpose |
+| If you want to… | Read |
 | --- | --- |
-| [`specs/`](specs/) | Define behavior, scope, and acceptance criteria with the [spec template](specs/TEMPLATE.md). |
-| [xCore specification](specs/xcore.md) | Check the scope and acceptance criteria for the operating system. |
-| [xCore Boot Protocol](specs/boot.md) | Implement an adapter and check the x86-64 entry state. |
-| [Native runtime](specs/runtime.md) | Check the VM, ELF, TLS and process contracts. |
-| [libc port plan](plans/libc.md) | Track prerequisites and tests for a future POSIX-facing runtime. |
-| [`plans/`](plans/) | Track steps, checks, and remaining work with the [plan template](plans/TEMPLATE.md). |
-| [xCore plan](plans/xcore.md) | Follow the initial OS implementation and verification. |
-| [`adrs/`](adrs/README.md) | Look up architectural decisions or record a choice with the [ADR template](adrs/TEMPLATE.md). |
-| [`releases.md`](releases.md) | Follow the Git, version approval, and push rules. |
-| [`../CHANGELOG.md`](../CHANGELOG.md) | Record notable changes under [Unreleased](../CHANGELOG.md#unreleased). |
+| Build the system and try the serial shell | [First boot](guide.md) |
+| Follow a command through the kernel and user services | [Architecture tour](architecture.md) |
+| Run tests or interpret measurements | [Verification guide](verification.md) |
+| Understand project scope and acceptance criteria | [System specification](specs/xcore.md) |
 
-## Working on a change
+## Technical references
+
+- [Boot protocol](specs/boot.md) covers the XCBP record, machine state and image formats.
+- [Native runtime](specs/runtime.md) covers address spaces, process creation, ELF, TLS and linking.
+- [Architecture decisions](adrs/README.md) explain the design choices and trade-offs.
+- [libc roadmap](plans/libc.md) tracks prerequisites for a POSIX-facing runtime.
+
+## Project maintenance
+
+See [the changelog](../CHANGELOG.md) for changes and [the release workflow](releases.md)
+for version approval and Git conventions. Use the [specification](specs/TEMPLATE.md),
+[plan](plans/TEMPLATE.md) and [decision](adrs/TEMPLATE.md) templates when
+a change needs a new document.
+
+## For coding agents
+
+Read [AGENTS.md](../AGENTS.md) and the [implementation log](plans/xcore.md#agent-handoff)
+before editing. Keep this map current when directories or workflows change.
+Keep execution logs and agent handoffs separate from reader guides.
+
+### Working on a change
 
 1. **Before starting**, read the relevant documents and check the implementation. Reuse existing documents where possible. A small correction may need only an edit to the affected file.
 2. **During the work**, save agreed behavior in the spec and significant architectural decisions in ADRs. For multi-step tasks, update the plan as steps finish or blockers appear. Keep the changelog current.
 3. **At each checkpoint**, run the relevant checks and record the results. Compare the outcome with the acceptance criteria. If work remains, leave the next action and any verification gaps in the plan.
 
-## Creating a document
+### Creating a document
 
 Copy the relevant `TEMPLATE.md`, replace the prompts, and remove unused sections. Use a short, descriptive filename such as `specs/csv-export.md` or `plans/csv-export.md`. Follow the [ADR numbering rules](adrs/README.md) for decisions.
 
