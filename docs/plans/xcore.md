@@ -24,7 +24,10 @@ and verify it with C++26, assembly, Clang/LLVM, xmake and headless QEMU.
 - [x] Move I/O and interrupt assignments to user space and authorize privileged calls with explicit handles.
 - [x] Compile service definitions into the boot archive, implement supervision and test long-running services, one-shot jobs and periodic jobs.
 - [x] Capture actual operation traces, compare indexing strategies and quantify their trade-offs.
-- [ ] Index memory, task, wait and IPC paths. Narrow lock scope, run independent kernel work in parallel and measure it.
+- [x] Index memory, task, wait and IPC paths. Narrow lock scope, run independent kernel work in parallel and measure it.
+- [ ] Measure nested and contended locks in an instrumented build and collect a multithreaded baseline including tail latency.
+- [ ] Separate local scheduling, deadlines and cross-CPU wakeups from shared routing. Revisit VM revocation, page publication and allocation.
+- [ ] Compare candidates in KVM with 2, 4 and 8 CPUs, including rejection and reclamation checks.
 - [ ] Verify the agreed system and document how to reproduce the checks.
 
 ## Verification
@@ -101,7 +104,8 @@ results at each layer.
 | Service reply loop | All 14 KVM and host checks and lint passed. Repeating the service suite twice and the eight-CPU suite once passed. An early build let a self-restart notice precede the acknowledgement. The supervisor now acknowledges it immediately. The test repeats shell restarts three times. Sanitized host coverage includes a full SQ and CQ together and deadline accounting after revoked tokens. |
 | Page-table control | All 14 checks passed. A new guest test covers 512 contiguous leaves, 512 scattered leaves and 32 snapshots. Warming the first sparse test before measuring prevents an executable page fault from skewing exact reclamation counts. The scaling driver captured nine control samples per topology. |
 | Page-table reclamation | All 14 checks passed with KVM, followed by a second eight-CPU run. Host ownership passed ASan, UBSan, LeakSanitizer and TSan. The [six builds](../benchmarks/README.md#page-table-reclamation) cover 162 guest samples. The selected checked build reduced two-CPU dense drop from 967,064 to 301,172 ticks. Tests exercise all 512 slots, protected leaves, allocation failure at each level and offset sparse snapshots. |
+| Concurrent tracing | The index test now reads snapshots during eight concurrent appends. It passed with TSan. Separate KVM profile boots produced 7,642 records on four CPUs and 10,822 on eight CPUs. |
 
 ## Agent handoff
 
-Audit remaining syscall and asynchronous operation costs, then refresh the guide and reproduce end-to-end measurements.
+Add explicit lock instrumentation in a separate kernel and capture pre-change workload data.

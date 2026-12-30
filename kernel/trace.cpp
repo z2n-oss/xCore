@@ -2,9 +2,7 @@
 #ifdef XCORE_PROFILE
 namespace kernel::trace {
 namespace {
-constexpr u32 limit = 65536;
-Record records[limit];
-u32 used;
+constinit Buffer<65536> buffer;
 
 void emit(const void *data, usize bytes) {
     asm volatile("rep outsb" : "+S"(data), "+c"(bytes) : "d"(u16(0xe9)) : "memory");
@@ -12,15 +10,15 @@ void emit(const void *data, usize bytes) {
 } // namespace
 
 void append(Record record) {
-    const auto i = __atomic_fetch_add(&used, 1, __ATOMIC_RELAXED);
-    if (i < limit)
-        records[i] = record;
+    buffer.append(record);
 }
 
 void dump() {
-    Header header{"XCTRACE", sizeof(Record), used};
+    const auto [records, count, overflow] = buffer.snapshot();
+    // Keep overflowing profiles distinguishable from complete recordings.
+    Header header{"XCTRACE", sizeof(Record), count + unsigned(overflow)};
     emit(&header, sizeof(header));
-    emit(records, min(used, limit) * sizeof(Record));
+    emit(records, count * sizeof(Record));
 }
 } // namespace kernel::trace
 #endif

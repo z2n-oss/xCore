@@ -4,7 +4,9 @@
 #include "linear.hpp"
 #include "../kernel/index/packed.hpp"
 #include "adaptive.hpp"
+#include <barrier>
 #include <chrono>
+#include <thread>
 #include <cstdlib>
 #include <iomanip>
 #include <memory>
@@ -266,6 +268,37 @@ void pin() {
     std::cerr << "pinned host CPU " << cpu << '\n';
 }
 
+void publication() {
+    constexpr unsigned writers = 8, per_cpu = 512, limit = writers * per_cpu;
+    kernel::trace::Buffer<limit> buffer;
+    std::barrier start(writers + 1);
+    std::jthread jobs[writers];
+    for (unsigned i = 0; i < writers; ++i)
+        jobs[i] = std::jthread([&, i] {
+            start.arrive_and_wait();
+            for (u64 j = 0; j < per_cpu; ++j)
+                buffer.append({Op::page, i, j, ~j, i + j, j * 3});
+        });
+    start.arrive_and_wait();
+    unsigned next[writers]{};
+    unsigned read = 0;
+    while (read != limit) {
+        auto [data, count, overflow] = buffer.snapshot();
+        require(!overflow && count >= read, "inconsistent trace snapshot");
+        for (; read < count; ++read) {
+            const auto &r = data[read];
+            require(r.op == Op::page && r.source < writers && r.a == next[r.source]++ &&
+                        r.b == ~r.a && r.c == r.source + r.a && r.d == r.a * 3,
+                    "partial trace record");
+        }
+    }
+    for (const auto n : next)
+        require(n == per_cpu, "incomplete producer");
+    buffer.append({});
+    const auto full = buffer.snapshot();
+    require(full.overflow && full.count == limit, "trace overflow");
+}
+
 void report(const Workload &work, std::mt19937 &random) {
     constexpr auto size = std::size(candidates);
     constexpr unsigned rounds = 9;
@@ -301,6 +334,7 @@ void report(const Workload &work, std::mt19937 &random) {
 int main(int argc, char **argv) try {
     using namespace bench;
     if (argc == 1) {
+        publication();
         validate();
         std::cout << "index model, invariants and allocation failure checks passed\n";
         return 0;
