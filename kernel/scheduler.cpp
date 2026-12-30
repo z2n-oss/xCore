@@ -116,9 +116,9 @@ struct Return {
     }
 };
 
-// Queries have no wait points and never walk user pointers. The active
+// Local calls have no wait points and never walk user pointers. The active
 // root stays published until the CPU can handle a revocation interrupt.
-bool query(arch::Frame &frame, const Thread &t, unsigned index) {
+bool local_call(arch::Frame &frame, Thread &t, unsigned index) {
     switch (Call(frame.rax)) {
     case Call::enter: {
         // Only this executing thread advances submitted and consumed.
@@ -146,6 +146,22 @@ bool query(arch::Frame &frame, const Thread &t, unsigned index) {
         break;
     case Call::get_thread_pointer:
         frame.rax = t.thread_pointer;
+        break;
+    case Call::set_thread_pointer:
+        if (frame.rdi >= vm::user_end) {
+            frame.rax = result(Status::invalid);
+            break;
+        }
+        if (t.thread_pointer != frame.rdi) {
+            t.thread_pointer = cpus[index].fs_base = frame.rdi;
+            arch::write_msr(0xc0000100, frame.rdi);
+        }
+        frame.rax = 0;
+        break;
+    case Call::affinity:
+        if (frame.rsi || (frame.rdi && frame.rdi != t.id))
+            return false;
+        frame.rax = __atomic_load_n(&t.affinity, __ATOMIC_ACQUIRE);
         break;
     default:
         return false;
@@ -328,7 +344,7 @@ static Return transition(arch::Frame *frame) {
     const auto vector = frame->vector;
     const bool syscall = current && vector == arch::syscall_vector && frame->rip < vm::user_end &&
                          frame->rsp < vm::user_end;
-    if (syscall && query(*frame, *current, index))
+    if (syscall && local_call(*frame, *current, index))
         return {frame};
     if (!(frame->cs & 3) && (frame->vector < 32 || current)) {
         log("kernel exception on CPU ");

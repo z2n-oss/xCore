@@ -126,7 +126,12 @@ bool run() {
             }) ||
         !series.measure(
             "tls", [] { return invoke(Call::get_thread_pointer); },
-            [tp](i64 v) { return u64(v) == tp; }))
+            [tp](i64 v) { return u64(v) == tp; }) ||
+        !series.measure("set_tls", [tp] { return invoke(Call::set_thread_pointer, tp); }) ||
+        !series.measure(
+            "affinity", [] { return invoke(Call::affinity, 0, 0); },
+            [](i64 v) { return v == 1; }) ||
+        set_thread_pointer(~u64{}) != Status::invalid || thread_pointer() != tp)
         return false;
 
     auto rings = current_rings();

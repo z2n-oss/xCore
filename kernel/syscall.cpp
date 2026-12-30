@@ -50,12 +50,18 @@ i64 wait_word(Thread &t, u64 va, u32 expected, u64 timeout, Guard &state) {
 i64 wake_word(Process &p, u64 va, usize limit, Guard &state) {
     if (va % sizeof(u32) || !limit)
         return result(Status::invalid);
-    const auto pa = p.space.physical(va);
-    if (!pa)
+    const auto *area = p.space.lookup(va);
+    if (!area || !allows(area->access, Access::read))
         return result(Status::fault);
-    const bool shared = bool(p.space.lookup(va)->object);
+    // The VM lock excludes new private waiters. A shared alias can still
+    // have waiters in a different process, even if this process has none.
+    if (!area->object && !__atomic_load_n(&p.word_wait_count, __ATOMIC_ACQUIRE))
+        return 0;
+    const auto shared = area->object ? p.space.physical(va) : 0;
+    if (area->object && !shared)
+        return result(Status::fault);
     state.acquire(scheduler_lock);
-    return wake_waiters(p, va, shared ? pa : 0, limit);
+    return wake_waiters(p, va, shared, limit);
 }
 
 i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
@@ -165,13 +171,6 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
     case Call::thread_exit:
         end_thread(t, i32(a), state);
         return 0;
-    case Call::set_thread_pointer:
-        if (a >= vm::user_end)
-            return result(Status::invalid);
-        t.thread_pointer = a;
-        return 0;
-    case Call::get_thread_pointer:
-        return t.thread_pointer;
     case Call::join:
         return join(t, a, state);
     case Call::affinity: {
@@ -182,17 +181,13 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
             return other->affinity;
         if (b == other->affinity)
             return 0;
-        other->affinity = b;
+        __atomic_store_n(&other->affinity, b, __ATOMIC_RELEASE);
         if (other->phase == Phase::runnable)
             make_ready(*other);
         if (other->phase == Phase::executing && other != &t && !(b & (1ull << other->cpu)))
             reschedule(other->cpu);
         return 0;
     }
-    case Call::self:
-        return t.id;
-    case Call::core:
-        return arch::cpu();
     case Call::yield:
         make_ready(t);
         return 0;
@@ -202,8 +197,6 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
         else
             t.block(Phase::sleep, a);
         return 0;
-    case Call::clock:
-        return stats.uptime_ms;
     case Call::stats: {
         auto snapshot = stats;
         state.reset();

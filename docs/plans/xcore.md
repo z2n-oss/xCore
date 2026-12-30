@@ -95,7 +95,8 @@ results at each layer.
 | IPC staging and publication | All 13 KVM and host checks passed. IPC and VM models passed ASan, UBSan and LeakSanitizer. Lint checked 84 entries after making the root handoff precondition explicit, checking the tree successor and removing benchmark copies. A four-CPU stream median fell from 25.50M to 16.31M ticks. Exclusive endpoint locks lost to shared batch validation. |
 | Frame arenas | All 13 KVM and host checks, another eight-CPU suite and the sanitized rollback test passed. Eight band sizes and an interleaved repeat covered 297 synchronized workloads. On eight CPUs the 64-page median fell from 30.44M to 13.60M ticks and the repeat fell from 31.12M to 13.65M. |
 | Deferred region destruction | The full KVM suite and the sanitized IPC model passed. The host allocator now requires an available scheduler lock at both allocation and free. Cancelling 16 distinct resident grants on either endpoint returns all data and slab pages. ThreadSanitizer also passed the concurrent frame and rollback tests. |
+| Thread and wait calls | All 13 KVM and host checks passed. Three two-CPU medians fell from 238 to 190 ticks for setting the current TLS base, 232 to 190 for querying affinity and 254 to 220 for an empty private wake. Invalid, protected and unmapped words still fail. |
 
 ## Agent handoff
 
-Review register-only operations, wakeups and serial transmit polling.
+Measure direct reads from kernel-published read-only state against native calls. Replace serial transmit polling.

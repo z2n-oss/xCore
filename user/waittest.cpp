@@ -94,6 +94,17 @@ class Waiters {
     }
 };
 
+bool empty_wake() {
+    auto page = Mapping::allocate(1);
+    if (!page)
+        return false;
+    const auto va = page->address();
+    return wake(va) == 0 && wake(va + 1) == i32(Status::invalid) &&
+           wake(va, 0) == i32(Status::invalid) && page->protect(Access::none) == Status::ok &&
+           wake(va) == i32(Status::fault) && page->unmap() == Status::ok &&
+           wake(va) == i32(Status::fault);
+}
+
 bool expiry() {
     EventLoop loop;
     Event event{};
@@ -214,8 +225,11 @@ int app_main(const abi::Startup &) {
         bool (*run)();
     };
 
-    constexpr Test tests[] = {
-        {"expiry", expiry}, {"keys", keys}, {"cancel", cancel}, {"processes", processes}};
+    constexpr Test tests[] = {{"empty", empty_wake},
+                              {"expiry", expiry},
+                              {"keys", keys},
+                              {"cancel", cancel},
+                              {"processes", processes}};
     for (auto test : tests)
         if (!test.run()) {
             Text<64> failure;

@@ -139,8 +139,8 @@ void stress(Guest &guest, const Config &config) {
 void syscall_measurements(Guest &guest) {
     const auto text = guest.expect("sysbench", "SYSBENCH PASS");
     for (const std::string name :
-         {"timer", "self", "core", "clock", "tls", "enter", "poll", "describe", "stats", "wake",
-          "wait_mismatch", "protect", "yield"}) {
+         {"timer", "self", "core", "clock", "tls", "set_tls", "affinity", "enter", "poll",
+          "describe", "stats", "wake", "wait_mismatch", "protect", "yield"}) {
         const auto tag = "syscall op=" + name + " cpu=0 n=1024 ";
         contains(text, tag);
         const auto start = text.find(tag);
