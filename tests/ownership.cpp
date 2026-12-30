@@ -2,6 +2,7 @@
 #include "../kernel/index/frames.hpp"
 #include <barrier>
 #include <thread>
+#include <mutex>
 #include "../kernel/log.hpp"
 #include "../kernel/arch/x86_64/platform.hpp"
 #include <cstdio>
@@ -22,6 +23,8 @@ struct alignas(page_size) Page {
 Page pages[128]{};
 u32 references[128]{};
 int budget = -1;
+std::mutex frame_guard;
+thread_local unsigned owner_cpu{};
 bool simulate_remote, pending;
 usize published_count;
 
@@ -216,6 +219,56 @@ void independent() {
             "independent unmap under pressure");
 }
 
+void pools() {
+    using Areas = Pool<Area>;
+    constexpr auto cpus = kernel::arch::max_cpus;
+    const auto before = free_count();
+    {
+        auto local = Areas::take();
+        require(local && free_count() + 1 == before, "local slab allocation");
+        budget = 0;
+        owner_cpu = cpus - 1;
+        auto remote = Areas::take();
+        require(remote && free_count() + 1 == before, "borrow a slot under pressure");
+        budget = -1;
+        owner_cpu = 0;
+    }
+    require(free_count() == before, "return remote slot");
+    constexpr unsigned count = 2 * Areas::capacity + 1;
+    Areas::Item items[cpus][count];
+    std::barrier sync(cpus);
+    std::jthread workers[cpus];
+    for (unsigned cpu = 0; cpu < cpus; ++cpu) {
+        workers[cpu] = std::jthread([&, cpu] {
+            owner_cpu = cpu;
+            for (unsigned round = 1; round <= 128; ++round) {
+                for (unsigned i = 0; i < count; ++i) {
+                    auto item = Areas::take();
+                    require(item && !item->offset, "initialized remote slot");
+                    item->offset = (u64(round) << 32) | (cpu * count + i);
+                    items[cpu][i] = std::move(item);
+                }
+                sync.arrive_and_wait();
+                // Returns from several CPUs race owner allocations, including
+                // the last slot on a slab and the first slot after rollover.
+                for (unsigned i = 0; i < count; ++i) {
+                    const auto peer = (cpu + i + round) % cpus;
+                    auto &item = items[peer][i];
+                    require(item->offset == ((u64(round) << 32) | (peer * count + i)),
+                            "unique slot ownership");
+                    item.reset();
+                    auto extra = Areas::take();
+                    require(extra && !extra->offset, "concurrent fresh slot");
+                }
+                sync.arrive_and_wait();
+            }
+        });
+    }
+    for (auto &w : workers)
+        w.join();
+    require(free_count() == before, "leaked arena slab");
+}
+
 void retirement() {
     static_assert(!std::is_copy_constructible_v<Retirement>);
     static_assert(!std::is_copy_constructible_v<RetiredAreas>);
@@ -355,7 +408,7 @@ bool snapshot(int limit) {
 
 namespace kernel {
 unsigned arch::cpu() {
-    return 0;
+    return owner_cpu;
 }
 
 [[noreturn]] void panic(const char *reason) {
@@ -401,6 +454,7 @@ usize free_count() {
 }
 
 u64 allocate() {
+    std::lock_guard guard(frame_guard);
     if (!budget)
         return 0;
     if (budget > 0)
@@ -428,6 +482,7 @@ void retain(u64 pa) {
 }
 
 void release(u64 pa) {
+    std::lock_guard guard(frame_guard);
     require(refs(pa) != 0, "double release");
     --refs(pa);
 }
@@ -444,6 +499,8 @@ int main() {
     split();
     empty();
     independent();
+    empty();
+    pools();
     empty();
     retirement();
     empty();

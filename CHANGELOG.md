@@ -48,6 +48,7 @@
 - Each CPU owns its ready FIFO and timers. Siblings rotate without a shared lock. Cross-CPU notifications coalesce, and idle CPUs receive eligible work from busy peers.
 - Targeted TLB invalidation overlaps interval edits with remote work, holds frames until acknowledgment and batches permission changes. The KVM range sweep measures both the writer and all readers.
 - Applications can create private reply channels and pass send-only handles to children. KVM tests measure colocated and cross-CPU RPC, concurrent shared pages and per-workload lock contention.
+- CPU-owned slab lists support remote returns and low-memory borrowing. The allocator benchmark compares two atomic bitmaps and two hot-word caches against the striped frame map.
 
 ### Fixed
 

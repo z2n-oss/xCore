@@ -293,6 +293,10 @@ benchmark("index", "indexes")
 benchmark("scheduler", "scheduler")
 benchmark("pages", "pages")
 
+host_tool("frames-bench", "bench/frames.cpp")
+    add_tests("frames")
+target_end()
+
 host_tool("scaling", "bench/scaling.cpp")
     add_deps("image", {inherit = false})
     on_run("tools.run")

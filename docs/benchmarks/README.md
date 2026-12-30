@@ -425,3 +425,64 @@ Four pages is a measured compromise. At eight CPUs, going from a
 8,080 to 9,152 in that comparison. The reload variant had a small total
 advantage on two CPUs. Recheck the cutoff when changing the APIC, PCID
 or paging policy.
+
+## Frame ownership and typed pools
+
+The [frame runner](../../bench/frames.cpp) exercises the production
+striped bitmap, two atomic bitmaps and two caches. All use 64-frame
+bands and eight arenas. The caches give each CPU one hot bitmap word of
+32 or 64 frames and share the backing lists. Remote steals synchronize
+with rotations. The atomic variants use leaf updates to transfer ownership
+and repair search hints eagerly or lazily.
+
+```sh
+xmake build frames-bench
+xmake test frames-bench/frames
+build/release/frames-bench bench 42 > frames-42.csv
+```
+
+Repeat with 17 and 93. The [host samples](frame-ownership.csv) used
+Clang with C++26 and `-O2`. The worker set prefers distinct physical
+cores. Each candidate runs once to warm up and nine times in randomized
+order. Numbers are median elapsed nanoseconds per operation across all
+eight workers, taking a median per seed and then across seeds. The
+barrier control is reported separately in the CSV. Copy and zero include
+data movement in the allocation phase.
+
+| Workload | Ticket | Eager | Lazy | Cache 32 | Cache 64 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Local | 2.33 | 3.89 | 3.68 | 2.38 | 2.21 |
+| Cross-CPU return | 2.34 | 3.91 | 3.89 | 2.61 | 2.58 |
+| One preferred arena | 140.84 | 47.71 | 45.61 | 140.62 | 136.90 |
+| Repeated immediate returns | 141.46 | 45.81 | 44.01 | 171.22 | 167.63 |
+| Exhaustion | 120.77 | 126.97 | 121.80 | 131.09 | 130.77 |
+| Zero | 14.39 | 15.17 | 15.17 | 13.50 | 12.56 |
+| Copy | 25.24 | 25.91 | 25.97 | 24.35 | 23.78 |
+
+The [guest trials](frame-guests.csv) replaced only the physical frame
+map and passed the CPU number to cache returns, with no owner during boot.
+They ran KVM with the CPU sets above, first in the order shown and again
+in reverse order. Each cell is the median of 18 guest elapsed times in
+TSC ticks. `parallel` runs one COW worker per CPU. `tables` has a single
+client. `aliases` uses separate address spaces to access the same objects.
+
+| Candidate | Parallel 2 | Parallel 4 | Parallel 8 | Tables 8 | Aliases 8 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ticket | 7,010,700 | 7,047,852 | 9,341,267 | 3,366,558 | 10,495,387 |
+| Eager | 6,961,145 | 7,156,490 | 9,462,268 | 3,408,914 | 10,619,161 |
+| Lazy | 6,935,883 | 7,146,266 | 9,386,063 | 3,364,646 | 10,566,708 |
+| Cache 32 | 6,916,157 | 7,949,609 | 9,295,534 | 3,413,861 | 10,550,792 |
+| Cache 64 | 6,884,655 | 7,041,678 | 9,485,413 | 3,393,743 | 10,266,462 |
+
+The shared-arena synthetic workload favors atomic leaves. In the guest
+the existing arena selection usually prevents that contention. The
+cache-32 four-CPU result includes a slow first boot. Keep the current
+striped ticket locks. No challenger consistently improves the guest
+workloads, and the caches complicate pressure accounting and remote reuse.
+
+Typed pools showed much more contention. They now choose one non-full
+slab list per CPU. A cross-CPU release follows the owner stored in the
+slab. Growth happens outside its lock. Empty slabs release their frame
+immediately. Under allocation failure a CPU can borrow a free slot from
+any arena. The host ownership test covers simultaneous local allocation,
+remote release, and recovery with a zero allocation budget.
