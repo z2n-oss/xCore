@@ -10,7 +10,7 @@ and verify it with C++23, assembly, Clang/LLVM, xmake and headless QEMU.
 - [x] Check the repository, project rules and available host tools.
 - [x] Choose [the boot platform](../adrs/0001-boot-platform.md) and
       [service boundaries](../adrs/0002-user-services.md).
-- [ ] Finalize the program, thread, recovery and measurement contracts.
+- [x] Finalize the program, thread, recovery and measurement contracts.
 - [ ] Boot a freestanding kernel through OVMF under TCG.
 - [ ] Bring up private address spaces, traps, timer preemption and at least
       two processors executing user code.
@@ -48,5 +48,5 @@ results at each layer.
 
 ## Handoff
 
-The boot, service and SMP boundaries are agreed. Confirm the remaining
-interface and recovery details before starting the implementation.
+The scope is agreed, including [tmpfs lifetime](../adrs/0003-tmpfs-lifetime.md).
+Start with the EFI loader, image builder and high-half kernel entry.

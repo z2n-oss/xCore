@@ -4,13 +4,17 @@
 
 Deliver an interactive baseline for a general-purpose operating system that can
 grow toward desktop and server workloads. Favor reliability and modularity while
-keeping common operations fast. Linux ABI compatibility is optional.
+keeping common operations fast. Make C++ a first-class application language.
+Leave room for future POSIX support without assuming the Linux ABI.
 
 ## Scope
 
 Build the system in C++23 and assembly with Clang/LLVM and xmake. Target
 x86-64 on a QEMU q35 machine with UEFI firmware. The full interaction must work
 over the serial port without a display or hardware virtualization.
+Use xmake Lua, C++23 and assembly throughout the build, packaging and tests.
+Deliver a bootable image, commands to run and test it, and English documentation.
+Graphics, networking, hardware deployment and persistent storage are deferred.
 
 Keep address spaces, threads, scheduling, authority checks, IPC, interrupt
 delivery and basic image loading in the microkernel. Run process management
@@ -20,13 +24,30 @@ Use process-local capability handles to authorize communication. Prioritize
 asynchronous queues and event loops so a service can handle multiple clients
 without dedicating a thread to every connection.
 
+Load native static ELF64 programs and provide a C++ user library. The internal
+ABI can evolve. Provide asynchronous submission, one-shot replies, event waits
+with timeouts, explicit backpressure on bounded queues and transfer of shared
+memory handles with reduced rights.
+
+Expose typed APIs and scope-bound ownership in C++. Keep the syscall boundary
+independent of C++ object layouts and name mangling so that another runtime or
+a future POSIX adapter can share the underlying mechanisms.
+
 Support SMP from the first delivery. At least two virtual CPUs must be able to
 run user threads concurrently. Applications need thread creation, joining,
 synchronization and CPU affinity. Provide page allocation and reclamation and
 let processes explicitly share memory under capability control.
+Provide a CPU mask per thread, address-based wait and wake operations in the
+kernel, and mutexes and condition variables in the user library.
 
-Expose read-only boot files and a writable RAM file system with directories.
-Starting the OS again creates a fresh writable tree.
+Implement only tmpfs. Seed read-only boot files from the image and provide a
+writable directory tree in RAM. A file service restart in the same boot
+retains acknowledged writes. Starting the OS again creates a fresh tree.
+No writable disk or on-disk format is required.
+
+Run supervision in the initial user process. Restart the serial service, file
+service and shell on failure. Complete calls interrupted by server death with
+an explicit error. Let clients submit new work to the replacement.
 
 Keep the shell small. Use it as a console for launching native programs,
 managing files and exercising the system. Porting a full shell such as Bash,
@@ -42,8 +63,15 @@ this delivery.
 - Threads with disjoint affinity masks make progress on the selected processors
   and synchronize access to shared data. Two processes can exchange data
   through an explicitly granted region.
+- Queue multiple requests before receiving replies. Observe saturation, a
+  timeout, rejection of a duplicate reply and a denied writable mapping of a
+  read-only grant. Subsequent valid operations still succeed.
 - From the shell, a user can create and list directories, create, read, modify
   and delete files, and see an error when trying to edit a boot file.
+- A user fault reports its cause to the supervisor and leaves independent
+  processes running. A service crash leaves no indefinitely blocked request.
+  Restart the file service after a successful write and read the same bytes.
+  Boot again and verify that the created file is gone.
 - Automated headless runs cover end-to-end commands, fault injection,
   reclamation and SMP stress. Record IPC throughput, latency percentiles and
   a scheduling baseline with the test configuration. TCG timings are
