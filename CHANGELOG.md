@@ -47,8 +47,11 @@
 - Register-only task operations and IPC can keep the active root without taking the address-space lock. Senders own queued storage and endpoints admit up to 128 waiting requests. The shell includes dispatch, migration and shootdown workloads.
 - Each CPU owns its ready FIFO and timers. Siblings rotate without a shared lock. Cross-CPU notifications coalesce, and idle CPUs receive eligible work from busy peers.
 - Targeted TLB invalidation overlaps interval edits with remote work, holds frames until acknowledgment and batches permission changes. The KVM range sweep measures both the writer and all readers.
+- Applications can create private reply channels and pass send-only handles to children. KVM tests measure colocated and cross-CPU RPC, concurrent shared pages and per-workload lock contention.
 
 ### Fixed
+
+- Exiting a receiver thread cancels unread requests and returns their grants while preserving tokens already taken by the service.
 
 - Native fork coordinates the C++ allocator and destructor registry while another thread is using them. The child can allocate and run its TLS and exit callbacks.
 

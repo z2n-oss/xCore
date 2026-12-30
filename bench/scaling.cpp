@@ -35,7 +35,17 @@ int main(int argc, char **argv) try {
         sweep_fields += range + "_" + key;
     });
 
+    std::string alias_fields;
+    for (auto group : alias_groups)
+        for (auto suffix : {"_p50", "_p95", "_p99"}) {
+            if (!alias_fields.empty())
+                alias_fields += ',';
+            alias_fields += std::string(group) + suffix;
+        }
     const Scenario scenarios[] = {
+        {"channels", "channels", "CHANNELS", "rpc_per_gtsc,p50,p95,p99"},
+        {"cross", "channels cross", "CHANNELS", "rpc_per_gtsc,p50,p95,p99"},
+        {"aliases", "aliases", "ALIASES", alias_fields.c_str()},
         {"sweep", "vmparallel sweep", "SWEEP", sweep_fields.c_str()},
         {"parallel", "parallel", "PARALLEL", "snapshots,writes,echoes,kernel_peak"},
         {"streams", "streams", "STREAMS", "echo,tmpfs"},
@@ -68,6 +78,14 @@ int main(int argc, char **argv) try {
         samples[i] = field(text, "elapsed_tsc=");
         require(samples[i], "no elapsed ticks");
         std::cout << config.accelerator << ',' << cpus << ',' << i + 1 << ',' << samples[i] << ',';
+        if (workload == "channels" || workload == "cross") {
+            emit(channel_sample(text, cpus, workload == "cross"));
+            continue;
+        }
+        if (workload == "aliases") {
+            emit(alias_sample(text, cpus));
+            continue;
+        }
         if (workload == "sweep") {
             require(field(text, "samples=") == 128, "incomplete shootdown sweep");
             unsigned i = 0;

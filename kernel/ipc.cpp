@@ -475,6 +475,25 @@ void abandon(Thread &thread, RetiredRegions &retired) {
         unlink(request);
         --stats.in_flight;
     });
+
+    auto &server = *thread.process;
+    if (server.life != Life::running || !q.cq || !q.sq)
+        return;
+    // A consumed token may have moved to another worker. Only reclaim
+    // requests still unread in this CQ. An invalid cursor cannot move the
+    // trusted head. The old origin may already have cancelled or recycled.
+    (void)q.refresh();
+    const auto tail = q.cq->tail;
+    while (q.consumed != tail) {
+        const auto &event = q.cq->entries[q.consumed++ % depth];
+        if (event.kind != Kind::request)
+            continue;
+        if (event.memory)
+            server.close(event.memory, retired);
+        auto *r = request(event.token);
+        if (r && !r->delivery && r->target == &server)
+            complete(*r, Status::cancelled, {});
+    }
 }
 
 void disconnect(Process &process, RetiredRegions &retired) {

@@ -106,6 +106,13 @@ because later actions depend on their ordering or outcome.
 A message can grant fewer rights to a shared memory object. File and driver
 operations live in the [service protocol](../user/protocol.hpp).
 
+A process can call `create_channel()` and then `fork_process()`. The
+creator receives requests. Its child keeps a send-only handle. Closing the
+listener disconnects outstanding calls. Anonymous channels and managed
+service ports have independent quotas. Try `channels` for same-CPU pairs,
+`channels cross` for a ring of cross-CPU pairs or `channels cancel` to see
+a worker hand off one request and exit with unread requests.
+
 ## Limits of this baseline
 
 The initial system targets QEMU q35, x86-64, UEFI and a direct map of the

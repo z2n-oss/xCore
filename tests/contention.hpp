@@ -3,6 +3,42 @@
 #include <array>
 
 namespace checks {
+inline auto channel_sample(std::string_view text, uint64_t cpus, bool cross) {
+    const auto elapsed = field(text, "elapsed_tsc=");
+    const auto rate = field(text, "rpc_per_gtsc=");
+    const auto completed = field(text, "completed=");
+    require(field(text, "cross=") == cross && field(text, "pairs=") == cpus &&
+                field(text, "batch=") == 16 && field(text, "samples=") == cpus * 256 &&
+                completed == cpus * 4096 && field(text, "busy=") == cpus && elapsed &&
+                rate == completed * 1000000000ull / elapsed,
+            "incomplete private channels");
+    std::array sample{rate, field(text, "p50="), field(text, "p95="), field(text, "p99=")};
+    require(sample[1] && sample[1] <= sample[2] && sample[2] <= sample[3],
+            "unordered channel latencies");
+    return sample;
+}
+
+inline constexpr const char *alias_groups[] = {
+    "map",        "unmap",       "tiny_first", "tiny_hot",     "direct_first",
+    "direct_hot", "radix_first", "radix_hot",  "sparse_first", "sparse_hot"};
+
+inline auto alias_sample(std::string_view text, uint64_t cpus) {
+    require(field(text, "offsets=") == 384 && field(text, "maps=") == cpus * 768 &&
+                field(text, "elapsed_tsc="),
+            "incomplete shared mappings");
+    std::array<uint64_t, std::size(alias_groups) * 3> sample{};
+    unsigned pos = 0;
+    for (auto name : alias_groups) {
+        const auto key = std::string(" ") + name;
+        for (auto suffix : {"_p50=", "_p95=", "_p99="})
+            sample[pos++] = field(text, key + suffix);
+        require(sample[pos - 3] && sample[pos - 3] <= sample[pos - 2] &&
+                    sample[pos - 2] <= sample[pos - 1],
+                "unordered alias latencies");
+    }
+    return sample;
+}
+
 // Validate complete attempts and the three nearest-rank distributions
 // even when the caller is running a functional test without saving CSV.
 inline auto contention_sample(std::string_view text, uint64_t cpus) {

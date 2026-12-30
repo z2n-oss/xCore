@@ -146,7 +146,7 @@ struct Channel {
         client.life = server.life = Life::running;
         client.id = 13;
         server.id = 23;
-        auto listener = make_port(server, true);
+        auto listener = make_port(server, PortMode::bound);
         auto region = client.memory(1);
         require(listener && region, "create channel");
         memory = *region;
@@ -442,6 +442,93 @@ void cancellation() {
     next.empty();
 }
 
+void private_endpoints() {
+    std::array<Process, max_processes + 1> owners{};
+    std::array<Handle, max_processes> listeners{};
+    for (auto &p : owners)
+        p.life = Life::running;
+    auto &spare = owners.back();
+    for (unsigned i = 0; i < max_processes; ++i) {
+        auto listener = make_port(owners[i], PortMode::anonymous);
+        require(listener && owners[i].listener && owners[i].listener->anonymous,
+                "anonymous listener creation");
+        listeners[i] = *listener;
+        Handle copy{};
+        require(spare.inherit(owners[i], {*listener, Rights::send, 42}, copy) == Status::denied,
+                "private endpoint delegated a badge");
+        require(make_port(owners[i], PortMode::anonymous) == std::unexpected(Status::conflict),
+                "two private listeners");
+    }
+    require(make_port(spare, PortMode::anonymous) == std::unexpected(Status::limit),
+            "anonymous quota");
+    auto reserved = make_port(spare, PortMode::detached);
+    require(reserved && spare.close(*reserved) == Status::ok, "managed quota");
+
+    // Keep the child-side send handle alive across close and slot reuse.
+    auto send = spare.grant(*owners[0].listener, 0, Rights::send);
+    Endpoint client(spare, 0);
+    require(client.loop.post(send, cookie(7), {}) == Status::ok, "submit to private port");
+    client.wait();
+    require(owners[0].close(listeners[0]) == Status::ok && !owners[0].listener,
+            "release bound anonymous listener");
+    client.response(7, Status::peer_closed);
+    require(make_port(owners[0], PortMode::anonymous) == std::unexpected(Status::limit),
+            "old send handle pins disconnected listener");
+    require(spare.close(send) == Status::ok, "release last peer");
+    auto replacement = make_port(owners[0], PortMode::anonymous);
+    require(replacement && *replacement != listeners[0], "listener generation");
+    listeners[0] = *replacement;
+    for (unsigned i = 0; i < listeners.size(); ++i)
+        require(owners[i].close(listeners[i]) == Status::ok, "return anonymous port");
+    require(!stats.handles && !stats.in_flight, "private endpoint cleanup");
+}
+
+void worker_exit() {
+    Channel channel;
+    Endpoint tx(channel.client, 1);
+    const auto baseline = stats.handles;
+    u64 live;
+    Handle grant;
+    {
+        Endpoint worker(channel.server, 2, ~u32{} - 2);
+        for (u32 i = 0; i < depth; ++i)
+            tx.post(channel, i, true);
+        tx.wait();
+        worker.flush();
+        const auto read = worker.receive(channel, 0);
+        live = read.token;
+        grant = read.memory;
+        require(stats.handles == baseline + depth, "published worker grants");
+    }
+    require(stats.in_flight == 1 && stats.handles == baseline + 1, "unread worker requests");
+    for (u32 i = 1; i < depth; ++i)
+        tx.response(i, Status::cancelled);
+    require(respond(channel.server, live, Status::ok, {}) == 0 &&
+                channel.server.close(grant) == Status::ok,
+            "consumed worker token and grant outlive thread");
+    tx.response(0, Status::ok);
+
+    // The client goes away and reuses its origin before the worker exits.
+    // Cancellation must still release the unread grant and leave the new
+    // token alone.
+    {
+        Endpoint worker(channel.server, 2);
+        tx.post(channel, 42, true);
+        tx.flush();
+        worker.flush();
+        abandon(tx.thread);
+        tx.post(channel, 43);
+        tx.flush();
+        worker.sq.consumed += depth + 1;
+    }
+    require(stats.handles == baseline && stats.in_flight == 1, "worker exit hit reused origin");
+    Endpoint survivor(channel.server, 3);
+    survivor.flush();
+    require(respond(channel.server, survivor.receive(channel, 43).token, Status::ok, {}) == 0,
+            "delivery after cancellation");
+    tx.response(43, Status::ok);
+}
+
 void receiver_exit() {
     Channel c;
     Endpoint rx(c.server, 1), tx(c.client, 2), other(c.client, 3);
@@ -581,7 +668,7 @@ void backpressure() {
 void partial_delivery() {
     for (u32 held = 0; held <= depth; ++held) {
         Channel c;
-        auto listener = make_port(c.client, true);
+        auto listener = make_port(c.client, PortMode::bound);
         Handle reverse;
         require(listener && c.server.inherit(c.client, {*listener, Rights::send, c.badge},
                                              reverse) == Status::ok,
@@ -783,6 +870,8 @@ int main() {
     direct_delivery();
     last_grants();
     cancellation();
+    private_endpoints();
+    worker_exit();
     receiver_exit();
     timeout();
     saturated_inbox();

@@ -339,7 +339,7 @@ Result<u32> new_thread(Process &p, u64 entry, u64 arg, u64 mask, Guard &state) {
 
 Result<u32> fork_process(Thread &caller, const arch::Frame &frame, Guard &state) {
     auto &parent = *caller.process;
-    if (parent.supervisor || parent.listener || parent.devices)
+    if (parent.supervisor || (parent.listener && !parent.listener->anonymous) || parent.devices)
         return std::unexpected(Status::denied);
     auto &q = caller.queue;
     if (!q.refresh() || q.reserved || q.cq->tail != q.consumed ||
@@ -379,10 +379,15 @@ Result<u32> fork_process(Thread &caller, const arch::Frame &frame, Guard &state)
         auto &cap = child.handles[i];
         if (cap.kind == Object::none)
             return;
-        if (cap.kind == Object::region)
+        if (cap.kind == Object::region) {
             cap.region->retain();
-        else
+        } else {
+            // Only the creating process can receive on its anonymous
+            // endpoint. Children inherit the same numeric handle to send.
+            if (cap.port->anonymous)
+                cap.rights = Rights::send;
             ++cap.port->refs;
+        }
         ++stats.handles;
     });
     t->affinity = caller.affinity;

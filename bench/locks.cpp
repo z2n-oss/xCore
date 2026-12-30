@@ -1,6 +1,7 @@
 #include "../kernel/contention.hpp"
 #include "../tests/guest.hpp"
 #include <cstring>
+#include <cstdlib>
 
 int main(int argc, char **argv) try {
     using namespace checks;
@@ -12,7 +13,23 @@ int main(int argc, char **argv) try {
     config.qemu.insert(config.qemu.end(), argv + 5, argv + argc);
     Guest guest(config);
     guest.boot(config.cpus);
+    const auto *selected = std::getenv("XCORE_WORKLOAD");
+    const std::string workload = selected ? selected : "mixed";
     for (unsigned round = 0; round < 3; ++round) {
+        if (workload == "channels" || workload == "cross") {
+            guest.expect(workload == "channels" ? "channels" : "channels cross",
+                         "CHANNELS PASS cpus=" + config.cpus);
+            continue;
+        }
+        if (workload == "aliases") {
+            guest.expect("aliases", "ALIASES PASS cpus=" + config.cpus);
+            continue;
+        }
+        if (workload == "contend") {
+            guest.expect("contend", "CONTEND PASS cpus=" + config.cpus);
+            continue;
+        }
+        require(workload == "mixed", "unknown XCORE_WORKLOAD " + workload);
         guest.expect("contend", "CONTEND PASS cpus=" + config.cpus);
         guest.expect("parallel", "PARALLEL PASS cpus=" + config.cpus);
         guest.expect("streams", "STREAMS PASS cpus=" + config.cpus);

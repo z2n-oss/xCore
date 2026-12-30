@@ -30,6 +30,18 @@ possible error. Draining a batch and waiting for more service work can
 therefore share one entry. A synchronous reply remains available when the
 service needs the delivery result before changing its own state.
 
+An ordinary process can create one private receive endpoint. The kernel
+allocates its slot from a separate pool. Only fork passes a send-only
+handle to a child. The listener cannot mint a badge or rebind a service.
+Closing the listener completes pending calls and disconnects all current
+senders. They pin the old slot until their last handle closes.
+
+An event still unread when a receiver thread exits loses its grant and
+the client gets `cancelled`. Use the checked consumer cursor and the
+kernel's read-only event copy to identify those events. Once consumed,
+a token or grant can pass to another worker in the receiving process.
+A stale token cannot affect a request that reused its origin slot.
+
 ## Alternatives
 
 A generic queue of file and socket operations would require device and file

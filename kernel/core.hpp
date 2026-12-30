@@ -37,10 +37,13 @@ struct Process;
 using vm::Region;
 using vm::RetiredRegions;
 
+enum class PortMode { detached, bound, anonymous };
+
 struct Port {
     Process *server;
     u32 refs;
     bool published;
+    bool anonymous;
 };
 
 struct Device {
@@ -220,5 +223,5 @@ i64 enter(Thread &thread, bool wait, u64 timeout, Guard &state);
 i64 respond(Process &server, u64 token, Status status, const Message &message);
 void disconnect(Process &process, RetiredRegions &retired);
 void abandon(Thread &thread, RetiredRegions &retired);
-[[nodiscard]] Result<Handle> make_port(Process &process, bool bind);
+[[nodiscard]] Result<Handle> make_port(Process &process, PortMode mode);
 } // namespace kernel

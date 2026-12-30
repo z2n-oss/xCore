@@ -4,8 +4,14 @@
 namespace kernel {
 
 namespace {
-Port ports[max_processes];
-Slots<max_processes> available_ports;
+// Anonymous listeners have an independent quota. A live send handle
+// pins the slot even if the creating server has already gone away.
+struct PortPool {
+    Port ports[max_processes];
+    Slots<max_processes> available;
+};
+
+constinit PortPool managed{}, local{};
 
 Handle install(Process &process, Object type, u32 badge, Rights rights, void *object) {
     const auto i = process.vacant.take();
@@ -38,8 +44,10 @@ void Capability::clear(Process &owner, u32 index, RetiredRegions &retired) {
         return;
     if (kind == Object::region)
         retired.drop(*region);
-    if (kind == Object::port && !--port->refs)
-        available_ports.give(port - ports);
+    if (kind == Object::port && !--port->refs) {
+        auto &pool = port->anonymous ? local : managed;
+        pool.available.give(port - pool.ports);
+    }
     if (kind == Object::io_ports || kind == Object::interrupt) {
         release_device(*device, owner, Handle{(generation << 8) | (index + 1)});
         --owner.devices;
@@ -97,8 +105,11 @@ Status Process::close(Handle handle, RetiredRegions &retired) {
     auto *cap = lookup(handle);
     if (!cap)
         return Status::denied;
-    if (cap->kind == Object::port && cap->port->server && has(cap->rights, Rights::bind))
-        return Status::busy;
+    if (cap->kind == Object::port && cap->port->server && has(cap->rights, Rights::bind)) {
+        if (!cap->port->anonymous)
+            return Status::busy;
+        disconnect(*this, retired);
+    }
     cap->clear(*this, cap - handles, retired);
     return Status::ok;
 }
@@ -130,15 +141,20 @@ Status Process::inherit(Process &from, const Grant &source, Handle &out) {
     return out ? Status::ok : Status::limit;
 }
 
-Result<Handle> make_port(Process &process, bool bind) {
+Result<Handle> make_port(Process &process, PortMode mode) {
+    const bool bind = mode != PortMode::detached;
     if (bind && process.listener)
         return std::unexpected(Status::conflict);
-    const auto slot = available_ports.take();
+    const bool anonymous = mode == PortMode::anonymous;
+    auto &pool = anonymous ? local : managed;
+    const auto slot = pool.available.take();
     if (slot == max_processes)
         return std::unexpected(Status::limit);
-    ScopeExit undo{[&] { available_ports.give(slot); }};
-    auto &port = ports[slot];
-    auto handle = process.grant(port, 0, Rights::send | Rights::bind | Rights::transfer);
+    ScopeExit undo{[&] { pool.available.give(slot); }};
+    auto &port = pool.ports[slot];
+    port = {.server = nullptr, .refs = 0, .published = false, .anonymous = anonymous};
+    const auto rights = Rights::send | Rights::bind;
+    auto handle = process.grant(port, 0, anonymous ? rights : rights | Rights::transfer);
     if (!handle)
         return std::unexpected(Status::limit);
     undo.release();

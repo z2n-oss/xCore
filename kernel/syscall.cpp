@@ -136,7 +136,7 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
     }
     case Call::publish_port: {
         auto *cap = p.lookup(Handle{u32(a)}, Object::port);
-        if (!cap || !has(cap->rights, Rights::bind))
+        if (!cap || !has(cap->rights, Rights::bind) || cap->port->anonymous)
             return result(Status::denied);
         const auto *server = cap->port->server;
         if (!server || server->id != b || server->life != Life::running)
@@ -159,8 +159,11 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
         }
         return result(Status::missing);
     case Call::make_port:
-        return p.authorized(Handle{u32(b)}, Rights::allocate_port) ? encode(make_port(p, a != 0))
-                                                                   : result(Status::denied);
+        if (a == 1 && !b)
+            return encode(make_port(p, PortMode::anonymous));
+        if (!p.authorized(Handle{u32(b)}, Rights::allocate_port))
+            return result(Status::denied);
+        return encode(make_port(p, a ? PortMode::bound : PortMode::detached));
     case Call::shutdown:
         if (!p.authorized(Handle{u32(a)}, Rights::power))
             return result(Status::denied);

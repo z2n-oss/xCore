@@ -180,6 +180,8 @@ program("vmparallel", "pie")
 program("streams", "pie")
 program("contend", "pie")
 program("dispatch", "pie")
+program("aliases", "pie")
+program("channels", "pie")
 
 table.insert(programs, "ld-xcore")
 elf("ld-xcore")

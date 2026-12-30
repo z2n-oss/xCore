@@ -11,7 +11,18 @@ inline void close_handle(Handle handle) noexcept {
 
 using UniqueHandle = UniqueResource<Handle, detail::close_handle>;
 
+// One private receive endpoint per process. A child inherits a send-only
+// handle. Closing the listener resolves pending calls with peer_closed.
+[[nodiscard]] inline Result<UniqueHandle> create_channel() {
+    return decode_value(detail::invoke(abi::Call::make_port, 1, 0)).transform([](u64 value) {
+        return UniqueHandle{Handle{u32(value)}};
+    });
+}
+
+// Managed endpoints belong to the supervisor.
 [[nodiscard]] inline Result<UniqueHandle> create_port(bool listen = false) {
+    if (!environment().authority)
+        return std::unexpected(Status::denied);
     return decode_value(detail::invoke(abi::Call::make_port, listen, environment().authority.value))
         .transform([](u64 value) { return UniqueHandle{Handle{u32(value)}}; });
 }
