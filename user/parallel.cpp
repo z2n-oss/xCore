@@ -160,7 +160,7 @@ bool worker(Team &team, u32 id, u32 cpus, u64 &elapsed) {
     return true;
 }
 
-void report(const auto &stats, u64 elapsed) {
+void report(const abi::Statistics &stats, u64 elapsed) {
     const auto completed = rounds * stats.cpus;
     Text<240> output;
     output.append("PARALLEL PASS cpus=")
@@ -176,9 +176,9 @@ void report(const auto &stats, u64 elapsed) {
         .append(" echoes=")
         .decimal(completed)
         .append(" elapsed_tsc=")
-        .decimal(elapsed);
-    if constexpr (requires { stats.kernel_parallel_peak; })
-        output.append(" kernel_parallel_peak=").decimal(stats.kernel_parallel_peak);
+        .decimal(elapsed)
+        .append(" kernel_parallel_peak=")
+        .decimal(stats.kernel_parallel_peak);
     line(output.c_str());
 }
 } // namespace

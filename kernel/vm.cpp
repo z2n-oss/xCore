@@ -202,7 +202,7 @@ Status Space::change(u64 base, u64 length, Access access, bool erase, bool inter
 }
 
 bool Space::clone_into(Space &child) {
-    synchronize(root());
+    residents().revoke();
     for (auto *area = ranges_.first(); area; area = area->next) {
         if (area->use == Use::ring || area->use == Use::startup)
             continue;
@@ -230,7 +230,7 @@ Result<u64> Space::snapshot(u64 base, u64 length) {
     const auto dest = find(length);
     if (!dest || !can_allocate())
         return std::unexpected(Status::no_memory);
-    synchronize(root());
+    residents().revoke();
     Reservation pending(*this, dest);
     for (auto cursor = base; cursor < end;) {
         const auto *source = lookup(cursor);

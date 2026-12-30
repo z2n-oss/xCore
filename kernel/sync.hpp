@@ -22,6 +22,12 @@ class TicketLock {
             arch::relax();
     }
 
+    [[nodiscard]] bool try_lock() {
+        auto serving = __atomic_load_n(&serving_, __ATOMIC_ACQUIRE);
+        return __atomic_compare_exchange_n(&issued_, &serving, serving + 1, false, __ATOMIC_RELAXED,
+                                           __ATOMIC_RELAXED);
+    }
+
     void unlock() {
         const auto next = __atomic_load_n(&serving_, __ATOMIC_RELAXED) + 1;
         __atomic_store_n(&serving_, next, __ATOMIC_RELEASE);
@@ -50,6 +56,15 @@ class [[nodiscard]] Guard {
             panic("lock already held");
         lock.lock();
         owner_ = &lock;
+    }
+
+    [[nodiscard]] bool try_acquire(TicketLock &lock) {
+        if (owner_)
+            panic("lock already held");
+        if (!lock.try_lock())
+            return false;
+        owner_ = &lock;
+        return true;
     }
 
     void reset() {

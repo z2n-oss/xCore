@@ -86,7 +86,8 @@ results at each layer.
 | Ownership review | Nine KVM and host checks passed, including fault injection in the production VM and RAII cleanup after failed links. The range candidates and core rollback cases also passed ASan, UBSan and LeakSanitizer. |
 | System-call entry and return | 13 measurements on two KVM CPUs, three runs each. Median self query fell from 1,398 to 204 ticks with 52 ticks of instrumentation. Two- and four-CPU register checks passed, including a four-CPU TCG fallback boot. |
 | Index integration and IPC delivery | All eleven KVM and host tests passed, including queue saturation, 12 waiters, stale IDs, 256 scattered shared pages and 2/4 CPU workloads. Ownership, scheduler and page-index models passed ASan, UBSan and LeakSanitizer. |
+| Parallel VM work | Twelve release checks passed, including the new eight-vCPU system test. Instrumented global locking peaked at one snapshot walk. Per-process locking reached 2/4/8. The nine-sample four-worker median fell from 21.71M to 16.61M TSC ticks with local invalidation. |
 
 ## Agent handoff
 
-Separate VM work from dispatch, shorten event paths and verify actual concurrent kernel work.
+Batch replies and waiting, reduce scheduler lock hold times in process construction and teardown, and stress same-space revocation.

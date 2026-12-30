@@ -159,10 +159,13 @@ Result<Handle> Process::memory(usize pages) {
 Result<u64> Process::map(const MapRequest &request) {
     if (!request.memory)
         return space.map(request, nullptr, Access::all);
+    Guard state(scheduler_lock);
     auto *cap = lookup(request.memory, Object::region);
     if (!cap || !has(cap->rights, Rights::read))
         return std::unexpected(Status::denied);
     const auto maximum = has(cap->rights, Rights::write) ? Access::read_write : Access::read;
-    return space.map(request, cap->region, maximum);
+    vm::RegionRef object{cap->region};
+    state.reset();
+    return space.map(request, object.get(), maximum);
 }
 } // namespace kernel

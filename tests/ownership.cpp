@@ -203,7 +203,11 @@ bool under_pressure() {
     return false;
 }
 
-void synchronize(u64) {}
+void Residency::revoke() {}
+
+void Residency::replace(u64, u64 &translation, u64 value) {
+    translation = value;
+}
 
 usize free_count() {
     usize n = 0;

@@ -295,7 +295,9 @@ class Shell {
             .append(" forks=")
             .decimal(s.forks)
             .append(" parallel_peak=")
-            .decimal(s.parallel_peak);
+            .decimal(s.parallel_peak)
+            .append(" kernel_parallel_peak=")
+            .decimal(s.kernel_parallel_peak);
         line(text.c_str());
         for (unsigned i = 0; i < s.cpus; ++i) {
             text.clear();

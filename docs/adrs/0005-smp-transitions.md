@@ -1,37 +1,51 @@
-# ADR-0005 — Serialize kernel transitions and run users in parallel
+# ADR-0005 — Separate address-space work from scheduling
 
 - **Decided on** 2026-12-30
 - **Supersedes** None
 
 ## Context
 
-[xCore](../specs/xcore.md) needs actual multiprocessor execution, thread affinity
-and safe memory reclamation. Kernel code handling a trap must avoid sleeping
-while another CPU is waiting for a kernel resource.
+[xCore](../specs/xcore.md) requires parallel execution and safe reclamation.
+A CPU waiting for a lock with interrupts masked cannot process a revocation
+interrupt from the owner. Waiting with the old root active can deadlock.
 
 ## Decision
 
-Every processor has an interrupt stack, TSS, local APIC timer and current
-thread. A trap from user space switches to a supervisor root and publishes
-that the old user translation is inactive before acquiring a fair ticket lock.
-The lock protects short kernel operations and scheduling. Blocking records
-the requested wait in the thread and transfers the CPU to another context.
+Each CPU has an interrupt stack, TSS, timer and current thread. An executing
+thread pins its process. A per-process VM lock protects mapping records,
+page-table mutations and re-entry. A shared scheduling lock orders ready
+queues, waits, process state and IPC delivery. Acquire VM before scheduling
+state. The dispatcher pins the next thread and saves the outgoing register
+state before releasing the scheduling lock. Acquire the destination VM lock
+only after that release. Private construction and teardown need no competing
+VM lock. Typed pools, shared objects and the frame bitmap have their own locks.
 
-Schedule the oldest eligible runnable thread at each quantum. Continue the
-current thread after a nonblocking call if eligible. Idle processors wait for
-interrupts. A cross-CPU wake targets an idle eligible CPU. For unmapping, force
-any other user of the same address space into a trap and wait for it to drop
-the root. Release page tables only after the last executing thread detaches.
+A register-only query has no wait point. For a call that needs VM access, try
+the lock once while the CPU is still using the caller's root. On contention,
+switch to the supervisor root and clear the CPU's residency bit before waiting.
+An uncontended operation can return through the live trap frame without a
+root switch. An interrupt leaves the user root before entering the scheduler.
+
+Before changing or retiring a translation, keep re-entry closed with the VM
+lock. For a single replacement cached only on this CPU, update the leaf and
+invalidate that page locally. Otherwise leave the root, notify all resident
+peers, wait for their bits to clear, then edit the tree. Drop a frame reference
+only after the old translation is retired.
+
+Schedule the oldest eligible thread at each quantum. A nonblocking call can
+continue on its current CPU. A waiter releases the CPU and stays indexed by
+its wake source and optional deadline. A cross-CPU wake targets an eligible
+idle CPU.
 
 ## Alternatives
 
-One processor would avoid concurrent reclamation but miss the SMP goal.
-Independent queue, object and translation locks could reduce contention at
-higher CPU counts but would add lock ordering and lifetime dependencies.
+A single transition lock simplifies ordering but serializes unrelated page
+faults. Locking individual page-table nodes would need a separate protocol
+for range edits, COW and safe node reclamation.
 
 ## Consequences
 
-User work executes in parallel and mapping teardown has a single ordering
-point. Contended kernel work scales poorly. The current fixed-size runnable
-scan and page allocation under the lock need profiling before larger workloads.
-Keep benchmarks and resource checks with the implementation.
+Independent snapshots and faults can overlap. Threads editing the same
+address space serialize. A lock holder cannot sleep. Keep CPU-state, stale
+translation, wait cancellation and resource tests alongside the
+[scaling benchmark](../benchmarks/README.md#parallel-snapshots).

@@ -28,3 +28,4 @@
 - Direct returns for register-only queries, checked SYSRETQ, FPU saves on handoff, batched translation revocation, a syscall microbenchmark and processor-state tests.
 - Indexed scheduling and deadlines, direct task lookup, wait queues by address and event source, and hierarchical free-slot maps. Shared memory adapts its page index to object size.
 - Direct IPC delivery to waiting receivers, indexed outstanding calls, and guest checks for wait cancellation, shared aliases and simultaneous snapshot workloads.
+- Per-process VM locking, CPU residency masks, local single-page invalidation and shorter syscall paths. A two-to-eight CPU guest benchmark checks kernel overlap, isolation and resource recovery.

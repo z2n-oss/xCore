@@ -117,6 +117,8 @@ class Space {
 
     u64 root() const { return pages_.root(); }
 
+    Residency &residents() { return pages_.residents; }
+
     bool create(bool system);
     void destroy();
 

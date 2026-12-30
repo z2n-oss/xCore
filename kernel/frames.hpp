@@ -21,7 +21,6 @@ void release(u64 pa);
 using OwnedFrame = UniqueResource<u64, release>;
 usize free_count();
 bool under_pressure();
-void synchronize(u64 root);
 
 // Typed pools use one physical frame per slab. Only non-full slabs are on
 // the list. Returning the last slot immediately returns its frame as well.

@@ -139,3 +139,27 @@ case the chosen index needed 36,896 bytes against 7,303,200 for two-root
 radix. Fixed hash tables also performed well on this distribution. The
 splitting implementation bounds probe lengths without a fixed capacity
 for the entire object. A failed split leaves previous mappings intact.
+
+## Parallel snapshots
+
+Run `XCORE_ACCEL=kvm XCORE_CPUS=4 xmake run scaling` in a release build.
+One worker per CPU takes 16 snapshots of 256 resident pages. In each round
+it sends a request, writes to one view, checks both views and collects the
+reply. The parent measures the synchronized workload in guest TSC ticks.
+The runner warms the guest, collects nine samples and checks resource
+counts. The peak counts overlapping kernel page-table walks after revocation.
+It is a high-water mark over the boot.
+
+| Kernel | 2 workers | 4 workers | 8 workers |
+| --- | ---: | ---: | ---: |
+| Global transition lock, 7ebc60e | 13,935,300 | 21,709,804 | 48,675,640 |
+| Per-process VM locks | 14,447,224 | 19,111,100 | 31,674,224 |
+| Plus single-page local invalidation | 12,555,846 | 16,610,030 | 31,127,940 |
+
+[Raw samples](scaling.csv) include the intermediate build. The original
+image lacked the overlap counter. An instrumented control peaked at one
+on two and four CPUs. The final variant reached 2, 4 and 8 respectively.
+The host allowed QEMU on CPUs 0,2,4,6,8,10 for two and four workers, and
+on all 12 logical CPUs for eight workers. Each column runs a different
+amount of work. Compare rows within a column. Host scheduling affects
+these results and the workload includes IPC, page copying and barriers.

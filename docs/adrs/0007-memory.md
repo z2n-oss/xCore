@@ -22,9 +22,9 @@ Private resident translations own frame references. A snapshot or process
 fork retains each resident frame and write-protects both views. Nonresident
 pages retain their initialization recipe. The first writer takes a copy if
 another reference still exists. A shared object owns its pages separately
-and allocates sparse chunks as needed. Subject to the
-[SMP ordering rule](0005-smp-transitions.md), processors leave a root before
-translation revocation, frame replacement or reclamation.
+and indexes resident pages by object size. Follow the
+[SMP ordering rule](0005-smp-transitions.md) for local invalidation,
+remote revocation and frame reclamation.
 
 ## Alternatives
 

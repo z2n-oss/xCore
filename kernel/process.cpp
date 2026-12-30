@@ -281,7 +281,7 @@ Result<u32> new_thread(Process &p, u64 entry, u64 arg, u64 mask) {
     return id;
 }
 
-Result<u32> fork_process(Thread &caller) {
+Result<u32> fork_process(Thread &caller, const arch::Frame &frame) {
     auto &parent = *caller.process;
     if (parent.supervisor || parent.listener || parent.devices)
         return std::unexpected(Status::denied);
@@ -328,7 +328,7 @@ Result<u32> fork_process(Thread &caller) {
     t->thread_pointer = caller.thread_pointer;
     // The live parent still owns the hardware registers.
     t->fpu.save();
-    t->frame = caller.frame;
+    t->frame = frame;
     t->frame.rax = 0;
     child.life = Life::running;
     child.parent = &parent;

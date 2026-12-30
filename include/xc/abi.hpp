@@ -237,7 +237,7 @@ struct Statistics {
     u64 switches[max_cpus];
     u64 timer_irqs[max_cpus];
     u32 cpus;
-    u32 parallel_peak;
+    u32 parallel_peak, kernel_parallel_peak;
 };
 } // namespace abi
 } // namespace xc

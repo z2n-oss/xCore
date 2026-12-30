@@ -6,10 +6,12 @@
 #include "arch/x86_64/instructions.hpp"
 
 namespace kernel {
+alignas(64) TicketLock scheduler_lock;
+
 namespace {
 struct alignas(64) Cpu {
     Thread *current;
-    u64 active_root;
+    vm::Residency *active;
     u64 fs_base;
 };
 
@@ -26,17 +28,57 @@ Waiters &bucket(const Process &p, u64 va, u64 shared_pa) {
     return words[(identity * 0x9e3779b97f4a7c15ull) >> 57];
 }
 
-alignas(64) TicketLock scheduler_lock;
+u32 user_peak;
+
+void deactivate(Cpu &local, unsigned index) {
+    auto *active = __atomic_load_n(&local.active, __ATOMIC_RELAXED);
+    if (!active)
+        return;
+    arch::switch_root(vm::kernel_root());
+    __atomic_store_n(&local.active, nullptr, __ATOMIC_RELAXED);
+    active->leave(index);
+}
+
+// Called under the destination VM lock. The scheduler has pinned both the
+// selected thread and its process until this CPU next enters dispatch.
+void activate(Thread &thread, unsigned index) {
+    auto &local = cpus[index];
+    auto &p = *thread.process;
+    arch::select_io(p.io);
+    if (local.fs_base != thread.thread_pointer) {
+        local.fs_base = thread.thread_pointer;
+        arch::write_msr(0xc0000100, local.fs_base);
+    }
+    if (__atomic_load_n(&local.active, __ATOMIC_RELAXED))
+        return;
+    auto &residents = p.space.residents();
+    arch::switch_root(p.space.root());
+    residents.enter(index);
+    __atomic_store_n(&local.active, &residents, __ATOMIC_RELEASE);
+    if (peak_users() < arch::cpu_count()) {
+        unsigned active = 0;
+        for (unsigned i = 0; i < arch::cpu_count(); ++i)
+            if (__atomic_load_n(&cpus[i].active, __ATOMIC_ACQUIRE))
+                ++active;
+        __atomic_fetch_max(&user_peak, active, __ATOMIC_RELAXED);
+    }
+}
 
 struct Return {
-    u64 root{};
     arch::Frame *frame{};
+    Thread *selected{};
+    bool switching{};
 
     [[noreturn]] void resume() const {
         if (!frame)
             arch::idle();
-        if (root)
-            arch::switch_root(root);
+        if (selected) {
+            // No scheduler lock is held while acquiring a VM lock.
+            if (switching)
+                selected->fpu.load();
+            Guard memory(selected->process->vm_lock);
+            activate(*selected, arch::cpu());
+        }
         if (frame->can_sysret())
             arch::resume_call(frame);
         arch::resume_user(frame);
@@ -112,40 +154,43 @@ Return dispatch(Thread *next, u32 previous_id) {
     t.phase = Phase::executing;
     t.cpu = index;
     ++p.executing;
-    arch::select_io(p.io);
-    if (switching || local.fs_base != t.thread_pointer) {
-        local.fs_base = t.thread_pointer;
-        arch::write_msr(0xc0000100, local.fs_base);
-    }
-    if (switching)
-        t.fpu.load();
-    const auto root = p.space.root();
-    __atomic_store_n(&local.active_root, root, __ATOMIC_RELEASE);
-    if (stats.parallel_peak < arch::cpu_count()) {
-        unsigned active = 0;
-        for (unsigned i = 0; i < arch::cpu_count(); ++i)
-            if (__atomic_load_n(&cpus[i].active_root, __ATOMIC_ACQUIRE))
-                ++active;
-        stats.parallel_peak = max(stats.parallel_peak, active);
-    }
-    return {root, &t.frame};
+    return {&t.frame, &t, switching};
 }
 } // namespace
 
-void vm::synchronize(u64 root) {
-    u32 pending = 0;
-    for (unsigned i = 0; i < arch::cpu_count(); ++i) {
-        if (__atomic_load_n(&cpus[i].active_root, __ATOMIC_ACQUIRE) == root) {
-            pending |= 1u << i;
-            arch::wake(i);
-        }
+u32 peak_users() {
+    return __atomic_load_n(&user_peak, __ATOMIC_RELAXED);
+}
+
+void vm::Residency::revoke() {
+    auto pending = readers();
+    if (!pending)
+        return;
+    const unsigned index = arch::cpu();
+    if (pending & (1u << index)) {
+        deactivate(cpus[index], index);
+        pending &= ~(1u << index);
     }
-    while (pending) {
-        const auto i = __builtin_ctz(pending);
-        while (__atomic_load_n(&cpus[i].active_root, __ATOMIC_ACQUIRE) == root)
-            arch::relax();
-        pending &= pending - 1;
+    for (; pending; pending &= pending - 1)
+        arch::wake(__builtin_ctz(pending));
+    // Re-entry needs the VM lock held by the caller. Departing CPUs
+    // release their bits before waiting for that lock or the scheduler.
+    while (readers())
+        arch::relax();
+}
+
+void vm::Residency::replace(u64 va, u64 &translation, u64 value) {
+    const auto active = readers();
+    if (active && active == (1u << arch::cpu())) {
+        // Only this CPU has cached the old page. The VM lock prevents
+        // new readers until the replacement and invalidation are complete.
+        translation = value;
+        arch::invalidate(va);
+        return;
     }
+    if (active)
+        revoke();
+    translation = value;
 }
 
 void reschedule(unsigned cpu) {
@@ -188,8 +233,8 @@ void Thread::detach() {
         wait_queue->erase(*this);
         wait_queue = nullptr;
     }
-    if (phase == Phase::word)
-        process->word_waits.erase(slot);
+    if (phase == Phase::word && process->word_waits.erase(slot))
+        __atomic_fetch_sub(&process->word_wait_count, 1, __ATOMIC_RELEASE);
     if (waiting_for) {
         waiting_for->waiter = nullptr;
         waiting_for = nullptr;
@@ -211,6 +256,7 @@ void Thread::block(Phase reason, u64 timeout) {
     if (reason == Phase::word) {
         wait_queue = &bucket(*process, word_va, word_pa);
         process->word_waits.give(slot);
+        __atomic_fetch_add(&process->word_wait_count, 1, __ATOMIC_RELAXED);
     }
     // With every credit already reserved, only a response can wake us.
     if (reason == Phase::event && queue.room())
@@ -237,13 +283,11 @@ static Return transition(arch::Frame *frame) {
     const unsigned index = arch::cpu();
     auto &local = cpus[index];
     auto *current = local.current;
-    if (current && frame->vector == arch::syscall_vector && frame->rip < vm::user_end &&
-        frame->rsp < vm::user_end && query(*frame, *current, index))
-        return {0, frame};
-    if (current) {
-        arch::switch_root(vm::kernel_root());
-        __atomic_store_n(&local.active_root, 0, __ATOMIC_RELEASE);
-    }
+    const auto vector = frame->vector;
+    const bool syscall = current && vector == arch::syscall_vector && frame->rip < vm::user_end &&
+                         frame->rsp < vm::user_end;
+    if (syscall && query(*frame, *current, index))
+        return {frame};
     if (!(frame->cs & 3) && (frame->vector < 32 || current)) {
         log("kernel exception on CPU ");
         hex(index);
@@ -257,32 +301,54 @@ static Return transition(arch::Frame *frame) {
         hex(address);
         panic("kernel exception");
     }
-    Guard guard(scheduler_lock);
-    idle_cpus &= ~(1u << index);
+    Guard state;
+    Guard memory;
     auto *p = current ? current->process : nullptr;
     const auto previous = current ? current->id : 0;
-    if (current)
-        current->frame = *frame;
-    const auto vector = frame->vector;
-    if (vector == arch::timer_vector) {
-        arch::end_interrupt();
-        tick(index);
-    } else if (vector >= arch::irq_base && vector < arch::irq_base + arch::irq_count) {
-        interrupt(vector - arch::irq_base);
-        arch::end_interrupt();
-    } else if (vector == arch::wake_vector) {
-        arch::end_interrupt();
-    } else if (vector == 255) {
-        // Spurious APIC interrupts have no in-service bit to acknowledge.
-    } else if (p && p->life == Life::running) {
-        if (vector == arch::syscall_vector && frame->rip < vm::user_end &&
-            frame->rsp < vm::user_end)
-            handle_syscall(*current);
-        else if (vector != 14 || !p->space.fault(address, frame->error))
+    if (p && (syscall || vector == 14)) {
+        // On an uncontended call the upper half is already mapped. Drop
+        // the root BEFORE waiting for a writer that may be revoking it.
+        if (!memory.try_acquire(p->vm_lock)) {
+            deactivate(local, index);
+            memory.acquire(p->vm_lock);
+        }
+        if (syscall)
+            handle_syscall(*current, *frame, state);
+        else if (!p->space.fault(address, frame->error)) {
+            state.acquire(scheduler_lock);
             p->stop(-1, frame, address);
-    } else if (!p) {
-        panic("unassigned kernel interrupt");
+        }
+
+        // A private VM operation has no scheduling side effects. A stop
+        // or remote affinity change sends an IPI to this pinned thread.
+        if (!state || (p->life == Life::running && current->phase == Phase::executing &&
+                       (current->affinity & (1ull << index)))) {
+            activate(*current, index);
+            return {frame};
+        }
+        deactivate(local, index);
+    } else {
+        deactivate(local, index);
+        state.acquire(scheduler_lock);
+        idle_cpus &= ~(1u << index);
+        if (vector == arch::timer_vector) {
+            arch::end_interrupt();
+            tick(index);
+        } else if (vector >= arch::irq_base && vector < arch::irq_base + arch::irq_count) {
+            interrupt(vector - arch::irq_base);
+            arch::end_interrupt();
+        } else if (vector == arch::wake_vector) {
+            arch::end_interrupt();
+        } else if (vector == 255) {
+            // Spurious APIC interrupts have no in-service bit to acknowledge.
+        } else if (p) {
+            p->stop(-1, frame, address);
+        } else {
+            panic("unassigned kernel interrupt");
+        }
     }
+    if (current && current->phase != Phase::unused)
+        current->frame = *frame;
 
     Thread *next = nullptr;
     if (p) {

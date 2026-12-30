@@ -23,7 +23,7 @@ i64 join(Thread &t, u64 id) {
     return 0;
 }
 
-i64 wait_word(Thread &t, u64 va, u32 expected, u64 timeout) {
+i64 wait_word(Thread &t, u64 va, u32 expected, u64 timeout, Guard &state) {
     if (va % sizeof(u32))
         return result(Status::invalid);
     const auto pa = t.process->space.physical(va);
@@ -35,24 +35,79 @@ i64 wait_word(Thread &t, u64 va, u32 expected, u64 timeout) {
         return result(Status::conflict);
     if (!timeout)
         return result(Status::timeout);
+    state.acquire(scheduler_lock);
+    if (t.process->life != Life::running)
+        return result(Status::cancelled);
+    // Pair the final value check and insertion with wake_waiters.
+    if (__atomic_load_n(vm::direct<u32>(pa), __ATOMIC_ACQUIRE) != expected)
+        return result(Status::conflict);
     t.word_pa = t.process->space.lookup(va)->object ? pa : 0;
     t.word_va = va;
     t.block(Phase::word, timeout);
     return 0;
 }
 
-i64 wake_word(Process &p, u64 va, usize limit) {
+i64 wake_word(Process &p, u64 va, usize limit, Guard &state) {
     if (va % sizeof(u32) || !limit)
         return result(Status::invalid);
     const auto pa = p.space.physical(va);
     if (!pa)
         return result(Status::fault);
     const bool shared = bool(p.space.lookup(va)->object);
+    state.acquire(scheduler_lock);
     return wake_waiters(p, va, shared ? pa : 0, limit);
 }
 
-i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
+i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
     auto &p = *t.process;
+    const auto call = Call(frame.rax);
+    const auto a = frame.rdi, b = frame.rsi, c = frame.rdx;
+
+    // The executing thread pins its process and owns the VM lock. Acquire
+    // scheduler state only for handles, other tasks, delivery or blocking.
+    switch (call) {
+    case Call::map: {
+        MapRequest request;
+        if (!p.space.fetch(a, request))
+            return result(Status::fault);
+        return encode(p.map(request));
+    }
+    case Call::unmap:
+    case Call::protect:
+    case Call::seal: {
+        if (call != Call::unmap && c > u32(Access::all))
+            return result(Status::invalid);
+        const bool cancel =
+            (call == Call::unmap || !c) && __atomic_load_n(&p.word_wait_count, __ATOMIC_ACQUIRE);
+        if (cancel)
+            state.acquire(scheduler_lock);
+        auto status = call == Call::unmap ? p.space.unmap(a, b)
+                                          : p.space.protect(a, b, Access(c), call == Call::seal);
+        if (status == Status::ok && cancel)
+            p.cancel_waits(a, b);
+        return result(status);
+    }
+    case Call::snapshot:
+        return encode(p.space.snapshot(a, b));
+    case Call::wait_word:
+        return wait_word(t, a, u32(b), c, state);
+    case Call::wake_word:
+        return wake_word(p, a, b, state);
+    case Call::reply: {
+        Message message{};
+        if (c && !p.space.fetch(c, message))
+            return result(Status::fault);
+        state.acquire(scheduler_lock);
+        if (p.life != Life::running)
+            return result(Status::cancelled);
+        return respond(p, a, Status(b), message);
+    }
+    default:
+        break;
+    }
+    state.acquire(scheduler_lock);
+    if (p.life != Life::running)
+        return result(Status::cancelled);
     switch (call) {
     case Call::exit_process:
         p.stop(i32(a));
@@ -137,10 +192,6 @@ i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
     case Call::yield:
         make_ready(t);
         return 0;
-    case Call::wait_word:
-        return wait_word(t, a, u32(b), c);
-    case Call::wake_word:
-        return wake_word(p, a, b);
     case Call::sleep:
         if (!a)
             make_ready(t);
@@ -149,50 +200,31 @@ i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
         return 0;
     case Call::clock:
         return stats.uptime_ms;
-    case Call::stats:
-        stats.cpus = arch::cpu_count();
-        stats.free_pages = vm::free_count();
-        stats.memory_objects = Region::count();
-        stats.demand_faults = __atomic_load_n(&vm::counters.demand_faults, __ATOMIC_RELAXED);
-        stats.cow_copies = __atomic_load_n(&vm::counters.cow_copies, __ATOMIC_RELAXED);
-        return p.space.store(a, stats) ? 0 : result(Status::fault);
+    case Call::stats: {
+        auto snapshot = stats;
+        state.reset();
+        snapshot.cpus = arch::cpu_count();
+        snapshot.parallel_peak = peak_users();
+        snapshot.kernel_parallel_peak =
+            __atomic_load_n(&vm::counters.snapshot_peak, __ATOMIC_RELAXED);
+        snapshot.free_pages = vm::free_count();
+        snapshot.memory_objects = Region::count();
+        snapshot.demand_faults = __atomic_load_n(&vm::counters.demand_faults, __ATOMIC_RELAXED);
+        snapshot.cow_copies = __atomic_load_n(&vm::counters.cow_copies, __ATOMIC_RELAXED);
+        return p.space.store(a, snapshot) ? 0 : result(Status::fault);
+    }
     case Call::create_memory:
         return encode(p.memory(a));
     case Call::memory_size: {
         auto *cap = p.lookup(Handle{u32(a)}, Object::region);
         return cap ? i64(cap->region->length) : result(Status::denied);
     }
-    case Call::map: {
-        MapRequest request;
-        if (!p.space.fetch(a, request))
-            return result(Status::fault);
-        return encode(p.map(request));
-    }
-    case Call::unmap:
-    case Call::protect:
-    case Call::seal: {
-        if (call != Call::unmap && c > u32(Access::all))
-            return result(Status::invalid);
-        auto status = call == Call::unmap ? p.space.unmap(a, b)
-                                          : p.space.protect(a, b, Access(c), call == Call::seal);
-        if (status == Status::ok && (call == Call::unmap || !c))
-            p.cancel_waits(a, b);
-        return result(status);
-    }
-    case Call::snapshot:
-        return encode(p.space.snapshot(a, b));
     case Call::fork_process:
-        return encode(fork_process(t));
+        return encode(fork_process(t, frame));
     case Call::wait_process:
         return wait_process(t, a);
     case Call::enter:
         return enter(t, a != 0, b);
-    case Call::reply: {
-        Message message{};
-        if (c && !p.space.fetch(c, message))
-            return result(Status::fault);
-        return respond(p, a, Status(b), message);
-    }
     case Call::describe_handle: {
         auto *cap = p.lookup(Handle{u32(a)});
         if (!cap)
@@ -200,6 +232,7 @@ i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
         HandleInfo info{{cap->kind, 0, 0}, cap->rights, cap->badge};
         if (cap->kind == Object::io_ports || cap->kind == Object::interrupt)
             info.resource = cap->device->range;
+        state.reset();
         return p.space.store(b, info) ? 0 : result(Status::fault);
     }
     case Call::claim: {
@@ -212,13 +245,13 @@ i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
         return p.use_device(Handle{u32(a)}, Object::io_ports);
     case Call::interrupt_ack:
         return p.use_device(Handle{u32(a)}, Object::interrupt);
+    default:
+        return result(Status::unsupported);
     }
-    return result(Status::unsupported);
 }
 } // namespace
 
-void handle_syscall(Thread &t) {
-    auto &f = t.frame;
-    f.rax = invoke(t, Call(f.rax), f.rdi, f.rsi, f.rdx);
+void handle_syscall(Thread &t, arch::Frame &frame, Guard &state) {
+    frame.rax = invoke(t, frame, state);
 }
 } // namespace kernel

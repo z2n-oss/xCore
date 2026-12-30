@@ -102,6 +102,9 @@ void stress(Guest &guest, const Config &config) {
                     field(parallel, "writes=") == cpus * 4096 &&
                     field(parallel, "echoes=") == cpus * 16 && field(parallel, "elapsed_tsc="),
                 "parallel workload mismatch");
+        if (config.accelerator == "kvm")
+            require(field(parallel, "kernel_parallel_peak=") >= 2,
+                    "no overlapping kernel snapshot walks");
         auto output = guest.expect("smp stress", "SMP PASS cpus=" + config.cpus);
         require(field(output, "rounds=") == 32 && field(output, "increments=") == cpus * 32 * 256 &&
                     field(output, "TLS destructors=") == cpus * 33,
@@ -238,7 +241,7 @@ void run(const Config &config) {
         invalid_images(guest);
     } else if (config.mode == "services") {
         services(guest);
-    } else if (config.mode == "efi") {
+    } else if (config.mode == "efi" || config.mode == "smp") {
         guest.expect("cat /boot/NOTICE", "Z2N Open Source");
         stress(guest, config);
     } else {

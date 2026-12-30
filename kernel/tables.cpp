@@ -39,6 +39,8 @@ bool PageTable::create() {
 }
 
 void PageTable::destroy() {
+    if (residents.readers())
+        panic("resident page table destroyed");
     if (root_)
         free_tree(root_, 4);
     root_ = 0;
@@ -92,7 +94,7 @@ void PageTable::prune(u64 va) {
 bool PageTable::insert(u64 va, u64 pa, Access access, bool owned) {
     auto *entry = walk(va, true);
     if (!entry) {
-        synchronize(root_);
+        residents.revoke();
         prune(va);
         return false;
     }
@@ -118,10 +120,8 @@ u64 PageTable::acquire(u64 va, bool writing, bool allow_allocation) {
             auto copy = duplicate(pa);
             if (!copy)
                 return 0;
-            // Retire the old translation on every processor before substituting
-            // another frame at this virtual address.
-            synchronize(root_);
-            *entry = leaf(copy, Access::read_write, true);
+            // Retire all old translations before dropping the reference.
+            residents.replace(va, *entry, leaf(copy, Access::read_write, true));
             release(pa);
             pa = copy;
             __atomic_fetch_add(&counters.cow_copies, 1, __ATOMIC_RELAXED);
@@ -154,7 +154,14 @@ template <class F> bool PageTable::visit(u64 base, u64 end, bool erase, F fn) {
 }
 
 void PageTable::change(u64 base, u64 end, Access access, bool erase) {
-    synchronize(root_);
+    if (!erase && end - base == page_size) {
+        auto *entry = walk(base, false);
+        if (entry && *entry)
+            residents.replace(base, *entry,
+                              leaf(*entry & address_bits, access, *entry & private_page));
+        return;
+    }
+    residents.revoke();
     visit(base, end, erase, [&](u64, u64 &entry) {
         const auto owned = (entry & private_page) != 0;
         const auto pa = entry & address_bits;
@@ -166,6 +173,17 @@ void PageTable::change(u64 base, u64 end, Access access, bool erase) {
 }
 
 bool PageTable::share(u64 base, u64 end, PageTable &child, u64 destination) {
+    // Count actual overlapping page-table walks, after synchronization.
+    // A same-space share is a snapshot. A different destination is a fork.
+    const bool snapshot = this == &child;
+    if (snapshot) {
+        const auto active = __atomic_add_fetch(&counters.active_snapshots, 1, __ATOMIC_RELAXED);
+        __atomic_fetch_max(&counters.snapshot_peak, active, __ATOMIC_RELAXED);
+    }
+    ScopeExit done{[&] {
+        if (snapshot)
+            __atomic_fetch_sub(&counters.active_snapshots, 1, __ATOMIC_RELAXED);
+    }};
     return visit(base, end, false, [&](u64 va, u64 &entry) {
         if (!(entry & private_page))
             panic("private mapping without a frame reference");

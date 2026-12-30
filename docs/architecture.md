@@ -51,13 +51,13 @@ should check the result before repeating an append. See the
 Each CPU has its own timer, kernel stack and current thread. A runnable
 thread's affinity mask determines which CPUs may select it. The scheduler
 picks the oldest eligible thread. User code can run on multiple CPUs at once.
-A fair ticket lock currently serializes kernel transitions, so contention
-can increase with CPU count.
+Each process has a VM lock. Faults and snapshots in separate address spaces
+can overlap. The scheduler still orders run queues and wakeups.
 
-A CPU drops its user address space on a trap before taking the lock.
-Removing access to a page requires any other CPU using the same root to
-leave it. That lets the kernel reclaim page tables and replace private COW
-translations without leaving stale user access. See the
+A CPU can keep its current address space across a short call. Before waiting
+for a VM lock, it switches to the supervisor root and clears its residency
+bit. A writer can invalidate one local translation or ask the other resident
+CPUs to leave before retiring a mapping. See the
 [SMP](adrs/0005-smp-transitions.md) and [memory](adrs/0007-memory.md) decisions.
 
 ## How messages move

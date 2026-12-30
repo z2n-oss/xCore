@@ -107,7 +107,7 @@ void release_device(Device &device, Process &p, Handle handle) {
         if (device.range.kind == Object::io_ports) {
             p.io = {};
             if (p.executing)
-                vm::synchronize(p.space.root());
+                p.space.residents().revoke();
         } else {
             const auto line = device.range.first;
             arch::route_interrupt(line, false);
