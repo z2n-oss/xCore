@@ -1,0 +1,52 @@
+# Plan for xCore
+
+## Objective
+
+Agree on [observable acceptance criteria](../specs/xcore.md) for a modular microkernel OS, then build
+and verify it with C++23, assembly, Clang/LLVM, xmake and headless QEMU.
+
+## Steps
+
+- [x] Check the repository, project rules and available host tools.
+- [x] Choose [the boot platform](../adrs/0001-boot-platform.md) and
+      [service boundaries](../adrs/0002-user-services.md).
+- [ ] Finalize the program, thread, recovery and measurement contracts.
+- [ ] Boot a freestanding kernel through OVMF under TCG.
+- [ ] Bring up private address spaces, traps, timer preemption and at least
+      two processors executing user code.
+- [ ] Deliver capability-authorized asynchronous IPC and user service supervision.
+- [ ] Start the serial driver, file system, shell and standalone programs.
+- [ ] Verify the agreed system and document how to reproduce the checks.
+
+## Verification
+
+Start the same image for manual and automatic serial sessions. Check observable
+results at each layer.
+
+- Inspect the EFI and ELF headers and fail on unresolved hosted dependencies.
+- Check that the firmware transfers control, the kernel establishes its own
+  mappings, and each CPU reaches a user context.
+- Exercise timer preemption with more runnable work than processors. Use a
+  guest workload that records progress on both processors.
+- Check asynchronous delivery, authority denial, queue saturation, service loss
+  and recovery. Run a normal request after each failure.
+- Stress thread creation, affinity, synchronization, shared pages and
+  reclamation on at least two CPUs. Measure IPC round trips, pipelined
+  throughput and scheduling separately and include the emulator settings.
+- Create a directory and file, read and change the contents, remove both,
+  reject a boot-file mutation and verify that a fresh boot has no old RAM files.
+
+### Results
+
+| Check | Result |
+| --- | --- |
+| Initial repository inspection | The initial tree contains workflow documents and templates. There is no implementation or build configuration. |
+| `pacman -Q`, `command -v` | Clang/LLVM/LLD 23.1.7, xmake 3.1.3, QEMU 11.2.0 for x86, OVMF and Python 3 are available. |
+| `qemu-system-x86_64 -accel help`, `ls -l /dev/kvm` | TCG is available. The host has no KVM device. |
+| QMP `query-cpus-fast` with `-machine q35 -accel tcg,thread=multi -cpu max -smp 2` and OVMF | The emulator exposes two distinct vCPU threads. Guest-side scheduling remains to be tested. |
+| OVMF without a disk, `-bios /usr/share/edk2/x64/OVMF.4m.fd -display none -monitor none -serial stdio` | Firmware printed the expected missing boot device diagnostic on COM1. Stopped by the 9 s preflight timeout. |
+
+## Handoff
+
+The boot, service and SMP boundaries are agreed. Confirm the remaining
+interface and recovery details before starting the implementation.
