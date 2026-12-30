@@ -89,7 +89,8 @@ results at each layer.
 | Parallel VM work | Twelve release checks passed, including the new eight-vCPU system test. Instrumented global locking peaked at one snapshot walk. Per-process locking reached 2/4/8. The nine-sample four-worker median fell from 21.71M to 16.61M TSC ticks with local invalidation. |
 | Asynchronous reply and wait | KVM guest checks passed at 2, 4 and 8 CPUs, including permission revocation on another CPU. The host IPC model passed xmake, ASan, UBSan and LeakSanitizer with full credit and handle recovery. |
 | Process and thread publication | All thirteen release checks passed. The eight-CPU KVM suite then passed ten consecutive runs with stable resource counts and cross-CPU revocation. |
+| Syscall and root switch review | All thirteen checks and six more eight-CPU KVM suites passed. With the same host CPU set, direct root handoff lowered p50 from 8,200 to 7,406 ticks. A sibling handoff took 465 ticks and an empty poll 192. |
 
 ## Agent handoff
 
-Measure empty polling and same-address-space thread handoffs. Exercise process exhaustion and reaping.
+Check two independent event streams under load and compare contention in the routing path.

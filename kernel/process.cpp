@@ -469,6 +469,7 @@ void Process::reset(Guard &state) {
     startup = stack_size = 0;
     interrupts = 0;
     notifications = 0;
+    incoming = false;
     supervisor = false;
     listener = nullptr;
 }

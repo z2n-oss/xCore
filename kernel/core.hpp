@@ -176,6 +176,7 @@ struct Process {
     Mailbox mailbox;
     u32 interrupts;
     u64 notifications;
+    bool incoming; // Conservative hint, cleared only after an empty receive.
     Event death;
 
     Capability *lookup(Handle handle, Object type = Object::none);

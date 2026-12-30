@@ -16,11 +16,14 @@ thread pins its process. A per-process VM lock protects mapping records,
 page-table mutations and re-entry. A shared scheduling lock orders ready
 queues, waits, process state and IPC delivery. Acquire VM before scheduling
 state. The dispatcher pins the next thread and saves the outgoing register
-state before releasing the scheduling lock. Acquire the destination VM lock
-only after that release. Private construction and teardown need no competing
-VM lock. Typed pools, shared objects and the frame bitmap have their own locks.
+state before releasing the scheduling lock. When already holding the source
+VM lock, a sibling can keep the same root. For another process, a single
+nonblocking attempt at its VM lock allows a direct root switch. On failure,
+drop the active root and release scheduling state before waiting. Private
+construction and teardown need no competing VM lock. Typed pools, shared
+objects and the frame bitmap have their own locks.
 
-A register-only query has no wait point. For a call that needs VM access, try
+A register-only query and an unchanged empty poll have no wait points. For a call that needs VM access, try
 the lock once while the CPU is still using the caller's root. On contention,
 switch to the supervisor root and clear the CPU's residency bit before waiting.
 An uncontended operation can return through the live trap frame without a

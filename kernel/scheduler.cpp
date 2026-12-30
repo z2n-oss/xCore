@@ -39,20 +39,17 @@ void deactivate(Cpu &local, unsigned index) {
     active->leave(index);
 }
 
-// Called under the destination VM lock. The scheduler has pinned both the
-// selected thread and its process until this CPU next enters dispatch.
-void activate(Thread &thread, unsigned index) {
+// The destination VM lock protects re-entry. A direct handoff owns both
+// VM locks until the CPU stops using the outgoing translation.
+void select_root(Process &p, unsigned index) {
     auto &local = cpus[index];
-    auto &p = *thread.process;
-    arch::select_io(p.io);
-    if (local.fs_base != thread.thread_pointer) {
-        local.fs_base = thread.thread_pointer;
-        arch::write_msr(0xc0000100, local.fs_base);
-    }
-    if (__atomic_load_n(&local.active, __ATOMIC_RELAXED))
-        return;
+    auto *old = __atomic_load_n(&local.active, __ATOMIC_RELAXED);
     auto &residents = p.space.residents();
+    if (old == &residents)
+        return;
     arch::switch_root(p.space.root());
+    if (old)
+        old->leave(index);
     residents.enter(index);
     __atomic_store_n(&local.active, &residents, __ATOMIC_RELEASE);
     if (peak_users() < arch::cpu_count()) {
@@ -62,6 +59,19 @@ void activate(Thread &thread, unsigned index) {
                 ++active;
         __atomic_fetch_max(&user_peak, active, __ATOMIC_RELAXED);
     }
+}
+
+void activate(Thread &thread, unsigned index, bool switching = false) {
+    auto &local = cpus[index];
+    auto &p = *thread.process;
+    if (switching)
+        thread.fpu.load();
+    arch::select_io(p.io);
+    if (switching || local.fs_base != thread.thread_pointer) {
+        local.fs_base = thread.thread_pointer;
+        arch::write_msr(0xc0000100, local.fs_base);
+    }
+    select_root(p, index);
 }
 
 struct Return {
@@ -74,10 +84,8 @@ struct Return {
             arch::idle();
         if (selected) {
             // No scheduler lock is held while acquiring a VM lock.
-            if (switching)
-                selected->fpu.load();
             Guard memory(selected->process->vm_lock);
-            activate(*selected, arch::cpu());
+            activate(*selected, arch::cpu(), switching);
         }
         if (frame->can_sysret())
             arch::resume_call(frame);
@@ -85,11 +93,25 @@ struct Return {
     }
 };
 
-// These queries have no memory operands or wait points. The caller stays
-// pinned and its active translation remains published, so a revocation IPI
-// will still be observed on return to user mode.
+// Queries have no wait points and never walk user pointers. The active
+// root stays published until the CPU can handle a revocation interrupt.
 bool query(arch::Frame &frame, const Thread &t, unsigned index) {
     switch (Call(frame.rax)) {
+    case Call::enter: {
+        // Only this executing thread advances submitted and consumed.
+        // A peer can publish directly to the CQ or set the inbox hint.
+        // Changed indices always go through normal credit validation.
+        const auto &q = t.queue;
+        if (__atomic_load_n(&q.sq->tail, __ATOMIC_ACQUIRE) != q.cq->submitted ||
+            __atomic_load_n(&q.sq->consumed, __ATOMIC_ACQUIRE) != q.consumed ||
+            __atomic_load_n(&t.process->incoming, __ATOMIC_ACQUIRE))
+            return false;
+        const bool empty = __atomic_load_n(&q.cq->tail, __ATOMIC_ACQUIRE) == q.consumed;
+        if (empty && frame.rdi && frame.rsi)
+            return false;
+        frame.rax = empty && frame.rdi ? result(Status::timeout) : 0;
+        break;
+    }
     case Call::self:
         frame.rax = t.id;
         break;
@@ -327,7 +349,6 @@ static Return transition(arch::Frame *frame) {
             activate(*current, index);
             return {frame};
         }
-        deactivate(local, index);
     } else {
         deactivate(local, index);
         state.acquire(scheduler_lock);
@@ -348,13 +369,11 @@ static Return transition(arch::Frame *frame) {
             panic("unassigned kernel interrupt");
         }
     }
-    if (current && current->phase != Phase::unused)
-        current->frame = *frame;
-
     Thread *next = nullptr;
     if (p) {
         --p->executing;
         if (p->life == Life::stopping) {
+            deactivate(local, index);
             if (!p->executing)
                 p->reclaim(state);
         } else if (current->phase == Phase::executing) {
@@ -369,7 +388,25 @@ static Return transition(arch::Frame *frame) {
     }
     if (!next)
         next = pick(index);
-    return dispatch(next, previous);
+    if (current && current->phase != Phase::unused && (current != next || !memory))
+        current->frame = *frame;
+    const auto handoff = dispatch(next, previous);
+    if (memory && next) {
+        Guard destination;
+        // A sibling can keep the root. For a different destination make
+        // one nonblocking attempt. A queued VM writer always takes priority.
+        if (next->process == p || destination.try_acquire(next->process->vm_lock)) {
+            if (destination) {
+                select_root(*next->process, index);
+                memory.reset();
+            }
+            state.reset();
+            activate(*next, index, handoff.switching);
+            return {handoff.switching ? handoff.frame : frame};
+        }
+    }
+    deactivate(local, index);
+    return handoff;
 }
 
 extern "C" [[noreturn]] void handle_trap(arch::Frame *frame) {

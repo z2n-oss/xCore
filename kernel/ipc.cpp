@@ -59,8 +59,10 @@ bool take(Process &process, Event &event) {
         return true;
     auto &box = process.mailbox;
     auto *message = box.queued.first;
-    if (!message)
+    if (!message) {
+        __atomic_store_n(&process.incoming, false, __ATOMIC_RELEASE);
         return false;
+    }
     event = message->event;
     box.remove(*message);
     return true;
@@ -134,6 +136,7 @@ Status submit(Thread &thread, const Submission &sqe) {
         receiver->unblock(0);
     } else {
         write(box.enqueue(pending));
+        __atomic_store_n(&server->incoming, true, __ATOMIC_RELEASE);
     }
     return Status::ok;
 }
@@ -186,6 +189,7 @@ bool Queue::room() const {
 void pump(Process &process) {
     if (process.life != Life::running)
         return;
+    __atomic_store_n(&process.incoming, true, __ATOMIC_RELEASE);
     while (auto *thread = process.receivers.first) {
         auto &q = thread->queue;
         fill(*thread);
