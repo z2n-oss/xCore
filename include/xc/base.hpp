@@ -1,0 +1,41 @@
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+namespace xc {
+using u8 = uint8_t;
+using u16 = uint16_t;
+using u32 = uint32_t;
+using u64 = uint64_t;
+using i32 = int32_t;
+using i64 = int64_t;
+using usize = size_t;
+
+inline constexpr usize page_size = 4096;
+
+constexpr usize align_down(usize n, usize a = page_size) {
+    return n & ~(a - 1);
+}
+
+constexpr usize align_up(usize n, usize a = page_size) {
+    return align_down(n + a - 1, a);
+}
+
+constexpr usize min(usize a, usize b) {
+    return a < b ? a : b;
+}
+
+constexpr usize max(usize a, usize b) {
+    return a > b ? a : b;
+}
+
+struct Bytes {
+    const u8* data;
+    usize size;
+
+    constexpr bool contains(usize offset, usize length) const {
+        return offset <= size && length <= size - offset;
+    }
+};
+} // namespace xc

@@ -7,3 +7,4 @@
 - Agent instructions, a release workflow, and reusable templates for specifications, work plans, and architecture decisions.
 - Initial xCore system specification, implementation plan and decisions on UEFI boot and asynchronous user services.
 - Acceptance criteria for SMP, native C++ programs, service recovery, volatile tmpfs and performance measurements.
+- xmake builds a bootable FAT16 image with a configurable UEFI adapter, a versioned xCore Boot Protocol, a high-half ELF64 kernel and host contract tests.

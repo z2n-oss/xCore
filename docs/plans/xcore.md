@@ -11,7 +11,7 @@ and verify it with C++23, assembly, Clang/LLVM, xmake and headless QEMU.
 - [x] Choose [the boot platform](../adrs/0001-boot-platform.md) and
       [service boundaries](../adrs/0002-user-services.md).
 - [x] Finalize the program, thread, recovery and measurement contracts.
-- [ ] Boot a freestanding kernel through OVMF under TCG.
+- [x] Boot a freestanding kernel through OVMF under TCG.
 - [ ] Bring up private address spaces, traps, timer preemption and at least
       two processors executing user code.
 - [ ] Deliver capability-authorized asynchronous IPC and user service supervision.
@@ -45,8 +45,11 @@ results at each layer.
 | `qemu-system-x86_64 -accel help`, `ls -l /dev/kvm` | TCG is available. The host has no KVM device. |
 | QMP `query-cpus-fast` with `-machine q35 -accel tcg,thread=multi -cpu max -smp 2` and OVMF | The emulator exposes two distinct vCPU threads. Guest-side scheduling remains to be tested. |
 | OVMF without a disk, `-bios /usr/share/edk2/x64/OVMF.4m.fd -display none -monitor none -serial stdio` | Firmware printed the expected missing boot device diagnostic on COM1. Stopped by the 9 s preflight timeout. |
+| `xmake`, `llvm-readelf -l build/debug/kernel.elf` | Boot volume built with separate RX, R and RW kernel segments. |
+| `xmake test contracts/boot` | Passed record, archive, ELF and adapter configuration checks. |
+| `timeout 9s xmake run image` | OVMF booted the image and the high-half kernel logged XCBP acceptance with six usable ranges. The initial halt was stopped by the timeout. |
 
 ## Handoff
 
-The scope is agreed, including [tmpfs lifetime](../adrs/0003-tmpfs-lifetime.md).
-Start with the EFI loader, image builder and high-half kernel entry.
+The first [XCBP adapter](../adrs/0004-boot-protocol.md) reaches the kernel.
+Next bring up physical frames, isolated address spaces and SMP.

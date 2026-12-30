@@ -1,0 +1,17 @@
+#include <xc/boot.hpp>
+#include <xc/archive.hpp>
+#include "log.hpp"
+#include "arch/x86_64/instructions.hpp"
+
+using namespace kernel;
+
+extern "C" [[noreturn]] void kernel_main(const xc::boot::Info* info) {
+    if (!info->valid())
+        panic("invalid XCBP handoff");
+    log("xCore: XCBP accepted, ranges=");
+    hex(info->count);
+    log(" root=");
+    hex(info->page_table);
+    log("\n");
+    arch::halt();
+}

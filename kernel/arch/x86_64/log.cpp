@@ -1,0 +1,23 @@
+#include "log.hpp"
+#include "instructions.hpp"
+
+namespace kernel {
+// Diagnostic port only. COM1 belongs to the user-mode console server.
+void log(const char* text) {
+    for (; *text; ++text)
+        arch::out8(0xe9, *text);
+}
+
+void hex(xc::u64 number) {
+    log("0x");
+    for (int i = 60; i >= 0; i -= 4)
+        arch::out8(0xe9, "0123456789abcdef"[(number >> i) & 15]);
+}
+
+[[noreturn]] void panic(const char* reason) {
+    log("\nPANIC: ");
+    log(reason);
+    log("\n");
+    arch::halt();
+}
+} // namespace kernel

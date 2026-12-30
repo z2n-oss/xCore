@@ -9,6 +9,7 @@ Use an ADR to explain a choice that affects future work, such as a public interf
 | [ADR-0001 — Boot x86-64 through UEFI on headless QEMU](0001-boot-platform.md) | Unreleased | |
 | [ADR-0002 — Isolate services behind asynchronous capabilities](0002-user-services.md) | Unreleased | |
 | [ADR-0003 — Keep tmpfs data alive for one boot](0003-tmpfs-lifetime.md) | Unreleased | |
+| [ADR-0004 — Separate boot adapters from the kernel with XCBP](0004-boot-protocol.md) | Unreleased | |
 
 ## Recording a decision
 

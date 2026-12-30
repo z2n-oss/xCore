@@ -6,6 +6,7 @@ Use the [agent instructions](../AGENTS.md) for project-wide rules. Keep this map
 | --- | --- |
 | [`specs/`](specs/) | Define behavior, scope, and acceptance criteria with the [spec template](specs/TEMPLATE.md). |
 | [xCore specification](specs/xcore.md) | Check the scope and acceptance criteria for the operating system. |
+| [xCore Boot Protocol](specs/boot.md) | Implement an adapter and check the x86-64 entry state. |
 | [`plans/`](plans/) | Track steps, checks, and remaining work with the [plan template](plans/TEMPLATE.md). |
 | [xCore plan](plans/xcore.md) | Follow the initial OS implementation and verification. |
 | [`adrs/`](adrs/README.md) | Look up architectural decisions or record a choice with the [ADR template](adrs/TEMPLATE.md). |
