@@ -94,7 +94,8 @@ results at each layer.
 | Deferred idle wakeups | All 13 checks passed under KVM. Two independent streams completed 65,536 requests in a four-CPU median of 25.50M ticks against 45.16M. The two-CPU median was 1.7% slower. |
 | IPC staging and publication | All 13 KVM and host checks passed. IPC and VM models passed ASan, UBSan and LeakSanitizer. Lint checked 84 entries after making the root handoff precondition explicit, checking the tree successor and removing benchmark copies. A four-CPU stream median fell from 25.50M to 16.31M ticks. Exclusive endpoint locks lost to shared batch validation. |
 | Frame arenas | All 13 KVM and host checks, another eight-CPU suite and the sanitized rollback test passed. Eight band sizes and an interleaved repeat covered 297 synchronized workloads. On eight CPUs the 64-page median fell from 30.44M to 13.60M ticks and the repeat fell from 31.12M to 13.65M. |
+| Deferred region destruction | The full KVM suite and the sanitized IPC model passed. The host allocator now requires an available scheduler lock at both allocation and free. Cancelling 16 distinct resident grants on either endpoint returns all data and slab pages. ThreadSanitizer also passed the concurrent frame and rollback tests. |
 
 ## Agent handoff
 
-Move expensive final region release outside scheduling state and replace serial transmit polling with interrupt-driven work.
+Review register-only operations, wakeups and serial transmit polling.

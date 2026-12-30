@@ -128,7 +128,7 @@ void unlink(Request &r) {
     r.token = 0;
 }
 
-void retire(Request &r) {
+void withdraw(Request &r, RetiredRegions &retired) {
     auto &server = *r.target;
     if (auto *message = r.delivery) {
         const auto handle = message->event.memory;
@@ -136,16 +136,15 @@ void retire(Request &r) {
         // An undelivered grant still belongs to the mailbox. Delivery
         // transfers ownership to the receiver, even if the client exits.
         if (handle)
-            server.close(handle);
+            server.close(handle, retired);
     }
-    unlink(r);
-    --stats.in_flight;
 }
 
 void complete(Request &r, Status status, const Message &message) {
     auto &origin = *r.origin;
     const auto cookie = r.cookie;
-    retire(r);
+    unlink(r);
+    --stats.in_flight;
     Publication(origin.queue).response(cookie, status, message);
     if (origin.phase == Phase::event)
         origin.unblock(0);
@@ -450,18 +449,25 @@ i64 respond(Process &server, u64 token, Status status, const Message &message) {
     return 0;
 }
 
-void abandon(Thread &thread) {
+void abandon(Thread &thread, RetiredRegions &retired) {
     auto &q = thread.queue;
-    q.available.allocated([&](unsigned slot) { retire(q.pending[slot]); });
+    q.available.allocated([&](unsigned slot) {
+        auto &request = q.pending[slot];
+        withdraw(request, retired);
+        unlink(request);
+        --stats.in_flight;
+    });
 }
 
-void disconnect(Process &process) {
+void disconnect(Process &process, RetiredRegions &retired) {
     if (process.listener) {
         process.listener->published = false;
         process.listener->server = nullptr;
     }
     process.listener = nullptr;
-    while (auto *call = process.mailbox.active.first)
+    while (auto *call = process.mailbox.active.first) {
+        withdraw(*call, retired);
         complete(*call, Status::peer_closed, {});
+    }
 }
 } // namespace kernel

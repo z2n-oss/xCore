@@ -19,13 +19,14 @@ void require(bool ok, const char *why,
     }
 }
 
-alignas(page_size) u8 slab[page_size];
-bool allocated;
+alignas(page_size) u8 pages[64][page_size];
+Slots<64> frames;
+unsigned allocated;
 u64 waits[max_threads];
 } // namespace
 
 // Run the real rings, capability table and region allocator on the host.
-// The host supplies one frame for region metadata and explicit wakeups.
+// The host supplies a bounded set of frames and explicit wakeups.
 namespace kernel {
 Thread threads[max_threads]{};
 Statistics stats{};
@@ -42,14 +43,23 @@ unsigned arch::cpu() {
 
 namespace vm {
 u64 allocate() {
-    require(!allocated, "unexpected second frame");
-    allocated = true;
-    return reinterpret_cast<u64>(slab) - boot::direct_base;
+    Guard unlocked;
+    require(unlocked.try_acquire(scheduler_lock), "slab allocation under the scheduler lock");
+    const auto slot = frames.take();
+    require(slot < 64, "unexpected host memory exhaustion");
+    ++allocated;
+    memset(pages[slot], 0, page_size);
+    return reinterpret_cast<u64>(pages[slot]) - boot::direct_base;
 }
 
 void release(u64 pa) {
-    require(allocated && direct(pa) == slab, "foreign or duplicate frame release");
-    allocated = false;
+    Guard unlocked;
+    require(unlocked.try_acquire(scheduler_lock), "final free under the scheduler lock");
+    const auto offset = reinterpret_cast<u64>(direct(pa)) - reinterpret_cast<u64>(pages);
+    require(allocated && offset < sizeof(pages) && offset % page_size == 0 &&
+                frames.give(offset / page_size),
+            "foreign or duplicate frame release");
+    --allocated;
 }
 
 bool under_pressure() {
@@ -109,6 +119,18 @@ i64 enter(Thread &thread, bool wait, u64 timeout) {
     return kernel::enter(thread, wait, timeout, state);
 }
 
+void abandon(Thread &thread) {
+    RetiredRegions retired;
+    Guard state(scheduler_lock);
+    kernel::abandon(thread, retired);
+}
+
+void disconnect(Process &process) {
+    RetiredRegions retired;
+    Guard state(scheduler_lock);
+    kernel::disconnect(process, retired);
+}
+
 struct Channel {
     Process client{}, server{};
     Handle port{}, memory{};
@@ -129,8 +151,13 @@ struct Channel {
     ~Channel() {
         require(!stats.in_flight, "pending call survived sender exit");
         disconnect(server);
-        for (auto *process : {&client, &server})
-            process->vacant.allocated([&](unsigned i) { process->handles[i].clear(*process, i); });
+        {
+            RetiredRegions retired;
+            Guard state(scheduler_lock);
+            for (auto *process : {&client, &server})
+                process->vacant.allocated(
+                    [&](unsigned i) { process->handles[i].clear(*process, i, retired); });
+        }
         require(!stats.handles && !Region::count() && !allocated, "leaked channel resources");
     }
 };
@@ -253,6 +280,41 @@ void direct_delivery() {
     require(stats.submissions == before.submissions + 1 && stats.replies == before.replies + 1 &&
                 !stats.in_flight,
             "direct delivery counters");
+}
+
+void last_grants() {
+    for (bool sender_exit : {false, true}) {
+        Channel c;
+        Endpoint tx(c.client, 0);
+        for (u32 i = 0; i < depth; ++i) {
+            if (i) {
+                auto region = c.client.memory(1);
+                require(bool(region), "create independent region");
+                c.memory = *region;
+            }
+            auto *cap = c.client.lookup(c.memory);
+            require(cap && cap->region->frame(0, true), "make grant resident");
+            tx.post(c, i, true);
+            tx.flush();
+            require(c.client.close(c.memory) == Status::ok, "transfer last reference");
+        }
+        require(allocated == depth + 1 && Region::count() == depth, "resident mailbox grants");
+        {
+            RetiredRegions retired;
+            Guard state(scheduler_lock);
+            if (sender_exit)
+                kernel::abandon(tx.thread, retired);
+            else
+                kernel::disconnect(c.server, retired);
+            require(retired && allocated == depth + 1 && !Region::count() && !stats.in_flight &&
+                        stats.handles == 2,
+                    "retirement must detach before release");
+        }
+        require(!allocated, "retired pages or slab survived unlock");
+        if (!sender_exit)
+            for (u32 i = 0; i < depth; ++i)
+                tx.response(i, Status::peer_closed);
+    }
 }
 
 void cancellation() {
@@ -590,6 +652,7 @@ void mixed_senders() {
 
 int main() {
     direct_delivery();
+    last_grants();
     cancellation();
     receiver_exit();
     timeout();

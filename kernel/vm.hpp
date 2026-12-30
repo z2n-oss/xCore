@@ -24,11 +24,36 @@ struct Region {
     u64 length;
     usize refs;
 
+  private:
+    friend class RetiredRegions;
+    Region *next_{};
+
+    bool release_ref();
+
+  public:
     [[nodiscard]] static RegionRef create(u64 bytes);
     static usize count();
     void retain();
     void drop();
     u64 frame(u64 offset, bool allow_allocation);
+};
+
+// Only unreachable objects can be linked here. Remove capabilities under
+// the scheduler lock and let the final owner reclaim the pages outside it.
+class [[nodiscard]] RetiredRegions {
+    Region *first_{};
+
+  public:
+    RetiredRegions() = default;
+    RetiredRegions(const RetiredRegions &) = delete;
+    RetiredRegions &operator=(const RetiredRegions &) = delete;
+
+    ~RetiredRegions() { drain(); }
+
+    explicit operator bool() const { return first_ != nullptr; }
+
+    void drop(Region &region);
+    void drain();
 };
 
 // Copying an area during a split or fork takes a new object reference.

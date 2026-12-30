@@ -36,3 +36,4 @@
 - Idle CPUs receive work notifications after local selection, outside the scheduler lock. Two independent service streams measure the effect on IPC.
 - Submission rings stage work per CPU before entering the scheduler. Uniform requests share a permission check and completion batches publish one cursor update. Tests exercise every receiver credit count across a ring wrap.
 - Frame allocation now uses eight independently locked hierarchical bitmaps. The host suite checks sparse memory, contention, remote frees and full recovery.
+- Handle installation and final shared-page reclamation now leave the scheduler available while allocating slabs or destroying regions, including pending grants on disconnect.

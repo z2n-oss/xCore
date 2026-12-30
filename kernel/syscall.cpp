@@ -68,6 +68,10 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
     switch (call) {
     case Call::enter:
         return enter(t, a != 0, b, state);
+    case Call::close:
+        return result(p.close(Handle{u32(a)}));
+    case Call::create_memory:
+        return encode(p.memory(a));
     case Call::map: {
         MapRequest request;
         if (!p.space.fetch(a, request))
@@ -149,8 +153,6 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
     case Call::make_port:
         return p.authorized(Handle{u32(b)}, Rights::allocate_port) ? encode(make_port(p, a != 0))
                                                                    : result(Status::denied);
-    case Call::close:
-        return result(p.close(Handle{u32(a)}));
     case Call::shutdown:
         if (!p.authorized(Handle{u32(a)}, Rights::power))
             return result(Status::denied);
@@ -215,8 +217,6 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
         snapshot.cow_copies = __atomic_load_n(&vm::counters.cow_copies, __ATOMIC_RELAXED);
         return p.space.store(a, snapshot) ? 0 : result(Status::fault);
     }
-    case Call::create_memory:
-        return encode(p.memory(a));
     case Call::memory_size: {
         auto *cap = p.lookup(Handle{u32(a)}, Object::region);
         return cap ? i64(cap->region->length) : result(Status::denied);

@@ -33,11 +33,11 @@ Handle install(Process &process, Object type, u32 badge, Rights rights, void *ob
 }
 } // namespace
 
-void Capability::clear(Process &owner, u32 index) {
+void Capability::clear(Process &owner, u32 index, RetiredRegions &retired) {
     if (kind == Object::none)
         return;
     if (kind == Object::region)
-        region->drop();
+        retired.drop(*region);
     if (kind == Object::port && !--port->refs)
         available_ports.give(port - ports);
     if (kind == Object::io_ports || kind == Object::interrupt) {
@@ -86,12 +86,20 @@ Handle Process::grant(Region &region, Rights rights) {
 }
 
 Status Process::close(Handle handle) {
+    RetiredRegions retired;
+    Guard state(scheduler_lock);
+    if (life != Life::running)
+        return Status::cancelled;
+    return close(handle, retired);
+}
+
+Status Process::close(Handle handle, RetiredRegions &retired) {
     auto *cap = lookup(handle);
     if (!cap)
         return Status::denied;
     if (cap->kind == Object::port && cap->port->server && has(cap->rights, Rights::bind))
         return Status::busy;
-    cap->clear(*this, cap - handles);
+    cap->clear(*this, cap - handles, retired);
     return Status::ok;
 }
 
@@ -150,6 +158,11 @@ Result<Handle> Process::memory(usize pages) {
     auto object = Region::create(pages * page_size);
     if (!object)
         return std::unexpected(Status::no_memory);
+    // Construct before publication. The local reference also outlives
+    // the guard if the process stops or its handle table is full.
+    Guard state(scheduler_lock);
+    if (life != Life::running)
+        return std::unexpected(Status::cancelled);
     auto handle = grant(*object, Rights::memory_all);
     if (!handle)
         return std::unexpected(Status::limit);

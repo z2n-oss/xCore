@@ -112,7 +112,8 @@ class NewProcess {
 
     ~NewProcess() {
         if (slot_) {
-            slot_->reset(state_);
+            RetiredRegions retired;
+            slot_->reset(state_, retired);
             recycle(*slot_);
         }
     }
@@ -415,7 +416,10 @@ void Thread::discard(Guard &state) {
 
 void end_thread(Thread &t, i32 status, Guard &state) {
     auto *owner = t.process;
-    abandon(t);
+    RetiredRegions retired;
+    abandon(t, retired);
+    if (retired)
+        state.unlocked([&] { retired.drain(); });
     t.phase = Phase::exited;
     t.exit_status = status;
     if (t.joiner) {
@@ -462,9 +466,12 @@ void Process::stop(Guard &state, i32 code, const arch::Frame *fault, u64 address
         reclaim(state);
 }
 
-void Process::reset(Guard &state) {
-    vacant.allocated([&](unsigned slot) { handles[slot].clear(*this, slot); });
-    state.unlocked([&] { space.destroy(); });
+void Process::reset(Guard &state, RetiredRegions &retired) {
+    vacant.allocated([&](unsigned slot) { handles[slot].clear(*this, slot, retired); });
+    state.unlocked([&] {
+        retired.drain();
+        space.destroy();
+    });
     executing = thread_count = live_threads = 0;
     startup = stack_size = 0;
     interrupts = 0;
@@ -477,12 +484,13 @@ void Process::reset(Guard &state) {
 void Process::reclaim(Guard &state) {
     if (executing)
         panic("reclaim of active address space");
-    disconnect(*this);
-    members.each([](unsigned slot) { abandon(threads[slot]); });
+    RetiredRegions retired;
+    disconnect(*this, retired);
+    members.each([&](unsigned slot) { abandon(threads[slot], retired); });
     children.each([](unsigned slot) { orphan(processes[slot]); });
     // The last dispatch still refers to its outgoing thread. Keep all
     // slots reserved until the private page tree has been destroyed.
-    reset(state);
+    reset(state, retired);
     members.each([&](unsigned slot) {
         members.erase(slot);
         recycle_thread(&threads[slot]);

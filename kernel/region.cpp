@@ -26,13 +26,33 @@ void Region::retain() {
         panic("region reference overflow");
 }
 
-void Region::drop() {
+bool Region::release_ref() {
     const auto before = __atomic_fetch_sub(&refs, 1, __ATOMIC_ACQ_REL);
     if (!before)
         panic("region reference underflow");
-    if (before == 1) {
-        __atomic_fetch_sub(&objects, 1, __ATOMIC_RELAXED);
+    if (before != 1)
+        return false;
+    __atomic_fetch_sub(&objects, 1, __ATOMIC_RELAXED);
+    return true;
+}
+
+void Region::drop() {
+    if (release_ref())
         Regions::put(this);
+}
+
+void RetiredRegions::drop(Region &region) {
+    if (region.release_ref()) {
+        region.next_ = first_;
+        first_ = &region;
+    }
+}
+
+void RetiredRegions::drain() {
+    while (first_) {
+        auto *region = first_;
+        first_ = region->next_;
+        Regions::put(region);
     }
 }
 

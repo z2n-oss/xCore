@@ -35,6 +35,7 @@ struct Thread;
 struct Process;
 
 using vm::Region;
+using vm::RetiredRegions;
 
 struct Port {
     Process *server;
@@ -61,7 +62,7 @@ struct Capability {
         Port *port;
     };
 
-    void clear(Process &owner, u32 index);
+    void clear(Process &owner, u32 index, RetiredRegions &retired);
 };
 
 struct Delivery;
@@ -174,13 +175,14 @@ struct Process {
     Handle grant(Port &port, u32 badge, Rights rights);
     Handle grant(Region &region, Rights rights);
     Status close(Handle handle);
+    Status close(Handle handle, RetiredRegions &retired);
     Status inherit(Process &from, const Grant &grant, Handle &out);
     [[nodiscard]] Result<Handle> memory(usize pages);
     [[nodiscard]] Result<u64> map(const MapRequest &request);
     void cancel_waits(u64 base, u64 length);
     void stop(Guard &state, i32 code, const arch::Frame *fault = nullptr, u64 address = 0);
     void reclaim(Guard &state);
-    void reset(Guard &state);
+    void reset(Guard &state, RetiredRegions &retired);
 };
 
 extern Process processes[max_processes];
@@ -211,7 +213,7 @@ void handle_syscall(Thread &thread, arch::Frame &frame, Guard &state);
 void pump(Process &process);
 i64 enter(Thread &thread, bool wait, u64 timeout, Guard &state);
 i64 respond(Process &server, u64 token, Status status, const Message &message);
-void disconnect(Process &process);
-void abandon(Thread &thread);
+void disconnect(Process &process, RetiredRegions &retired);
+void abandon(Thread &thread, RetiredRegions &retired);
 [[nodiscard]] Result<Handle> make_port(Process &process, bool bind);
 } // namespace kernel
