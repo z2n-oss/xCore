@@ -123,7 +123,8 @@ results at each layer.
 | Ticket rollover | Both counter variants passed host ThreadSanitizer and the full KVM suite. [972 observations](../benchmarks/README.md#ticket-counter-wrap) compare two orders and three CPU counts. |
 | Relay and exit regressions | All 18 KVM checks and dual-core TCG volume passed. Retire checks 12 joins, 12 racing stops and 144 replies. Each relay completes 256 real waits and wakes per CPU. |
 | Distributed word waits | All 18 KVM checks, 2/4/8-CPU TCG system runs, three additional KVM volume and SMP pairs and host scheduler ThreadSanitizer passed. [Guest results](../benchmarks/README.md#address-waits) distinguish wake attempts from 2,048 guaranteed eight-CPU waits. Rechecked COW, access removal, 65-page unmap and cross-process remap. |
+| Logical xAPIC destinations | All 18 KVM checks and three TCG system boots passed. The [target sweep](../benchmarks/README.md#interrupt-destinations) covers 792 samples and every guest CPU count from 2 to 8. The sparse workload exposed region serialization on distinct keys. |
 
 ## Agent handoff
 
-Measure outstanding sparse mapping and TLB costs, remove redundant invalidations and review the remaining device and process control paths.
+Remove redundant invalidations while preserving partial COW rollback. Compare sparse page ownership and physical release batches.

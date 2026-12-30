@@ -131,8 +131,13 @@ the final comparison under the bucket. See the
 The VM lock excludes new residents and serializes writers. A CPU records
 its departure only after changing CR3. A writer updates the PTEs, publishes
 one [command](../../kernel/tlb.hpp) with release ordering and sends an
-interrupt to the other residents. When all the other CPUs are targets the
-local APIC can notify them with one command. Each peer acquires the command,
+interrupt to the other residents. Map each logical CPU to its own bit in the flat xAPIC logical
+destination register. Use the physical ID for one recipient and a logical
+mask for an arbitrary subset. Keep the all-excluding-self shorthand
+for a full set of peers. Wakeups use the same routing. The current
+platform supports up to eight CPUs. See the [Intel system programming
+guide, section 12.6.2.2](https://cdrdv2-public.intel.com/835754/253668-sdm-vol-3a.pdf#page=415)
+and the [KVM target sweep](../benchmarks/README.md#interrupt-destinations). Each peer acquires the command,
 invalidates its translations and clears its own bit with release ordering.
 A peer can instead leave the root. A late interrupt consults the current
 root and the current command. It carries no pointer into a retired tree.

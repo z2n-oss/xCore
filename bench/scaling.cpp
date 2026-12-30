@@ -36,16 +36,31 @@ int main(int argc, char **argv) try {
         sweep_fields += range + "_" + key;
     });
 
-    std::string alias_fields;
-    for (auto group : alias_groups)
-        for (auto suffix : {"_p50", "_p95", "_p99"}) {
-            if (!alias_fields.empty())
-                alias_fields += ',';
-            alias_fields += std::string(group) + suffix;
+    const auto fields = [](const auto &groups) {
+        std::string columns;
+        for (auto group : groups)
+            for (auto suffix : {"_p50", "_p95", "_p99"}) {
+                if (!columns.empty())
+                    columns += ',';
+                columns += std::string(group) + suffix;
+            }
+        return columns;
+    };
+    const auto alias_fields = fields(alias_groups);
+    const auto sparse_fields = fields(sparse_groups);
+    const auto cpus = std::stoul(config.cpus);
+    std::string target_columns;
+    for (unsigned n = 1; n < cpus; ++n)
+        for (auto key : target_fields) {
+            if (!target_columns.empty())
+                target_columns += ',';
+            target_columns += "targets" + std::to_string(n) + "_" + key;
         }
     const Scenario scenarios[] = {
         {"channels", "channels", "CHANNELS", "rpc_per_gtsc,p50,p95,p99"},
         {"cross", "channels cross", "CHANNELS", "rpc_per_gtsc,p50,p95,p99"},
+        {"sparse", "sparse", "SPARSE", sparse_fields.c_str()},
+        {"targets", "targets", "TARGETS", target_columns.c_str()},
         {"aliases", "aliases", "ALIASES", alias_fields.c_str()},
         {"sweep", "vmparallel sweep", "SWEEP", sweep_fields.c_str()},
         {"parallel", "parallel", "PARALLEL", "snapshots,writes,echoes,kernel_peak"},
@@ -68,7 +83,6 @@ int main(int argc, char **argv) try {
     // Fault in the shell's statistics formatter before sampling free pages.
     guest.expect("stats", "cpus=" + config.cpus);
     const auto before = guest.command("stats");
-    const auto cpus = std::stoul(config.cpus);
     std::array<uint64_t, 9> samples{};
     std::cout << "accelerator,cpus,iteration,elapsed_tsc," << scenario->fields << '\n';
     const auto emit = [](const auto &values) {
@@ -91,6 +105,14 @@ int main(int argc, char **argv) try {
         }
         if (workload == "deadlines") {
             emit(deadline_sample(text, cpus));
+            continue;
+        }
+        if (workload == "sparse") {
+            emit(sparse_sample(text, cpus));
+            continue;
+        }
+        if (workload == "targets") {
+            emit(target_sample(text, cpus));
             continue;
         }
         if (workload == "aliases") {

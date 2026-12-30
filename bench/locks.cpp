@@ -22,6 +22,14 @@ int main(int argc, char **argv) try {
                          "CHANNELS PASS cpus=" + config.cpus);
             continue;
         }
+        if (workload == "targets") {
+            guest.expect("targets", "TARGETS PASS cpus=" + config.cpus);
+            continue;
+        }
+        if (workload == "sparse") {
+            guest.expect("sparse", "SPARSE PASS cpus=" + config.cpus);
+            continue;
+        }
         if (workload == "shoot") {
             guest.expect("vmparallel shoot", "SHOOT PASS cpus=" + config.cpus);
             continue;

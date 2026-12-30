@@ -128,6 +128,11 @@ void configure(unsigned index) {
     if (base_msr & (1u << 10))
         panic("x2APIC mode unsupported");
     write_msr(0x1b, base_msr | (1u << 11));
+    // One logical xAPIC destination bit per online CPU. Keep physical
+    // IDs for bootstrap messages and external interrupts.
+    static_assert(max_cpus <= 8);
+    lapic(0xe0) = 0xffffffff;
+    lapic(0xd0) = (1u << index) << 24;
     lapic(0xf0) = 0x1ff;
     lapic(0x80) = 0;
     lapic(0x350) = mask;
@@ -239,18 +244,18 @@ void select_io(IoRange range) {
 }
 
 unsigned notify_peers(u32 targets, unsigned vector) {
+    if (!targets)
+        return 0;
     // Order publications, including PTE edits, before the APIC write.
     asm volatile("mfence" ::: "memory");
-    if (targets == (((1u << topology.count) - 1) & ~(1u << cpu()))) {
+    constexpr u32 logical = 1u << 11;
+    if (targets == (((1u << topology.count) - 1) & ~(1u << cpu())))
         send(0, (3u << 18) | vector);
-        return 1;
-    }
-    unsigned sent = 0;
-    for (; targets; targets &= targets - 1) {
+    else if (targets & (targets - 1))
+        send(targets, logical | vector);
+    else
         send(topology.ids[__builtin_ctz(targets)], vector);
-        ++sent;
-    }
-    return sent;
+    return 1;
 }
 
 void end_interrupt() {

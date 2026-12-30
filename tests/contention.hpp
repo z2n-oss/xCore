@@ -1,6 +1,7 @@
 #pragma once
 #include "guest.hpp"
 #include <array>
+#include <vector>
 
 namespace checks {
 inline auto channel_sample(std::string_view text, uint64_t cpus, bool cross) {
@@ -22,13 +23,15 @@ inline constexpr const char *alias_groups[] = {
     "map",        "unmap",       "tiny_first", "tiny_hot",     "direct_first",
     "direct_hot", "radix_first", "radix_hot",  "sparse_first", "sparse_hot"};
 
-inline auto alias_sample(std::string_view text, uint64_t cpus) {
-    require(field(text, "offsets=") == 384 && field(text, "maps=") == cpus * 768 &&
-                field(text, "elapsed_tsc="),
+inline constexpr const char *sparse_groups[]{"first", "remap", "hot", "hit", "map", "unmap"};
+
+template <size_t N>
+inline auto mapping_sample(std::string_view text, uint64_t cpus, const char *const (&groups)[N]) {
+    require(field(text, "maps=") == cpus * 768 && field(text, "elapsed_tsc="),
             "incomplete shared mappings");
-    std::array<uint64_t, std::size(alias_groups) * 3> sample{};
+    std::array<uint64_t, N * 3> sample{};
     unsigned pos = 0;
-    for (auto name : alias_groups) {
+    for (auto name : groups) {
         const auto key = std::string(" ") + name;
         for (auto suffix : {"_p50=", "_p95=", "_p99="})
             sample[pos++] = field(text, key + suffix);
@@ -37,6 +40,44 @@ inline auto alias_sample(std::string_view text, uint64_t cpus) {
                 "unordered alias latencies");
     }
     return sample;
+}
+
+inline auto alias_sample(std::string_view text, uint64_t cpus) {
+    require(field(text, "offsets=") == 384, "missing alias offsets");
+    return mapping_sample(text, cpus, alias_groups);
+}
+
+inline auto sparse_sample(std::string_view text, uint64_t cpus) {
+    require(field(text, "keys=") == 256 * cpus, "missing sparse keys");
+    return mapping_sample(text, cpus, sparse_groups);
+}
+
+inline constexpr const char *target_fields[]{"batches",    "targets", "ipis",    "acks",
+                                             "departures", "p50",     "p95",     "p99",
+                                             "gap_n",      "gap_p50", "gap_p95", "gap_p99"};
+
+inline auto target_sample(std::string_view text, uint64_t cpus) {
+    require(field(text, "samples=") == 128 && field(text, "cases=") == cpus - 1 &&
+                field(text, "elapsed_tsc="),
+            "incomplete target sweep");
+    std::vector<uint64_t> values;
+    for (unsigned n = 1; n < cpus; ++n) {
+        const auto pos = text.find("targets" + std::to_string(n) + " ");
+        require(pos != text.npos, "missing target count");
+        const auto row = text.substr(pos, text.find('\n', pos) - pos);
+        std::array<uint64_t, std::size(target_fields)> counts;
+        for (unsigned i = 0; i < counts.size(); ++i)
+            counts[i] = field(row, std::string(" ") + target_fields[i] + "=");
+        const auto &[batches, targets, ipis, acks, departed, lo, mid, hi, gaps, a, b, c] = counts;
+        require(batches && batches <= 256 && batches <= ipis && ipis <= targets &&
+                    targets <= n * batches && acks + departed == targets,
+                "invalid shootdown counts");
+        require(lo && lo <= mid && mid <= hi && gaps == (cpus - n - 1) * 128 &&
+                    (gaps ? a && a <= b && b <= c : !(a || b || c)),
+                "invalid target latency distribution");
+        values.insert(values.end(), counts.begin(), counts.end());
+    }
+    return values;
 }
 
 // Validate complete attempts and the three nearest-rank distributions

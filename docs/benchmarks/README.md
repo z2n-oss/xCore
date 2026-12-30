@@ -773,3 +773,35 @@ down to 8, and p99 fell from 4,526 to 900 ticks. Sixteen and 32 probes
 gave 894 and 928 ticks. Limit this optimization to a cached private
 page with no other local work ready. Use relays to assess the actual
 suspension and wake cost.
+
+## Interrupt destinations
+
+Use `XCORE_ACCEL=kvm XCORE_CPUS=8 XCORE_WORKLOAD=targets xmake run scaling`.
+For each target count, [the guest](../../user/targets.cpp) warms 16 rounds,
+then revokes and restores write access 128 times on a shared root. Time
+only the downgrade. The IPI and acknowledgement counts include restoration.
+Each unrelated CPU runs a separate process. For each downgrade it reports
+the largest TSC interval between checks after 128 dependent additions.
+That interval includes timer, host and synchronization noise.
+
+The [records](multicast.csv) contain nine samples for each topology and
+target set. The four prototypes cover four, six and eight CPUs. Selected
+covers every CPU count from two through eight. The table shows medians
+of the p99 values with eight CPUs and six targets. Each trial has one
+observer on an unrelated CPU.
+
+| Destination policy | Writer p99 | Observer gap p99 |
+| --- | ---: | ---: |
+| Individual physical IDs, vmprior | 23,836 | 388 |
+| Broadcast for two or more targets | 6,526 | 2,474 |
+| Logical mask including the full set, flat | 7,008 | 234 |
+| Logical mask for subsets, logical | 6,932 | 228 |
+| Selected, repeated | 6,960 | 238 |
+
+Use a logical mask for subsets and the APIC shorthand for all peers.
+This keeps one command per nonempty target set and avoids interrupting
+unrelated CPUs. In the selected six-target trial, the median was 256
+commands and 1,536 target acknowledgements or departures. The check
+validates those totals separately in every sample. The mask uses the
+[flat logical model](https://cdrdv2-public.intel.com/835754/253668-sdm-vol-3a.pdf#page=415)
+for up to eight xAPIC destinations.

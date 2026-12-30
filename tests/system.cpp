@@ -141,6 +141,8 @@ void stress(Guest &guest, const Config &config) {
                 "missing IPC fast path or invalid polling counters\n" + routing + after);
         routing = std::move(after);
     }
+    target_sample(guest.expect("targets", "TARGETS PASS cpus=" + config.cpus), cpus);
+    sparse_sample(guest.expect("sparse", "SPARSE PASS cpus=" + config.cpus), cpus);
     alias_sample(guest.expect("aliases", "ALIASES PASS cpus=" + config.cpus), cpus);
     const auto streams = guest.expect("streams", "STREAMS PASS cpus=" + config.cpus);
     require(field(streams, "batch=") == 16 && field(streams, "echo=") == 32768 &&

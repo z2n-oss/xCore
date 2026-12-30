@@ -188,6 +188,8 @@ program("deadlines", "pie")
 program("relays", "pie")
 program("retire", "pie")
 program("aliases", "pie")
+program("sparse", "pie")
+program("targets", "pie")
 program("channels", "pie")
 
 table.insert(programs, "ld-xcore")

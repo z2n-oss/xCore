@@ -58,6 +58,7 @@
 - CPU-local sleep and IPC timeout handling with atomically published timer ownership, stop-time assignment accounting and guest deadline measurements.
 - Cross-process waits through distinct aliases and a regression for remote replies, stale deadlines and thread teardown during process stop.
 - Independent wait queues for address-based synchronization, local translation hints with revocation checks, and brief same-root polling. The scheduler accounts for transfers in per-CPU rows.
+- Targeted xAPIC multicast for wakeups and translation invalidations. Guest benchmarks vary the active CPU subset and fault distinct keys in sparse shared memory.
 
 ### Fixed
 
