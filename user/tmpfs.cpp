@@ -8,7 +8,7 @@ int app_main(const abi::Startup &self) {
     if (!memory || !self.archive)
         return 1;
     const auto &archive = *reinterpret_cast<const boot::Archive *>(self.archive);
-    fs::FileSystem files(*memory.value.data<fs::Store>(), archive);
+    fs::FileSystem files(*memory->data<fs::Store>(), archive);
     EventLoop loop;
     if (!announce_ready())
         return 1;

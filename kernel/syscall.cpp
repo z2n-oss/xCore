@@ -81,7 +81,7 @@ i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
         Launch spec;
         if (!p.space.fetch(a, spec))
             return result(Status::fault);
-        return launch(&p, spec);
+        return encode(launch(&p, spec));
     }
     case Call::publish_port: {
         auto *cap = p.lookup(Handle{u32(a)}, Object::port);
@@ -109,7 +109,7 @@ i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
         }
         return result(Status::missing);
     case Call::make_port:
-        return p.authorized(Handle{u32(b)}, Rights::allocate_port) ? make_port(p, a != 0)
+        return p.authorized(Handle{u32(b)}, Rights::allocate_port) ? encode(make_port(p, a != 0))
                                                                    : result(Status::denied);
     case Call::close:
         return result(p.close(Handle{u32(a)}));
@@ -121,7 +121,7 @@ i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
         arch::shutdown();
         return result(Status::unsupported);
     case Call::thread_create:
-        return new_thread(p, a, b, c);
+        return encode(new_thread(p, a, b, c));
     case Call::thread_exit:
         end_thread(t, i32(a));
         return 0;
@@ -172,7 +172,7 @@ i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
         stats.cow_copies = vm::counters.cow_copies;
         return p.space.store(a, stats) ? 0 : result(Status::fault);
     case Call::create_memory:
-        return p.memory(a);
+        return encode(p.memory(a));
     case Call::memory_size: {
         auto *cap = p.lookup(Handle{u32(a)}, Object::region);
         return cap ? i64(cap->region->length) : result(Status::denied);
@@ -181,7 +181,7 @@ i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
         MapRequest request;
         if (!p.space.fetch(a, request))
             return result(Status::fault);
-        return p.map(request);
+        return encode(p.map(request));
     }
     case Call::unmap:
     case Call::protect:
@@ -195,9 +195,9 @@ i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
         return result(status);
     }
     case Call::snapshot:
-        return p.space.snapshot(a, b);
+        return encode(p.space.snapshot(a, b));
     case Call::fork_process:
-        return fork_process(t);
+        return encode(fork_process(t));
     case Call::wait_process:
         return wait_process(t, a);
     case Call::enter:
@@ -221,7 +221,7 @@ i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
         if (!p.authorized(Handle{u32(a)}, Rights::hardware))
             return result(Status::denied);
         Resource resource;
-        return p.space.fetch(b, resource) ? p.claim(resource) : result(Status::fault);
+        return p.space.fetch(b, resource) ? encode(p.claim(resource)) : result(Status::fault);
     }
     case Call::enable_io:
         return p.use_device(Handle{u32(a)}, Object::io_ports);

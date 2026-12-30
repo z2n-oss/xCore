@@ -1,6 +1,6 @@
 set_project("xCore")
 set_xmakever("3.0.0")
-set_languages("c++23")
+set_languages("c++26")
 toolchain("xc-llvm")
     set_kind("standalone")
     set_toolset("cc", "clang")
@@ -47,8 +47,13 @@ local function freestanding(name, triple)
         add_cxxflags("--target=" .. triple, "-ffreestanding", "-fno-exceptions",
                      "-fno-rtti", "-fno-stack-protector", "-mno-red-zone",
                      "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
-                     "-ffunction-sections", "-fdata-sections", "-nostdinc++",
+                     "-ffunction-sections", "-fdata-sections",
                      {force = true})
+        if triple == "x86_64-unknown-none-elf" then
+            add_cxxflags("-include", "xc/freestanding.hpp", {force = true})
+        else
+            add_cxxflags("-nostdinc++", {force = true})
+        end
         add_asflags("--target=" .. triple, {force = true})
 end
 

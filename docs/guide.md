@@ -5,16 +5,16 @@ This guide takes you from a checkout to a running xCore shell. Commands in
 
 ## Prepare the host
 
-Use x86-64 Linux with a C++23 host standard library and the following tools.
+Use x86-64 Linux with a C++26 host standard library and the following tools.
 The package names in the right column apply to Arch Linux.
 
 | Purpose | Tools | Arch packages |
 | --- | --- | --- |
-| Build | xmake 3.x, Clang, LLD and LLVM | `xmake clang lld llvm` |
+| Build | xmake 3.x, Clang, libc++ headers, LLD and LLVM | `xmake clang libc++ lld llvm` |
 | Run | QEMU for x86-64 and UEFI firmware | `qemu-base edk2-ovmf` |
 | Check style | clang-format and clang-tidy | `clang` |
 
-The build uses xmake Lua, C++23 and assembly. It runs offline. QEMU uses a
+The build uses xmake Lua, C++26 and assembly. It runs offline. QEMU uses a
 serial terminal, 256 MiB of guest RAM, two virtual CPUs and a q35 machine.
 The default firmware path is `/usr/share/edk2/x64/OVMF.4m.fd`. If your
 distribution stores a compatible OVMF image elsewhere, set the path first.

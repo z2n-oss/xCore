@@ -122,45 +122,47 @@ Status Process::inherit(Process &from, const Grant &source, Handle &out) {
     return out ? Status::ok : Status::limit;
 }
 
-i64 make_port(Process &process, bool bind) {
+Result<Handle> make_port(Process &process, bool bind) {
     if (bind && process.listener)
-        return result(Status::conflict);
+        return std::unexpected(Status::conflict);
     const auto slot = available_ports.take();
     if (slot == max_processes)
-        return result(Status::limit);
+        return std::unexpected(Status::limit);
     auto &port = ports[slot];
     auto handle = process.grant(port, 0, Rights::send | Rights::bind | Rights::transfer);
     if (!handle) {
         available_ports.give(slot);
-        return result(Status::limit);
+        return std::unexpected(Status::limit);
     }
     if (bind) {
         port.server = &process;
         port.published = true;
         process.listener = &port;
     }
-    return handle.value;
+    return handle;
 }
 
-i64 Process::memory(usize pages) {
+Result<Handle> Process::memory(usize pages) {
     if (!pages || pages >= vm::user_end / page_size)
-        return result(Status::invalid);
+        return std::unexpected(Status::invalid);
     if (!space.can_allocate())
-        return result(Status::no_memory);
+        return std::unexpected(Status::no_memory);
     auto *object = Region::create(pages * page_size);
     if (!object)
-        return result(Status::no_memory);
+        return std::unexpected(Status::no_memory);
     auto handle = grant(*object, Rights::memory_all);
     object->drop();
-    return handle ? i64(handle.value) : result(Status::limit);
+    if (!handle)
+        return std::unexpected(Status::limit);
+    return handle;
 }
 
-i64 Process::map(const MapRequest &request) {
+Result<u64> Process::map(const MapRequest &request) {
     if (!request.memory)
         return space.map(request, nullptr, Access::all);
     auto *cap = lookup(request.memory, Object::region);
     if (!cap || !has(cap->rights, Rights::read))
-        return result(Status::denied);
+        return std::unexpected(Status::denied);
     const auto maximum = has(cap->rights, Rights::write) ? Access::read_write : Access::read;
     return space.map(request, cap->region, maximum);
 }

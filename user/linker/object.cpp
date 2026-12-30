@@ -15,9 +15,9 @@ bool Object::open(Bytes data, u32 index, const abi::Startup *program) {
     auto span = map_range({.length = image.span(),
                            .alignment = image.alignment(),
                            .phase = image.first() % image.alignment()});
-    if (!span || !span.value)
+    if (!span || !*span)
         return false;
-    bias = span.value - image.first();
+    bias = *span - image.first();
     return image.load([&](const elf::Segment &segment, const u8 *source) {
         // Anonymous VM supplies the zero extension. No page can execute
         // while we copy file bytes or apply relocations.

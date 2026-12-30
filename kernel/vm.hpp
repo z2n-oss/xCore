@@ -1,5 +1,6 @@
 #pragma once
 #include "tables.hpp"
+#include <xc/result.hpp>
 
 namespace kernel::vm {
 // An explicitly shared object owns its resident frames. Its lifetime is the
@@ -57,7 +58,7 @@ class Space {
     const Area *lookup(u64 va);
     u64 find(u64 length, u64 alignment = page_size, u64 phase = 0, u64 minimum = user_min) const;
     Status insert(Area area);
-    i64 map(const abi::MapRequest &request, Region *object, Access maximum);
+    [[nodiscard]] Result<u64> map(const abi::MapRequest &request, Region *object, Access maximum);
 
     Status unmap(u64 base, u64 length, bool internal = false) {
         return change(base, length, Access::none, true, internal, false);
@@ -68,7 +69,7 @@ class Space {
     }
 
     bool clone_into(Space &child);
-    i64 snapshot(u64 base, u64 length);
+    [[nodiscard]] Result<u64> snapshot(u64 base, u64 length);
 
     u64 physical(u64 va, Access needed = Access::read);
     bool fault(u64 va, u64 error);

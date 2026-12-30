@@ -1,4 +1,5 @@
 #include <xc/heap.hpp>
+#include <new>
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
 
@@ -58,12 +59,12 @@ void *small(usize needed) {
     LockGuard guard(heap_lock);
     if (!partial[index]) {
         const auto region = map_range({.length = page_size});
-        if (!region || !region.value)
+        if (!region || !*region)
             return nullptr;
-        auto *slab = reinterpret_cast<Slab *>(region.value);
+        auto *slab = reinterpret_cast<Slab *>(*region);
         slab->index = index;
         for (usize offset = size; offset < page_size; offset += size) {
-            auto *block = reinterpret_cast<Header *>(region.value + offset);
+            auto *block = reinterpret_cast<Header *>(*region + offset);
             block->next = slab->free;
             slab->free = block;
         }
@@ -98,10 +99,10 @@ void *xc::allocate_bytes(usize bytes, usize alignment) {
         return nullptr;
     auto size = align_up(max(bytes, 1) + alignment);
     auto region = map_range({.length = size});
-    if (!region || !region.value)
+    if (!region || !*region)
         return nullptr;
-    auto *address = reinterpret_cast<Header *>(align_up(region.value + sizeof(Header), alignment));
-    address[-1].base = region.value;
+    auto *address = reinterpret_cast<Header *>(align_up(*region + sizeof(Header), alignment));
+    address[-1].base = *region;
     address[-1].length = size;
     return address;
 }
@@ -125,11 +126,6 @@ void xc::free_bytes(void *address) {
         unmap_range(detail::address(slab), page_size);
     }
 }
-
-namespace std {
-// NOLINTNEXTLINE(readability-identifier-naming) -- standard C++ allocation ABI.
-enum class align_val_t : size_t {};
-} // namespace std
 
 void *operator new(size_t size) {
     return required(size);

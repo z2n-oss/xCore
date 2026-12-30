@@ -26,13 +26,13 @@ bool relocate_static(vm::Space &space, const elf::Image &image, u64 bias) {
            });
 }
 
-Status map_image(vm::Space &space, const elf::Image &image, u64 &bias) {
-    bias = 0;
+Result<u64> map_image(vm::Space &space, const elf::Image &image) {
+    u64 bias = 0;
     if (image.relocatable()) {
         const auto start = space.find(image.span(), image.alignment(),
                                       image.first() % image.alignment(), image.first());
         if (!start)
-            return Status::no_memory;
+            return std::unexpected(Status::no_memory);
         bias = start - image.first();
     }
     Status status = Status::ok;
@@ -52,21 +52,24 @@ Status map_image(vm::Space &space, const elf::Image &image, u64 &bias) {
     });
     if (status == Status::ok && !image.interpreter() && !relocate_static(space, image, bias))
         status = Status::bad_image;
-    return status;
+    if (status != Status::ok)
+        return std::unexpected(status);
+    return bias;
 }
 } // namespace
 
-Status load_program(Process &process, boot::Range volume, bool expose_archive, Startup &info,
-                    u64 &entry) {
+Result<u64> load_program(Process &process, boot::Range volume, bool expose_archive, Startup &info) {
     const auto *archive = vm::direct<boot::Archive>(volume.start);
     auto &space = process.space;
     elf::Image image;
     if (!image.parse_user(archive->file(info.image)))
-        return Status::bad_image;
-    auto status = map_image(space, image, info.load_bias);
-    if (status != Status::ok)
-        return status;
-    info.entry = entry = info.load_bias + image.entry();
+        return std::unexpected(Status::bad_image);
+    const auto bias = map_image(space, image);
+    if (!bias)
+        return std::unexpected(bias.error());
+    info.load_bias = *bias;
+    info.entry = info.load_bias + image.entry();
+    auto entry = info.entry;
     info.phdr = image.phdr(info.load_bias);
     info.phnum = image.header().phnum;
     info.phentsize = image.header().phentsize;
@@ -76,14 +79,15 @@ Status load_program(Process &process, boot::Range volume, bool expose_archive, S
     if (image.interpreter()) {
         const auto index = archive->find(image.interpreter());
         if (index < 0)
-            return Status::missing;
+            return std::unexpected(Status::missing);
         elf::Image interpreter;
         if (!interpreter.parse_user(archive->file(index), elf::Role::interpreter) ||
             interpreter.tls())
-            return Status::bad_image;
-        status = map_image(space, interpreter, info.interpreter_bias);
-        if (status != Status::ok)
-            return status;
+            return std::unexpected(Status::bad_image);
+        auto base = map_image(space, interpreter);
+        if (!base)
+            return std::unexpected(base.error());
+        info.interpreter_bias = *base;
         entry = info.interpreter_bias + interpreter.entry();
         process.stack_size = max(process.stack_size, align_up(interpreter.stack_size()));
         expose_archive = true;
@@ -91,11 +95,13 @@ Status load_program(Process &process, boot::Range volume, bool expose_archive, S
     if (expose_archive) {
         info.archive = space.find(volume.size);
         if (!info.archive)
-            return Status::no_memory;
+            return std::unexpected(Status::no_memory);
         info.archive_bytes = volume.size;
-        return space.insert({info.archive, info.archive + volume.size, Access::read, Access::read,
-                             vm::Use::archive, nullptr, volume.start});
+        auto status = space.insert({info.archive, info.archive + volume.size, Access::read,
+                                    Access::read, vm::Use::archive, nullptr, volume.start});
+        if (status != Status::ok)
+            return std::unexpected(status);
     }
-    return Status::ok;
+    return entry;
 }
 } // namespace kernel

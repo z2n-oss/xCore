@@ -10,8 +10,9 @@ class UniqueHandle {
 
     explicit UniqueHandle(Handle handle) : handle_(handle) {}
 
-    UniqueHandle(const UniqueHandle &) = delete;
-    UniqueHandle &operator=(const UniqueHandle &) = delete;
+    UniqueHandle(const UniqueHandle &) = delete ("move the handle or grant a separate capability");
+    UniqueHandle &
+    operator=(const UniqueHandle &) = delete ("move the handle or grant a separate capability");
 
     UniqueHandle(UniqueHandle &&other) noexcept : handle_(other.release()) {}
 
@@ -40,21 +41,24 @@ class UniqueHandle {
     }
 };
 
-inline Result<UniqueHandle> create_memory(usize pages) {
-    i64 value = detail::invoke(abi::Call::create_memory, pages);
-    return {UniqueHandle{Handle{value < 0 ? 0u : u32(value)}}, as_status(value)};
+[[nodiscard]] inline Result<UniqueHandle> create_memory(usize pages) {
+    return decode_value(detail::invoke(abi::Call::create_memory, pages)).transform([](u64 value) {
+        return UniqueHandle{Handle{u32(value)}};
+    });
 }
 
-inline Result<abi::HandleInfo> inspect(Handle handle) {
+[[nodiscard]] inline Result<abi::HandleInfo> inspect(Handle handle) {
     abi::HandleInfo info{};
     auto rc = detail::invoke(abi::Call::describe_handle, handle.value, detail::address(&info));
-    return {info, as_status(rc)};
+    if (rc < 0)
+        return std::unexpected(Status(rc));
+    return info;
 }
 
-inline Result<UniqueHandle> claim(const abi::Resource &resource) {
+[[nodiscard]] inline Result<UniqueHandle> claim(const abi::Resource &resource) {
     const auto rc =
         detail::invoke(abi::Call::claim, environment().authority.value, detail::address(&resource));
-    return {UniqueHandle{Handle{rc > 0 ? u32(rc) : 0}}, as_status(rc)};
+    return decode_value(rc).transform([](u64 value) { return UniqueHandle{Handle{u32(value)}}; });
 }
 
 inline Status enable_io(Handle handle) {
@@ -65,11 +69,9 @@ inline Status acknowledge(Handle handle) {
     return as_status(detail::invoke(abi::Call::interrupt_ack, handle.value));
 }
 
-inline Result<u64> map_range(const abi::MapRequest &request) {
+[[nodiscard]] inline Result<u64> map_range(const abi::MapRequest &request) {
     auto rc = detail::invoke(abi::Call::map, detail::address(&request));
-    if (rc <= 0)
-        return {0, rc ? as_status(rc) : Status::fault};
-    return {u64(rc), Status::ok};
+    return decode_value(rc);
 }
 
 inline Status unmap_range(u64 address, u64 length) {
@@ -92,8 +94,9 @@ class Mapping {
 
   public:
     Mapping() = default;
-    Mapping(const Mapping &) = delete;
-    Mapping &operator=(const Mapping &) = delete;
+    Mapping(const Mapping &) = delete ("move the mapping or create an explicit snapshot");
+    Mapping &
+    operator=(const Mapping &) = delete ("move the mapping or create an explicit snapshot");
 
     Mapping(Mapping &&other) noexcept : base_(other.release()), size_(other.size_) {}
 
@@ -108,34 +111,34 @@ class Mapping {
 
     ~Mapping() { reset(); }
 
-    static Result<Mapping> create(abi::MapRequest request) {
+    [[nodiscard]] static Result<Mapping> create(abi::MapRequest request) {
         if (request.memory && !request.length) {
             const auto size = detail::invoke(abi::Call::memory_size, request.memory.value);
             if (size < 0)
-                return {Mapping{}, as_status(size)};
+                return std::unexpected(as_status(size));
             if (request.offset >= u64(size))
-                return {Mapping{}, Status::invalid};
+                return std::unexpected(Status::invalid);
             request.length = u64(size) - request.offset;
         }
-        const auto result = map_range(request);
-        return {Mapping(result.value, request.length), result.status};
+        return map_range(request).transform(
+            [&](u64 address) { return Mapping(address, request.length); });
     }
 
-    static Result<Mapping> map(Handle handle, bool writable = false) {
+    [[nodiscard]] static Result<Mapping> map(Handle handle, bool writable = false) {
         if (!handle)
-            return {Mapping{}, Status::denied};
+            return std::unexpected(Status::denied);
         return create({.memory = handle, .access = writable ? Access::read_write : Access::read});
     }
 
-    static Result<Mapping> allocate(usize pages) {
+    [[nodiscard]] static Result<Mapping> allocate(usize pages) {
         if (pages > ~usize{} / page_size)
-            return {Mapping{}, Status::invalid};
+            return std::unexpected(Status::invalid);
         return create({.length = pages * page_size});
     }
 
     [[nodiscard]] Result<Mapping> snapshot() const {
         auto rc = detail::invoke(abi::Call::snapshot, base_, size_);
-        return {Mapping(rc > 0 ? u64(rc) : 0, size_), as_status(rc)};
+        return decode_value(rc).transform([this](u64 address) { return Mapping(address, size_); });
     }
 
     [[nodiscard]] Status protect(Access access) const {

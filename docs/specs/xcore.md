@@ -9,10 +9,10 @@ Leave room for future POSIX support without assuming the Linux ABI.
 
 ## Scope
 
-Build the system in C++23 and assembly with Clang/LLVM and xmake. Target
+Build the system in C++26 and assembly with Clang/LLVM and xmake. Target
 x86-64 on a QEMU q35 machine with UEFI firmware. The full interaction must work
 over the serial port without a display or hardware virtualization.
-Use xmake Lua, C++23 and assembly throughout the build, packaging and tests.
+Use xmake Lua, C++26 and assembly throughout the build, packaging and tests.
 Deliver a bootable image, commands to run and test it, and English documentation.
 Build both the [FAT32 firmware volume and the single-file EFI application](boot.md#single-file-boot).
 Graphics, networking, hardware deployment and persistent storage are deferred.

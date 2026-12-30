@@ -5,6 +5,7 @@
 #include <xc/abi.hpp>
 #include <xc/archive.hpp>
 #include <xc/memory.hpp>
+#include <type_traits>
 #include "log.hpp"
 
 namespace kernel {
@@ -15,9 +16,20 @@ constexpr unsigned max_processes = 32, max_threads = 96, max_handles = 48;
 constexpr unsigned threads_per_process = 16;
 constexpr usize inbox_size = 16;
 
-inline i64 result(Status status) {
+constexpr i64 result(Status status) {
     return i32(status);
 }
+
+// Signed machine words carry errors only at the syscall boundary.
+template <class T> constexpr i64 encode(const Result<T> &outcome) {
+    if (!outcome)
+        return result(outcome.error());
+    if constexpr (std::is_same_v<T, Handle>)
+        return outcome->value;
+    else
+        return i64(*outcome);
+}
+
 struct Thread;
 struct Process;
 
@@ -127,14 +139,14 @@ struct Process {
     bool authorized(Handle handle, Rights rights);
     Handle authority();
     Handle grant(Device &device);
-    i64 claim(const Resource &resource);
+    [[nodiscard]] Result<Handle> claim(const Resource &resource);
     i64 use_device(Handle handle, Object kind);
     Handle grant(Port &port, u32 badge, Rights rights);
     Handle grant(Region &region, Rights rights);
     Status close(Handle handle);
     Status inherit(Process &from, const Grant &grant, Handle &out);
-    i64 memory(usize pages);
-    i64 map(const MapRequest &request);
+    [[nodiscard]] Result<Handle> memory(usize pages);
+    [[nodiscard]] Result<u64> map(const MapRequest &request);
     void cancel_waits(u64 base, u64 length);
     void stop(i32 code, const arch::Frame *fault = nullptr, u64 address = 0);
     void reclaim();
@@ -150,9 +162,9 @@ void release_device(Device &device, Process &p, Handle handle);
 extern Statistics stats;
 
 void bootstrap(const boot::Info &info);
-i64 launch(Process *parent, const Launch &spec);
-i64 new_thread(Process &process, u64 entry, u64 argument, u64 affinity);
-i64 fork_process(Thread &caller);
+[[nodiscard]] Result<u32> launch(Process *parent, const Launch &spec);
+[[nodiscard]] Result<u32> new_thread(Process &process, u64 entry, u64 argument, u64 affinity);
+[[nodiscard]] Result<u32> fork_process(Thread &caller);
 i64 wait_process(Thread &caller, u64 pid);
 void end_thread(Thread &thread, i32 status);
 void make_ready(Thread &thread);
@@ -163,5 +175,5 @@ i64 enter(Thread &thread, bool wait, u64 timeout);
 i64 respond(Process &server, u64 token, Status status, const Message &message);
 void disconnect(Process &process);
 void abandon(Thread &thread);
-i64 make_port(Process &process, bool bind);
+[[nodiscard]] Result<Handle> make_port(Process &process, bool bind);
 } // namespace kernel

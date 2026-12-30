@@ -103,31 +103,33 @@ Status Space::insert(Area area) {
     return Status::ok;
 }
 
-i64 Space::map(const abi::MapRequest &request, Region *object, Access maximum) {
+Result<u64> Space::map(const abi::MapRequest &request, Region *object, Access maximum) {
     if (!valid_access(request.access) || !valid_alignment(request.alignment, request.phase) ||
         request.offset % page_size || (!object && request.offset))
-        return i32(Status::invalid);
+        return std::unexpected(Status::invalid);
     if (!allows(maximum, request.access))
-        return i32(Status::denied);
+        return std::unexpected(Status::denied);
     u64 length = request.length;
     if (object) {
         if (request.offset >= object->length || length > object->length - request.offset)
-            return i32(Status::invalid);
+            return std::unexpected(Status::invalid);
         if (!length)
             length = object->length - request.offset;
     }
     if (!valid_range(user_min, length))
-        return i32(Status::invalid);
+        return std::unexpected(Status::invalid);
     u64 base = request.address;
     if (base && (!valid_range(base, length) || base % request.alignment != request.phase))
-        return i32(Status::invalid);
+        return std::unexpected(Status::invalid);
     if (!base)
         base = find(length, request.alignment, request.phase);
     if (!base)
-        return i32(Status::no_memory);
+        return std::unexpected(Status::no_memory);
     auto status = insert({base, base + length, request.access, maximum,
                           object ? Use::shared : Use::anonymous, object, request.offset});
-    return status == Status::ok ? i64(base) : i32(status);
+    if (status != Status::ok)
+        return std::unexpected(status);
+    return base;
 }
 
 void Space::coalesce() {
@@ -229,21 +231,21 @@ bool Space::clone_into(Space &child) {
     return true;
 }
 
-i64 Space::snapshot(u64 base, u64 length) {
+Result<u64> Space::snapshot(u64 base, u64 length) {
     if (!valid_range(base, length))
-        return i32(Status::invalid);
+        return std::unexpected(Status::invalid);
     const u64 end = base + length;
     for (auto va = base; va < end;) {
         const auto *area = lookup(va);
         if (!area)
-            return i32(Status::missing);
+            return std::unexpected(Status::missing);
         if (area->use != Use::anonymous)
-            return i32(Status::denied);
+            return std::unexpected(Status::denied);
         va = area->end;
     }
     const auto dest = find(length);
     if (!dest || !can_allocate())
-        return i32(Status::no_memory);
+        return std::unexpected(Status::no_memory);
     synchronize(root());
     u64 copied = 0;
     while (copied < length) {
@@ -258,7 +260,7 @@ i64 Space::snapshot(u64 base, u64 length) {
                 copied += size;
             if (copied)
                 unmap(dest, copied);
-            return i32(Status::no_memory);
+            return std::unexpected(Status::no_memory);
         }
         copied += size;
     }

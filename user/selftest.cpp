@@ -15,9 +15,9 @@ bool rights() {
         detail::invoke(abi::Call(0xfffe)) != i32(Status::unsupported))
         return false;
     auto peer = inspect(service(terminal));
-    if (!peer || peer.value.resource.kind != Object::port || peer.value.rights != Rights::send ||
-        peer.value.badge || environment().authority || service(manager) || service(io_ports) ||
-        service(irq) || claim({Object::interrupt, 4, 1}).status != Status::denied ||
+    if (!peer || peer->resource.kind != Object::port || peer->rights != Rights::send ||
+        peer->badge || environment().authority || service(manager) || service(io_ports) ||
+        service(irq) || claim({Object::interrupt, 4, 1}) != std::unexpected(Status::denied) ||
         enable_io(service(terminal)) != Status::denied ||
         acknowledge(service(terminal)) != Status::denied ||
         detail::invoke(abi::Call::make_port, 1, service(terminal).value) != i32(Status::denied))
@@ -30,10 +30,11 @@ bool rights() {
     auto old = create_memory(1);
     if (!old)
         return false;
-    const auto stale = old.value.get();
-    old.value.reset();
+    const auto stale = old->get();
+    old->reset();
     auto current = create_memory(1);
-    if (!current || stale == current.value.get() || Mapping::map(stale).status != Status::denied)
+    if (!current || stale == current->get() ||
+        Mapping::map(stale) != std::unexpected(Status::denied))
         return false;
     auto m = message(Op::ping);
     m.length = abi::max_text + 1;
@@ -96,26 +97,25 @@ bool sharing() {
     auto memory = create_memory(2);
     if (!memory)
         return false;
-    auto mapping = Mapping::map(memory.value.get(), true);
+    auto mapping = Mapping::map(memory->get(), true);
     if (!mapping)
         return false;
-    auto *data = mapping.value.data<u64>();
+    auto *data = mapping->data<u64>();
     if (data[0] || data[1023])
         return false;
     *data = 0x1122334455667788ull;
-    auto response =
-        request(service(echo), message(Op::check_memory), memory.value.get(), Rights::read);
+    auto response = request(service(echo), message(Op::check_memory), memory->get(), Rights::read);
     if (response.status != Status::ok || response.message.args[0] != *data ||
         Status(response.message.args[1]) != Status::denied)
         return false;
     auto write = message(Op::write_memory);
     write.args[0] = 42;
-    if (request(service(echo), write, memory.value.get(), Rights::read).status != Status::denied)
+    if (request(service(echo), write, memory->get(), Rights::read).status != Status::denied)
         return false;
-    auto &word = *mapping.value.data<u32>();
+    auto &word = *mapping->data<u32>();
     __atomic_store_n(&word, 0, __ATOMIC_RELEASE);
     EventLoop loop;
-    if (loop.post(service(echo), 77, write, memory.value.get(), Rights::read | Rights::write) !=
+    if (loop.post(service(echo), 77, write, memory->get(), Rights::read | Rights::write) !=
             Status::ok ||
         loop.flush() != Status::ok)
         return false;
@@ -125,7 +125,7 @@ bool sharing() {
     Event event;
     if (loop.wait(event, 2000) != Status::ok || event.status != Status::ok || event.cookie != 77)
         return false;
-    memory.value.reset();
+    memory->reset();
     if (__atomic_load_n(&word, __ATOMIC_ACQUIRE) != 42)
         return false;
     if (wait_word(word, 42, 10) != Status::timeout)
@@ -133,13 +133,13 @@ bool sharing() {
     if (wait_word(word, 0, 1) != Status::conflict)
         return false;
     const auto address = detail::address(&word);
-    mapping.value.reset();
+    mapping->reset();
     return detail::invoke(abi::Call::wait_word, address, 0, 10) == i32(Status::fault);
 }
 
 bool resources() {
-    if (create_memory(0).status != Status::invalid ||
-        create_memory(~usize{}).status != Status::invalid)
+    if (create_memory(0) != std::unexpected(Status::invalid) ||
+        create_memory(~usize{}) != std::unexpected(Status::invalid))
         return false;
     const auto before = statistics();
     {
@@ -148,11 +148,11 @@ bool resources() {
         for (auto &object : objects) {
             auto r = create_memory(1);
             if (!r) {
-                if (r.status != Status::limit)
+                if (r.error() != Status::limit)
                     return false;
                 break;
             }
-            object.reset(r.value.release());
+            object.reset(r->release());
             ++created;
         }
         if (created < 8 || created == 64)
@@ -162,7 +162,7 @@ bool resources() {
         auto page = Mapping::allocate(3);
         if (!page)
             return false;
-        auto *data = page.value.data();
+        auto *data = page->data();
         if (data[8192])
             return false;
         data[8192] = 0x5a;

@@ -102,8 +102,8 @@ class Thread {
 
   public:
     Thread() = default;
-    Thread(const Thread &) = delete;
-    Thread &operator=(const Thread &) = delete;
+    Thread(const Thread &) = delete ("a thread owns its join operation");
+    Thread &operator=(const Thread &) = delete ("a thread owns its join operation");
 
     ~Thread() {
         if (id_)
@@ -124,11 +124,11 @@ class Thread {
 
     [[nodiscard]] Result<i32> join() {
         if (!id_)
-            return {0, Status::invalid};
+            return std::unexpected(Status::invalid);
         i64 rc = detail::invoke(abi::Call::join, id_);
         if (rc >= 0)
             id_ = 0;
-        return {i32(rc), as_status(rc)};
+        return decode_value(rc).transform([](u64 value) { return i32(value); });
     }
 
     u32 id() const { return id_; }

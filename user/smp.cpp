@@ -46,15 +46,15 @@ bool mappings(u32 tag) {
     auto memory = Mapping::allocate(3);
     if (!memory)
         return false;
-    auto *base = memory.value.data<volatile u32>();
+    auto *base = memory->data<volatile u32>();
     base[0] = tag;
-    auto snapshot = memory.value.snapshot();
+    auto snapshot = memory->snapshot();
     if (!snapshot)
         return false;
-    auto *copy = snapshot.value.data<volatile u32>();
+    auto *copy = snapshot->data<volatile u32>();
     copy[0] = ~tag;
     return base[0] == tag && copy[0] == ~tag &&
-           protect_range(memory.value.address() + page_size, page_size, Access::none) == Status::ok;
+           protect_range(memory->address() + page_size, page_size, Access::none) == Status::ok;
 }
 
 i32 worker(void *argument) {
@@ -135,12 +135,12 @@ bool run_group(unsigned cpus) {
     bool success = !group.failed;
     for (unsigned i = 0; i < started; ++i) {
         const auto result = workers[i].join();
-        if (!result || result.value) {
+        if (!result || *result) {
             Text<80> text;
             line(text.append("worker cpu=")
                      .decimal(i)
                      .append(" code=")
-                     .decimal(result.value)
+                     .decimal(result ? *result : u32(-i32(result.error())))
                      .c_str());
             success = false;
         }

@@ -3,6 +3,6 @@
 #include <xc/elf.hpp>
 
 namespace kernel {
-Status load_program(Process &process, boot::Range volume, bool expose_archive, Startup &info,
-                    u64 &entry);
+[[nodiscard]] Result<u64> load_program(Process &process, boot::Range volume, bool expose_archive,
+                                       Startup &info);
 } // namespace kernel

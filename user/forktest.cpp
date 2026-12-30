@@ -11,7 +11,7 @@ alignas(64) constinit thread_local volatile u64 local = 19;
 bool incomplete() {
     EventLoop loop;
     if (loop.post(service(echo), 44, message(Op::ping)) != Status::ok ||
-        fork_process().status != Status::busy)
+        fork_process() != std::unexpected(Status::busy))
         return false;
     Event event;
     return loop.wait(event, 2000) == Status::ok && event.status == Status::ok && event.cookie == 44;
@@ -21,12 +21,12 @@ bool isolated() {
     auto object = create_memory(1);
     if (!object)
         return false;
-    auto shared = Mapping::map(object.value.get(), true);
+    auto shared = Mapping::map(object->get(), true);
     auto memory = Mapping::allocate(3);
     if (!shared || !memory)
         return false;
-    auto *s = shared.value.data<volatile u64>();
-    auto *p = memory.value.data<volatile u8>();
+    auto *s = shared->data<volatile u64>();
+    auto *p = memory->data<volatile u8>();
     p[0] = 10;
     p[page_size] = 77;
     global = 456;
@@ -39,7 +39,7 @@ bool isolated() {
     auto forked = fork_process();
     if (!forked)
         return false;
-    if (!forked.value) {
+    if (!*forked) {
         if (environment().pid == pid || tid == thread_id() || thread_pointer() != tp ||
             local != 71 || stack != 202 || global != 456 || p[0] != 10 ||
             current_rings().submissions->tail || current_rings().completions->tail)
@@ -49,21 +49,21 @@ bool isolated() {
         local = 72;
         p[0] = 11;
         p[2 * page_size] = 89;
-        if (detail::invoke(abi::Call::stats, memory.value.address() + page_size))
+        if (detail::invoke(abi::Call::stats, memory->address() + page_size))
             exit_process(11);
-        auto alias = Mapping::map(object.value.get(), true);
+        auto alias = Mapping::map(object->get(), true);
         if (!alias)
             exit_process(12);
-        *alias.value.data<volatile u64>() = environment().pid;
+        *alias->data<volatile u64>() = environment().pid;
         if (*s != environment().pid ||
             request(service(echo), message(Op::ping)).status != Status::ok)
             exit_process(13);
         exit_process(42);
     }
-    const auto child = wait_process(forked.value);
+    const auto child = wait_process(*forked);
     const auto after = statistics();
-    return child && child.value.code == 42 && child.value.vector == -1 &&
-           wait_process(forked.value).status == Status::missing && *s == forked.value &&
+    return child && child->code == 42 && child->vector == -1 &&
+           wait_process(*forked) == std::unexpected(Status::missing) && *s == *forked &&
            p[0] == 10 && p[page_size] == 77 && !p[2 * page_size] && environment().pid == pid &&
            global == 456 && local == 71 && stack == 202 && before.cow_copies < after.cow_copies &&
            before.forks + 1 == after.forks && before.processes == after.processes &&
@@ -75,13 +75,13 @@ bool late_wait() {
     auto forked = fork_process();
     if (!forked)
         return false;
-    if (!forked.value) {
+    if (!*forked) {
         asm volatile("movq (%0), %%rax" ::"r"(u64{0}) : "rax", "memory");
         exit_process(1);
     }
     sleep_ms(20);
-    auto child = wait_process(forked.value);
-    return child && child.value.vector == 14 && child.value.code == -1;
+    auto child = wait_process(*forked);
+    return child && child->vector == 14 && child->code == -1;
 }
 
 struct Sync {
@@ -107,9 +107,9 @@ bool multithreaded() {
     auto forked = fork_process();
     if (!forked)
         return false;
-    if (!forked.value) {
+    if (!*forked) {
         // The parent's other thread is not a member of this process.
-        if (thread.join().status != Status::invalid)
+        if (thread.join() != std::unexpected(Status::invalid))
             exit_process(1);
         __atomic_store_n(&sync.word, 1, __ATOMIC_RELEASE);
         if (wake_word(sync.word) != 0)
@@ -119,14 +119,14 @@ bool multithreaded() {
     __atomic_store_n(&sync.word, 2, __ATOMIC_RELEASE);
     wake_word(sync.word);
     auto worker = thread.join();
-    auto child = wait_process(forked.value);
-    return child && !child.value.code && worker && !worker.value &&
+    auto child = wait_process(*forked);
+    return child && !child->code && worker && !*worker &&
            __atomic_load_n(&sync.word, __ATOMIC_ACQUIRE) == 2;
 }
 } // namespace
 
 int app_main(const abi::Startup &) {
-    if (!incomplete() || wait_process(environment().pid).status != Status::missing)
+    if (!incomplete() || wait_process(environment().pid) != std::unexpected(Status::missing))
         return 1;
     line("PASS fork queue admission");
     if (!isolated())

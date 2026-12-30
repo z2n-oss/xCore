@@ -52,21 +52,21 @@ void relinquish(Device &device) {
 }
 } // namespace
 
-i64 Process::claim(const Resource &range) {
+Result<Handle> Process::claim(const Resource &range) {
     if (range.kind == Object::interrupt) {
         if (range.count != 1 || range.first >= arch::irq_count ||
             arch::irq_pin(range.first) >= arch::max_pins)
-            return result(Status::invalid);
+            return std::unexpected(Status::invalid);
     } else if (range.kind != Object::io_ports || !range.count || range.first >= 65536 ||
                range.count > 65536 - range.first) {
-        return result(Status::invalid);
+        return std::unexpected(Status::invalid);
     }
     const auto id = available.take();
     if (id == device_count)
-        return result(Status::limit);
+        return std::unexpected(Status::limit);
     if (!reserve(range)) {
         available.give(id);
-        return result(Status::conflict);
+        return std::unexpected(Status::conflict);
     }
     auto &device = kernel::devices[id];
     device = {range, 0, nullptr, {}};
@@ -75,9 +75,9 @@ i64 Process::claim(const Resource &range) {
     auto handle = grant(device);
     if (!handle) {
         relinquish(device);
-        return result(Status::limit);
+        return std::unexpected(Status::limit);
     }
-    return handle.value;
+    return handle;
 }
 
 i64 Process::use_device(Handle handle, Object kind) {

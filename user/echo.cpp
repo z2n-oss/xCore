@@ -23,24 +23,24 @@ int app_main(const abi::Startup &) {
         case Op::check_memory: {
             auto read = Mapping::map(memory.get());
             auto write = Mapping::map(memory.get(), true);
-            if (!read || write.status != Status::denied ||
-                read.value.protect(Access::read_write) != Status::denied) {
+            if (!read || write != std::unexpected(Status::denied) ||
+                read->protect(Access::read_write) != Status::denied) {
                 reply(e.token, Status::denied);
                 break;
             }
             Message response{};
-            response.args[0] = *read.value.data<u64>();
-            response.args[1] = u64(write.status);
+            response.args[0] = *read->data<u64>();
+            response.args[1] = u64(write.error());
             reply(e.token, Status::ok, response);
             break;
         }
         case Op::write_memory: {
             auto region = Mapping::map(memory.get(), true);
             if (!region) {
-                reply(e.token, region.status);
+                reply(e.token, region.error());
                 break;
             }
-            auto &word = *region.value.data<u32>();
+            auto &word = *region->data<u32>();
             __atomic_store_n(&word, u32(e.message.args[0]), __ATOMIC_RELEASE);
             wake_word(word);
             reply(e.token);

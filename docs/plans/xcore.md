@@ -6,7 +6,7 @@ read the [first boot guide](../guide.md) and [verification guide](../verificatio
 ## Objective
 
 Agree on [observable acceptance criteria](../specs/xcore.md) for a modular microkernel OS, then build
-and verify it with C++23, assembly, Clang/LLVM, xmake and headless QEMU.
+and verify it with C++26, assembly, Clang/LLVM, xmake and headless QEMU.
 
 ## Steps
 
@@ -81,6 +81,7 @@ results at each layer.
 | Software fallback | One service test lost input after successive driver and shell restarts. Rearmed the UART with its source disabled, coalesced pending input and repeated the previously failing case successfully. |
 | Pre-index release measurements, two KVM vCPUs | Three samples had median p50 of 11,684 TSC ticks, 219,648 single and 724,480 batched calls per guest second, and 1,963 ticks per dispatch. |
 | Separate profiling kernel | KVM recorded 10,477 events on four vCPUs for tuning and 15,179 on eight vCPUs as a holdout. The recorder is compiled out of the normal target. |
+| C++26 and standard results | All seven release checks passed under KVM. No undefined symbols in the kernel, init, static test programs or native interpreter. The linked example retains only its two native library dependencies. |
 
 ## Agent handoff
 

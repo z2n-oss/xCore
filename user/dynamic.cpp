@@ -53,7 +53,7 @@ int app_main(const abi::Startup &info) {
     if (other.start(other_thread, nullptr, 2) != Status::ok)
         return 3;
     auto status = other.join();
-    if (!status || status.value || combine(1) != 67 || own_tls != 13)
+    if (!status || *status || combine(1) != 67 || own_tls != 13)
         return 4;
     line("DYNAMIC PASS dependencies symbols relocation TLS constructors");
     return 0;

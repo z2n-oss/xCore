@@ -2,7 +2,7 @@
 
 ## Goal
 
-Support native C++23 and a future libc runtime on the same process, VM and
+Support native C++26 and a future libc runtime on the same process, VM and
 event mechanisms. The ABI may change during initial development. The first
 adapter for a foreign runtime will target POSIX source compatibility.
 
@@ -119,3 +119,36 @@ skips language cleanup. The [allocator](../../user/heap.cpp) provides new and
 delete including sized and aligned forms. The fallible allocate_bytes returns
 null on failure. With exceptions disabled, a failed new exits with code 125.
 Link or startup failure uses code 126.
+
+## C++ results and error handling
+
+All C++ targets build in C++26 mode. The native ELF targets use Clang's
+bare-metal triple, disabled exceptions and RTTI, and header-only facilities
+from LLVM libc++. The [freestanding configuration](../../include/xc/freestanding.hpp)
+isolates the installed libc++ headers from the host threading backend.
+No hosted C++ library or libc is linked into the kernel or guest.
+
+[Result<T>](../../include/xc/result.hpp) is an alias for
+`std::expected<T, Status>`. Use it for an operation that either returns a
+value or fails with a typed cause. A function with a status alone may return
+`Status` directly. Predicates can return `bool`. Null represents absence
+in lookups. A negative integer error is part of the native syscall encoding.
+Asynchronous events carry a separate status because even a failed completion
+can contain useful data such as a fault address. Neither layout contains a
+standard library object.
+
+```cpp
+auto region = xc::Mapping::allocate(2);
+if (!region)
+    return region.error();
+auto *bytes = region->data();
+bytes[0] = 42;
+return xc::Status::ok;
+```
+
+Check the active alternative before dereferencing or reading the error.
+The working draft marks [throwing value access](https://eel.is/c%2B%2Bdraft/expected.object.general)
+as freestanding-deleted. Use non-throwing observers, `transform` or
+`and_then` on the target. An unexpected error must propagate or be
+handled at the current layer. Reserve kernel panics for violated internal
+invariants or a fatal loss of the initial task.

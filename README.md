@@ -2,7 +2,7 @@
 
 <img src="docs/assets/xcore.svg" width="100%" alt="xCore by Z2N Open Source">
 
-**A C++23 microkernel operating system for x86-64**
+**A C++26 microkernel operating system for x86-64**
 
 [First boot](docs/guide.md) · [Architecture](docs/architecture.md) · [Tests and results](docs/verification.md) · [Documentation](docs/README.md)
 
@@ -15,7 +15,7 @@ QEMU.
 
 ## Boot in a terminal
 
-On x86-64 Linux, install xmake 3.x, Clang, LLVM, LLD, QEMU for x86-64 and
+On x86-64 Linux, install xmake 3.x, Clang, LLVM, libc++ headers, LLD, QEMU for x86-64 and
 OVMF. The [setup guide](docs/guide.md) includes the Arch Linux package names
 and the firmware override.
 

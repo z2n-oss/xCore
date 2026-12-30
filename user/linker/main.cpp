@@ -101,10 +101,10 @@ class Loader {
         const auto length =
             align_up(sizeof(link::Context) + capacity * (sizeof(link::Module) + sizeof(u32)));
         auto metadata = map_range({.length = length});
-        if (!scratch || !scratch.value || !metadata || !metadata.value)
+        if (!scratch || !*scratch || !metadata || !*metadata)
             fail("out of memory");
-        objects_ = scratch.value.data<Object>();
-        context_ = reinterpret_cast<link::Context *>(metadata.value);
+        objects_ = scratch->data<Object>();
+        context_ = reinterpret_cast<link::Context *>(*metadata);
         context_->modules = reinterpret_cast<link::Module *>(context_ + 1);
         order_ = reinterpret_cast<u32 *>(context_->modules + capacity);
         context_->order = order_;
@@ -138,7 +138,7 @@ class Loader {
             if (!objects_[i].seal(i == 0))
                 fail("cannot protect image");
         }
-        if (seal_range(metadata.value, length, Access::read) != Status::ok)
+        if (seal_range(*metadata, length, Access::read) != Status::ok)
             fail("cannot protect link metadata");
         return context_;
     }

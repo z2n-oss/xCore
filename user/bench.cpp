@@ -119,7 +119,7 @@ bool switching() {
     const auto after = statistics();
     const auto switches = after.switches[0] - before.switches[0];
     auto result = other.join();
-    if (!switches || !result || result.value)
+    if (!switches || !result || *result)
         return false;
     Text<152> output;
     output.append("scheduler cpu=0 yields_per_thread=")

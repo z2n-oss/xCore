@@ -67,9 +67,9 @@ void install(Rings rings) {
     auto memory = map_range({.length = length, .alignment = alignment});
     if (!memory)
         exit_process(125);
-    const auto tp = memory.value + offset;
+    const auto tp = *memory + offset;
     auto *control = reinterpret_cast<ThreadControl *>(tp);
-    *control = {control, memory.value, length};
+    *control = {control, *memory, length};
     for (usize i = 0; i < (graph ? graph->count : 1); ++i) {
         const auto &m = module(i);
         if (m.tls.initialized)

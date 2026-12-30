@@ -1,5 +1,5 @@
 #pragma once
-#include <xc/abi.hpp>
+#include <xc/result.hpp>
 
 namespace xc {
 struct Rings {
@@ -23,13 +23,6 @@ template <class T> u64 address(T *ptr) {
     return reinterpret_cast<u64>(ptr);
 }
 } // namespace detail
-
-template <class T> struct [[nodiscard]] Result {
-    T value;
-    Status status;
-
-    explicit operator bool() const { return status == Status::ok; }
-};
 
 inline Status as_status(i64 value) {
     return value < 0 ? Status(value) : Status::ok;
@@ -60,14 +53,15 @@ struct ChildExit {
     i32 vector; // -1 on normal exit
 };
 
-inline Result<u32> fork_process() {
+[[nodiscard]] inline Result<u32> fork_process() {
     const auto rc = detail::invoke(abi::Call::fork_process);
-    return {rc < 0 ? 0u : u32(rc), as_status(rc)};
+    return decode_value(rc).transform([](u64 value) { return u32(value); });
 }
 
-inline Result<ChildExit> wait_process(u32 pid) {
+[[nodiscard]] inline Result<ChildExit> wait_process(u32 pid) {
     const auto rc = detail::invoke(abi::Call::wait_process, pid);
-    return {{i32(rc), i32(rc >> 32) - 1}, as_status(rc)};
+    return decode_value(rc).transform(
+        [](u64 value) { return ChildExit{i32(value), i32(value >> 32) - 1}; });
 }
 
 inline void yield() {

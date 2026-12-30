@@ -67,10 +67,10 @@ class Receiver {
 int app_main(const abi::Startup &) {
     const auto ports = inspect(service(io_ports));
     const auto input = service(irq);
-    if (!ports || ports.value.resource.kind != Object::io_ports || ports.value.resource.count < 8 ||
-        ports.value.rights != Rights::use || enable_io(service(io_ports)) != Status::ok)
+    if (!ports || ports->resource.kind != Object::io_ports || ports->resource.count < 8 ||
+        ports->rights != Rights::use || enable_io(service(io_ports)) != Status::ok)
         return 1;
-    base = ports.value.resource.first;
+    base = ports->resource.first;
     configure();
     Receiver receiver;
     EventLoop loop;

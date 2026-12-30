@@ -22,3 +22,4 @@
 - Headless QEMU tests for both boot paths, clean reboot, service replacement and link failures.
 - Explicit system, I/O range and interrupt capabilities, separate endpoint rights and user-selected hardware assignments. Device leases end when their handles close or the driver exits.
 - A compiled service manifest, dependency readiness, manual lifecycle controls, graceful stop deadlines, retry limits, one-shot jobs and non-overlapping periodic jobs. Use `svc` in the shell.
+- C++26 for all targets, non-throwing `std::expected` results for guest C++ and kernel operations, and ownership diagnostics for handles, mappings and threads.

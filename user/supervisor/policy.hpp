@@ -40,9 +40,9 @@ class Policy {
         auto line = claim({Object::interrupt, 4, 1});
         if (!store || !io || !line)
             return false;
-        storage_.reset(store.value.release());
-        io_.reset(io.value.release());
-        irq_.reset(line.value.release());
+        storage_.reset(store->release());
+        io_.reset(io->release());
+        irq_.reset(line->release());
         for (u32 i = manager; i <= echo; ++i) {
             const auto rc = detail::invoke(Call::make_port, i == manager, authority());
             if (rc <= 0)
