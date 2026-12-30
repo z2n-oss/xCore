@@ -54,6 +54,7 @@ int main(int argc, char **argv) try {
         {"contend", "contend", "CONTEND",
          "busy,ipc_tsc,yield_tsc,wake_tsc,ipc_p50,ipc_p95,ipc_p99,"
          "yield16_p50,yield16_p95,yield16_p99,wake_p50,wake_p95,wake_p99"},
+        {"deadlines", "deadlines", "DEADLINES", "p50_ms,p95_ms,p99_ms"},
         {"dispatch", "dispatch", "DISPATCH", "p50,p95,p99"},
         {"shoot", "vmparallel shoot", "SHOOT", "p50,p95,p99"}};
     const auto *scenario = std::ranges::find(scenarios, workload, &Scenario::name);
@@ -81,6 +82,10 @@ int main(int argc, char **argv) try {
         std::cout << config.accelerator << ',' << cpus << ',' << i + 1 << ',' << samples[i] << ',';
         if (workload == "channels" || workload == "cross") {
             emit(channel_sample(text, cpus, workload == "cross"));
+            continue;
+        }
+        if (workload == "deadlines") {
+            emit(deadline_sample(text, cpus));
             continue;
         }
         if (workload == "aliases") {

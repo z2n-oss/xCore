@@ -647,3 +647,32 @@ does not reserve a place in a queue. Instrumentation extends claim hold
 times. The uninstrumented timing results above include the cost of retries.
 The earlier ordered kernel had no process claims, so its missing nested
 claim counts appear as zero.
+
+## Local deadlines
+
+Run `XCORE_ACCEL=kvm XCORE_WORKLOAD=deadlines XCORE_CPUS=8 xmake run scaling`.
+Each CPU runs a busy thread and a timed thread. The timed threads sleep
+12 times and wait on an empty completion ring 12 times. They change
+affinity midway and return home. Each sample checks 1, 5 and 6 ms waits
+against the guest clock. No early completion is allowed.
+
+The [timing runs](timers.csv) report total TSC and excess delay in
+guest milliseconds. The [lock profiles](timer-locks.csv) include boot,
+three runs and shutdown. Each row below is one eight-CPU profile.
+
+| Policy | Scheduler acquisitions | Queued | Mailbox claim misses |
+| --- | ---: | ---: | ---: |
+| Ordered arm and expiry, timebase | 1,419 | 711 | 11 |
+| Local expiry, expiry | 1,253 | 623 | 391 |
+| Local arm and expiry, localtime | 1,179 | 579 | 306 |
+| Bounded cooperative retries, timecoop | 638 | 37 | 11,182 |
+| Separate plain sleep from IPC, atomtime | 564 | 37 | 3,277 |
+| Count assignments only at stop, owntime | 570 | 33 | 2,878 |
+
+A failed claim is a nonblocking retry. The last policy also removes a
+shared write on each suspension and resumption. Retain it for the lower
+contention. The five-millisecond clock and the relative phase of the
+local APIC timers dominate elapsed time. Median p99 excess at eight CPUs
+was 9 ms for both timebase and owntime. In the repeated runs (suffix
+`r`) it was 9 and 10 ms respectively. These measurements do not
+establish a latency improvement.

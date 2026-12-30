@@ -68,6 +68,16 @@ inline auto contention_sample(std::string_view text, uint64_t cpus) {
     return results;
 }
 
+inline auto deadline_sample(std::string_view text, uint64_t cpus) {
+    require(field(text, "rounds=") == 24 && field(text, "sleeps=") == cpus * 12 &&
+                field(text, "timeouts=") == cpus * 12 && field(text, "migrations=") == cpus * 2 &&
+                field(text, "elapsed_tsc="),
+            "incomplete deadline workload");
+    std::array delays{field(text, "p50_ms="), field(text, "p95_ms="), field(text, "p99_ms=")};
+    require(delays[0] <= delays[1] && delays[1] <= delays[2], "unordered deadline lateness");
+    return delays;
+}
+
 inline auto dispatch_sample(std::string_view text, uint64_t cpus, bool shootdown) {
     if (shootdown)
         require(field(text, "samples=") == 256 && field(text, "ranges=") == 20 &&

@@ -184,6 +184,7 @@ program("vmparallel", "pie")
 program("streams", "pie")
 program("contend", "pie")
 program("dispatch", "pie")
+program("deadlines", "pie")
 program("aliases", "pie")
 program("channels", "pie")
 

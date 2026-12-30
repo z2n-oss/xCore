@@ -159,7 +159,7 @@ void assign(Thread &thread, unsigned index) {
     const auto target = choose(thread, index);
     const auto slot = unsigned(&thread - threads);
     ++placement.load[target];
-    ++thread.process->assigned;
+    thread.assigned = true;
     thread.phase = Phase::scheduled;
     place(thread, target);
     auto &cpu = cpus[target];
@@ -172,10 +172,15 @@ void assign(Thread &thread, unsigned index) {
     cpus[index].notifications |= placement.claim(1u << target);
 }
 
-void unassign(Process &process, unsigned index) {
-    if (!process.assigned || !placement.load[index])
+void unassign(Thread &thread, Process &process, unsigned index) {
+    if (!thread.assigned || !placement.load[index])
         panic("missing CPU assignment");
-    --process.assigned;
+    thread.assigned = false;
+    if (process.life == Life::stopping) {
+        if (!process.departures)
+            panic("unexpected CPU departure");
+        --process.departures;
+    }
     --placement.load[index];
 }
 
@@ -264,6 +269,35 @@ void tick(unsigned index) {
         __atomic_store_n(&clock_page->uptime_ms, now() + arch::tick_ms, __ATOMIC_RELEASE);
 }
 
+void cooperate(unsigned index) {
+    auto &local = cpus[index];
+    if (local.active) {
+        if (local.active->evicting())
+            deactivate(local, index);
+        else
+            local.active->service(index);
+    }
+}
+
+// Never wait with a claim or admission slot held. Keep servicing any
+// in-flight TLB invalidation while the control path closes the domain.
+template <class F> auto participate(unsigned index, F operation) -> decltype(operation()) {
+    unsigned conflicts = 0;
+    for (unsigned attempt = 0; attempt < 512; ++attempt) {
+        if (attempt) {
+            cooperate(index);
+            arch::relax();
+        }
+        TaskLock::Domain::Participant participant(scheduler_lock.domain, index);
+        if (!participant)
+            continue;
+        auto outcome = operation();
+        if (outcome || outcome.error() != Status::busy || ++conflicts == 32)
+            return outcome;
+    }
+    return std::unexpected(Status::busy);
+}
+
 // Only the arming CPU edits its tree. A remote wake clears the ownership
 // tag under scheduler state. A new wait on the same CPU replaces the slot.
 // At most one stale leaf per CPU and slot can survive migration.
@@ -276,11 +310,67 @@ void expire(unsigned index) {
             return;
         timers.erase(slot);
         auto &t = threads[slot];
-        if (t.timer_cpu == index) {
-            t.timer_cpu = arch::max_cpus;
-            t.unblock(t.phase == Phase::sleep ? 0 : result(Status::timeout));
+        const auto wait = t.phase.read();
+        if (wait.owner == index) {
+            t.phase = wait.reason;
+            t.unblock(wait.reason == Phase::sleep ? 0 : result(Status::timeout));
         }
     }
+}
+
+// The tree belongs to the arming CPU. A stale leaf can still refer to
+// a migrated, reaped or reused slot, so check publication under the gate
+// before claiming any wait state. Bound the work per admission.
+bool expire_local(unsigned index) {
+    auto &cpu = cpus[index];
+    const auto time = now();
+    const auto batch = [&]() -> Result<> {
+        for (unsigned n = 0; n < 8; ++n) {
+            const auto slot = cpu.timers.expired(time);
+            if (slot == max_threads)
+                return {};
+            auto &thread = threads[slot];
+            auto *p = thread.process;
+            if (!p || p->life != Life::running || !p->members.contains(slot)) {
+                cpu.timers.erase(slot);
+                continue;
+            }
+            const auto wait = thread.phase.read();
+            if (wait.owner != index) {
+                cpu.timers.erase(slot);
+                continue;
+            }
+            if (!(thread.affinity & (1ull << index)))
+                return std::unexpected(Status::unsupported);
+            Claim claim;
+            if (wait.reason == Phase::event) {
+                if (!claim.try_acquire(p->route_lock))
+                    return std::unexpected(Status::busy);
+                // A remote reply may have won before the claim. Only
+                // this CPU can rearm a deadline with this owner tag.
+                if (thread.phase.read().owner != index) {
+                    cpu.timers.erase(slot);
+                    continue;
+                }
+                thread.detach();
+                thread.frame.rax = result(Status::timeout);
+            } else if (wait.reason == Phase::sleep) {
+                cpu.timers.erase(slot);
+                thread.frame.rax = 0;
+            } else {
+                return std::unexpected(Status::unsupported);
+            }
+            thread.phase = Phase::scheduled;
+            thread.assigned = true;
+            placement.arrive(index);
+            cpu.enqueue(slot);
+        }
+        return {};
+    };
+    while (cpu.timers.earliest() <= time)
+        if (!participate(index, batch))
+            return false;
+    return true;
 }
 
 void save(Thread &thread, const arch::Frame &frame) {
@@ -295,12 +385,12 @@ Return rotate(arch::Frame *frame, unsigned index) {
     auto &old = *cpu.current;
     auto *next = cpu.take(index);
     if (!next)
-        return {frame};
+        return {frame, cpu.active ? nullptr : &old};
     save(old, *frame);
     cpu.enqueue(&old - threads);
     cpu.current = next;
     increment(cpu.switches);
-    if (next->process == old.process) {
+    if (next->process == old.process && cpu.active) {
         restore_thread(*next, index, true);
         return {&next->frame};
     }
@@ -327,10 +417,10 @@ void reconsider_ready(unsigned index, TaskGuard &state) {
             if (p.life == Life::running && (t.affinity & (1ull << index)))
                 return;
             cpu.ready.erase(slot);
-            unassign(p, index);
+            unassign(t, p, index);
             if (p.life == Life::running)
                 assign(t, index);
-            else if (!p.assigned)
+            else if (!p.departures)
                 p.reclaim(state);
         });
     }
@@ -371,16 +461,6 @@ void vm::Residency::revoke() {
     while (readers())
         arch::relax();
     __atomic_store_n(&evict_, 0, __ATOMIC_RELEASE);
-}
-
-static void cooperate(unsigned index) {
-    auto &local = cpus[index];
-    if (local.active) {
-        if (local.active->evicting())
-            deactivate(local, index);
-        else
-            local.active->service(index);
-    }
 }
 
 void acquire_tasks(TaskGuard &state) {
@@ -455,9 +535,11 @@ void Thread::detach() {
         waiting_for->waiter = nullptr;
         waiting_for = nullptr;
     }
-    if (timer_cpu == arch::cpu())
-        cpus[timer_cpu].timers.erase(slot);
-    timer_cpu = arch::max_cpus;
+    const auto wait = phase.read();
+    if (wait.owner == arch::cpu())
+        cpus[wait.owner].timers.erase(slot);
+    if (wait.owner != arch::max_cpus)
+        phase = wait.reason;
 }
 
 void Thread::unblock(i64 value) {
@@ -470,7 +552,6 @@ void Thread::unblock(i64 value) {
 
 void Thread::block(Phase reason, u64 timeout) {
     const auto slot = this - threads;
-    phase = reason;
     if (reason == Phase::word) {
         wait_queue = &bucket(*process, word_va, word_pa);
         process->word_waits.give(slot);
@@ -482,10 +563,12 @@ void Thread::block(Phase reason, u64 timeout) {
     if (wait_queue)
         wait_queue->push(*this);
     const auto start = now();
+    unsigned owner = arch::max_cpus;
     if (timeout < forever - start) {
-        timer_cpu = arch::cpu();
-        cpus[timer_cpu].timers.set(slot, start + timeout);
+        owner = arch::cpu();
+        cpus[owner].timers.set(slot, start + timeout);
     }
+    phase.publish(reason, owner);
 }
 
 [[noreturn]] void enter_scheduler() {
@@ -507,7 +590,7 @@ static unsigned resume_peer(Thread &peer, unsigned index, bool replacing) {
     peer.detach();
     peer.frame.rax = 0;
     peer.phase = Phase::scheduled;
-    ++peer.process->assigned;
+    peer.assigned = true;
     if (replacing && !local.ready.count() && (peer.affinity & (1ull << index)))
         place(peer, index);
     else if (!(peer.affinity & (1ull << peer.cpu)))
@@ -527,6 +610,63 @@ static unsigned resume_peer(Thread &peer, unsigned index, bool replacing) {
     return target;
 }
 
+// Return true if the owner can park. A simultaneous poster either
+// supplied work for this drain or owes an interrupt to the owner.
+static bool park_empty(Cpu &cpu, unsigned index) {
+    const auto mask = 1u << index;
+    placement.park(mask);
+    cpu.admit();
+    if (!cpu.ready.count())
+        return true;
+    (void)placement.claim(mask);
+    return false;
+}
+
+static Return after_block(unsigned index, bool replaced, bool poll) {
+    auto &local = cpus[index];
+    if (!replaced) {
+        placement.depart(index);
+        local.admit();
+        if (!local.ready.count() && (poll || park_empty(local, index))) {
+            local.current = nullptr;
+            arch::select_io({});
+            deactivate(local, index);
+            // Release every claim and send outgoing wakeups before polling.
+            return {nullptr, nullptr, false, collect_wakes(), poll};
+        }
+    }
+    auto *next = local.take(index);
+    local.current = next;
+    increment(local.switches);
+    const auto wakes = collect_wakes();
+    Guard destination;
+    if (local.active == &next->process->space.residents()) {
+        restore_thread(*next, index, true);
+        return {&next->frame, nullptr, false, wakes};
+    }
+    if (destination.try_acquire(next->process->vm_lock)) {
+        activate(*next, index, true);
+        return {&next->frame, nullptr, false, wakes};
+    }
+    deactivate(local, index);
+    return {&next->frame, next, true, wakes};
+}
+
+static Result<Return> try_sleep(arch::Frame &frame, unsigned index) {
+    auto &local = cpus[index];
+    auto &current = *local.current;
+    return participate(index, [&]() -> Result<Return> {
+        local.admit();
+        auto &process = *current.process;
+        if (local.changes.pending() || process.life != Life::running)
+            return std::unexpected(Status::unsupported);
+        save(current, frame);
+        current.block(Phase::sleep, frame.rdi);
+        current.assigned = false;
+        return after_block(index, false, false);
+    });
+}
+
 static Return transfer(const Exchange &transaction, RouteClaims &claims, arch::Frame &frame,
                        unsigned index) {
     auto &local = cpus[index];
@@ -534,7 +674,7 @@ static Return transfer(const Exchange &transaction, RouteClaims &claims, arch::F
     if (transaction.block) {
         save(current, frame);
         current.block(Phase::event, frame.rsi);
-        --current.process->assigned;
+        current.assigned = false;
     }
     const auto target = transaction.wake ? resume_peer(*transaction.wake, index, transaction.block)
                                          : arch::max_cpus;
@@ -544,56 +684,23 @@ static Return transfer(const Exchange &transaction, RouteClaims &claims, arch::F
         frame.rax = result(transaction.status);
         return {&frame, local.active ? nullptr : &current, false, collect_wakes()};
     }
-    if (target != index) {
-        placement.depart(index);
-        local.admit();
-        if (!local.ready.count()) {
-            local.current = nullptr;
-            arch::select_io({});
-            deactivate(local, index);
-            // Release every claim and send outgoing wakeups before polling.
-            return {nullptr, nullptr, false, collect_wakes(), true};
-        }
-    }
-    auto *next = local.take(index);
-    local.current = next;
-    increment(local.switches);
-    const auto wakes = collect_wakes();
-    Guard destination;
-    if (destination.try_acquire(next->process->vm_lock)) {
-        activate(*next, index, true);
-        return {&next->frame, nullptr, false, wakes};
-    }
-    deactivate(local, index);
-    return {&next->frame, next, true, wakes};
+    return after_block(index, target == index, true);
 }
 
 static Result<Return> try_handoff(PendingBatch &batch, arch::Frame &frame, unsigned index) {
     auto &local = cpus[index];
     if (!batch.transferable())
         return std::unexpected(Status::unsupported);
-    // A brief control transaction should not force all independent clients
-    // into its ticket queue. Never retry with a participant or lock held.
-    unsigned conflicts = 0;
-    for (unsigned attempt = 0; attempt < 512; ++attempt) {
-        if (attempt) {
-            cooperate(index);
-            arch::relax();
-        }
-        TaskLock::Domain::Participant participant(scheduler_lock.domain, index);
-        if (!participant)
-            continue;
+    return participate(index, [&]() -> Result<Return> {
         local.admit();
         if (local.changes.pending())
-            break;
+            return std::unexpected(Status::unsupported);
         RouteClaims claims;
         auto transaction = batch.try_route(claims, frame.rdi != 0, frame.rsi);
-        if (transaction)
-            return transfer(*transaction, claims, frame, index);
-        if (transaction.error() != Status::busy || ++conflicts == 32)
-            break;
-    }
-    return std::unexpected(Status::busy);
+        if (!transaction)
+            return std::unexpected(transaction.error());
+        return transfer(*transaction, claims, frame, index);
+    });
 }
 
 static Return transition(arch::Frame *frame) {
@@ -633,6 +740,9 @@ static Return transition(arch::Frame *frame) {
                          frame->rsp < vm::user_end;
     if (syscall && local_call(*frame, *current, index))
         return {frame};
+    if (syscall && Call(frame->rax) == Call::sleep && frame->rdi)
+        if (auto switched = try_sleep(*frame, index))
+            return *switched;
     if (!(frame->cs & 3) && (frame->vector < 32 || current)) {
         log("kernel exception on CPU ");
         hex(index);
@@ -658,18 +768,20 @@ static Return transition(arch::Frame *frame) {
         frame->rax = 0;
     // Drain before checking control messages. A cancellation for any
     // newly admitted slot must be observed before selecting that slot.
-    if (rotating && current)
+    if (rotating)
         local.admit();
+    const bool expired = !timer || local.timers.earliest() > now() || expire_local(index);
     // Donate at most one task per quantum when other CPUs go idle
     // after an earlier placement. Never inspect a peer's private FIFO.
     const bool balance = timer && current && local.ready.count() &&
                          (__atomic_load_n(&current->affinity, __ATOMIC_ACQUIRE) & placement.idle());
-    if (rotating && !balance && !local.changes.pending() &&
-        (!timer || local.timers.earliest() > now())) {
+    if (rotating && !balance && expired && !local.changes.pending()) {
         if (current)
             return rotate(frame, index);
-        if (!local.posted.pending())
+        if (!local.ready.count())
             return {};
+        (void)placement.claim(1u << index);
+        return dispatch(local.take(index), index);
     }
 
     TaskGuard state;
@@ -738,11 +850,11 @@ static Return transition(arch::Frame *frame) {
                               (balance && (current->affinity & placement.idle())) ||
                               !(current->affinity & (1ull << index)))) {
             local.current = nullptr;
-            unassign(*p, index);
+            unassign(*current, *p, index);
             if (p->life == Life::stopping) {
                 deactivate(local, index);
                 memory.reset();
-                if (!p->assigned)
+                if (!p->departures)
                     p->reclaim(state);
             } else if (current->phase != Phase::unused && current->phase != Phase::exited) {
                 save(*current, *frame);
@@ -803,18 +915,14 @@ static Return transition(arch::Frame *frame) {
 // thread, VM residency, admission flag or object claim survives here.
 static Return await_post(unsigned index) {
     auto &local = cpus[index];
-    const auto mask = 1u << index;
     increment(local.polls);
     constexpr unsigned poll_limit = 256;
     for (unsigned i = 0; i < poll_limit && !local.posted.pending(); ++i)
         arch::relax();
     local.admit();
     if (!local.ready.count()) {
-        placement.park(mask);
-        local.admit();
-        if (!local.ready.count())
+        if (park_empty(local, index))
             return {};
-        (void)placement.claim(mask);
     } else {
         increment(local.hits);
     }

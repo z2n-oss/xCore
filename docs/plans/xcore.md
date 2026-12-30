@@ -119,7 +119,8 @@ results at each layer.
 | Local IPC | Three complete KVM runs passed all 18 tests. The 8-slot host quiescence test passed TSan. The [admission sweep](../benchmarks/README.md#local-ipc-admission) covers 189 observations. In a separate eight-CPU profile, scheduling acquisitions fell from 13,478 to 1,202, queued from 12,913 to 531. |
 | Cross-CPU handoff | KVM 18/18 and the 1,536-round parking test under TSan passed. Scaling and lock reporting accepted a 4-CPU map. A duplicate map was rejected. [702 pinned trials](../benchmarks/README.md#cross-cpu-posting-and-parking) include different layouts, fixed poll budgets and reboots. Enabling colocation restored the two-CPU stream median from 46.8M to 16.2M ticks. |
 | Claimed IPC | All 18 KVM checks and the three 2/4/8-CPU TCG system tests passed. A concurrent host model checked 8,192 calls and replies per run under TSan and ASan, UBSan and leak checks. The [shared service study](../benchmarks/README.md#shared-service-contention) includes 567 measurements and counts the remaining failed claims. |
+| Local deadlines | All 18 KVM checks passed. The [timer experiment](../benchmarks/README.md#local-deadlines) records 270 samples, six lock profiles per CPU count and unchanged tick-limited tail latency. |
 
 ## Agent handoff
 
-Keep timer completion CPU-local where affinity allows, separate the common word wait path from control state, and review lock counter wrap and device revocation.
+Review ticket counter wrap, separate word waits from the control path and finish device revocation.

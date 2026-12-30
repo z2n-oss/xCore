@@ -113,8 +113,38 @@ using Waiters = index::List<Thread>;
 // Only that CPU moves a thread between its local queue and the registers.
 enum class Phase : u8 { unused, scheduled, event, word, sleep, join, child, exited };
 
+// Sleep belongs to a single CPU. A reply may arrive while that CPU
+// enters or leaves sleep. Publish the reason and timer owner in one word
+// so a stale deadline cannot observe parts of different waits.
+class WaitState {
+    u32 state_{arch::max_cpus << 8};
+
+  public:
+    struct Snapshot {
+        Phase reason;
+        unsigned owner;
+    };
+
+    Snapshot read() const {
+        const u32 value = __atomic_load_n(&state_, __ATOMIC_ACQUIRE);
+        return {Phase(value & 255), value >> 8};
+    }
+
+    void publish(Phase reason, unsigned cpu = arch::max_cpus) {
+        __atomic_store_n(&state_, (cpu << 8) | u32(reason), __ATOMIC_RELEASE);
+    }
+
+    operator Phase() const { return read().reason; }
+
+    WaitState &operator=(Phase reason) {
+        publish(reason);
+        return *this;
+    }
+};
+
 struct Thread {
-    Phase phase;
+    WaitState phase;
+    bool assigned; // Live registers, a FIFO entry or a pending CPU post.
     Process *process;
     u32 id;
     u64 stack_base;
@@ -123,7 +153,6 @@ struct Thread {
     Waiters *wait_queue;
     index::Links<Thread> links;
     u32 cpu;
-    u32 timer_cpu{arch::max_cpus};
     u64 affinity;
     u64 word_pa;
     u64 word_va;
@@ -171,8 +200,8 @@ struct Process {
     // have already excluded all participants before touching this state.
     alignas(64) ClaimLock route_lock{contention::Group::route};
     // Keep a busy reader off the cache line shared by mailbox writers.
-    alignas(64) u32 assigned;
-    Waiters receivers;
+    alignas(64) Waiters receivers;
+    u32 departures; // Counted once, at the boundary to Life::stopping.
     Mailbox mailbox;
     u32 interrupts;
     u64 notifications;

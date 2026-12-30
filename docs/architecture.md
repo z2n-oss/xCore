@@ -68,6 +68,9 @@ Each CPU owns a ready queue, a timer tree and a current thread. Two
 runnable siblings can alternate without taking a shared lock. To move a
 thread, the owner saves its registers and posts its slot to the other
 CPU. A busy CPU can share work with an idle peer when affinity permits.
+A sleeping thread stays on its original CPU's timer tree. A reply from
+another CPU can invalidate the pending timeout by clearing a tag. The
+original CPU discards the stale entry when it reaches the front.
 
 While a process is running, ordinary batches between two endpoints can
 claim those processes locally. An idle peer receives the completed batch

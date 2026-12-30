@@ -12,7 +12,8 @@ interrupt from the owner. Waiting with the old root active can deadlock.
 ## Decision
 
 A scheduled thread belongs to exactly one CPU, either in its registers or
-in its private FIFO. The assignment pins the process until the owner
+in its private FIFO, or in a published transfer to that CPU. The
+assignment pins the process until the owner
 saves the old state and transfers or drops the slot. A local yield or
 preemption can choose the next thread without acquiring shared state.
 Siblings can keep their current root and I/O map. A change to a device
@@ -30,10 +31,24 @@ A CPU without local work after a handoff can poll briefly before parking.
 It holds no lock or user translation during the poll.
 A busy CPU can donate one eligible thread at the next timer tick.
 
-Each CPU owns a deadline tree. Remote cancellation clears a tag on the
-waiting thread. The old owner ignores stale expirations. A new deadline
-on that same CPU replaces the old slot. The BSP publishes the common
-clock. No global ready queue or timer scan runs at each tick.
+Each CPU owns a deadline tree. Publish the wait reason and timer owner
+in a single atomic word. Only the owner can arm a deadline with its own
+tag. Remote cancellation clears the tag. The owner drops stale leaves
+after migration or slot reuse. A new deadline on the same CPU replaces
+the old slot. The BSP publishes the common clock.
+
+The owner can complete ordinary sleeps without a mailbox claim. An IPC
+timeout takes the receiver's claim and checks ownership again in case
+a reply arrived first. Consume at most eight deadlines per admission.
+Changed affinity or a conflicting wait can take the ordered path.
+[The timer experiment](../benchmarks/README.md#local-deadlines) compares
+these policies under CPU load.
+
+Keep the assignment bit on the thread. Once admission closes for a stop,
+count outstanding assignments in the cancellation walk. Count an exiting
+thread even if it has already saved its exit code but still owns a CPU.
+Only the last departure can reclaim the process. A running process incurs
+no write to a shared reference count on a block or wake.
 
 Process lifetime, migration, handle changes and general delivery take an
 exclusive scheduler ticket. The owner closes a gate and drains one active
@@ -45,7 +60,7 @@ Participants cannot nest, block, allocate or wait for another participant.
 
 A batch to one peer can claim the two processes with nonblocking attempts
 under that gate. Each claim covers the mailbox, the list of receivers,
-reply credits, blocked threads and process assignment count. A local
+reply credits and blocked receivers. A local
 exchange can transfer one assignment directly. A cross-CPU exchange posts
 a complete slot to its owner, who can run it immediately. Order the saved
 registers, credits and deadline removal before publication. If allowed

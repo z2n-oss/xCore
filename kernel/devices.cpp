@@ -111,7 +111,7 @@ void release_device(Device &device, Process &p, Handle handle) {
     if (device.owner == &p && device.lease == handle) {
         if (device.range.kind == Object::io_ports) {
             p.io = {};
-            if (p.assigned)
+            if (p.space.residents().readers())
                 p.space.residents().revoke();
         } else {
             const auto line = device.range.first;

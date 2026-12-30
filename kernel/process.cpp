@@ -440,6 +440,8 @@ void Thread::discard(TaskGuard &state) {
     --process->thread_count;
     --stats.threads;
     process->members.erase(this - threads);
+    // A thread exiting into a waiting joiner still owns its CPU slot.
+    // Keep assigned intact until dispatch drops it under this same guard.
     recycle_thread(this);
 }
 
@@ -485,13 +487,19 @@ void Process::stop(TaskGuard &state, i32 code, const arch::Frame *fault, u64 add
         death.message.args[2] = address;
         death.message.args[3] = fault->error;
     }
+    // Admission is closed. Count assigned slots during the existing
+    // cancellation walk. Each owner owes exactly one departure, even
+    // if a thread is already inside the exit syscall.
     members.each([&](unsigned slot) {
         auto &t = threads[slot];
         t.detach();
-        if (t.phase == Phase::scheduled)
-            reconsider(t);
+        if (t.assigned) {
+            ++departures;
+            if (t.phase == Phase::scheduled)
+                reconsider(t);
+        }
     });
-    if (!assigned)
+    if (!departures)
         reclaim(state);
 }
 
@@ -501,7 +509,7 @@ void Process::reset(TaskGuard &state, RetiredRegions &retired) {
         retired.drain();
         space.destroy();
     });
-    assigned = thread_count = live_threads = 0;
+    departures = thread_count = live_threads = 0;
     startup = stack_size = 0;
     interrupts = 0;
     notifications = 0;
@@ -511,7 +519,7 @@ void Process::reset(TaskGuard &state, RetiredRegions &retired) {
 }
 
 void Process::reclaim(TaskGuard &state) {
-    if (assigned)
+    if (departures)
         panic("reclaim of active address space");
     RetiredRegions retired;
     disconnect(*this, retired);
