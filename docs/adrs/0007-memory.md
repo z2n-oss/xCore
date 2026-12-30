@@ -26,6 +26,14 @@ and indexes resident pages by object size. Follow the
 [SMP ordering rule](0005-smp-transitions.md) for local invalidation,
 remote revocation and frame reclamation.
 
+The address space owns its area records and their slab list. Other CPUs
+can drop a shared object through its original CPU's slab list. A region
+reference pins the whole page index. Publish newly built inline or radix
+paths with release ordering. A reader can follow resident slots with
+acquire loads. Sparse split operations retain a writer lock, and a packed
+last-page entry lets readers reuse one published result without traversing
+a changing sparse node. See the [shared mapping trials](../benchmarks/README.md#shared-mappings).
+
 ## Alternatives
 
 Slot-derived addresses bound allocation size and couple the loader to thread

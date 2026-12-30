@@ -180,7 +180,7 @@ void split() {
     auto backing = Region::create(5 * page_size);
     require(backing && space.map({.address = start}, backing, Access::read_write) == start,
             "shared range");
-    for (usize i = 2; i < Pool<Area>::capacity; ++i) {
+    for (usize i = 2; i < Areas::capacity; ++i) {
         const auto base = (32 + i * 2) * page_size;
         require(space.insert({base, base + page_size, Access::read, Access::read, Use::image}) ==
                     Status::ok,
@@ -205,7 +205,7 @@ void split() {
 void independent() {
     Space space;
     require(space.create(false), "space creation");
-    for (usize i = 0; i < Pool<Area>::capacity; ++i)
+    for (usize i = 0; i < Areas::capacity; ++i)
         require(space.map({.length = page_size}, {}, Access::all) == (i + 1) * page_size,
                 "consecutive mappings");
     budget = 0;
@@ -267,6 +267,45 @@ void pools() {
     for (auto &w : workers)
         w.join();
     require(free_count() == before, "leaked arena slab");
+}
+
+void shared_publication() {
+    constexpr unsigned cpus = kernel::arch::max_cpus;
+    // Cover the inline, direct, multi-level and sparse representations,
+    // including the last valid page and missing sibling subtrees.
+    constexpr u64 lengths[] = {1, 2, 512, 513, 1024, 1025, 524288, 524289, 1ull << 34};
+    require(!Region::create(0) && !Region::create(1) && !Region::create(user_end + page_size),
+            "bad region length");
+    for (auto count : lengths) {
+        auto region = Region::create(count * page_size);
+        require(region && !region->frame(count * page_size, true), "shared bounds");
+        std::barrier phase(cpus);
+        std::jthread workers[cpus];
+        u64 answers[cpus]{};
+        for (unsigned cpu = 0; cpu < cpus; ++cpu) {
+            workers[cpu] = std::jthread([&, cpu, ref = region] {
+                owner_cpu = cpu;
+                for (unsigned round = 0; round < 256; ++round) {
+                    auto page = (count - 1) * (round % 24) / 23;
+                    const auto offset = page * page_size;
+                    phase.arrive_and_wait();
+                    auto pa = ref->frame(offset, true);
+                    require(pa != 0 && !*direct<u64>(pa), "uninitialized shared frame");
+                    answers[cpu] = pa;
+                    phase.arrive_and_wait();
+                    require(answers[0] == pa && ref->frame(offset, false) == pa,
+                            "duplicate shared publication or stale resident read");
+                    if (count > 1)
+                        require(ref->frame(count * page_size - 1, false) ==
+                                    ref->frame((count - 1) * page_size, false),
+                                "inconsistent last page");
+                }
+            });
+        }
+        for (auto &w : workers)
+            w.join();
+        require(region->refs == 1, "shared worker retained a reference");
+    }
 }
 
 void retirement() {
@@ -501,6 +540,8 @@ int main() {
     independent();
     empty();
     pools();
+    empty();
+    shared_publication();
     empty();
     retirement();
     empty();

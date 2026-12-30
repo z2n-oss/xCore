@@ -486,3 +486,48 @@ slab. Growth happens outside its lock. Empty slabs release their frame
 immediately. Under allocation failure a CPU can borrow a free slot from
 any arena. The host ownership test covers simultaneous local allocation,
 remote release, and recovery with a zero allocation budget.
+
+## Shared mappings
+
+```sh
+XCORE_ACCEL=kvm XCORE_CPUS=8 XCORE_WORKLOAD=aliases xmake run scaling
+XCORE_ACCEL=kvm XCORE_CPUS=8 XCORE_WORKLOAD=aliases xmake run locks
+```
+
+[Aliases](../../user/aliases.cpp) forks a process per CPU. Each process
+creates and drops 768 one-page mappings. The first pass faults 384 new
+offsets across tiny, direct, radix and sparse objects. The second revisits
+them, including old keys after a sparse leaf split. Processes check initial
+zeros and observe each other's writes on separate cache lines. The elapsed
+column includes synchronization. The [timing file](aliases.csv) includes
+nine iterations per build with two, four and eight CPUs. These are
+eight-CPU medians of guest TSC ticks.
+
+| Build | Elapsed | Map p99 | Unmap p99 | Radix first p99 | Radix resident p99 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Global typed pools | 10,347,736 | 4,934 | 5,300 | 5,634 | 4,570 |
+| Per-CPU typed pools | 7,840,026 | 3,680 | 1,572 | 5,816 | 4,526 |
+| Per-process handle reads | 6,331,086 | 1,366 | 1,444 | 5,508 | 4,536 |
+| Published slots and 32 retries | 5,982,020 | 1,306 | 1,418 | 4,098 | 1,440 |
+| Also cache last sparse key | 5,530,170 | 1,254 | 1,488 | 4,058 | 1,526 |
+| Private area pools | 5,277,278 | 1,172 | 1,224 | 3,794 | 1,446 |
+
+Independent address spaces pin the same object when mapping. A resident
+frame cannot disappear until the last reference is gone. Normal readers
+can acquire a published radix slot without a lock. During the first fault,
+a competing reader checks for a published page up to 32 times while the
+writer is busy, then joins the ticket queue. The sweep includes 4, 8, 16,
+32 and 64 retries, an immediate try-lock variant, and a last-page cache
+on all objects. For sparse pages only, readers use a single packed key
+and frame. A cache miss enters the locked tree because splitting can
+rewrite an existing node. The workload favors the last-page cache because
+peers visit the same offsets. Independent offsets can still contend.
+
+Area records belong to exactly one address space. Its existing VM lock
+protects a private slab list. This avoids allocating a slab every time a
+migrated thread creates a temporary mapping on a CPU with no prior slab.
+The separate [lock profile](alias-locks.csv) covers boot, three workload
+runs and shutdown. At eight CPUs, queued pool acquisitions went from
+34,393 to zero, queued region acquisitions from 16,138 to 2,483, and
+scheduler acquisitions from 19,986 to 1,553. The initial two builds had
+no separate handle lock. Their retired ready-lock column contained zeros.

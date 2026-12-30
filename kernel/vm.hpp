@@ -27,6 +27,7 @@ struct Region {
   private:
     friend class RetiredRegions;
     Region *next_{};
+    u64 recent_{};
 
     bool release_ref();
 
@@ -140,15 +141,18 @@ class [[nodiscard]] RetiredAreas {
     }
 };
 
+using Areas = Pool<Area, PoolMode::private_space>;
+
 class Space {
     PageTable pages_;
+    Areas::LocalPool areas_;
     AreaIndex ranges_{};
     Area *recent_{};
     bool system_{};
 
     Status change(u64 base, u64 length, Access access, bool erase, bool internal, bool seal,
                   RetiredAreas *removed = nullptr);
-    Area *split(Area &left, Pool<Area>::Item right, u64 position);
+    Area *split(Area &left, Areas::Item right, u64 position);
     void coalesce(Area *first, u64 end);
     u64 populate(const Area &area, u64 page);
 

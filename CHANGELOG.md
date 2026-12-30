@@ -50,6 +50,7 @@
 - Applications can create private reply channels and pass send-only handles to children. KVM tests measure colocated and cross-CPU RPC, concurrent shared pages and per-workload lock contention.
 - CPU-owned slab lists support remote returns and low-memory borrowing. The allocator benchmark compares two atomic bitmaps and two hot-word caches against the striped frame map.
 - Capability metadata and mapping requests read only their process's handle table. Mapping retains the referenced region before releasing the lock.
+- VM-owned area pools and acquire/release publication of resident shared pages remove pool and region locks from common mapping and fault paths.
 
 ### Fixed
 

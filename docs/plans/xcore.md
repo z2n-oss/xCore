@@ -113,7 +113,8 @@ results at each layer.
 | Independent IPC and mapping workloads | All 16 KVM tests and TCG system/volume, efi and smp passed. The private endpoint pool remained independent under exhaustion. A worker dropped 15 unread calls and handed off one token. Eight CPU control runs recorded 12,827 queued scheduler acquisitions out of 13,505 for channels, and 34,393 queued pool acquisitions out of 37,842 for aliases. The regular timing images do not include lock probes. |
 | Frame alternatives and CPU-owned pools | All 17 KVM tests passed. The concurrent pool test passed TSan, ASan, UBSan and LeakSanitizer. IPC lifecycle tests also passed ASan, UBSan and LeakSanitizer. [Host and KVM trials](../benchmarks/README.md#frame-ownership-and-typed-pools) include 810 guest samples. Keep the physical frame map. Sharding the typed pools reduced queued pool locks from 34,393 to 126 in three eight-CPU aliases rounds. |
 | Mapping authority | All 17 KVM tests passed. A TSan-checked test paused a mapper, closed and reused its capability slot and confirmed that the in-flight mapping kept its own reference. In three eight-CPU aliases rounds, scheduler acquisitions fell from 19,953 to 1,546. None of the 19,507 handle table acquisitions queued. |
+| Shared page publication | 17 KVM tests passed. TSan, ASan, UBSan and LeakSanitizer passed the host test with eight workers on nine object shapes. [Aliases](../benchmarks/README.md#shared-mappings) covers 405 KVM observations. Eight-CPU elapsed median fell from 10,347,736 to 5,277,278 guest ticks, with radix resident p99 down from 4,570 to 1,446. |
 
 ## Agent handoff
 
-Check concurrent page publication under host sanitizers and KVM. Keep the lock profile by workload. Measure IPC and waits after the VM work.
+Prioritize independent same-CPU and cross-CPU IPC, keeping control actions, timer expiry and cancellation ordered. Review shared-word waits separately.

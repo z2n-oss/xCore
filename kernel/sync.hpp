@@ -33,6 +33,12 @@ class TicketLock {
         probe_.acquired(queued);
     }
 
+    // A relaxed hint for speculative reads. Only lock/try_lock grant entry.
+    bool busy() const {
+        return __atomic_load_n(&issued_, __ATOMIC_RELAXED) !=
+               __atomic_load_n(&serving_, __ATOMIC_RELAXED);
+    }
+
     [[nodiscard]] bool try_lock() {
         auto serving = __atomic_load_n(&serving_, __ATOMIC_ACQUIRE);
         if (!__atomic_compare_exchange_n(&issued_, &serving, serving + 1, false, __ATOMIC_RELAXED,

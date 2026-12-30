@@ -5,7 +5,6 @@
 
 namespace kernel::vm {
 namespace {
-using Areas = Pool<Area>;
 
 bool valid_range(u64 base, u64 length) {
     return base >= user_min && base < user_end && length && length <= user_end - base &&
@@ -80,7 +79,7 @@ Status Space::insert(Area area) {
     if (!valid_range(area.begin, area.end - area.begin) || !valid_access(area.access) ||
         !allows(area.maximum, area.access))
         return Status::invalid;
-    auto node = can_allocate() ? Areas::take() : Areas::Item{};
+    auto node = can_allocate() ? areas_.take() : Areas::Item{};
     if (!node) {
         auto *next = ranges_.lower(area.begin);
         return next && next->begin < area.end ? Status::conflict : Status::no_memory;
@@ -195,10 +194,10 @@ Status Space::change(u64 base, u64 length, Access access, bool erase, bool inter
         if (cursor >= end)
             break;
     }
-    auto prefix = first->begin < base ? Areas::take() : Areas::Item{};
+    auto prefix = first->begin < base ? areas_.take() : Areas::Item{};
     if (first->begin < base && !prefix)
         return Status::no_memory;
-    auto suffix = last->end > end ? Areas::take() : Areas::Item{};
+    auto suffix = last->end > end ? areas_.take() : Areas::Item{};
     if (last->end > end && !suffix)
         return Status::no_memory;
     recent_ = nullptr;

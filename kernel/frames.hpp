@@ -4,6 +4,7 @@
 #include <xc/boot.hpp>
 #include <xc/ownership.hpp>
 #include <new>
+#include <type_traits>
 
 namespace kernel::vm {
 using namespace xc;
@@ -26,7 +27,13 @@ bool under_pressure();
 // Each CPU allocates from its own list of non-full slabs. A remote free
 // returns to the slab's owner. Locks protect only links and occupancy.
 // The last return immediately releases the slab's physical frame.
-template <class T> class Pool {
+// A private pool can instead reuse its address-space lock. Such nodes
+// never transfer between spaces and their owner outlives every slot.
+enum class PoolMode { per_cpu, private_space };
+
+template <class T, PoolMode Mode = PoolMode::per_cpu> class Pool {
+    static constexpr bool private_space = Mode == PoolMode::private_space;
+
     union Slot {
         T value;
         Slot *next;
@@ -36,18 +43,25 @@ template <class T> class Pool {
         ~Slot() {}
     };
 
-  public:
-    static constexpr usize capacity = (page_size - 4 * sizeof(usize)) / sizeof(Slot);
+    struct Arena;
+    struct Slab;
 
-  private:
-    struct Slab {
+    struct Header {
         Slab *next, *previous;
         Slot *free;
-        unsigned used, owner;
+        unsigned used;
+        Arena *owner;
+    };
+
+  public:
+    static constexpr usize capacity = (page_size - sizeof(Header)) / sizeof(Slot);
+
+  private:
+    struct Slab : Header {
         Slot slots[capacity];
     };
 
-    static_assert(sizeof(Slab) <= page_size && alignof(Slot) <= sizeof(usize));
+    static_assert(capacity && sizeof(Slab) <= page_size && alignof(Slot) <= sizeof(usize));
 
     static void discard(Slab *slab) {
         const auto pa = reinterpret_cast<u64>(slab) - boot::direct_base;
@@ -57,8 +71,21 @@ template <class T> class Pool {
 
     using OwnedSlab = UniqueResource<Slab *, discard>;
 
-    struct alignas(64) Arena {
-        TicketLock lock{contention::Group::pool};
+    struct Unlocked {
+        constexpr explicit Unlocked(contention::Group) {}
+    };
+
+    struct alignas(private_space ? alignof(usize) : 64) Arena {
+        [[no_unique_address]] std::conditional_t<private_space, Unlocked, TicketLock> lock{
+            contention::Group::pool};
+
+        Guard acquire() {
+            if constexpr (private_space)
+                return Guard{};
+            else
+                return Guard{lock};
+        }
+
         Slab *first{};
 
         void insert(Slab *slab) {
@@ -79,7 +106,7 @@ template <class T> class Pool {
         }
 
         Slot *take(OwnedSlab *fresh = nullptr) {
-            Guard guard(lock);
+            auto guard = acquire();
             if (!first) {
                 if (!fresh)
                     return nullptr;
@@ -95,7 +122,7 @@ template <class T> class Pool {
         }
 
         void put(Slab *slab, Slot *slot) {
-            Guard guard(lock);
+            auto guard = acquire();
             if (!slab->free)
                 insert(slab);
             slot->next = slab->free;
@@ -110,24 +137,25 @@ template <class T> class Pool {
 
     static inline constinit Arena arenas_[arch::max_cpus]{};
 
-    [[gnu::noinline]] static Slot *grow(unsigned owner) {
+    [[gnu::noinline]] static Slot *grow(Arena &home) {
         const auto pa = allocate();
         if (!pa) {
             // Allocation under pressure can borrow an existing slot. Each
             // probe releases its lock before trying the next arena.
-            for (unsigned i = 0; i < arch::max_cpus; ++i)
-                if (auto *slot = arenas_[(owner + i) % arch::max_cpus].take())
-                    return slot;
+            if constexpr (!private_space)
+                for (auto &arena : arenas_)
+                    if (auto *slot = arena.take())
+                        return slot;
             return nullptr;
         }
         OwnedSlab slab{::new (direct(pa)) Slab{}};
-        slab->owner = owner;
+        slab->owner = &home;
         for (auto &slot : slab->slots) {
             slot.next = slab->free;
             slab->free = &slot;
         }
         // A remote free may have replenished this arena in the meantime.
-        return arenas_[owner].take(&slab);
+        return home.take(&slab);
     }
 
   public:
@@ -135,17 +163,39 @@ template <class T> class Pool {
         value->~T();
         auto *slot = reinterpret_cast<Slot *>(value);
         auto *slab = reinterpret_cast<Slab *>(align_down(reinterpret_cast<u64>(slot)));
-        arenas_[slab->owner].put(slab, slot);
+        slab->owner->put(slab, slot);
     }
 
     using Item = UniqueResource<T *, put>;
 
-    [[nodiscard]] static Item take() {
-        const auto owner = arch::cpu();
-        auto *slot = arenas_[owner].take();
+  private:
+    static Item take_from(Arena &home) {
+        auto *slot = home.take();
         if (!slot)
-            slot = grow(owner);
+            slot = grow(home);
         return slot ? Item{::new (&slot->value) T{}} : Item{};
     }
+
+  public:
+    [[nodiscard]] static Item take()
+        requires(!private_space)
+    {
+        return take_from(arenas_[arch::cpu()]);
+    }
+
+    class LocalPool {
+        Arena home_;
+
+      public:
+        LocalPool() = default;
+        LocalPool(const LocalPool &) = delete;
+        LocalPool &operator=(const LocalPool &) = delete;
+
+        [[nodiscard]] Item take()
+            requires private_space
+        {
+            return take_from(home_);
+        }
+    };
 };
 } // namespace kernel::vm

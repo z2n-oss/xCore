@@ -140,18 +140,25 @@ template <class Backend, unsigned Inline = 2, unsigned BranchBits = 3> class Pag
     u64 capacity_{};
     unsigned height_{};
 
+    static u64 load(const u64 &slot) { return __atomic_load_n(&slot, __ATOMIC_ACQUIRE); }
+
+    static u64 publish(u64 &slot, u64 value) {
+        __atomic_store_n(&slot, value, __ATOMIC_RELEASE);
+        return value;
+    }
+
     // Build a missing suffix while it is still private. All children and
     // the final data page must exist before attaching it to the old tree.
     static u64 grow(u64 &entry, u64 page, unsigned height) {
         if (!height)
-            return entry = Backend::allocate();
+            return publish(entry, Backend::allocate());
         UniqueResource<u64, Backend::release> node{Backend::allocate()};
         if (!node)
             return 0;
         const auto digit = (page >> (height - bits)) & (fanout - 1);
         const auto result = grow(Backend::data(node.get())[digit], page, height - bits);
         if (result)
-            entry = node.release();
+            publish(entry, node.release());
         return result;
     }
 
@@ -172,7 +179,7 @@ template <class Backend, unsigned Inline = 2, unsigned BranchBits = 3> class Pag
             if (capacity > cutoff) {
                 auto pa = Sparse::frame(roots_[0], page, true);
                 if (pa)
-                    capacity_ = capacity;
+                    publish(capacity_, capacity);
                 return pa;
             }
         }
@@ -181,19 +188,37 @@ template <class Backend, unsigned Inline = 2, unsigned BranchBits = 3> class Pag
             height += bits;
         const auto pa = grow(roots_[page >> height], page, height);
         if (pa) {
-            capacity_ = capacity;
             height_ = height;
+            publish(capacity_, capacity);
         }
         return pa;
     }
 
     static u64 resident(u64 &entry, bool allocate) {
         if (!entry && allocate)
-            entry = Backend::allocate();
+            return publish(entry, Backend::allocate());
         return entry;
     }
 
   public:
+    static constexpr bool sparse(u64 size) { return BranchBits && size > cutoff; }
+
+    // An owning RegionRef pins every reachable frame. Inline and radix
+    // slots change once, from zero to a complete subtree. Sparse leaves
+    // can be split in place and always need the writer lock.
+    [[nodiscard]] u64 lookup(u64 page, u64 capacity) const {
+        if (page >= capacity || sparse(capacity) || load(capacity_) != capacity)
+            return 0;
+        auto height = height_;
+        auto frame = load(roots_[page >> height]);
+        while (frame && height) {
+            height -= bits;
+            const auto digit = (page >> height) & (fanout - 1);
+            frame = load(Backend::data(frame)[digit]);
+        }
+        return frame;
+    }
+
     Pages() = default;
     Pages(const Pages &) = delete ("each index owns its resident frames");
     Pages &operator=(const Pages &) = delete ("each index owns its resident frames");
