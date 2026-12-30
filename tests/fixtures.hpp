@@ -143,8 +143,7 @@ stop_ms=30
         });
     }
 
-  public:
-    void build(const Config &config) {
+    void read_archive(const Config &config) {
         std::ifstream input(config.dir / "boot.xar", std::ios::binary | std::ios::ate);
         require(input && input.tellg() >= std::streamoff(sizeof(index_)),
                 "cannot read boot archive");
@@ -153,7 +152,19 @@ stop_ms=30
         input.read(reinterpret_cast<char *>(bytes_.data()), bytes_.size());
         std::memcpy(&index_, bytes_.data(), sizeof(index_));
         require(input && index_.valid(bytes_.size()), "invalid boot archive");
+    }
 
+  public:
+    std::string text(const Config &config, const char *name) {
+        read_archive(config);
+        const auto i = index_.find(name);
+        require(i >= 0, "missing reference file");
+        const auto &file = index_.entries[i];
+        return {reinterpret_cast<const char *>(bytes_.data() + file.offset), size_t(file.size)};
+    }
+
+    void build(const Config &config) {
+        read_archive(config);
         // Only the test volume receives these variants. Production boot
         // artifacts and all original files remain unchanged.
         if (config.mode == "services")

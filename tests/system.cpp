@@ -10,10 +10,12 @@ Resources resources(std::string_view stats) {
             field(stats, "regions="),   field(stats, "handles="), field(stats, "in_flight=")};
 }
 
-void files(Guest &guest) {
+void files(Guest &guest, const Config &config) {
     guest.expect("cat /boot/welcome.txt", "Welcome to xCore");
     guest.expect("cat /boot/NOTICE", "Z2N Open Source");
-    guest.expect("cat /boot/LICENSE", "Apache License");
+    const auto [license, queued] = guest.pipeline("cat /boot/LICENSE", "hello queued");
+    require(license == Fixtures{}.text(config, "LICENSE"), "truncated or reordered serial output");
+    contains(queued, "Hello, queued!");
     guest.expect("write /boot/welcome.txt bad", "error: read-only");
     guest.expect("rm /boot/hello", "error: read-only");
     guest.expect("mkdir /boot/new", "error: read-only");
@@ -258,7 +260,7 @@ void run(const Config &config) {
         guest.expect("cat /boot/NOTICE", "Z2N Open Source");
         stress(guest, config);
     } else {
-        files(guest);
+        files(guest, config);
         recovery(guest);
         preempt(guest);
         stress(guest, config);

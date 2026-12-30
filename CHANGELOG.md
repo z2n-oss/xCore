@@ -39,3 +39,4 @@
 - Handle installation and final shared-page reclamation now leave the scheduler available while allocating slabs or destroying regions, including pending grants on disconnect.
 - Local affinity queries and thread pointer changes avoid the scheduler. Waking an uncontended private word validates its mapping without instantiating a page.
 - The native C++ runtime reads the clock, thread ID, CPU and affinity from kernel-published read-only mappings. Native entry points remain available during startup.
+- The serial service sends bounded bursts on transmit interrupts, queues up to 16 writes and preserves input for replacement readers. A pipeline test compares a full file with the archive while the next command is already queued.

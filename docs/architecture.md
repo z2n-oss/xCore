@@ -46,6 +46,22 @@ completed write whose caller never received confirmation. An application
 should check the result before repeating an append. See the
 [tmpfs decision](adrs/0003-tmpfs-lifetime.md).
 
+## How the terminal keeps responding
+
+The [serial service](../user/serial.cpp) owns a queue for 16 writes.
+Each event can hand at most 64 bytes to the device. The driver checks
+whether the FIFO is enabled and uses the [QEMU UART's FIFO size](https://github.com/qemu/qemu/blob/master/include/hw/char/serial.h).
+If output stalls, the driver arms a transmit interrupt and returns to its
+event loop. It acknowledges a write after handing off the last byte. A full
+queue reports busy. Two seconds without progress time out the remaining
+writes, which may already have produced partial output.
+
+A restarted shell can replace a pending reader. Input stays buffered until
+the reply succeeds. On an interrupt the driver disables both sources,
+services the device and acknowledges the route before reenabling the
+sources it still needs. See [QEMU's interrupt handling](https://github.com/qemu/qemu/blob/master/hw/char/serial.c)
+and the [hosted FIFO tests](../tests/serial.cpp).
+
 ## When two threads run together
 
 Each CPU has its own timer, kernel stack and current thread. A runnable

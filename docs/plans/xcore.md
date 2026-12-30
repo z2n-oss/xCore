@@ -97,7 +97,8 @@ results at each layer.
 | Deferred region destruction | The full KVM suite and the sanitized IPC model passed. The host allocator now requires an available scheduler lock at both allocation and free. Cancelling 16 distinct resident grants on either endpoint returns all data and slab pages. ThreadSanitizer also passed the concurrent frame and rollback tests. |
 | Thread and wait calls | All 13 KVM and host checks passed. Three two-CPU medians fell from 238 to 190 ticks for setting the current TLS base, 232 to 190 for querying affinity and 254 to 220 for an empty private wake. Invalid, protected and unmapped words still fail. |
 | Read-only execution state | All 13 checks and repeat four- and eight-CPU KVM suites passed. The 2-CPU guest measured 62–64 ticks for mapped reads alongside 188–190 for calls and 52 for instrumentation. Migration, child identity, write faults, denied edits and kernel stores were exercised. |
+| Asynchronous UART | All 14 release tests passed with KVM and TCG. The serial model passed ASan, UBSan and LeakSanitizer with blocked writes, FIFO limits, exhaustion, clock wrap and cancellation. A guest transferred all 11,357 license bytes, normalized for serial newlines, before responding to the next queued command. |
 
 ## Agent handoff
 
-Replace serial transmit polling and test a stalled event source and asynchronous backpressure.
+Share reply backpressure handling across services. Preserve explicit acknowledgement where publication or delivery depends on it.

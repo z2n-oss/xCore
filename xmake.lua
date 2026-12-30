@@ -86,6 +86,10 @@ host_tool("runtime-contracts", "tests/runtime.cpp")
     add_tests("elf")
 target_end()
 
+host_tool("serial-contracts", "tests/serial.cpp")
+    add_tests("uart")
+target_end()
+
 host_tool("ipc-contracts", "tests/ipc.cpp")
     add_files("kernel/ipc.cpp", "kernel/objects.cpp", "kernel/region.cpp")
     add_tests("ipc")

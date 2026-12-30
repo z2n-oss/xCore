@@ -220,13 +220,23 @@ class Guest {
         contains(welcome, "xCore  |  x86_64  |  " + cpus + " CPUs");
     }
 
-    std::string command(const std::string &line) {
-        send(line);
+    std::string receive(const std::string &line) {
         auto response = until(prompt, 30s);
         require(response.starts_with(line + "\n"),
                 "bad command echo for " + line + "\n" + response);
         response.erase(0, line.size() + 1);
         return response;
+    }
+
+    std::string command(const std::string &line) {
+        send(line);
+        return receive(line);
+    }
+
+    std::pair<std::string, std::string> pipeline(const std::string &first,
+                                                 const std::string &next) {
+        send(first + '\r' + next);
+        return {receive(first), receive(next)};
     }
 
     std::string expect(const std::string &line, const std::string &part) {
