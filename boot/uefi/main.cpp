@@ -177,7 +177,7 @@ extern "C" [[noreturn]] void efi_main(Handle image, System *system) {
     Bytes archive = xc_payload.archive;
     if (executable.size) {
         if (!config.parse(xc_payload.command, true) || !archive.size)
-            fail("UKI: invalid resources");
+            fail("UEFI: invalid embedded resources");
         // Give XCBP an independent, page-aligned module below the physical ceiling.
         auto *copy = reinterpret_cast<u8 *>(loader.reserve(archive.size));
         memcpy(copy, archive.data, archive.size);

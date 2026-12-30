@@ -14,7 +14,7 @@ x86-64 on a QEMU q35 machine with UEFI firmware. The full interaction must work
 over the serial port without a display or hardware virtualization.
 Use xmake Lua, C++23 and assembly throughout the build, packaging and tests.
 Deliver a bootable image, commands to run and test it, and English documentation.
-Build both the [FAT16 volume and the single-file UKI](boot.md#single-file-boot).
+Build both the [FAT16 volume and the single-file EFI application](boot.md#single-file-boot).
 Graphics, networking, hardware deployment and persistent storage are deferred.
 
 Keep address spaces, threads, scheduling, authority checks, IPC, interrupt

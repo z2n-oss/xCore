@@ -170,13 +170,13 @@ int main(int argc, char **argv) try {
         throw std::runtime_error("invalid adapter config");
     const auto dir = std::filesystem::path(argv[1]).parent_path();
     std::ofstream xar(dir / "boot.xar", std::ios::binary);
-    std::ofstream command(dir / "cmdline");
+    std::ofstream command(dir / "embedded.cfg");
     xar.write(reinterpret_cast<const char *>(archive.data()), archive.size());
     command << "init=" << parsed.init;
     xar.close();
     command.close();
     if (!xar || !command)
-        throw std::runtime_error("cannot write UKI resources");
+        throw std::runtime_error("cannot write embedded resources");
     Volume(read_file(argv[2]), kernel, archive, config).save(argv[1]);
     return 0;
 } catch (const std::exception &error) {

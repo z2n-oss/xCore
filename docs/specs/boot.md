@@ -68,16 +68,12 @@ image to check actual firmware, page tables and the entry stub together.
 ## Single-file boot
 
 The second artifact, `xcore.efi`, links the same adapter and XCBP path with
-embedded resources. The [UAPI.5 UKI layout](https://uapi-group.org/specifications/specs/unified_kernel_image/)
-uses a required `.linux` section for identification. xCore follows this PE
-layout with its own payload semantics. The section contains the native xCore
-ELF64 image. The `.initrd` section holds XCAR, `.cmdline` selects the initial
-process and `.osrel` identifies xCore. This is a standalone EFI application.
-The stub directly references the linked resources and opens no external files.
-Linux-specific payload parsing, TPM measurements and Secure Boot signing are
-outside the current profile.
+embedded resources. The `.xcore` section holds the native ELF64 kernel,
+`.xar` holds the boot archive and `.config` selects the initial process.
+The adapter references these resources directly and opens no external files.
+Secure Boot signing and TPM measurements are outside this delivery.
 
-`xmake run uki` presents just this file as `EFI/BOOT/BOOTX64.EFI` on a
+`xmake run efi` presents just this file as `EFI/BOOT/BOOTX64.EFI` on a
 read-only virtual FAT drive. `xmake run image` exercises the separate-file
 FAT16 volume. Check the section table with
 `llvm-readobj --file-headers --sections build/debug/xcore.efi`.

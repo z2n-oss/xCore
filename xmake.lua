@@ -89,12 +89,12 @@ target("image")
                       "boot/xcore.cfg"}
         os.vrunv(target:dep("mkimage"):targetfile(), args)
         local dir = path.absolute(target:targetdir())
-        os.vrunv("clang", {"--target=x86_64-pc-windows-msvc", "-c", path.absolute("boot/uki.S"),
-                          "-o", "uki.obj"}, {curdir = dir})
+        os.vrunv("clang", {"--target=x86_64-pc-windows-msvc", "-c", path.absolute("boot/embedded.S"),
+                          "-o", "embedded.obj"}, {curdir = dir})
         local out = path.join(dir, "xcore.efi")
         local link = {"/subsystem:efi_application", "/entry:efi_main", "/nodefaultlib",
                       "/machine:x64", "/timestamp:0", "/opt:ref", "/out:" .. out,
-                      path.join(dir, "uki.obj")}
+                      path.join(dir, "embedded.obj")}
         table.join2(link, target:dep("uefi"):objectfiles())
         os.vrunv("lld-link", link)
         os.mkdir(path.join(dir, "esp/EFI/BOOT"))
@@ -105,7 +105,7 @@ target("image")
     end)
 target_end()
 
-target("uki")
+target("efi")
     set_default(false)
     set_kind("phony")
     add_deps("image")
