@@ -6,7 +6,7 @@
 namespace services {
 using namespace xc;
 
-enum Slot : unsigned { manager, terminal, filesystem, echo, storage };
+enum Slot : unsigned { manager, terminal, filesystem, echo, storage, io_ports, irq };
 
 constexpr u32 control = 1;
 constexpr usize tmpfs_pages = 144;

@@ -57,7 +57,7 @@ void tick(unsigned cpu) {
     local.current = next;
     local.idle = !next;
     if (!next) {
-        arch::set_serial_access(false);
+        arch::select_io({});
         unlock();
         arch::idle();
     }
@@ -70,7 +70,7 @@ void tick(unsigned cpu) {
     t.phase = Phase::executing;
     t.cpu = index;
     ++p.executing;
-    arch::set_serial_access(p.serial);
+    arch::select_io(p.io);
     arch::write_msr(0xc0000100, t.thread_pointer);
     t.fpu.load();
     const auto root = p.space.root();
@@ -166,13 +166,9 @@ extern "C" [[noreturn]] void handle_trap(arch::Frame *frame) {
     if (vector == arch::timer_vector) {
         arch::end_interrupt();
         tick(index);
-    } else if (vector == arch::serial_vector) {
-        arch::serial_interrupt(false);
+    } else if (vector >= arch::irq_base && vector < arch::irq_base + arch::irq_count) {
+        interrupt(vector - arch::irq_base);
         arch::end_interrupt();
-        if (serial_driver) {
-            serial_driver->interrupt_pending = true;
-            pump(*serial_driver);
-        }
     } else if (vector == arch::wake_vector) {
         arch::end_interrupt();
     } else if (vector == 255) {

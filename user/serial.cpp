@@ -3,7 +3,7 @@
 
 namespace {
 using namespace services;
-constexpr u16 base = 0x3f8;
+u16 base;
 
 u8 in(unsigned offset) {
     u8 value;
@@ -66,18 +66,28 @@ class Receiver {
 } // namespace
 
 int app_main(const abi::Startup &) {
+    const auto ports = inspect(service(io_ports));
+    const auto input = service(irq);
+    if (!ports || ports.value.resource.kind != Object::io_ports || ports.value.resource.count < 8 ||
+        ports.value.rights != Rights::use || enable_io(service(io_ports)) != Status::ok)
+        return 1;
+    base = ports.value.resource.first;
     configure();
     Receiver receiver;
     EventLoop loop;
-    detail::invoke(abi::Call::interrupt_ack);
+    if (acknowledge(input) != Status::ok)
+        return 1;
     for (;;) {
         Event event;
         if (loop.wait(event) != Status::ok)
             return 1;
         UniqueHandle attached(event.memory);
         if (event.kind == Kind::interrupt) {
+            if (event.badge != input.value)
+                return 1;
             receiver.drain();
-            detail::invoke(abi::Call::interrupt_ack);
+            if (acknowledge(input) != Status::ok)
+                return 1;
             // Drain once more after unmasking to cover an edge during delivery.
             receiver.drain();
             continue;

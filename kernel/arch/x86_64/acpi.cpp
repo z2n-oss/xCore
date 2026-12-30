@@ -70,6 +70,8 @@ Topology discover(u64 rsdp) {
         panic("truncated MADT");
     auto *bytes = reinterpret_cast<const u8 *>(t);
     Topology topology;
+    for (unsigned i = 0; i < irq_count; ++i)
+        topology.isa[i].pin = i;
     topology.lapic = read<u32>(bytes + 36);
     auto add = [&](u32 id, u32 flags) {
         if (!(flags & 1))
@@ -96,13 +98,14 @@ Topology discover(u64 rsdp) {
                 topology.ioapic = read<u32>(record + 4);
             break;
         case 2:
-            if (size >= 10 && record[2] == 0 && record[3] == 4) {
-                topology.serial_pin = read<u32>(record + 4);
+            if (size >= 10 && record[2] == 0 && record[3] < irq_count) {
+                auto &route = topology.isa[record[3]];
+                route.pin = read<u32>(record + 4);
                 u16 flags = read<u16>(record + 8);
                 if ((flags & 3) == 3)
-                    topology.serial_flags |= 1u << 13;
+                    route.flags |= 1u << 13;
                 if ((flags & 12) == 12)
-                    topology.serial_flags |= 1u << 15;
+                    route.flags |= 1u << 15;
             }
             break;
         case 5:
@@ -117,8 +120,7 @@ Topology discover(u64 rsdp) {
         pos += size;
     }
     if (!topology.count || !topology.ioapic || !topology.lapic || topology.ioapic % page_size ||
-        topology.lapic % page_size || topology.lapic >= boot::physical_limit ||
-        topology.serial_pin >= 24)
+        topology.lapic % page_size || topology.lapic >= boot::physical_limit)
         panic("unsupported APIC configuration");
     return topology;
 }

@@ -19,11 +19,11 @@ struct Child {
 class Supervisor {
     const boot::Archive &archive_;
     Handle ports_[4]{};
-    UniqueHandle storage_;
+    UniqueHandle storage_, io_, irq_;
     Child children_[32]{};
 
     static Handle port(bool bind = false) {
-        auto rc = detail::invoke(Call::make_port, bind);
+        auto rc = detail::invoke(Call::make_port, bind, environment().authority.value);
         return Handle{rc > 0 ? u32(rc) : 0};
     }
 
@@ -53,11 +53,12 @@ class Supervisor {
             return i32(Status::too_large);
         switch (role) {
         case Role::console:
-            spec.privilege = Privilege::serial;
+            spec.grants[io_ports] = {io_.get(), Rights::use, 0};
+            spec.grants[irq] = {irq_.get(), Rights::use, 0};
             spec.listen = ports_[terminal];
             break;
         case Role::files:
-            spec.privilege = Privilege::archive;
+            spec.archive = environment().authority;
             spec.listen = ports_[filesystem];
             spec.grants[storage] = {storage_.get(), Rights::read | Rights::write, 0};
             break;
@@ -69,11 +70,12 @@ class Supervisor {
             for (usize i = 0; i < 4; ++i) {
                 if (i == manager && role == Role::app)
                     continue;
-                spec.grants[i] = {ports_[i], Rights::none, role == Role::shell ? control : 0u};
+                spec.grants[i] = {ports_[i], Rights::send, role == Role::shell ? control : 0u};
             }
             break;
         }
-        auto pid = detail::invoke(Call::start, detail::address(&spec));
+        auto pid =
+            detail::invoke(Call::start, detail::address(&spec), environment().authority.value);
         if (pid > 0)
             *child = {u32(pid), u32(index), role, waiter, restarts};
         return pid;
@@ -149,7 +151,8 @@ class Supervisor {
                 if (!child.pid || child.pid != m.args[0])
                     continue;
                 auto status = child.role == Role::app
-                                  ? as_status(detail::invoke(Call::stop, child.pid, 137))
+                                  ? as_status(detail::invoke(Call::stop, child.pid, 137,
+                                                             environment().authority.value))
                                   : Status::denied;
                 reply(event.token, status);
                 return;
@@ -157,7 +160,7 @@ class Supervisor {
             reply(event.token, Status::missing);
             return;
         case Op::shutdown:
-            detail::invoke(Call::shutdown);
+            detail::invoke(Call::shutdown, environment().authority.value);
             reply(event.token, Status::unsupported);
             return;
         default:
@@ -170,9 +173,13 @@ class Supervisor {
 
     int run() {
         auto store = create_memory(tmpfs_pages);
-        if (!store)
+        auto io = claim({Object::io_ports, 0x3f8, 8});
+        auto line = claim({Object::interrupt, 4, 1});
+        if (!store || !io || !line)
             return 1;
         storage_.reset(store.value.release());
+        io_.reset(io.value.release());
+        irq_.reset(line.value.release());
         for (usize i = 0; i < 4; ++i) {
             ports_[i] = port(i == manager);
             if (!ports_[i])

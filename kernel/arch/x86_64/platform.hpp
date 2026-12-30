@@ -5,7 +5,8 @@
 namespace kernel::arch {
 using namespace xc;
 inline constexpr unsigned max_cpus = 8;
-inline constexpr unsigned timer_vector = 48, serial_vector = 49, wake_vector = 50;
+inline constexpr unsigned timer_vector = 48, wake_vector = 50;
+inline constexpr unsigned irq_base = 64, irq_count = 16, max_pins = 24;
 inline constexpr unsigned syscall_vector = 256;
 inline constexpr unsigned tick_ms = 5;
 
@@ -35,8 +36,15 @@ unsigned cpu();
 unsigned cpu_count();
 void wake(unsigned target);
 void end_interrupt();
-void serial_interrupt(bool enable);
-void set_serial_access(bool enable);
+
+struct IoRange {
+    u32 first{}, count{};
+    constexpr bool operator==(const IoRange &) const = default;
+};
+
+u32 irq_pin(unsigned line);
+void route_interrupt(unsigned line, bool enable);
+void select_io(IoRange range);
 void halt_others();
 void shutdown();
 

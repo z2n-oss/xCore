@@ -7,8 +7,12 @@ struct Topology {
     unsigned count{};
     u64 lapic{};
     u64 ioapic{};
-    u32 serial_pin{4};
-    u32 serial_flags{};
+
+    struct Route {
+        u32 pin, flags;
+    };
+
+    Route isa[irq_count]{};
 };
 
 Topology discover(u64 rsdp);

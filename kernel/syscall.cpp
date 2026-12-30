@@ -75,7 +75,7 @@ i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
         p.stop(i32(a));
         return 0;
     case Call::start: {
-        if (!p.supervisor)
+        if (!p.authorized(Handle{u32(b)}, Rights::launch))
             return result(Status::denied);
         Launch spec;
         if (!p.space.fetch(a, spec))
@@ -83,7 +83,7 @@ i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
         return launch(&p, spec);
     }
     case Call::stop:
-        if (!p.supervisor)
+        if (!p.authorized(Handle{u32(c)}, Rights::manage))
             return result(Status::denied);
         for (auto &other : processes) {
             if (other.life == Life::running && other.id == a && !other.supervisor) {
@@ -93,11 +93,12 @@ i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
         }
         return result(Status::missing);
     case Call::make_port:
-        return make_port(p, a != 0);
+        return p.authorized(Handle{u32(b)}, Rights::allocate_port) ? make_port(p, a != 0)
+                                                                   : result(Status::denied);
     case Call::close:
         return result(p.close(Handle{u32(a)}));
     case Call::shutdown:
-        if (!p.supervisor)
+        if (!p.authorized(Handle{u32(a)}, Rights::power))
             return result(Status::denied);
         log("xCore: shutdown\n");
         arch::shutdown();
@@ -190,11 +191,25 @@ i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
             return result(Status::fault);
         return respond(p, a, Status(b), message);
     }
-    case Call::interrupt_ack:
-        if (!p.serial)
+    case Call::describe_handle: {
+        auto *cap = p.lookup(Handle{u32(a)});
+        if (!cap)
             return result(Status::denied);
-        arch::serial_interrupt(true);
-        return 0;
+        HandleInfo info{{cap->kind, 0, 0}, cap->rights, cap->badge};
+        if (cap->kind == Object::io_ports || cap->kind == Object::interrupt)
+            info.resource = cap->device->range;
+        return p.space.store(b, info) ? 0 : result(Status::fault);
+    }
+    case Call::claim: {
+        if (!p.authorized(Handle{u32(a)}, Rights::hardware))
+            return result(Status::denied);
+        Resource resource;
+        return p.space.fetch(b, resource) ? p.claim(resource) : result(Status::fault);
+    }
+    case Call::enable_io:
+        return p.use_device(Handle{u32(a)}, Object::io_ports);
+    case Call::interrupt_ack:
+        return p.use_device(Handle{u32(a)}, Object::interrupt);
     }
     return result(Status::unsupported);
 }

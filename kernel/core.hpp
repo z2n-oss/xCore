@@ -1,6 +1,7 @@
 #pragma once
 #include "arch/x86_64/platform.hpp"
 #include "vm.hpp"
+#include "slots.hpp"
 #include <xc/abi.hpp>
 #include <xc/archive.hpp>
 #include <xc/memory.hpp>
@@ -27,7 +28,12 @@ struct Port {
     u32 refs;
 };
 
-enum class Object : u8 { none, port, region };
+struct Device {
+    Resource range;
+    u32 refs;
+    Process *owner;
+    Handle lease;
+};
 
 struct Capability {
     u32 generation;
@@ -37,10 +43,11 @@ struct Capability {
 
     union {
         Region *region;
+        Device *device;
         Port *port;
     };
 
-    void clear();
+    void clear(Process &owner, u32 index);
 };
 
 struct Request {
@@ -95,11 +102,14 @@ enum class Life : u8 { unused, running, stopping, zombie };
 struct Process {
     Life life;
     u32 id;
-    bool supervisor, serial;
+    bool supervisor;
+    arch::IoRange io;
+    u32 devices;
     u32 executing;
     u32 thread_count;
     vm::Space space;
     Capability handles[max_handles];
+    Slots<max_handles> vacant;
     u64 startup;
     u64 stack_size;
     u32 parent_id;
@@ -108,11 +118,16 @@ struct Process {
     Port *listener;
     Event inbox[inbox_size];
     u32 head, tail;
-    bool interrupt_pending;
+    u32 interrupts;
     Event death;
 
-    Capability *lookup(Handle handle, Object type);
-    Handle grant(Port &port, u32 badge);
+    Capability *lookup(Handle handle, Object type = Object::none);
+    bool authorized(Handle handle, Rights rights);
+    Handle authority();
+    Handle grant(Device &device);
+    i64 claim(const Resource &resource);
+    i64 use_device(Handle handle, Object kind);
+    Handle grant(Port &port, u32 badge, Rights rights);
     Handle grant(Region &region, Rights rights);
     Status close(Handle handle);
     Status inherit(Process &from, const Grant &grant, Handle &out);
@@ -127,7 +142,9 @@ struct Process {
 extern Process processes[max_processes];
 extern Thread threads[max_threads];
 extern Process *supervisor;
-extern Process *serial_driver;
+void interrupt(unsigned line);
+bool take_interrupt(Process &p, Event &event);
+void release_device(Device &device, Process &p, Handle handle);
 extern Statistics stats;
 
 void bootstrap(const boot::Info &info);

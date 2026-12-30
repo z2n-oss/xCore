@@ -14,6 +14,14 @@ bool rights() {
         detail::invoke(abi::Call::stats, detail::address(&environment())) != i32(Status::fault) ||
         detail::invoke(abi::Call(0xfffe)) != i32(Status::unsupported))
         return false;
+    auto peer = inspect(service(terminal));
+    if (!peer || peer.value.resource.kind != Object::port || peer.value.rights != Rights::send ||
+        peer.value.badge || environment().authority || service(manager) || service(io_ports) ||
+        service(irq) || claim({Object::interrupt, 4, 1}).status != Status::denied ||
+        enable_io(service(terminal)) != Status::denied ||
+        acknowledge(service(terminal)) != Status::denied ||
+        detail::invoke(abi::Call::make_port, 1, service(terminal).value) != i32(Status::denied))
+        return false;
     const auto ping = message(Op::ping);
     if (request(Handle{0xffffff}, ping).status != Status::denied)
         return false;

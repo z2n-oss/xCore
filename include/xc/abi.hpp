@@ -31,7 +31,24 @@ struct Handle {
 
     constexpr bool operator==(const Handle &) const = default;
 };
-enum class Rights : u32 { none = 0, read = 1, write = 2, transfer = 4, all = 7 };
+enum class Object : u32 { none, port, region, system, io_ports, interrupt };
+
+enum class Rights : u32 {
+    none = 0,
+    read = 1,
+    write = 2,
+    transfer = 4,
+    memory_all = 7,
+    send = 8,
+    bind = 16,
+    use = 32,
+    launch = 64,
+    manage = 128,
+    power = 256,
+    allocate_port = 512,
+    hardware = 1024,
+    boot_files = 2048
+};
 
 constexpr Rights operator|(Rights a, Rights b) {
     return Rights(u32(a) | u32(b));
@@ -97,6 +114,9 @@ enum class Call : u64 {
     enter,
     reply,
     interrupt_ack,
+    describe_handle,
+    claim,
+    enable_io,
 };
 
 inline constexpr usize grant_count = 8;
@@ -105,7 +125,16 @@ inline constexpr usize max_text = 152;
 inline constexpr usize max_args = 160;
 inline constexpr usize max_cpus = 8;
 
-enum class Privilege : u32 { none = 0, serial = 1, archive = 2 };
+struct Resource {
+    Object kind;
+    u32 first, count;
+};
+
+struct HandleInfo {
+    Resource resource;
+    Rights rights;
+    u32 badge;
+};
 
 struct Grant {
     Handle handle;
@@ -115,7 +144,7 @@ struct Grant {
 
 struct Launch {
     u32 image;
-    Privilege privilege;
+    Handle archive;
     Handle listen;
     Grant grants[grant_count];
     char args[max_args];
@@ -146,6 +175,7 @@ struct Startup {
     u64 interpreter_bias;
     u32 phnum, phentsize;
     TlsImage tls;
+    Handle authority;
     Handle handles[grant_count];
     char args[max_args];
 };

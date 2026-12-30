@@ -55,6 +55,17 @@ Run supervision in the initial user process. Restart the serial service, file
 service and shell on failure. Complete calls interrupted by server death with
 an explicit error. Let clients submit new work to the replacement.
 
+Use a validated boot manifest to describe long-running services, one-shot jobs
+and periodic jobs. Compile it into the archive independently of the kernel and
+supervisor. Support dependency ordering, explicit readiness, graceful shutdown,
+timeouts, limited retry with backoff, status queries and manual controls.
+Leave service watchdogs and request-triggered activation for later work.
+
+Keep device identity and policy in user space. Authorize port ranges and
+interrupt inputs through explicit capabilities, with hardware access revoked
+on release. Use indexed kernel queues and address lookups. Allow independent
+kernel operations to run on multiple CPUs and verify overlap under load.
+
 Keep the shell small. Use it as a console for launching native programs,
 managing files and exercising the system. Porting a full shell such as Bash,
 implementing its language and providing Linux ABI compatibility are outside

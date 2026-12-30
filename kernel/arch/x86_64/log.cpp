@@ -3,7 +3,7 @@
 #include "instructions.hpp"
 
 namespace kernel {
-// Diagnostic port only. COM1 belongs to the user-mode console server.
+// Emergency diagnostics use QEMU debugcon independently of user-mode drivers.
 void log(const char *text) {
     for (; *text; ++text)
         arch::out8(0xe9, *text);

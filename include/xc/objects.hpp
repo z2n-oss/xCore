@@ -45,6 +45,26 @@ inline Result<UniqueHandle> create_memory(usize pages) {
     return {UniqueHandle{Handle{value < 0 ? 0u : u32(value)}}, as_status(value)};
 }
 
+inline Result<abi::HandleInfo> inspect(Handle handle) {
+    abi::HandleInfo info{};
+    auto rc = detail::invoke(abi::Call::describe_handle, handle.value, detail::address(&info));
+    return {info, as_status(rc)};
+}
+
+inline Result<UniqueHandle> claim(const abi::Resource &resource) {
+    const auto rc =
+        detail::invoke(abi::Call::claim, environment().authority.value, detail::address(&resource));
+    return {UniqueHandle{Handle{rc > 0 ? u32(rc) : 0}}, as_status(rc)};
+}
+
+inline Status enable_io(Handle handle) {
+    return as_status(detail::invoke(abi::Call::enable_io, handle.value));
+}
+
+inline Status acknowledge(Handle handle) {
+    return as_status(detail::invoke(abi::Call::interrupt_ack, handle.value));
+}
+
 inline Result<u64> map_range(const abi::MapRequest &request) {
     auto rc = detail::invoke(abi::Call::map, detail::address(&request));
     if (rc <= 0)

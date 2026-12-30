@@ -32,11 +32,8 @@ void complete(Request &r, Status status, const Message &message) {
 // Exit events remain in the zombie's process slot until dequeued. They
 // cannot be lost to a full service inbox or a slow supervisor.
 bool take(Process &process, Event &event) {
-    if (process.interrupt_pending) {
-        process.interrupt_pending = false;
-        event.kind = Kind::interrupt;
+    if (take_interrupt(process, event))
         return true;
-    }
     if (process.supervisor) {
         for (auto &p : processes) {
             if (p.birth_pending) {
@@ -80,7 +77,7 @@ Status submit(Thread &thread, const Submission &sqe) {
         return Status::invalid;
     auto &sender = *thread.process;
     auto *cap = sender.lookup(sqe.port, Object::port);
-    if (!cap)
+    if (!cap || !has(cap->rights, Rights::send))
         return Status::denied;
     auto *server = cap->port->server;
     if (!server || server->life != Life::running)

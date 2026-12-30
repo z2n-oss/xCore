@@ -4,7 +4,6 @@ namespace kernel {
 constinit Process processes[max_processes]{};
 constinit Thread threads[max_threads]{};
 Process *supervisor;
-Process *serial_driver;
 Statistics stats;
 
 namespace {
@@ -34,14 +33,14 @@ i64 prepare(Process &p, Process *parent, const Launch &spec) {
     p.image = start.image = spec.image;
     memcpy(start.args, spec.args, sizeof(start.args));
     p.supervisor = !parent;
-    p.serial = spec.privilege == Privilege::serial;
-    if (p.serial && serial_driver)
-        return result(Status::busy);
-    if (!p.space.create(p.supervisor || spec.listen || spec.privilege != Privilege::none))
+    if (!parent)
+        start.authority = p.authority();
+    else if (spec.archive && !parent->authorized(spec.archive, Rights::boot_files))
+        return result(Status::denied);
+    if (!p.space.create(p.supervisor || spec.listen || spec.archive))
         return result(Status::no_memory);
     u64 entry{};
-    auto load =
-        load_program(p, volume, !parent || spec.privilege == Privilege::archive, start, entry);
+    auto load = load_program(p, volume, !parent || spec.archive, start, entry);
     if (load != Status::ok)
         return result(load);
     if (parent) {
@@ -54,7 +53,7 @@ i64 prepare(Process &p, Process *parent, const Launch &spec) {
         }
         if (spec.listen) {
             auto *cap = parent->lookup(spec.listen, Object::port);
-            if (!cap)
+            if (!cap || !has(cap->rights, Rights::bind))
                 return result(Status::denied);
             if (cap->port->server)
                 return result(Status::busy);
@@ -69,8 +68,6 @@ i64 prepare(Process &p, Process *parent, const Launch &spec) {
         return tid;
     if (p.listener)
         p.listener->server = &p;
-    if (p.serial)
-        serial_driver = &p;
     if (p.supervisor)
         supervisor = &p;
     ++stats.processes;
@@ -117,8 +114,7 @@ void bootstrap(const boot::Info &info) {
 i64 launch(Process *parent, const Launch &spec) {
     if (parent && !parent->supervisor)
         return result(Status::denied);
-    if (spec.image >= images->count || spec.args[max_args - 1] ||
-        spec.privilege > Privilege::archive)
+    if (spec.image >= images->count || spec.args[max_args - 1])
         return result(Status::invalid);
     for (auto &p : processes) {
         if (p.life != Life::unused)
@@ -210,7 +206,7 @@ i64 new_thread(Process &p, u64 entry, u64 arg, u64 mask) {
 
 i64 fork_process(Thread &caller) {
     auto &parent = *caller.process;
-    if (parent.supervisor || parent.listener || parent.serial)
+    if (parent.supervisor || parent.listener || parent.devices)
         return result(Status::denied);
     auto &q = caller.queue;
     if (!q.refresh() || q.reserved || q.cq->tail != q.consumed ||
@@ -240,6 +236,7 @@ i64 fork_process(Thread &caller) {
             child.reset();
             return result(Status::no_memory);
         }
+        child.vacant = parent.vacant;
         for (usize i = 0; i < max_handles; ++i) {
             auto &cap = child.handles[i];
             cap = parent.handles[i];
@@ -356,14 +353,14 @@ void Process::stop(i32 code, const arch::Frame *fault, u64 address) {
 
 void Process::reset() {
     for (auto &cap : handles)
-        cap.clear();
+        cap.clear(*this, &cap - handles);
     space.destroy();
     head = tail = executing = thread_count = 0;
     startup = stack_size = 0;
     parent_id = 0;
     birth_pending = exit_pending = false;
-    interrupt_pending = false;
-    serial = supervisor = false;
+    interrupts = 0;
+    supervisor = false;
     listener = nullptr;
     life = Life::unused;
 }
@@ -371,10 +368,6 @@ void Process::reset() {
 void Process::reclaim() {
     if (executing)
         panic("reclaim of active address space");
-    if (serial) {
-        arch::serial_interrupt(false);
-        serial_driver = nullptr;
-    }
     disconnect(*this);
     for (auto &t : threads) {
         if (t.process != this)

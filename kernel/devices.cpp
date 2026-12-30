@@ -1,0 +1,141 @@
+#include "core.hpp"
+
+namespace kernel {
+namespace {
+constexpr unsigned device_count = 64;
+Device devices[device_count];
+Slots<device_count> available;
+Device *lines[arch::irq_count];
+u32 pins;
+u64 ports[65536 / 64];
+
+template <class F> bool visit_ports(const Resource &range, F fn) {
+    const auto end = range.first + range.count;
+    for (u32 i = range.first; i < end;) {
+        const auto n = min(end - i, 64 - i % 64);
+        const auto mask = (~u64{} >> (64 - n)) << (i % 64);
+        if (!fn(ports[i / 64], mask))
+            return false;
+        i += n;
+    }
+    return true;
+}
+
+bool reserve(const Resource &range) {
+    if (range.kind == Object::interrupt) {
+        const auto mask = 1u << arch::irq_pin(range.first);
+        if (pins & mask)
+            return false;
+        pins |= mask;
+        return true;
+    }
+    if (!visit_ports(range, [](u64 word, u64 mask) { return !(word & mask); }))
+        return false;
+    return visit_ports(range, [](u64 &word, u64 mask) {
+        word |= mask;
+        return true;
+    });
+}
+
+void relinquish(Device &device) {
+    const auto &range = device.range;
+    if (range.kind == Object::interrupt) {
+        pins &= ~(1u << arch::irq_pin(range.first));
+        lines[range.first] = nullptr;
+    } else {
+        visit_ports(range, [](u64 &word, u64 mask) {
+            word &= ~mask;
+            return true;
+        });
+    }
+    available.give(&device - devices);
+}
+} // namespace
+
+i64 Process::claim(const Resource &range) {
+    if (range.kind == Object::interrupt) {
+        if (range.count != 1 || range.first >= arch::irq_count ||
+            arch::irq_pin(range.first) >= arch::max_pins)
+            return result(Status::invalid);
+    } else if (range.kind != Object::io_ports || !range.count || range.first >= 65536 ||
+               range.count > 65536 - range.first) {
+        return result(Status::invalid);
+    }
+    const auto id = available.take();
+    if (id == device_count)
+        return result(Status::limit);
+    if (!reserve(range)) {
+        available.give(id);
+        return result(Status::conflict);
+    }
+    auto &device = kernel::devices[id];
+    device = {range, 0, nullptr, {}};
+    if (range.kind == Object::interrupt)
+        lines[range.first] = &device;
+    auto handle = grant(device);
+    if (!handle) {
+        relinquish(device);
+        return result(Status::limit);
+    }
+    return handle.value;
+}
+
+i64 Process::use_device(Handle handle, Object kind) {
+    auto *cap = lookup(handle, kind);
+    if (!cap || !has(cap->rights, Rights::use))
+        return result(Status::denied);
+    auto &device = *cap->device;
+    if (device.owner && (device.owner != this || device.lease != handle))
+        return result(Status::busy);
+    if (kind == Object::io_ports) {
+        if (io.count && device.owner != this)
+            return result(Status::conflict);
+        io = {device.range.first, device.range.count};
+    } else {
+        if (interrupts & (1u << device.range.first))
+            return result(Status::busy);
+        arch::route_interrupt(device.range.first, true);
+    }
+    device.owner = this;
+    device.lease = handle;
+    return 0;
+}
+
+void release_device(Device &device, Process &p, Handle handle) {
+    if (device.owner == &p && device.lease == handle) {
+        if (device.range.kind == Object::io_ports) {
+            p.io = {};
+            if (p.executing)
+                vm::synchronize(p.space.root());
+        } else {
+            const auto line = device.range.first;
+            arch::route_interrupt(line, false);
+            p.interrupts &= ~(1u << line);
+        }
+        device.owner = nullptr;
+        device.lease = {};
+    }
+    if (!--device.refs)
+        relinquish(device);
+}
+
+void interrupt(unsigned line) {
+    auto *device = lines[line];
+    if (!device || !device->owner)
+        return;
+    arch::route_interrupt(line, false);
+    device->owner->interrupts |= 1u << line;
+    pump(*device->owner);
+}
+
+bool take_interrupt(Process &p, Event &event) {
+    if (!p.interrupts)
+        return false;
+    const auto line = __builtin_ctz(p.interrupts);
+    p.interrupts &= p.interrupts - 1;
+    event.kind = Kind::interrupt;
+    event.badge = lines[line]->lease.value;
+    event.message.args[0] = line;
+    return true;
+}
+} // namespace kernel

@@ -4,38 +4,48 @@ namespace kernel {
 
 namespace {
 Port ports[max_processes];
+Slots<max_processes> available_ports;
 
 Handle install(Process &process, Object type, u32 badge, Rights rights, void *object) {
-    for (u32 i = 0; i < max_handles; ++i) {
-        auto &cap = process.handles[i];
-        if (cap.kind != Object::none || cap.generation >= 0x7fffff)
-            continue;
-        ++cap.generation;
-        cap.kind = type;
-        cap.rights = rights;
-        cap.badge = badge;
-        if (type == Object::port) {
-            cap.port = static_cast<Port *>(object);
-            ++cap.port->refs;
-        } else {
-            cap.region = static_cast<Region *>(object);
-            cap.region->retain();
-        }
-        ++stats.handles;
-        return Handle{(cap.generation << 8) | (i + 1)};
+    const auto i = process.vacant.take();
+    if (i == max_handles)
+        return {};
+    auto &cap = process.handles[i];
+    ++cap.generation;
+    cap.kind = type;
+    cap.rights = rights;
+    cap.badge = badge;
+    if (type == Object::port) {
+        cap.port = static_cast<Port *>(object);
+        ++cap.port->refs;
+    } else if (type == Object::region) {
+        cap.region = static_cast<Region *>(object);
+        cap.region->retain();
+    } else if (type == Object::io_ports || type == Object::interrupt) {
+        cap.device = static_cast<Device *>(object);
+        ++cap.device->refs;
+        ++process.devices;
     }
-    return {};
+    ++stats.handles;
+    return Handle{(cap.generation << 8) | (i + 1)};
 }
 } // namespace
 
-void Capability::clear() {
+void Capability::clear(Process &owner, u32 index) {
     if (kind == Object::none)
         return;
     if (kind == Object::region)
         region->drop();
-    if (kind == Object::port)
-        --port->refs;
+    if (kind == Object::port && !--port->refs)
+        available_ports.give(port - ports);
+    if (kind == Object::io_ports || kind == Object::interrupt) {
+        release_device(*device, owner, Handle{(generation << 8) | (index + 1)});
+        --owner.devices;
+    }
     kind = Object::none;
+    // Exhausted generations never wrap to a previously valid handle.
+    if (generation < 0x7fffff)
+        owner.vacant.give(index);
     --stats.handles;
 }
 
@@ -44,11 +54,29 @@ Capability *Process::lookup(Handle handle, Object type) {
     if (index >= max_handles)
         return nullptr;
     auto &cap = handles[index];
-    return cap.generation == (handle.value >> 8) && cap.kind == type ? &cap : nullptr;
+    if (cap.kind == Object::none || cap.generation != handle.value >> 8)
+        return nullptr;
+    return type == Object::none || cap.kind == type ? &cap : nullptr;
 }
 
-Handle Process::grant(Port &port, u32 badge) {
-    return install(*this, Object::port, badge, Rights::none, &port);
+Handle Process::grant(Device &device) {
+    return install(*this, device.range.kind, 0, Rights::use | Rights::transfer, &device);
+}
+
+Handle Process::authority() {
+    return install(*this, Object::system, 0,
+                   Rights::launch | Rights::manage | Rights::power | Rights::allocate_port |
+                       Rights::hardware | Rights::boot_files,
+                   nullptr);
+}
+
+bool Process::authorized(Handle handle, Rights rights) {
+    auto *cap = lookup(handle, Object::system);
+    return cap && has(cap->rights, rights);
+}
+
+Handle Process::grant(Port &port, u32 badge, Rights rights) {
+    return install(*this, Object::port, badge, rights, &port);
 }
 
 Handle Process::grant(Region &region, Rights rights) {
@@ -56,24 +84,37 @@ Handle Process::grant(Region &region, Rights rights) {
 }
 
 Status Process::close(Handle handle) {
-    auto *cap = lookup(handle, Object::port);
-    if (!cap)
-        cap = lookup(handle, Object::region);
+    auto *cap = lookup(handle);
     if (!cap)
         return Status::denied;
-    cap->clear();
+    if (cap->kind == Object::port && cap->port->server && has(cap->rights, Rights::bind))
+        return Status::busy;
+    cap->clear(*this, cap - handles);
     return Status::ok;
 }
 
 Status Process::inherit(Process &from, const Grant &source, Handle &out) {
-    if (auto *cap = from.lookup(source.handle, Object::region)) {
-        if (!has(cap->rights, Rights::transfer) || !has(cap->rights, source.rights) ||
-            !has(source.rights, Rights::read))
+    auto *cap = from.lookup(source.handle);
+    if (!cap || !has(cap->rights, Rights::transfer | source.rights))
+        return Status::denied;
+    switch (cap->kind) {
+    case Object::region:
+        if (!has(source.rights, Rights::read) || source.badge)
             return Status::denied;
         out = grant(*cap->region, source.rights);
-    } else if (auto *cap = from.lookup(source.handle, Object::port); cap && from.supervisor) {
-        out = grant(*cap->port, source.badge);
-    } else {
+        break;
+    case Object::port:
+        if (source.rights != Rights::send || !has(cap->rights, Rights::bind))
+            return Status::denied;
+        out = grant(*cap->port, source.badge, source.rights);
+        break;
+    case Object::io_ports:
+    case Object::interrupt:
+        if (source.rights != Rights::use || source.badge)
+            return Status::denied;
+        out = install(*this, cap->kind, 0, source.rights, cap->device);
+        break;
+    default:
         return Status::denied;
     }
     return out ? Status::ok : Status::limit;
@@ -82,19 +123,20 @@ Status Process::inherit(Process &from, const Grant &source, Handle &out) {
 i64 make_port(Process &process, bool bind) {
     if (bind && process.listener)
         return result(Status::conflict);
-    if (!process.supervisor)
-        return result(Status::denied);
-    for (auto &port : ports) {
-        if (port.refs || port.server)
-            continue;
-        auto handle = process.grant(port, 0);
-        if (bind && handle) {
-            port.server = &process;
-            process.listener = &port;
-        }
-        return handle ? handle.value : result(Status::limit);
+    const auto slot = available_ports.take();
+    if (slot == max_processes)
+        return result(Status::limit);
+    auto &port = ports[slot];
+    auto handle = process.grant(port, 0, Rights::send | Rights::bind | Rights::transfer);
+    if (!handle) {
+        available_ports.give(slot);
+        return result(Status::limit);
     }
-    return result(Status::limit);
+    if (bind) {
+        port.server = &process;
+        process.listener = &port;
+    }
+    return handle.value;
 }
 
 i64 Process::memory(usize pages) {
@@ -105,7 +147,7 @@ i64 Process::memory(usize pages) {
     auto *object = Region::create(pages * page_size);
     if (!object)
         return result(Status::no_memory);
-    auto handle = grant(*object, Rights::all);
+    auto handle = grant(*object, Rights::memory_all);
     object->drop();
     return handle ? i64(handle.value) : result(Status::limit);
 }

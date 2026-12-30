@@ -22,8 +22,8 @@ struct [[gnu::packed]] TaskState {
     u32 reserved0;
     u64 rsp[3], reserved1, ist[7], reserved2;
     u16 reserved3, bitmap_offset;
-    // Ports 0..0x3ff followed by the required all-ones sentinel.
-    u8 bitmap[129];
+    // All 65536 I/O ports followed by the required all-ones sentinel.
+    u8 bitmap[8193];
 };
 
 static_assert(offsetof(TaskState, bitmap) == 104);
@@ -35,6 +35,7 @@ struct alignas(64) Local {
     bool online;
     u64 gdt[7];
     TaskState tss;
+    IoRange io;
     alignas(16) u8 emergency[8192];
     alignas(16) u8 stack[32768];
 };
@@ -206,13 +207,33 @@ unsigned cpu_count() {
     return topology.count;
 }
 
-void serial_interrupt(bool enable) {
-    io_write(0x10 + 2 * topology.serial_pin,
-             serial_vector | topology.serial_flags | (enable ? 0 : mask));
+u32 irq_pin(unsigned line) {
+    return topology.isa[line].pin;
 }
 
-void set_serial_access(bool enable) {
-    locals[cpu()].tss.bitmap[0x3f8 / 8] = enable ? 0 : 0xff;
+void route_interrupt(unsigned line, bool enable) {
+    const auto route = topology.isa[line];
+    io_write(0x10 + 2 * route.pin, (irq_base + line) | route.flags | (enable ? 0 : mask));
+}
+
+void select_io(IoRange range) {
+    auto &local = locals[cpu()];
+    if (range == local.io)
+        return;
+    auto &bits = local.tss.bitmap;
+    if (local.io.count) {
+        const auto from = local.io.first / 8;
+        memset(&bits[from], 0xff, (local.io.first + local.io.count + 7) / 8 - from);
+    }
+    if (range.count) {
+        const auto first = range.first;
+        const auto end = first + range.count;
+        memset(&bits[first / 8], 0, (end + 7) / 8 - first / 8);
+        bits[first / 8] |= u8((1u << (first % 8)) - 1);
+        if (end % 8)
+            bits[end / 8] |= u8(0xffu << (end % 8));
+    }
+    local.io = range;
 }
 
 void wake(unsigned target) {
@@ -252,8 +273,10 @@ void initialize(const boot::Info &info, u64 root) {
     out8(0xa1, 0xff);
     configure(0);
     apic_live = true;
-    serial_interrupt(false);
-    io_write(0x11 + 2 * topology.serial_pin, bsp << 24);
+    for (unsigned pin = 0; pin < max_pins; ++pin) {
+        io_write(0x10 + 2 * pin, mask);
+        io_write(0x11 + 2 * pin, bsp << 24);
+    }
     lapic(0x380) = ~0u;
     delay(11932); // approximately ten milliseconds
     timer_count = (~0u - lapic(0x390)) / (10 / tick_ms);
