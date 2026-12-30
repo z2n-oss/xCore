@@ -38,8 +38,19 @@ class Residency {
     u32 evict_{};
     Shootdown request_;
     u32 targets_{};
+    u64 revision_{};
+
+    // Only a VM writer advances this generation. Invalidate even with
+    // no current readers, since a CPU may retain a hint across re-entry.
+    void advance() {
+        const auto before = revision();
+        if (before != ~u64{})
+            __atomic_store_n(&revision_, before + 1, __ATOMIC_RELEASE);
+    }
 
   public:
+    u64 revision() const { return __atomic_load_n(&revision_, __ATOMIC_ACQUIRE); }
+
     void enter(unsigned cpu) { __atomic_fetch_or(&mask_, 1u << cpu, __ATOMIC_RELEASE); }
 
     void leave(unsigned cpu) { __atomic_fetch_and(&mask_, ~(1u << cpu), __ATOMIC_RELEASE); }

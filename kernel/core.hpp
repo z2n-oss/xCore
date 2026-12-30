@@ -4,6 +4,7 @@
 #include "slots.hpp"
 #include "tasks.hpp"
 #include "index/list.hpp"
+#include "index/local.hpp"
 #include <xc/abi.hpp>
 #include <xc/archive.hpp>
 #include <xc/memory.hpp>
@@ -122,16 +123,16 @@ class WaitState {
   public:
     struct Snapshot {
         Phase reason;
-        unsigned owner;
+        unsigned owner, bucket;
     };
 
     Snapshot read() const {
         const u32 value = __atomic_load_n(&state_, __ATOMIC_ACQUIRE);
-        return {Phase(value & 255), value >> 8};
+        return {Phase(value & 255), (value >> 8) & 255, value >> 16};
     }
 
-    void publish(Phase reason, unsigned cpu = arch::max_cpus) {
-        __atomic_store_n(&state_, (cpu << 8) | u32(reason), __ATOMIC_RELEASE);
+    void publish(Phase reason, unsigned cpu = arch::max_cpus, unsigned bucket = 0) {
+        __atomic_store_n(&state_, (bucket << 16) | (cpu << 8) | u32(reason), __ATOMIC_RELEASE);
     }
 
     operator Phase() const { return read().reason; }
@@ -165,7 +166,7 @@ struct Thread {
 
     void detach();
     void unblock(i64 value);
-    void block(Phase reason, u64 timeout = forever);
+    void block(Phase reason, u64 timeout = forever, unsigned bucket = 0);
     bool install(u64 entry, u64 arg);
     bool install_rings(u64 address);
     void discard(TaskGuard &state);
@@ -180,8 +181,8 @@ struct Process {
     arch::IoRange io;
     u32 devices;
     u32 thread_count, live_threads;
-    Slots<max_threads, false> members, word_waits;
-    u32 word_wait_count;
+    Slots<max_threads, false> members;
+    index::Signals<max_threads> word_waits;
     TicketLock vm_lock{contention::Group::vm};
     vm::Space space;
     // Installation and removal also hold scheduling state. Read-only
@@ -241,7 +242,6 @@ void configure_scheduler(abi::Clock &clock);
 Process *find_process(u64 pid);
 bool take_lifecycle(Event &event);
 Thread *find_thread(Thread &self, u64 id);
-usize wake_waiters(Process &p, u64 va, u64 shared_pa, usize limit);
 [[nodiscard]] Result<u32> launch(Process *parent, const Launch &spec, TaskGuard &state);
 [[nodiscard]] Result<u32> new_thread(Process &process, u64 entry, u64 argument, u64 affinity,
                                      TaskGuard &state);

@@ -4,6 +4,7 @@
 #include "index/parking.hpp"
 #include "index/deadlines.hpp"
 #include "core.hpp"
+#include "words.hpp"
 #include "arch/x86_64/instructions.hpp"
 
 namespace kernel {
@@ -23,6 +24,7 @@ struct alignas(64) Cpu {
     index::LocalQueue<max_threads> ready;
     index::Deadlines<max_threads> timers;
     index::Signals<max_threads> posted, changes;
+    WordCache word_cache;
 
     void enqueue(unsigned slot) {
         if (!ready.push(slot))
@@ -44,14 +46,7 @@ struct alignas(64) Cpu {
 constinit Cpu cpus[arch::max_cpus]{};
 abi::Clock *clock_page;
 
-// Fast handoffs between CPUs can update distinct placement counts at the
-// same time. Ordinary placement runs with all transfers quiescent.
-struct Placement : index::Parking {
-    alignas(64) unsigned load[arch::max_cpus]{};
-
-    void depart(unsigned cpu) { __atomic_fetch_sub(&load[cpu], 1, __ATOMIC_RELAXED); }
-
-    void arrive(unsigned cpu) { __atomic_fetch_add(&load[cpu], 1, __ATOMIC_RELAXED); }
+struct Placement : index::Parking, index::Loads<arch::max_cpus> {
 } placement;
 
 void increment(u64 &counter) {
@@ -62,14 +57,7 @@ u64 now() {
     return __atomic_load_n(&clock_page->uptime_ms, __ATOMIC_ACQUIRE);
 }
 
-Waiters words[128];
-
-Waiters &bucket(const Process &p, u64 va, u64 shared_pa) {
-    // Private addresses stay stable across COW. Shared aliases use the
-    // object's physical word. Store full keys on waiters to resolve clashes.
-    const auto identity = shared_pa ? shared_pa : va ^ (u64(p.id) << 32);
-    return words[(identity * 0x9e3779b97f4a7c15ull) >> 57];
-}
+constinit WordBucket words[Word::buckets];
 
 u32 user_peak;
 
@@ -135,14 +123,14 @@ unsigned choose(const Thread &thread, unsigned index) {
         return __builtin_ctz(mask);
     // A client and its service usually alternate. Leave them on the
     // CPU that just sent the request unless it has a backlog.
-    if (thread.phase == Phase::event && (mask & (1u << index)) && placement.load[index] <= 1)
+    if (thread.phase == Phase::event && (mask & (1u << index)) && placement.count(index) <= 1)
         return index;
     if (auto idle = mask & placement.idle())
         return __builtin_ctz(idle);
     auto best = unsigned(__builtin_ctz(mask));
     for (auto bits = mask & (mask - 1); bits; bits &= bits - 1) {
         const auto i = unsigned(__builtin_ctz(bits));
-        if (placement.load[i] < placement.load[best])
+        if (placement.count(i) < placement.count(best))
             best = i;
     }
     return best;
@@ -158,7 +146,7 @@ void place(Thread &thread, unsigned target) {
 void assign(Thread &thread, unsigned index) {
     const auto target = choose(thread, index);
     const auto slot = unsigned(&thread - threads);
-    ++placement.load[target];
+    placement.arrive(target, index);
     thread.assigned = true;
     thread.phase = Phase::scheduled;
     place(thread, target);
@@ -173,7 +161,7 @@ void assign(Thread &thread, unsigned index) {
 }
 
 void unassign(Thread &thread, Process &process, unsigned index) {
-    if (!thread.assigned || !placement.load[index])
+    if (!thread.assigned || !placement.count(index))
         panic("missing CPU assignment");
     thread.assigned = false;
     if (process.life == Life::stopping) {
@@ -181,7 +169,7 @@ void unassign(Thread &thread, Process &process, unsigned index) {
             panic("unexpected CPU departure");
         --process.departures;
     }
-    --placement.load[index];
+    placement.depart(index);
 }
 
 struct Return {
@@ -343,10 +331,11 @@ bool expire_local(unsigned index) {
             if (!(thread.affinity & (1ull << index)))
                 return std::unexpected(Status::unsupported);
             Claim claim;
-            if (wait.reason == Phase::event) {
-                if (!claim.try_acquire(p->route_lock))
+            if (wait.reason == Phase::event || wait.reason == Phase::word) {
+                auto &lock = wait.reason == Phase::event ? p->route_lock : words[wait.bucket].lock;
+                if (!claim.try_acquire(lock))
                     return std::unexpected(Status::busy);
-                // A remote reply may have won before the claim. Only
+                // A remote wake may have won before the claim. Only
                 // this CPU can rearm a deadline with this owner tag.
                 if (thread.phase.read().owner != index) {
                     cpu.timers.erase(slot);
@@ -362,7 +351,7 @@ bool expire_local(unsigned index) {
             }
             thread.phase = Phase::scheduled;
             thread.assigned = true;
-            placement.arrive(index);
+            placement.arrive(index, index);
             cpu.enqueue(slot);
         }
         return {};
@@ -444,6 +433,7 @@ u32 peak_users() {
 }
 
 void vm::Residency::revoke() {
+    advance();
     auto pending = readers();
     if (!pending)
         return;
@@ -509,28 +499,14 @@ void read_cpu_stats(Statistics &out) {
     }
 }
 
-usize wake_waiters(Process &p, u64 va, u64 shared_pa, usize limit) {
-    usize count = 0;
-    for (auto *t = bucket(p, va, shared_pa).first; t;) {
-        auto *next = t->links.next;
-        if (t->word_pa == shared_pa && (shared_pa || (t->process == &p && t->word_va == va))) {
-            t->unblock(0);
-            if (++count == limit)
-                break;
-        }
-        t = next;
-    }
-    return count;
-}
-
 void Thread::detach() {
     const auto slot = this - threads;
     if (wait_queue) {
         wait_queue->erase(*this);
         wait_queue = nullptr;
     }
-    if (phase == Phase::word && process->word_waits.erase(slot))
-        __atomic_fetch_sub(&process->word_wait_count, 1, __ATOMIC_RELEASE);
+    if (phase == Phase::word)
+        process->word_waits.erase(slot);
     if (waiting_for) {
         waiting_for->waiter = nullptr;
         waiting_for = nullptr;
@@ -550,12 +526,12 @@ void Thread::unblock(i64 value) {
     }
 }
 
-void Thread::block(Phase reason, u64 timeout) {
+void Thread::block(Phase reason, u64 timeout, unsigned bucket) {
     const auto slot = this - threads;
     if (reason == Phase::word) {
-        wait_queue = &bucket(*process, word_va, word_pa);
-        process->word_waits.give(slot);
-        __atomic_fetch_add(&process->word_wait_count, 1, __ATOMIC_RELAXED);
+        wait_queue = &words[bucket].waiters;
+        if (!process->word_waits.post(slot))
+            panic("duplicate word wait");
     }
     // With every credit already reserved, only a response can wake us.
     if (reason == Phase::event && queue.room())
@@ -568,7 +544,7 @@ void Thread::block(Phase reason, u64 timeout) {
         owner = arch::cpu();
         cpus[owner].timers.set(slot, start + timeout);
     }
-    phase.publish(reason, owner);
+    phase.publish(reason, owner, bucket);
 }
 
 [[noreturn]] void enter_scheduler() {
@@ -587,6 +563,7 @@ void Thread::block(Phase reason, u64 timeout) {
 // the saved result. A peer can dispatch immediately after the release.
 static unsigned resume_peer(Thread &peer, unsigned index, bool replacing) {
     auto &local = cpus[index];
+    const bool ipc = peer.phase == Phase::event;
     peer.detach();
     peer.frame.rax = 0;
     peer.phase = Phase::scheduled;
@@ -597,12 +574,14 @@ static unsigned resume_peer(Thread &peer, unsigned index, bool replacing) {
         place(peer, __builtin_ctzll(peer.affinity));
     const auto target = peer.cpu;
     if (!replacing || target != index)
-        placement.arrive(target);
+        placement.arrive(target, index);
     if (target == index) {
-        increment(local.local_wakes);
+        if (ipc)
+            increment(local.local_wakes);
         local.enqueue(&peer - threads);
     } else {
-        increment(local.remote_wakes);
+        if (ipc)
+            increment(local.remote_wakes);
         if (!cpus[target].posted.post(&peer - threads))
             panic("duplicate transfer");
         local.notifications |= placement.claim(1u << target);
@@ -629,8 +608,10 @@ static Return after_block(unsigned index, bool replaced, bool poll) {
         local.admit();
         if (!local.ready.count() && (poll || park_empty(local, index))) {
             local.current = nullptr;
-            arch::select_io({});
-            deactivate(local, index);
+            if (!poll) {
+                arch::select_io({});
+                deactivate(local, index);
+            }
             // Release every claim and send outgoing wakeups before polling.
             return {nullptr, nullptr, false, collect_wakes(), poll};
         }
@@ -665,6 +646,68 @@ static Result<Return> try_sleep(arch::Frame &frame, unsigned index) {
         current.assigned = false;
         return after_block(index, false, false);
     });
+}
+
+// A word bucket serializes the final value check, insertion, wake and
+// expiry across every alias. The control path drains all claims before
+// cancellation. A wake only needs the word, never the target's VM lock.
+static Result<Return> try_word(arch::Frame &frame, unsigned index, Guard &memory,
+                               const Word *resolved = nullptr) {
+    auto &local = cpus[index];
+    auto &caller = *local.current;
+    auto &p = *caller.process;
+    return participate(index, [&]() -> Result<Return> {
+        if (local.changes.pending() || p.life != Life::running ||
+            (!resolved && local.active != &p.space.residents()))
+            return std::unexpected(Status::unsupported);
+        const auto word = resolved ? *resolved : local.word_cache.lookup(p, frame.rdi);
+        if (!resolved && !word.pa)
+            return std::unexpected(Status::unsupported);
+        const auto key = word.bucket(p);
+        auto &bucket = words[key];
+        Claim claim;
+        if (!claim.try_acquire(bucket.lock))
+            return std::unexpected(Status::busy);
+        if (Call(frame.rax) == Call::wake_word) {
+            frame.rax = bucket.wake(word, p, frame.rsi,
+                                    [&](Thread &peer) { resume_peer(peer, index, false); });
+        } else if (!word.matches(u32(frame.rsi))) {
+            frame.rax = result(Status::conflict);
+        } else if (!frame.rdx) {
+            frame.rax = result(Status::timeout);
+        } else {
+            save(caller, frame);
+            caller.word_va = word.va;
+            caller.word_pa = word.key();
+            caller.block(Phase::word, frame.rdx, key);
+            caller.assigned = false;
+            claim.reset();
+            memory.reset();
+            return after_block(index, false, true);
+        }
+        return Return{&frame, local.active ? nullptr : &caller, false, collect_wakes()};
+    });
+}
+
+// Reuse the validated translation when a control operation or prolonged
+// contention requires ordered delivery. The caller still owns the VM lock.
+static i64 ordered_word(const Word &word, Thread &caller, const arch::Frame &frame,
+                        TaskGuard &state) {
+    auto &p = *caller.process;
+    state.acquire(scheduler_lock);
+    if (p.life != Life::running)
+        return result(Status::cancelled);
+    const auto key = word.bucket(p);
+    if (Call(frame.rax) == Call::wake_word)
+        return words[key].wake(word, p, frame.rsi, [](Thread &t) { t.unblock(0); });
+    if (!word.matches(u32(frame.rsi)))
+        return result(Status::conflict);
+    if (!frame.rdx)
+        return result(Status::timeout);
+    caller.word_va = word.va;
+    caller.word_pa = word.key();
+    caller.block(Phase::word, frame.rdx, key);
+    return 0;
 }
 
 static Return transfer(const Exchange &transaction, RouteClaims &claims, arch::Frame &frame,
@@ -798,12 +841,45 @@ static Return transition(arch::Frame *frame) {
             if (auto switched = try_handoff(batch, *frame, index))
                 return *switched;
             frame->rax = batch.enter(frame->rdi != 0, frame->rsi, state);
-        } else if (!syscall || !handle_control(*current, *frame, state)) {
-            // Drop the root before waiting for a writer that may be revoking it.
-            if (!memory.try_acquire(p->vm_lock)) {
-                deactivate(local, index);
-                memory.acquire(p->vm_lock);
+        } else if (syscall &&
+                   (Call(frame->rax) == Call::wait_word || Call(frame->rax) == Call::wake_word)) {
+            const bool waiting = Call(frame->rax) == Call::wait_word;
+            if (frame->rdi % sizeof(u32) || (!waiting && !frame->rsi)) {
+                frame->rax = result(Status::invalid);
+                return {frame};
             }
+            // A racing private handoff often completes before insertion.
+            // Poll a resident translation before taking any claim. With IF
+            // masked there is no acknowledgment or root change in this loop.
+            if (waiting && frame->rdx && !local.ready.count() &&
+                local.active == &p->space.residents()) {
+                const auto candidate = local.word_cache.lookup(*p, frame->rdi);
+                if (candidate.pa && !candidate.shared) {
+                    for (unsigned n = 0; n < 8; ++n) {
+                        if (!candidate.matches(u32(frame->rsi))) {
+                            frame->rax = result(Status::conflict);
+                            return {frame};
+                        }
+                        arch::relax();
+                    }
+                }
+            }
+            if (auto action = try_word(*frame, index, memory))
+                return *action;
+            memory.acquire(p->vm_lock, [&] { cooperate(index); });
+            const auto word = Word::resolve(*p, frame->rdi, waiting);
+            if (!word) {
+                frame->rax = result(word.error());
+            } else {
+                local.word_cache.remember(*p, *word);
+                if (auto action = try_word(*frame, index, memory, &*word))
+                    return *action;
+                frame->rax = ordered_word(*word, *current, *frame, state);
+            }
+        } else if (!syscall || !handle_control(*current, *frame, state)) {
+            // Queue once and service shootdowns while waiting. A full
+            // eviction still drops the root before acknowledging.
+            memory.acquire(p->vm_lock, [&] { cooperate(index); });
             if (syscall)
                 handle_syscall(*current, *frame, state);
             else if (!p->space.fault(address, frame->error)) {
@@ -910,24 +986,38 @@ static Return transition(arch::Frame *frame) {
     return handoff;
 }
 
-// An outgoing handoff often crosses an incoming one. Briefly keep the
-// owner available for a post without sending a wakeup IPI. No running
-// thread, VM residency, admission flag or object claim survives here.
+// Keep only the root residency during this short poll. No running
+// thread, admission flag or object claim survives here. A revocation
+// can drain the root even with local interrupts masked.
 static Return await_post(unsigned index) {
     auto &local = cpus[index];
     increment(local.polls);
     constexpr unsigned poll_limit = 256;
-    for (unsigned i = 0; i < poll_limit && !local.posted.pending(); ++i)
+    for (unsigned i = 0; i < poll_limit && !local.posted.pending(); ++i) {
+        if (!(i % 8))
+            cooperate(index);
         arch::relax();
+    }
     local.admit();
     if (!local.ready.count()) {
-        if (park_empty(local, index))
+        if (park_empty(local, index)) {
+            arch::select_io({});
+            deactivate(local, index);
             return {};
+        }
     } else {
         increment(local.hits);
     }
-    if (!local.changes.pending())
-        return dispatch(local.take(index), index);
+    if (!local.changes.pending()) {
+        auto next = dispatch(local.take(index), index);
+        if (local.active == &next.selected->process->space.residents()) {
+            restore_thread(*next.selected, index, true);
+            return {next.frame, nullptr, false, next.wakes};
+        }
+        deactivate(local, index);
+        return next;
+    }
+    deactivate(local, index);
     TaskGuard state(scheduler_lock);
     reconsider_ready(index, state);
     local.admit();

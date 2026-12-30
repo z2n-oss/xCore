@@ -591,7 +591,7 @@ count. Rates and batch p99 are separate medians, in the same units as
 | CPU load deltas and idle hint | 3 | 2,307,236 | 4,572,204 | 6,578,218 | 27,628 |
 | CPU load deltas and separate park flags | 3 | 2,326,656 | 4,539,874 | 6,630,632 | 28,642 |
 
-Polling runs only when an exchange leaves no runnable local thread.
+In the initial IPC experiment polling runs only when an exchange leaves no runnable local thread.
 The counter limits checks of the post bitmap, with a PAUSE between
 checks. The 256-check version gives consistently good rates across CPU
 counts. A longer loop spends more time with interrupts masked when a
@@ -599,8 +599,9 @@ peer is late. Timing varies with the relative progress of the pairs,
 even with fixed host affinities. The alternate layouts use the same
 256 checks. Delta rows shift the cost of obtaining exact CPU loads to
 placement. The hint versions require stronger ordering between posting
-and the final drain. Keep the simple counts and unconditional atomic
-idle-bit operations given the small or inconsistent differences here.
+and the final drain. This study kept the simple counts and unconditional atomic idle-bit
+operations. The later [word wait study](#placement-and-private-waits)
+revisited the count layout under a different load.
 
 ## Shared service contention
 
@@ -707,3 +708,68 @@ to packing every lock. Other differences were small or variable. Keep
 the conditional acquisition check despite the residual cost. The
 [host test](../../tests/local.cpp) queues a real contender across both
 counter boundaries and checks concurrent conditional and ordinary entry.
+
+## Address waits
+
+Two workloads separate the cost of blocking from the opportunity to
+avoid it. Use `XCORE_WORKLOAD=relays` or `XCORE_WORKLOAD=contend` with
+`xmake run scaling` for timings and `xmake run locks` for the independent
+contention profiles. Use the [vCPU mapping](#cross-cpu-posting-and-parking) for repeats.
+
+In [relays](../../user/relays.cpp) each vCPU runs its own process.
+Adjacent pairs pass a token 256 times around a ring. With an odd number
+of CPUs, the last ring has three members. Each receiver first exercises
+expiry on its own word. In the measured phase, every receive must block
+and every sender must wake a process sleeping at a different virtual
+address. A sender that arrived too early retries. The ring leader times
+a full circuit, including retries. Latencies are TSC ticks.
+
+### From ordered delivery to a local handoff
+
+The [raw relay data](relays.csv) and [private handoffs](private-waits.csv)
+use nine timed runs per row and CPU count, after a warmup. The table
+shows separate medians of elapsed time and the per-run circuit p99.
+Every column below uses eight CPUs.
+
+| Policy | Relay elapsed | Relay p99 | Private phase elapsed |
+| --- | ---: | ---: | ---: |
+| Ordered scheduler | 16,352,356 | 85,626 | 2,190,242 |
+| Word bucket, immediate park | 15,378,656 | 78,612 | 3,006,178 |
+| Poll after blocking | 5,232,100 | 32,052 | 2,747,280 |
+| Cooperate up to 16 VM wait iterations | 5,330,682 | 28,480 | 3,047,764 |
+| Cooperate until acquisition | 4,003,560 | 27,118 | 1,098,656 |
+| Also align the VM away from its lock | 4,767,042 | 26,330 | 1,049,360 |
+| Four cached translations, original alignment | 4,767,376 | 24,170 | 2,117,828 |
+| Keep residency during the poll | 2,905,808 | 18,658 | 970,940 |
+| Sender accounting and eight private probes | 3,221,174 | 14,560 | 206,062 |
+
+The [lock profiles](word-locks.csv) include boot, three runs and shutdown.
+With eight CPUs, the number of queued scheduler tickets during relays
+fell from 8,621 to 75. VM lock acquisitions fell from 19,466 to 917.
+The selected implementation also took 12,520 word claims and encountered
+733 busy claims. The private workload queued 170 VM tickets, down from
+7,633. Cooperation services shootdown requests while queued. Keeping
+residency can avoid a root switch if the next post is for the same space.
+
+### Placement and private waits
+
+The placement experiment compares a shared count array, cache-line
+separation per destination and per-sender contributions. The idle-hint
+variant reads the idle mask before attempting to clear a bit and uses
+sequentially consistent posting, parking and final observation.
+Two boots in different orders are marked by the optional `-repeat`
+suffix. [IPC batches](placement.csv) serve as a control. At eight CPUs
+the two per-sender runs gave private p99 values of 3,604 and 3,588 ticks,
+compared with 3,998 and 4,000 for the shared array. Aggregation moves
+to infrequent placement decisions. The idle hint gave inconsistent
+results on relays. Retain the unconditional parking interlock.
+
+[Seven private polling budgets](priv-spin.csv) test the opportunity to
+avoid a block. In `contend` each participant makes 256 wake attempts.
+The value may already have changed. The `awakened` field counts the
+attempts that actually found a waiting partner. With eight CPUs and
+no probes the median was 1,753 out of 2,048. Eight probes brought it
+down to 8, and p99 fell from 4,526 to 900 ticks. Sixteen and 32 probes
+gave 894 and 928 ticks. Limit this optimization to a cached private
+page with no other local work ready. Use relays to assess the actual
+suspension and wake cost.

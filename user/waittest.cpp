@@ -1,6 +1,7 @@
 #include "protocol.hpp"
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
+#include <utility>
 
 namespace {
 using namespace services;
@@ -103,6 +104,147 @@ bool empty_wake() {
            wake(va, 0) == i32(Status::invalid) && page->protect(Access::none) == Status::ok &&
            wake(va) == i32(Status::fault) && page->unmap() == Status::ok &&
            wake(va) == i32(Status::fault);
+}
+
+// Keep even an unmapped address as an integer. No user access is needed
+// to distinguish a stale translation from a valid wait key.
+Status poll(u64 va, u32 expected, u64 timeout = 0) {
+    return Status(detail::invoke(Call::wait_word, va, expected, timeout));
+}
+
+bool probe(u64 va, u32 value) {
+    for (unsigned i = 0; i < 8; ++i)
+        if (poll(va, ~value) != Status::conflict || poll(va, value) != Status::timeout)
+            return false;
+    return true;
+}
+
+bool inaccessible(u64 va) {
+    return poll(va, 0) == Status::fault && wake(va) == i32(Status::fault);
+}
+
+// Synchronize entirely in user mode. A wait on the barrier could replace
+// the cached word. Keep the writer alive until the reader has rechecked it
+// so thread stack teardown cannot mask a missed invalidation.
+bool observe(const u32 &word, u32 target) {
+    const auto deadline = clock_ms() + watchdog_ms;
+    for (;;) {
+        const auto seen = __atomic_load_n(&word, __ATOMIC_ACQUIRE);
+        if (seen >= target)
+            return seen == target;
+        if (clock_ms() >= deadline)
+            return false;
+        asm volatile("pause" ::: "memory");
+    }
+}
+
+template <class Change, class Check>
+bool remote_change(u64 va, u32 value, Change change, Check check, bool cancel = false) {
+    struct Test {
+        Change &change;
+        u32 request{}, done{};
+    } test{change};
+
+    auto edit = [](void *arg) -> i32 {
+        auto &test = *static_cast<Test *>(arg);
+        __atomic_store_n(&test.done, 1, __ATOMIC_RELEASE);
+        if (!observe(test.request, 1))
+            return 1;
+        const bool ok = cpu() == 1 && test.change();
+        __atomic_store_n(&test.done, ok ? 2 : 3, __ATOMIC_RELEASE);
+        return observe(test.request, 2) && ok ? 0 : 1;
+    };
+    Thread peer;
+    if (peer.start(edit, &test, 2) != Status::ok)
+        return false;
+    ScopeExit unblock{[&] { __atomic_store_n(&test.request, 2, __ATOMIC_RELEASE); }};
+    if (!observe(test.done, 1) || cpu() != 0 || !probe(va, value))
+        return false;
+    __atomic_store_n(&test.request, 1, __ATOMIC_RELEASE);
+    if (cancel) {
+        // Revocation can win before insertion or cancel a registered wait.
+        const auto status = poll(va, value, watchdog_ms);
+        if (status != Status::fault && status != Status::cancelled)
+            return false;
+    }
+    if (!observe(test.done, 2) || !check())
+        return false;
+    __atomic_store_n(&test.request, 2, __ATOMIC_RELEASE);
+    unblock.release();
+    const auto result = peer.join();
+    return result && !*result;
+}
+
+bool translations() {
+    constexpr usize pages = 65, offset = pages * page_size - sizeof(u32);
+    auto range = Mapping::allocate(pages);
+    if (!range)
+        return false;
+    const auto va = range->address() + offset;
+    auto *word = reinterpret_cast<volatile u32 *>(va);
+    *word = 11;
+    auto first = range->snapshot();
+    // Two offsets hit the same cached page but refer to different words.
+    if (!first || poll(va, 11, 1) != Status::timeout || !probe(va, 11) ||
+        !probe(va - sizeof(u32), 0) || !probe(va, 11))
+        return false;
+    *word = 22;
+    if (!probe(va, 22) || !probe(first->address() + offset, 11) || !probe(va, 22) ||
+        range->protect(Access::none) != Status::ok || !inaccessible(va) ||
+        range->protect(Access::read_write) != Status::ok)
+        return false;
+    auto second = range->snapshot();
+    const auto write = [&] {
+        *word = 33;
+        return true;
+    };
+    const auto isolated = [&] { return probe(va, 33) && probe(second->address() + offset, 22); };
+    if (!second || !remote_change(va, 22, write, isolated))
+        return false;
+    const auto revoked = [&] { return inaccessible(va); };
+    const auto deny = [&] { return range->protect(Access::none) == Status::ok; };
+    const auto remove = [&] { return range->unmap() == Status::ok; };
+    // A long unmap drains the root instead of retiring individual leaves.
+    return remote_change(va, 33, deny, revoked, true) &&
+           range->protect(Access::read_write) == Status::ok &&
+           remote_change(va, 33, remove, revoked, true);
+}
+
+bool remapping() {
+    auto object = create_memory(2);
+    if (!object)
+        return false;
+    auto anchors = Mapping::map(object->get(), true);
+    auto view = Mapping::create({.length = page_size, .memory = object->get()});
+    if (!anchors || !view)
+        return false;
+    constexpr usize offset = 3 * sizeof(u32);
+    const auto base = view->address(), va = base + offset;
+    auto *values = anchors->data<volatile u32>();
+    values[3] = 41;
+    values[page_size / sizeof(u32) + 3] = 42;
+    auto replace = [&](Handle handle) {
+        if (view->unmap() != Status::ok)
+            return false;
+        auto next = Mapping::create({.length = page_size,
+                                     .address = base,
+                                     .offset = handle ? page_size : 0,
+                                     .memory = handle});
+        if (!next || next->address() != base)
+            return false;
+        *view = std::move(*next);
+        return true;
+    };
+    // Keep both backing frames alive so reuse cannot disguise an old PA.
+    auto shared = [&] { return replace(object->get()); };
+    if (!remote_change(va, 41, shared, [&] { return probe(va, 42); }))
+        return false;
+    // All three views now read zero. Only a shared view can wake the alias.
+    values[page_size / sizeof(u32) + 3] = 0;
+    Waiters group;
+    return group.add(anchors->address() + page_size + offset, 1) && group.parked() &&
+           probe(va, 0) && replace({}) && wake(va) == 0 && probe(va, 0) && wake(va) == 0 &&
+           shared() && wake(va) == 1 && group.check();
 }
 
 bool expiry() {
@@ -269,8 +411,14 @@ int app_main(const abi::Startup &) {
         bool (*run)();
     };
 
-    constexpr Test tests[] = {{"empty", empty_wake}, {"expiry", expiry}, {"rearm", rearm},
-                              {"keys", keys},        {"cancel", cancel}, {"processes", processes}};
+    constexpr Test tests[] = {{"empty", empty_wake},
+                              {"expiry", expiry},
+                              {"rearm", rearm},
+                              {"keys", keys},
+                              {"cancel", cancel},
+                              {"processes", processes},
+                              {"translations", translations},
+                              {"remap", remapping}};
     for (auto test : tests)
         if (!test.run()) {
             Text<64> failure;

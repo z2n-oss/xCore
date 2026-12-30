@@ -80,9 +80,10 @@ waits for bounded exchanges to finish. Each address space has its own VM
 lock. Faults and snapshots in different processes can overlap. Submitting
 requests from an existing thread's rings needs no VM lock.
 
-A CPU can keep its current address space across a short call. Before waiting
-for a VM lock, it switches to the supervisor root and clears its residency
-bit. A writer publishes an invalidation to the CPUs that still hold that root.
+A CPU can keep the same address space across a short call and while
+briefly polling for a reply. While queued for its own VM lock it continues
+to handle invalidations. It drops the old root before waiting on a different
+address space. A writer sends requests to CPUs that still hold its root.
 They can discard a few cached translations and keep running. The writer
 edits its interval index while they work. It reuses an old frame only after
 each peer has acknowledged or switched away. See the

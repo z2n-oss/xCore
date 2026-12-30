@@ -4,6 +4,28 @@
 namespace kernel::index {
 using namespace xc;
 
+// Each CPU writes only its own row. Transfers can increment a remote
+// destination without touching the destination's counters. Sum modulo
+// 2^32 under exclusive admission, when at most N CPUs have contributed
+// and the exact total is bounded by the size of the thread table.
+template <unsigned N> class Loads {
+    struct alignas(64) Row {
+        u32 incoming[N]{};
+    } rows_[N];
+
+  public:
+    void depart(unsigned cpu) { --rows_[cpu].incoming[cpu]; }
+
+    void arrive(unsigned cpu, unsigned sender) { ++rows_[sender].incoming[cpu]; }
+
+    u32 count(unsigned cpu) const {
+        u32 live = 0;
+        for (const auto &row : rows_)
+            live += row.incoming[cpu];
+        return live;
+    }
+};
+
 // Multiple senders can notify one owner. The caller holds a reference to
 // a posted slot until its owner consumes it. A repeated signal coalesces.
 // A concurrent post belongs either to this exchange or to the next drain.
@@ -15,6 +37,23 @@ template <unsigned N> class alignas(64) Signals {
     bool post(unsigned slot) {
         const u64 mask = 1ull << (slot % 64);
         return !(__atomic_fetch_or(&bits_[slot / 64], mask, __ATOMIC_RELEASE) & mask);
+    }
+
+    bool erase(unsigned slot) {
+        const u64 mask = 1ull << (slot % 64);
+        return __atomic_fetch_and(&bits_[slot / 64], ~mask, __ATOMIC_RELEASE) & mask;
+    }
+
+    // A stable snapshot requires the caller to exclude producers. The
+    // cancellation walk may clear the current bit during its callback.
+    template <class F> void each(F visit) const {
+        unsigned base = 0;
+        for (const auto &word : bits_) {
+            auto bits = __atomic_load_n(&word, __ATOMIC_ACQUIRE);
+            for (; bits; bits &= bits - 1)
+                visit(base + unsigned(__builtin_ctzll(bits)));
+            base += 64;
+        }
     }
 
     bool pending() const {

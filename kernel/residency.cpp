@@ -22,6 +22,7 @@ void Residency::service(unsigned cpu) {
 }
 
 bool Residency::issue(u64 address, usize pages) {
+    advance();
     const auto active = readers();
     if (!active)
         return false;

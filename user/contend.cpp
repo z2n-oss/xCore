@@ -44,6 +44,7 @@ struct alignas(64) Worker {
     Team *team{};
     u32 id{}, turn{}, busy{};
     Rings rings{};
+    u32 awakened{};
 };
 
 struct Team {
@@ -205,8 +206,10 @@ bool handoffs(Worker &self) {
         if (self.id != first && !team.wait(self.turn, i + 1))
             return false;
         __atomic_fetch_add(&peer, 1, __ATOMIC_RELEASE);
-        if (wake_word(peer) < 0)
+        const auto delivered = wake_word(peer);
+        if (delivered < 0 || delivered > 1)
             return team.fail("handoff");
+        self.awakened += u32(delivered);
         return self.id != first || team.wait(self.turn, i + 1);
     });
 }
@@ -288,10 +291,13 @@ int app_main(const abi::Startup &) {
         !percentiles("wake", samples.waking, cpus * wakes))
         return 1;
     u64 busy = 0;
-    for (u32 i = 0; i < cpus; ++i)
+    u32 awakened = 0;
+    for (u32 i = 0; i < cpus; ++i) {
         busy += team.workers[i].busy;
+        awakened += team.workers[i].awakened;
+    }
     const auto &[ipc, scheduling, waking] = team.elapsed;
-    Text<256> output;
+    Text<288> output;
     output.append("CONTEND PASS cpus=")
         .decimal(cpus)
         .append(" batch=")
@@ -308,6 +314,8 @@ int app_main(const abi::Startup &) {
         .decimal(scheduling)
         .append(" wakes=")
         .decimal(wakes * cpus)
+        .append(" awakened=")
+        .decimal(awakened)
         .append(" wake_tsc=")
         .decimal(waking)
         .append(" elapsed_tsc=")

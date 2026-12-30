@@ -23,47 +23,6 @@ i64 join(Thread &t, u64 id, TaskGuard &state) {
     return 0;
 }
 
-i64 wait_word(Thread &t, u64 va, u32 expected, u64 timeout, TaskGuard &state) {
-    if (va % sizeof(u32))
-        return result(Status::invalid);
-    const auto pa = t.process->space.physical(va);
-    if (!pa)
-        return result(Status::fault);
-    // Private waits follow the address through COW. The physical key is
-    // stable across aliases for explicitly shared objects only.
-    if (__atomic_load_n(vm::direct<u32>(pa), __ATOMIC_ACQUIRE) != expected)
-        return result(Status::conflict);
-    if (!timeout)
-        return result(Status::timeout);
-    state.acquire(scheduler_lock);
-    if (t.process->life != Life::running)
-        return result(Status::cancelled);
-    // Pair the final value check and insertion with wake_waiters.
-    if (__atomic_load_n(vm::direct<u32>(pa), __ATOMIC_ACQUIRE) != expected)
-        return result(Status::conflict);
-    t.word_pa = t.process->space.lookup(va)->object ? pa : 0;
-    t.word_va = va;
-    t.block(Phase::word, timeout);
-    return 0;
-}
-
-i64 wake_word(Process &p, u64 va, usize limit, TaskGuard &state) {
-    if (va % sizeof(u32) || !limit)
-        return result(Status::invalid);
-    const auto *area = p.space.lookup(va);
-    if (!area || !allows(area->access, Access::read))
-        return result(Status::fault);
-    // The VM lock excludes new private waiters. A shared alias can still
-    // have waiters in a different process, even if this process has none.
-    if (!area->object && !__atomic_load_n(&p.word_wait_count, __ATOMIC_ACQUIRE))
-        return 0;
-    const auto shared = area->object ? p.space.physical(va) : 0;
-    if (area->object && !shared)
-        return result(Status::fault);
-    state.acquire(scheduler_lock);
-    return wake_waiters(p, va, shared, limit);
-}
-
 i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
     auto &p = *t.process;
     const auto call = Call(frame.rax);
@@ -98,15 +57,13 @@ i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
     case Call::seal: {
         if (call != Call::unmap && c > u32(Access::all))
             return result(Status::invalid);
-        const bool cancel =
-            (call == Call::unmap || !c) && __atomic_load_n(&p.word_wait_count, __ATOMIC_ACQUIRE);
-        // The VM lock excludes new waits on this range. Keep shared
-        // identities alive through cancellation, but never wait for a TLB
-        // acknowledgment or free the final object under scheduler state.
+        // Keep shared identities pinned until every reader has either
+        // published its wait or discarded its old translation. Only then
+        // can this writer rule out cancellation and release the last pin.
         vm::RetiredAreas removed;
-        auto status = call == Call::unmap ? p.space.unmap(a, b, false, cancel ? &removed : nullptr)
+        auto status = call == Call::unmap ? p.space.unmap(a, b, false, &removed)
                                           : p.space.protect(a, b, Access(c), call == Call::seal);
-        if (status == Status::ok && cancel) {
+        if (status == Status::ok && (call == Call::unmap || !c) && p.word_waits.pending()) {
             TaskGuard tasks(scheduler_lock);
             p.cancel_waits(a, b);
         }
@@ -114,10 +71,6 @@ i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
     }
     case Call::snapshot:
         return encode(p.space.snapshot(a, b));
-    case Call::wait_word:
-        return wait_word(t, a, u32(b), c, state);
-    case Call::wake_word:
-        return wake_word(p, a, b, state);
     case Call::reply: {
         Message message{};
         if (c && !p.space.fetch(c, message))

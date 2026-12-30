@@ -434,9 +434,10 @@ void Process::cancel_waits(u64 base, u64 bytes) {
 
 void Thread::discard(TaskGuard &state) {
     const auto size = process->stack_size + 4 * page_size;
-    process->cancel_waits(stack_base, size);
     if (state.unlocked([&] { return process->space.unmap(stack_base, size, true); }) != Status::ok)
         panic("incomplete thread mapping");
+    // The final invalidation drains in-flight readers of this private stack.
+    process->cancel_waits(stack_base, size);
     --process->thread_count;
     --stats.threads;
     process->members.erase(this - threads);
@@ -521,6 +522,11 @@ void Process::reset(TaskGuard &state, RetiredRegions &retired) {
 void Process::reclaim(TaskGuard &state) {
     if (departures)
         panic("reclaim of active address space");
+    // No assignment can enter this stopped root. A CPU may still be
+    // polling for a return post after its last transfer. Revoke outside
+    // scheduler state before dropping the device lease or the page tree.
+    if (space.residents().readers())
+        state.unlocked([&] { space.residents().revoke(); });
     RetiredRegions retired;
     disconnect(*this, retired);
     members.each([&](unsigned slot) { abandon(threads[slot], retired); });

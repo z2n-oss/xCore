@@ -11,10 +11,10 @@ interrupt from the owner. Waiting with the old root active can deadlock.
 
 ## Decision
 
-A scheduled thread belongs to exactly one CPU, either in its registers or
-in its private FIFO, or in a published transfer to that CPU. The
-assignment pins the process until the owner
-saves the old state and transfers or drops the slot. A local yield or
+A scheduled thread belongs to exactly one CPU. Its state is in registers,
+in the owner's private FIFO or in a published transfer to that CPU.
+The assignment pins the process until the owner saves the old state and
+transfers or drops the slot. A local yield or
 preemption can choose the next thread without acquiring shared state.
 Siblings can keep their current root and I/O map. A change to a device
 lease forces all residents to reload that map.
@@ -28,8 +28,20 @@ ordering on the same word. Either the last drain observes the post or
 the sender sees the bit and owes a wakeup. Unrelated bit operations
 preserve this order. The sender notifies peers after releasing all claims.
 A CPU without local work after a handoff can poll briefly before parking.
-It holds no lock or user translation during the poll.
+The poll retains only residency. It holds no thread, admission flag or
+lock, services translation requests and leaves the root before halting,
+waiting on control state or entering a different root. A post for the
+same root can reuse its translations and I/O bitmap. A stopping process
+drains any remaining pollers outside the scheduler lock before releasing
+devices or page tables.
 A busy CPU can donate one eligible thread at the next timer tick.
+
+Charge arrivals to the sending CPU's row and departures to the local
+row. A sender never has to write a load counter on the receiver's cache
+line. Only ordered placement reads the totals. It sums the rows modulo
+2^32 after all transfers have left admission. Any individual row can
+wrap. The sum is the exact number of assigned threads, bounded by the
+size of the thread table.
 
 Each CPU owns a deadline tree. Publish the wait reason and timer owner
 in a single atomic word. Only the owner can arm a deadline with its own
@@ -69,11 +81,12 @@ A failed attempt reuses the frozen ring
 prefix for general delivery. Admission retries are bounded, service TLB
 requests between attempts and eventually join the ordered queue.
 
-A per-process VM lock protects
-address ranges, page-table edits and re-entry. A caller needing both takes
-the VM lock first. The dispatcher can try a destination VM lock once. On
-failure it releases scheduling state before waiting. No CPU waits for a VM
-lock with its old root active.
+A per-process VM lock protects address ranges, page-table edits and
+re-entry. A caller needing both locks takes the VM lock first. A thread
+can queue for its active root's VM lock while servicing invalidations and
+dropping residency on eviction. The dispatcher can try a different VM
+lock once. On failure it leaves the old root and releases scheduling
+state before waiting.
 
 Changes to the handle table take the table lock inside scheduling state.
 A read can instead take only the process's table lock. A map operation
@@ -85,6 +98,33 @@ A thread already owns its resident submission pages. Entering the kernel
 to route a batch requires no VM lock. A CPU waiting for shared scheduling
 state without the VM lock polls for translation revocation with interrupts
 masked. It can leave the old root without either lock.
+
+### Word waits
+
+A [word bucket](../../kernel/words.hpp) serializes the final value check
+and insertion with wake and timeout. The full key is the process and
+virtual address for a private word, or the physical address of the word
+for a shared object. Hash collisions cannot wake unrelated threads. A
+waiter publishes its bucket with the reason and timer owner. An expiry
+claims the indicated bucket, then checks the owner again. Multiple
+wakers can clear different bits of a process's cancellation mask.
+Teardown takes the ordered path and drains these operations first.
+
+Each CPU can remember four readable page translations. Cache only a
+positive lookup completed under the VM guard. Check the process ID,
+address and revision while resident. A retry which serviced an interrupt
+must revalidate. A writer advances the revision before publishing an
+invalidation or draining the root, even if the last reader already left.
+A saturated revision disables the cache. A hit in progress may finish
+before a revocation, since it cannot acknowledge or leave until after its
+last access. Only check for waiters after retiring old translations. Keep
+removed shared objects alive through this check and cancellation.
+
+For a nonzero wait on a cached private address, an otherwise idle CPU
+can check the value up to eight times before taking a claim. The early
+result is always a value mismatch. Successful blocking still requires
+the final comparison under the bucket. See the
+[handoff experiments](../benchmarks/README.md#address-waits).
 
 ### Translation lifetime
 

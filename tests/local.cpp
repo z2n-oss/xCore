@@ -137,12 +137,44 @@ void queues() {
     check();
 }
 
+void loads() {
+    Loads<cpus> sums{};
+    constexpr unsigned rounds = 512;
+    std::jthread senders[cpus];
+    for (unsigned i = 0; i < cpus; ++i) {
+        senders[i] = std::jthread([&, i] {
+            // Deposit one assignment at the next CPU, then circulate
+            // it. The local departure count wraps on its very first use.
+            sums.arrive((i + 1) % cpus, i);
+            for (unsigned n = 0; n < rounds; ++n) {
+                sums.depart(i);
+                sums.arrive((i + n + 1) % cpus, i);
+            }
+        });
+    }
+    for (auto &sender : senders)
+        sender.join();
+    for (unsigned i = 0; i < cpus; ++i) {
+        require(sums.count(i) == 1, "incorrect distributed load");
+        sums.depart(i);
+        require(!sums.count(i), "stale distributed load");
+    }
+}
+
 void signals() {
     Signals<slots> changes;
     unsigned seen[slots]{};
     for (const auto slot : {0u, 63u, 64u, slots - 1})
         require(changes.post(slot) && !changes.post(slot), "coalescing");
     require(changes.pending(), "missing pending notification");
+    unsigned removed = 0;
+    changes.each([&](unsigned slot) {
+        require(changes.erase(slot) && !changes.erase(slot), "cancel a pending slot");
+        ++removed;
+    });
+    require(removed == 4 && !changes.pending(), "incomplete cancellation");
+    for (const auto slot : {0u, 63u, 64u, slots - 1})
+        require(changes.post(slot), "rearm cancelled slot");
     // Exchange has claimed each word before invoking the callback. A new
     // post for the same slot must survive even while that word is draining.
     const auto consume = [&](unsigned slot) {
@@ -374,6 +406,7 @@ int main() {
     tickets<kernel::TicketLock>();
     tickets<kernel::BlockingLock>();
     queues();
+    loads();
     signals();
     deadlines();
     publication();
