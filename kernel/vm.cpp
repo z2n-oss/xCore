@@ -1,4 +1,5 @@
 #include "trace.hpp"
+#include "log.hpp"
 #include "vm.hpp"
 #include <xc/memory.hpp>
 
@@ -22,16 +23,20 @@ void drop(Area *area) {
     areas.put(area);
 }
 
-void split(Area &left, Area *right, u64 position) {
+} // namespace
+
+void Space::split(Area &left, Area *right, u64 position) {
     *right = left;
     if (right->object)
         right->object->retain();
     right->begin = position;
     right->offset += position - left.begin;
-    left.end = position;
-    left.next = right;
+    ranges_.resize(&left, position);
+    if (!ranges_.insert(right))
+        panic("overlapping interval split");
+    trace::record(trace::Op::resize, root(), left.begin, position);
+    trace::record(trace::Op::insert, root(), right->begin, right->end);
 }
-} // namespace
 
 bool Space::create(bool system) {
     system_ = system;
@@ -42,11 +47,13 @@ void Space::destroy() {
     if (root())
         trace::record(trace::Op::close, root());
     pages_.destroy();
-    while (head_) {
-        auto *old = head_;
-        head_ = old->next;
+    // Index links are intrusive. Skip rebalancing during whole-space teardown.
+    for (auto *node = ranges_.first(); node;) {
+        auto *old = node;
+        node = node->next;
         drop(old);
     }
+    ranges_.reset();
     recent_ = nullptr;
     system_ = false;
 }
@@ -55,50 +62,36 @@ const Area *Space::lookup(u64 va) {
     trace::record(trace::Op::lookup, root(), va);
     if (recent_ && va >= recent_->begin && va < recent_->end)
         return recent_;
-    for (auto *area = head_; area && area->begin <= va; area = area->next) {
-        if (va < area->end) {
-            recent_ = area;
-            return area;
-        }
-    }
-    return nullptr;
+    auto *area = ranges_.lookup(va);
+    if (area)
+        recent_ = area;
+    return area;
 }
 
 u64 Space::find(u64 length, u64 alignment, u64 phase, u64 minimum) const {
     if (!valid_alignment(alignment, phase) || !valid_range(user_min, length) || minimum >= user_end)
         return 0;
     trace::record(trace::Op::gap, root(), length, alignment, phase, minimum);
-    const auto aligned = [&](u64 cursor) { return cursor + ((phase - cursor) & (alignment - 1)); };
-    u64 cursor = aligned(max(minimum, user_min));
-    for (auto *area = head_; area; area = area->next) {
-        if (cursor + length <= area->begin)
-            return cursor;
-        if (cursor < area->end)
-            cursor = aligned(area->end);
-    }
-    return cursor + length <= user_end ? cursor : 0;
+    return ranges_.find({length, alignment, phase, minimum});
 }
 
 Status Space::insert(Area area) {
     if (!valid_range(area.begin, area.end - area.begin) || !valid_access(area.access) ||
         !allows(area.maximum, area.access))
         return Status::invalid;
-    trace::record(trace::Op::lower, root(), area.begin);
-    auto **link = &head_;
-    while (*link && (*link)->end <= area.begin)
-        link = &(*link)->next;
-    if (*link && (*link)->begin < area.end)
+    auto *node = can_allocate() ? areas.take() : nullptr;
+    if (!node) {
+        auto *next = ranges_.lower(area.begin);
+        return next && next->begin < area.end ? Status::conflict : Status::no_memory;
+    }
+    *node = area;
+    if (!ranges_.insert(node)) {
+        areas.put(node);
+        trace::record(trace::Op::lower, root(), area.begin);
         return Status::conflict;
-    if (!can_allocate())
-        return Status::no_memory;
-    auto *node = areas.take();
-    if (!node)
-        return Status::no_memory;
+    }
     if (area.object)
         area.object->retain();
-    area.next = *link;
-    *node = area;
-    *link = node;
     trace::record(trace::Op::insert, root(), area.begin, area.end);
     return Status::ok;
 }
@@ -132,9 +125,9 @@ Result<u64> Space::map(const abi::MapRequest &request, Region *object, Access ma
     return base;
 }
 
-void Space::coalesce() {
-    auto *left = head_;
-    while (left && left->next) {
+void Space::coalesce(Area *first, u64 end) {
+    auto *left = first->previous ? first->previous : first;
+    while (left->next && left->next->begin <= end) {
         auto *right = left->next;
         if (left->managed() && left->use == right->use && left->end == right->begin &&
             left->access == right->access && left->maximum == right->maximum &&
@@ -144,8 +137,8 @@ void Space::coalesce() {
             left->data_address == right->data_address) {
             trace::record(trace::Op::erase, root(), right->begin);
             trace::record(trace::Op::resize, root(), left->begin, right->end);
-            left->end = right->end;
-            left->next = right->next;
+            ranges_.erase(right);
+            ranges_.resize(left, right->end);
             drop(right);
         } else {
             left = right;
@@ -158,13 +151,11 @@ Status Space::change(u64 base, u64 length, Access access, bool erase, bool inter
         return Status::invalid;
     const auto end = base + length;
     trace::record(trace::Op::lower, root(), base);
-    auto **link = &head_;
-    while (*link && (*link)->end <= base)
-        link = &(*link)->next;
+    auto *first = ranges_.lower(base);
 
     // Preflight every interval and both potential splits before editing
     // anything. A hole, insufficient rights or OOM leaves the range intact.
-    auto *last = *link;
+    auto *last = first;
     for (auto cursor = base;; last = last->next) {
         if (!last || last->begin > cursor)
             return Status::missing;
@@ -174,7 +165,6 @@ Status Space::change(u64 base, u64 length, Access access, bool erase, bool inter
         if (cursor >= end)
             break;
     }
-    auto *first = *link;
     Area *prefix = first->begin < base ? areas.take() : nullptr;
     if (first->begin < base && !prefix)
         return Status::no_memory;
@@ -187,39 +177,34 @@ Status Space::change(u64 base, u64 length, Access access, bool erase, bool inter
     recent_ = nullptr;
     if (prefix) {
         split(*first, prefix, base);
-        trace::record(trace::Op::resize, root(), first->begin, base);
-        trace::record(trace::Op::insert, root(), prefix->begin, prefix->end);
-        link = &first->next;
         if (last == first)
             last = prefix;
+        first = prefix;
     }
-    if (suffix) {
+    if (suffix)
         split(*last, suffix, end);
-        trace::record(trace::Op::resize, root(), last->begin, end);
-        trace::record(trace::Op::insert, root(), suffix->begin, suffix->end);
-    }
     pages_.change(base, end, access, erase);
-    while (*link && (*link)->begin < end) {
-        auto *node = *link;
+    for (auto *node = first; node && node->begin < end;) {
+        auto *next = node->next;
         if (erase) {
             trace::record(trace::Op::erase, root(), node->begin);
-            *link = node->next;
+            ranges_.erase(node);
             drop(node);
         } else {
             node->access = access;
             if (seal)
                 node->maximum = access;
-            link = &node->next;
         }
+        node = next;
     }
     if (!erase)
-        coalesce();
+        coalesce(first, end);
     return Status::ok;
 }
 
 bool Space::clone_into(Space &child) {
     synchronize(root());
-    for (auto *area = head_; area; area = area->next) {
+    for (auto *area = ranges_.first(); area; area = area->next) {
         if (area->use == Use::ring || area->use == Use::startup)
             continue;
         if (child.insert(*area) != Status::ok)

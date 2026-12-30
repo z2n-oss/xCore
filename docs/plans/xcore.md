@@ -82,10 +82,8 @@ results at each layer.
 | Pre-index release measurements, two KVM vCPUs | Three samples had median p50 of 11,684 TSC ticks, 219,648 single and 724,480 batched calls per guest second, and 1,963 ticks per dispatch. |
 | Separate profiling kernel | KVM recorded 10,477 events on four vCPUs for tuning and 15,179 on eight vCPUs as a holdout. The recorder is compiled out of the normal target. |
 | C++26 and standard results | All seven release checks passed under KVM. No undefined symbols in the kernel, init, static test programs or native interpreter. The linked example retains only its two native library dependencies. |
+| Range benchmarks and fragmented VM | All eight KVM release checks passed. Compared 29 indexes on four and eight CPU recordings. The selected inline index and local edits reduced the guest median split and conflict pair from 42,507 to 5,503 ticks. |
 
 ## Agent handoff
 
-Device capabilities and the service framework are integrated. KVM is the
-primary test accelerator. Use TCG for the fallback path. Next capture an
-indexing trace, compare alternatives and narrow kernel lock scope. Re-run
-the primary suite in both build modes and refresh the performance record.
+Review existing error paths and resource ownership. Continue indexing physical pages, shared objects, runnable and blocked tasks and IPC. Split the kernel lock and re-run the primary KVM suite.

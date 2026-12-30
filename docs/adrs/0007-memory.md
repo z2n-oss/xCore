@@ -37,8 +37,9 @@ lifetime and dependency rules for the pager's own code, stack and queues.
 
 Kernel and user writes have identical COW behavior. A wait on a private word
 uses process and virtual address so a COW write preserves the wait. A wait on
-an explicitly shared word follows the physical page. An ordered list and
-cached last lookup keep metadata small. Large numbers of intervals may
-justify a balanced index. Memory pressure can still fail a later page fault.
+an explicitly shared word follows the physical page. A cached lookup and a sorted inline
+array handle the common case. More than 127 ranges promote the array to an
+intrusive red-black tree with gap summaries. Neighbor links support local
+edits. See the [measured alternatives](../benchmarks/README.md). Memory pressure can still fail a later page fault.
 Reserve a fraction of RAM for system tasks. The pager wire records are
 reserved for a later implementation.

@@ -1,9 +1,10 @@
 #pragma once
 #include "frames.hpp"
+#include "index/ranges.hpp"
 #include <xc/abi.hpp>
 
 namespace kernel::vm {
-inline constexpr u64 user_min = page_size, user_end = 1ull << 47;
+inline constexpr u64 user_min = index::minimum_address, user_end = index::end_address;
 
 struct Counters {
     u64 demand_faults, cow_copies;

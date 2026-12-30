@@ -1,5 +1,7 @@
 #pragma once
 #include "tables.hpp"
+#include "index/packed.hpp"
+#include "index/binary.hpp"
 #include <xc/result.hpp>
 
 namespace kernel::vm {
@@ -20,6 +22,9 @@ struct Region {
 
 enum class Use : u8 { anonymous, shared, image, archive, startup, stack, guard, ring };
 
+struct Area;
+using AreaIndex = index::Packed<index::RedBlack, 127>::Table<Area>;
+
 struct Area {
     u64 begin, end;
     Access access, maximum;
@@ -30,7 +35,8 @@ struct Area {
     // bytes may start or finish in the middle of the first or last page.
     Bytes bytes{};
     u64 data_address{};
-    Area *next{};
+    Area *previous{}, *next{};
+    AreaIndex::Hook hook{};
 
     bool managed() const {
         return use == Use::anonymous || use == Use::shared || use == Use::image;
@@ -39,12 +45,13 @@ struct Area {
 
 class Space {
     PageTable pages_;
-    Area *head_{};
+    AreaIndex ranges_{};
     Area *recent_{};
     bool system_{};
 
     Status change(u64 base, u64 length, Access access, bool erase, bool internal, bool seal);
-    void coalesce();
+    void split(Area &left, Area *right, u64 position);
+    void coalesce(Area *first, u64 end);
     u64 populate(const Area &area, u64 page);
 
   public:

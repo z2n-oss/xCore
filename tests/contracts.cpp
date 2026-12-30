@@ -1,4 +1,5 @@
 #include <xc/boot.hpp>
+#include <xc/detail/bytes.hpp>
 #include <xc/archive.hpp>
 #include <xc/elf.hpp>
 #include "config.hpp"
@@ -14,6 +15,22 @@ void require(bool condition, const char *what) {
         return;
     std::fprintf(stderr, "contract failed: %s\n", what);
     std::exit(1);
+}
+
+void bytes() {
+    u8 expected[256], actual[256];
+    for (unsigned n = 0; n <= 144; ++n)
+        for (unsigned i = 0; i <= 40; ++i)
+            for (unsigned j = 0; j <= 40; ++j) {
+                for (usize k = 0; k < sizeof(actual); ++k)
+                    expected[k] = actual[k] = k;
+                std::memmove(expected + i, expected + j, n);
+                detail::move_bytes(actual + i, actual + j, n);
+                require(!std::memcmp(actual, expected, sizeof(actual)), "overlapping move");
+                std::memset(expected + j, 0x96, n);
+                detail::fill_bytes(actual + j, 0x96, n);
+                require(!std::memcmp(actual, expected, sizeof(actual)), "unaligned fill");
+            }
 }
 
 void handoff() {
@@ -106,6 +123,7 @@ void configuration() {
 } // namespace
 
 int main() {
+    bytes();
     handoff();
     archive();
     executable();

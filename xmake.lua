@@ -248,6 +248,11 @@ host_tool("system", "tests/system.cpp")
     end)
 target_end()
 
+host_tool("index-bench", "bench/indexes.cpp")
+    add_cxxflags("-fno-vectorize", "-fno-slp-vectorize", {force = true})
+    add_tests("indexes")
+target_end()
+
 host_tool("profile", "bench/profile.cpp")
     add_deps("profile-kernel", "mkimage", "uefi", "archive", {inherit = false})
     on_run("tools.run")

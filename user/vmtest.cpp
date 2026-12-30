@@ -134,6 +134,67 @@ bool snapshots() {
     return statistics().cow_copies == before + 3;
 }
 
+// Exercise the production index through real syscalls. Each odd multiplier
+// gives a different permutation of the power-of-two working set.
+bool fragmented() {
+    constexpr u32 count = 1024;
+    constexpr auto stride = 4 * page_size;
+    auto range = map_range({.length = count * stride});
+    if (!range || unmap_range(*range, count * stride) != Status::ok)
+        return false;
+    auto address = [&](u32 i) { return *range + (i % count) * stride; };
+    auto counter = [] {
+        u32 lo, hi;
+        asm volatile("lfence; rdtsc; lfence" : "=a"(lo), "=d"(hi)::"memory");
+        return (u64(hi) << 32) | lo;
+    };
+
+    const auto start = counter();
+    for (u32 i = 0; i < count; ++i) {
+        auto base = address(251 * i + 19);
+        if (map_range({.length = 3 * page_size, .address = base}) != base)
+            return false;
+        if (!(i % 8))
+            *reinterpret_cast<volatile u64 *>(base) = base;
+    }
+    const auto mapped = counter();
+    for (u32 i = 0; i < count; ++i) {
+        auto base = address(761 * i + 23);
+        if (protect_range(base + page_size, page_size, Access::read) != Status::ok ||
+            map_range({.length = 2 * page_size, .address = base + 2 * page_size}) !=
+                std::unexpected(Status::conflict))
+            return false;
+    }
+    const auto split = counter();
+    // A request larger than any interior gap must skip the entire set.
+    auto probe = Mapping::allocate(5);
+    if (!probe || (probe->address() >= *range && probe->address() < *range + (count - 1) * stride))
+        return false;
+    probe->reset();
+    for (u32 i = 0; i < count; ++i) {
+        auto base = address(491 * i + 29);
+        if (protect_range(base, 3 * page_size, Access::read_write) != Status::ok ||
+            ((i * 491 + 29) % 8 == 19 % 8 && *reinterpret_cast<volatile u64 *>(base) != base) ||
+            unmap_range(base, 3 * page_size) != Status::ok)
+            return false;
+    }
+    const auto finished = counter();
+    auto again = Mapping::create({.length = count * stride, .address = *range});
+    if (!again)
+        return false;
+    Text<144> output;
+    output.append("vm ranges=")
+        .decimal(count * 3)
+        .append(" map_tsc=")
+        .decimal((mapped - start) / count)
+        .append(" split_conflict_tsc=")
+        .decimal((split - mapped) / count)
+        .append(" merge_unmap_tsc=")
+        .decimal((finished - split) / count);
+    line(output.c_str());
+    return true;
+}
+
 bool heap() {
     struct alignas(8192) Large {
         u64 value;
@@ -189,6 +250,10 @@ int app_main(const abi::Startup &startup) {
         line(text.append(ok ? "PASS " : "FAIL ").append(check.name).c_str());
         if (!ok)
             return 2;
+    }
+    if (equal(startup.args, "stress") && !fragmented()) {
+        line("FAIL fragmented ranges");
+        return 3;
     }
     line("VM PASS");
     return 0;

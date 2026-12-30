@@ -1,0 +1,51 @@
+#pragma once
+#include <xc/base.hpp>
+
+namespace kernel::index {
+using namespace xc;
+
+constexpr u64 minimum_address = page_size;
+constexpr u64 end_address = 1ull << 47;
+
+struct Fit {
+    u64 bytes, alignment, phase, minimum;
+
+    u64 between(u64 lo, u64 hi) const {
+        const auto start = max(lo, minimum);
+        const auto aligned = start + ((phase - start) & (alignment - 1));
+        return aligned + bytes <= hi ? aligned : 0;
+    }
+};
+
+template <class T> class Ordered {
+  protected:
+    T *first_{};
+    T *last_{};
+
+    void link(T *item, T *next) {
+        auto *previous = next ? next->previous : last_;
+        item->previous = previous;
+        item->next = next;
+        (previous ? previous->next : first_) = item;
+        (next ? next->previous : last_) = item;
+    }
+
+    void unlink(T *item) {
+        (item->next ? item->next->previous : last_) = item->previous;
+        (item->previous ? item->previous->next : first_) = item->next;
+    }
+
+    static u64 before(const T *item) {
+        return item->previous ? item->previous->end : minimum_address;
+    }
+
+    u64 tail(Fit fit) const {
+        return fit.between(last_ ? last_->end : minimum_address, end_address);
+    }
+
+  public:
+    T *first() const { return first_; }
+
+    T *last() const { return last_; }
+};
+} // namespace kernel::index

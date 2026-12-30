@@ -1,31 +1,19 @@
-#include <xc/base.hpp>
+#include <xc/detail/bytes.hpp>
 
 using namespace xc;
 
 extern "C" void *memset(void *dst, int value, usize n) {
-    auto *p = static_cast<u8 *>(dst);
-    for (usize i = 0; i < n; ++i)
-        p[i] = static_cast<u8>(value);
+    detail::fill_bytes(dst, static_cast<u8>(value), n);
     return dst;
 }
 
 extern "C" void *memcpy(void *dst, const void *src, usize n) {
-    auto *p = static_cast<u8 *>(dst);
-    auto *q = static_cast<const u8 *>(src);
-    for (usize i = 0; i < n; ++i)
-        p[i] = q[i];
+    detail::copy_forward(dst, src, n);
     return dst;
 }
 
 extern "C" void *memmove(void *dst, const void *src, usize n) {
-    auto *p = static_cast<u8 *>(dst);
-    auto *q = static_cast<const u8 *>(src);
-    if (p <= q)
-        return memcpy(dst, src, n);
-    while (n) {
-        --n;
-        p[n] = q[n];
-    }
+    detail::move_bytes(dst, src, n);
     return dst;
 }
 

@@ -81,7 +81,7 @@ void preempt(Guest &guest) {
 
 void applications(Guest &guest) {
     guest.expect("selftest", "SELFTEST PASS");
-    guest.expect("vmtest", "VM PASS");
+    contains(guest.expect("vmtest stress", "VM PASS"), "vm ranges=3072");
     guest.expect("forktest", "FORK PASS");
     const auto output = guest.expect("dynamic", "DYNAMIC PASS");
     contains(output, "DYNAMIC FINI PASS");
