@@ -1,4 +1,4 @@
-#include "core.hpp"
+#include "loader.hpp"
 
 namespace kernel {
 constinit Process processes[max_processes]{};
@@ -13,32 +13,37 @@ u32 next_tid;
 const boot::Archive *images;
 boot::Range volume;
 
-void cancel_word_waits(Process &process, u64 base, usize bytes) {
-    for (auto &t : threads)
-        if (t.phase == Phase::word && t.process == &process && t.word_va >= base &&
-            t.word_va - base < bytes)
-            t.unblock(result(Status::cancelled));
+bool publish(Process &process, const Startup &start) {
+    auto &space = process.space;
+    if (!process.startup)
+        process.startup = space.find(page_size);
+    auto base = process.startup;
+    if (!base || space.insert({base, base + page_size, Access::read, Access::read,
+                               vm::Use::startup}) != Status::ok)
+        return false;
+    auto pa = space.physical(base);
+    if (!pa)
+        return false;
+    memcpy(vm::direct(pa), &start, sizeof(start));
+    return true;
 }
 
-i64 prepare(Process &p, Process *parent, const Launch &spec, const elf::Image &image) {
+i64 prepare(Process &p, Process *parent, const Launch &spec) {
     Startup start{};
-    start.pid = ++next_pid;
-    start.image = spec.image;
+    p.id = start.pid = ++next_pid;
+    p.image = start.image = spec.image;
     memcpy(start.args, spec.args, sizeof(start.args));
-    if (!p.space.create() || !p.space.load(image) || !p.space.fresh(vm::startup, 1, vm::read))
-        return result(Status::no_memory);
-    p.id = start.pid;
     p.supervisor = !parent;
     p.serial = spec.privilege == Privilege::serial;
     if (p.serial && serial_driver)
         return result(Status::busy);
-    if (!parent || spec.privilege == Privilege::archive) {
-        for (usize i = 0; i < volume.size; i += page_size)
-            if (!p.space.map(vm::archive_base + i, volume.start + i, vm::read))
-                return result(Status::no_memory);
-        start.archive = vm::archive_base;
-        start.archive_bytes = volume.size;
-    }
+    if (!p.space.create(p.supervisor || spec.listen || spec.privilege != Privilege::none))
+        return result(Status::no_memory);
+    u64 entry{};
+    auto load =
+        load_program(p, volume, !parent || spec.privilege == Privilege::archive, start, entry);
+    if (load != Status::ok)
+        return result(load);
     if (parent) {
         for (usize i = 0; i < grant_count; ++i) {
             if (!spec.grants[i].handle)
@@ -56,9 +61,10 @@ i64 prepare(Process &p, Process *parent, const Launch &spec, const elf::Image &i
             p.listener = cap->port;
         }
     }
-    memcpy(vm::direct(p.space.physical(vm::startup)), &start, sizeof(start));
+    if (!publish(p, start))
+        return result(Status::no_memory);
     p.life = Life::running;
-    const auto tid = new_thread(p, image.entry(), vm::startup, (1ull << arch::cpu_count()) - 1);
+    const auto tid = new_thread(p, entry, p.startup, (1ull << arch::cpu_count()) - 1);
     if (tid < 0)
         return tid;
     if (p.listener)
@@ -69,6 +75,22 @@ i64 prepare(Process &p, Process *parent, const Launch &spec, const elf::Image &i
         supervisor = &p;
     ++stats.processes;
     return p.id;
+}
+
+i64 collect(Process &child) {
+    child.parent_id = 0;
+    if (!child.exit_pending)
+        child.life = Life::unused;
+    const auto &event = child.death;
+    const auto fault = event.status == Status::fault ? u64(event.message.op) + 1 : 0;
+    return (fault << 32) | u32(event.message.args[0]);
+}
+
+Thread *available_thread() {
+    for (auto &thread : threads)
+        if (thread.phase == Phase::unused)
+            return &thread;
+    return nullptr;
 }
 } // namespace
 
@@ -98,13 +120,10 @@ i64 launch(Process *parent, const Launch &spec) {
     if (spec.image >= images->count || spec.args[max_args - 1] ||
         spec.privilege > Privilege::archive)
         return result(Status::invalid);
-    elf::Image image;
-    if (!image.parse(images->file(spec.image), vm::user_min, vm::image_end))
-        return result(Status::bad_image);
     for (auto &p : processes) {
         if (p.life != Life::unused)
             continue;
-        auto status = prepare(p, parent, spec, image);
+        auto status = prepare(p, parent, spec);
         if (status < 0)
             p.reset();
         return status;
@@ -112,28 +131,55 @@ i64 launch(Process *parent, const Launch &spec) {
     return result(Status::limit);
 }
 
-bool Thread::install(u64 entry, u64 arg) {
+bool Thread::install_rings(u64 address) {
     auto &space = process->space;
-    const u64 top = vm::stack_top(slot);
-    const u64 address = vm::queue_base(slot);
-    const auto stack = top - vm::stack_pages * page_size;
-    if (!space.fresh(stack, vm::stack_pages, vm::write))
+    const auto cq = address + page_size;
+    if (space.insert({address, cq, Access::read_write, Access::read_write, vm::Use::ring}) !=
+        Status::ok)
         return false;
-    if (!space.fresh(address, 1, vm::write) || !space.fresh(address + page_size, 1, vm::read)) {
-        space.unmap(stack, vm::stack_pages);
-        space.unmap(address, 1);
+    if (space.insert({cq, cq + page_size, Access::read, Access::read, vm::Use::ring}) !=
+        Status::ok) {
+        space.unmap(address, page_size, true);
         return false;
     }
-    queue.sq = vm::direct<Submissions>(space.physical(address));
-    queue.cq = vm::direct<Completions>(space.physical(address + page_size));
-    queue.sq->self = address;
-    queue.sq->completions = address + page_size;
-    queue.sq->tid = id;
+    const auto submissions = space.physical(address);
+    const auto completions = space.physical(cq);
+    if (!submissions || !completions) {
+        space.unmap(address, 2 * page_size, true);
+        return false;
+    }
+    queue_base = address;
+    queue.sq = vm::direct<Submissions>(submissions);
+    queue.cq = vm::direct<Completions>(completions);
+    return true;
+}
+
+bool Thread::install(u64 entry, u64 arg) {
+    auto &space = process->space;
+    stack_base = space.find(process->stack_size + 4 * page_size);
+    if (!stack_base)
+        return false;
+    auto cursor = stack_base;
+    auto reserve = [&](u64 bytes, Access access, vm::Use use) {
+        if (space.insert({cursor, cursor + bytes, access, access, use}) != Status::ok)
+            return false;
+        cursor += bytes;
+        return true;
+    };
+    if (!reserve(page_size, Access::none, vm::Use::guard) ||
+        !reserve(process->stack_size, Access::read_write, vm::Use::stack) ||
+        !reserve(page_size, Access::none, vm::Use::guard) || !install_rings(cursor)) {
+        if (cursor > stack_base)
+            space.unmap(stack_base, cursor - stack_base, true);
+        return false;
+    }
     fpu.control = 0x37f;
     fpu.mxcsr = 0x1f80;
     frame.rip = entry;
-    frame.rsp = top - 8; // System V C++ function entry alignment
+    frame.rsp = cursor - page_size - 8; // System V C++ function entry alignment
     frame.rdi = arg;
+    frame.rsi = queue_base;
+    frame.rdx = queue_base + page_size;
     frame.flags = 0x202;
     frame.cs = 35;
     frame.ss = 27;
@@ -143,34 +189,117 @@ bool Thread::install(u64 entry, u64 arg) {
 i64 new_thread(Process &p, u64 entry, u64 arg, u64 mask) {
     if (p.thread_count >= threads_per_process)
         return result(Status::limit);
-    if (!mask || mask >> arch::cpu_count() || !p.space.physical(entry, vm::execute))
+    if (!mask || mask >> arch::cpu_count() || !p.space.physical(entry, Access::execute))
         return result(Status::invalid);
-    for (auto &t : threads) {
-        if (t.phase != Phase::unused)
+    auto *t = available_thread();
+    if (!t)
+        return result(Status::limit);
+    *t = {};
+    t->process = &p;
+    t->id = ++next_tid;
+    t->affinity = mask;
+    if (!t->install(entry, arg)) {
+        t->process = nullptr;
+        return result(Status::no_memory);
+    }
+    ++stats.threads;
+    ++p.thread_count;
+    make_ready(*t);
+    return t->id;
+}
+
+i64 fork_process(Thread &caller) {
+    auto &parent = *caller.process;
+    if (parent.supervisor || parent.listener || parent.serial)
+        return result(Status::denied);
+    auto &q = caller.queue;
+    if (!q.refresh() || q.reserved || q.cq->tail != q.consumed ||
+        __atomic_load_n(&q.sq->tail, __ATOMIC_ACQUIRE) != q.cq->submitted)
+        return result(Status::busy);
+    auto *t = available_thread();
+    if (!t)
+        return result(Status::limit);
+    for (auto &child : processes) {
+        if (child.life != Life::unused)
             continue;
-        t = {};
-        t.slot = &t - threads;
-        t.process = &p;
-        t.id = ++next_tid;
-        t.affinity = mask;
-        if (!t.install(entry, arg)) {
-            t.process = nullptr;
+        child.id = ++next_pid;
+        child.image = parent.image;
+        child.startup = parent.startup;
+        child.stack_size = parent.stack_size;
+        *t = {};
+        t->process = &child;
+        Startup start{};
+        if (!parent.space.fetch(parent.startup, start))
+            panic("missing process startup record");
+        start.pid = child.id;
+        // Keep user pointers, thread-local state and the calling stack valid.
+        // Queue contents and kernel reply credits belong to the parent.
+        if (!child.space.create(false) || !parent.space.clone_into(child.space) ||
+            !publish(child, start) || !t->install_rings(caller.queue_base)) {
+            t->process = nullptr;
+            child.reset();
             return result(Status::no_memory);
         }
+        for (usize i = 0; i < max_handles; ++i) {
+            auto &cap = child.handles[i];
+            cap = parent.handles[i];
+            if (cap.kind == Object::none)
+                continue;
+            if (cap.kind == Object::region)
+                cap.region->retain();
+            else
+                ++cap.port->refs;
+            ++stats.handles;
+        }
+        t->id = ++next_tid;
+        t->affinity = caller.affinity;
+        t->stack_base = caller.stack_base;
+        t->thread_pointer = caller.thread_pointer;
+        t->fpu = caller.fpu;
+        t->frame = caller.frame;
+        t->frame.rax = 0;
+        child.life = Life::running;
+        child.parent_id = parent.id;
+        child.birth_pending = true;
+        child.thread_count = 1;
+        ++stats.processes;
         ++stats.threads;
-        ++p.thread_count;
-        make_ready(t);
-        return t.id;
+        ++stats.forks;
+        make_ready(*t);
+        pump(*supervisor);
+        return child.id;
     }
     return result(Status::limit);
 }
 
+i64 wait_process(Thread &caller, u64 pid) {
+    for (auto &child : processes) {
+        if (child.life == Life::unused || child.parent_id != caller.process->id || child.id != pid)
+            continue;
+        if (child.life == Life::zombie)
+            return collect(child);
+        for (auto &thread : threads)
+            if (thread.phase == Phase::child && thread.wait_pid == pid)
+                return result(Status::busy);
+        caller.wait_pid = pid;
+        caller.block(Phase::child);
+        return 0;
+    }
+    return result(Status::missing);
+}
+
+void Process::cancel_waits(u64 base, u64 bytes) {
+    for (auto &t : threads)
+        if (t.phase == Phase::word && t.process == this && t.word_va >= base &&
+            t.word_va - base < bytes)
+            t.unblock(result(Status::cancelled));
+}
+
 void Thread::discard() {
-    auto stack = vm::stack_top(slot) - vm::stack_pages * page_size;
-    cancel_word_waits(*process, stack, vm::stack_pages * page_size);
-    cancel_word_waits(*process, vm::queue_base(slot), 2 * page_size);
-    process->space.unmap(stack, vm::stack_pages);
-    process->space.unmap(vm::queue_base(slot), 2);
+    const auto size = process->stack_size + 4 * page_size;
+    process->cancel_waits(stack_base, size);
+    if (process->space.unmap(stack_base, size, true) != Status::ok)
+        panic("incomplete thread mapping");
     --process->thread_count;
     --stats.threads;
     phase = Phase::unused;
@@ -228,13 +357,11 @@ void Process::stop(i32 code, const arch::Frame *fault, u64 address) {
 void Process::reset() {
     for (auto &cap : handles)
         cap.clear();
-    for (auto &mapping : mappings) {
-        if (mapping.region)
-            mapping.region->drop();
-        mapping = {};
-    }
     space.destroy();
     head = tail = executing = thread_count = 0;
+    startup = stack_size = 0;
+    parent_id = 0;
+    birth_pending = exit_pending = false;
     interrupt_pending = false;
     serial = supervisor = false;
     listener = nullptr;
@@ -257,9 +384,30 @@ void Process::reclaim() {
         t.process = nullptr;
         --stats.threads;
     }
+    for (auto &child : processes) {
+        if (child.parent_id != id)
+            continue;
+        child.parent_id = 0;
+        if (child.life == Life::zombie && !child.exit_pending)
+            child.life = Life::unused;
+    }
+    const auto parent = parent_id;
+    const auto announce = birth_pending;
     reset();
+    parent_id = parent;
+    birth_pending = announce;
     life = Life::zombie;
+    exit_pending = true;
     --stats.processes;
+    if (parent_id) {
+        for (auto &thread : threads) {
+            if (thread.phase == Phase::child && thread.wait_pid == id &&
+                thread.process->id == parent_id) {
+                thread.unblock(collect(*this));
+                break;
+            }
+        }
+    }
     pump(*kernel::supervisor);
 }
 } // namespace kernel

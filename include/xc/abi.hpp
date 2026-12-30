@@ -41,6 +41,25 @@ constexpr bool has(Rights a, Rights b) {
     return (u32(a) & u32(b)) == u32(b);
 }
 
+enum class Access : u32 {
+    none = 0,
+    read = 1,
+    write = 2,
+    execute = 4,
+    read_write = 3,
+    read_execute = 5,
+    all = 7
+};
+
+constexpr bool allows(Access granted, Access requested) {
+    return (u32(granted) & u32(requested)) == u32(requested);
+}
+
+constexpr bool valid_access(Access access) {
+    return access == Access::none || access == Access::read || access == Access::read_write ||
+           access == Access::read_execute;
+}
+
 inline constexpr u64 forever = ~u64{0};
 
 namespace abi {
@@ -54,6 +73,8 @@ enum class Call : u64 {
     shutdown,
     thread_create,
     thread_exit,
+    set_thread_pointer,
+    get_thread_pointer,
     join,
     affinity,
     self,
@@ -65,8 +86,13 @@ enum class Call : u64 {
     clock,
     stats,
     create_memory,
+    memory_size,
     map,
     unmap,
+    protect,
+    snapshot,
+    fork_process,
+    wait_process,
     enter,
     reply,
     interrupt_ack,
@@ -94,11 +120,31 @@ struct Launch {
     char args[max_args];
 };
 
+// Lengths and offsets in the VM interface are bytes. A nonzero address
+// requests that exact free range. Zero length maps the rest of an object.
+struct MapRequest {
+    u64 length{};
+    u64 address{};
+    u64 offset{};
+    u64 alignment{page_size};
+    u64 phase{};
+    Handle memory{};
+    Access access{Access::read_write};
+};
+
+struct TlsImage {
+    u64 address, initialized, size, alignment;
+};
+
 struct Startup {
     u32 pid;
     u32 image;
     u64 archive;
     u64 archive_bytes;
+    u64 load_bias, entry, phdr;
+    u64 interpreter_bias;
+    u32 phnum, phentsize;
+    TlsImage tls;
     Handle handles[grant_count];
     char args[max_args];
 };
@@ -119,7 +165,7 @@ struct Submission {
     Message message;
 };
 
-enum class Kind : u32 { request, response, interrupt, exited };
+enum class Kind : u32 { request, response, interrupt, forked, exited };
 
 struct Event {
     u64 cookie, token;
@@ -134,12 +180,8 @@ struct Event {
 // A producer publishes fully written entries with release stores. Monotonic
 // counters wrap modulo 2^32. Only the low bits are used to address slots.
 struct alignas(64) Submissions {
-    u64 self;
-    u64 completions;
     u32 tail;
     u32 consumed;
-    u32 tid;
-    u32 reserved;
     alignas(64) Submission entries[depth];
 };
 
@@ -158,6 +200,7 @@ struct Statistics {
     u64 free_pages;
     u64 processes, threads, memory_objects, handles, in_flight;
     u64 submissions, replies, context_switches, preemptions;
+    u64 demand_faults, cow_copies, forks;
     u64 switches[max_cpus];
     u64 timer_irqs[max_cpus];
     u32 cpus;

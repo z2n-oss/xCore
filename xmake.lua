@@ -47,10 +47,12 @@ local function elf(name, script)
     freestanding(name, "x86_64-unknown-none-elf")
         set_filename(name .. ".elf")
         set_toolset("ld", "ld@ld.lld")
-        add_cxxflags("-fno-pic", "-fno-pie", {force = true})
-        add_ldflags("--gc-sections", "-z", "max-page-size=4096",
-                    "--build-id=none", {force = true})
-        add_files(script)
+        add_ldflags("--gc-sections", "-zmax-page-size=4096", "-znoexecstack",
+                    "-zrelro", "--build-id=none", {force = true})
+        if script then
+            add_cxxflags("-fno-pic", "-fno-pie", {force = true})
+            add_files(script)
+        end
 end
 
 host_tool("mkimage", "tools/image.cpp")
@@ -95,17 +97,27 @@ target_end()
 
 freestanding("runtime", "x86_64-unknown-none-elf")
     set_kind("object")
-    add_files("common/memory.cpp", "user/runtime.cpp")
-    add_cxxflags("-fno-pic", "-fno-pie", {force = true})
+    add_files("common/memory.cpp", "user/runtime.cpp", "user/heap.cpp")
+    add_cxxflags("-fpie", "-ftls-model=local-exec", {force = true})
 target_end()
 
-local programs = {"init", "serial", "tmpfs", "echo", "shell", "hello", "spin", "fault"}
-for _, name in ipairs(programs) do
-    elf(name, "user/user.ld")
+local programs = {}
+local function program(name, mode)
+    table.insert(programs, name)
+    elf(name)
         add_deps("runtime")
         add_files("user/" .. name .. ".cpp")
+        add_cxxflags("-fpie", "-ftls-model=local-exec", {force = true})
+        add_ldflags(mode == "pie" and "-pie" or "-static", "--no-dynamic-linker", {force = true})
     target_end()
 end
+
+for _, name in ipairs({"init", "serial", "tmpfs", "echo", "shell", "hello", "spin", "fault"}) do
+    program(name)
+end
+program("selftest", "pie")
+program("vmtest", "pie")
+program("forktest", "pie")
 
 target("archive")
     set_default(false)

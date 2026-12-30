@@ -1,235 +1,298 @@
 #include "vm.hpp"
-#include "log.hpp"
 #include <xc/memory.hpp>
 
 namespace kernel::vm {
 namespace {
-constexpr u64 present = 1, writable = 2, user = 4, large = 128, private_page = 512;
-constexpr u64 nx = 1ull << 63, address_bits = 0x000ffffffffff000ull;
-constexpr usize words = boot::physical_limit / page_size / 64;
+Pool<Area> areas;
 
-u64 available[words];
-usize first_word;
-usize free_pages;
-u64 supervisor;
-
-void free_tree(u64 pa, unsigned level) {
-    auto *entries = direct<u64>(pa);
-    for (usize i = 0; i < (level == 4 ? 256u : 512u); ++i) {
-        auto entry = entries[i];
-        if (!(entry & present))
-            continue;
-        if (level > 1)
-            free_tree(entry & address_bits, level - 1);
-        else if (entry & private_page)
-            release(entry & address_bits);
-    }
-    release(pa);
+bool valid_range(u64 base, u64 length) {
+    return base >= user_min && base < user_end && length && length <= user_end - base &&
+           (base | length) % page_size == 0;
 }
 
-void protect_alias(const boot::Range range) {
-    auto *level = direct<u64>(supervisor);
-    for (u64 pa = range.start; pa < range.start + range.size; pa += page_size) {
-        u64 va = boot::direct_base + pa;
-        auto *pdpt = direct<u64>(level[(va >> 39) & 511] & address_bits);
-        auto *pd = direct<u64>(pdpt[(va >> 30) & 511] & address_bits);
-        auto &entry = pd[(va >> 21) & 511];
-        if (entry & large) {
-            auto page = allocate();
-            if (!page)
-                panic("cannot split kernel mapping");
-            auto *pt = direct<u64>(page);
-            auto start = align_down(pa, 2 << 20);
-            for (usize i = 0; i < 512; ++i)
-                pt[i] = (start + i * page_size) | present | writable | nx;
-            entry = page | present | writable;
-        }
-        direct<u64>(entry & address_bits)[(va >> 12) & 511] &= ~writable;
-    }
+bool valid_alignment(u64 alignment, u64 phase) {
+    return alignment >= page_size && alignment <= user_end && !(alignment & (alignment - 1)) &&
+           phase < alignment && phase % page_size == 0;
+}
+
+void drop(Area *area) {
+    if (area->object)
+        area->object->drop();
+    areas.put(area);
+}
+
+void split(Area &left, Area *right, u64 position) {
+    *right = left;
+    if (right->object)
+        right->object->retain();
+    right->begin = position;
+    right->offset += position - left.begin;
+    left.end = position;
+    left.next = right;
 }
 } // namespace
 
-void initialize(const boot::Info &info) {
-    first_word = words;
-    for (u32 i = 0; i < info.count; ++i) {
-        const auto &r = info.usable[i];
-        for (u64 pa = r.start; pa < r.start + r.size; pa += page_size)
-            release(pa);
-    }
-    supervisor = allocate();
-    if (!supervisor)
-        panic("no memory for kernel root");
-    memcpy(direct<u64>(supervisor) + 256, direct<u64>(info.page_table) + 256, 2048);
-    protect_alias(info.kernel);
-    protect_alias(info.archive);
-    log("xCore: free frames=");
-    hex(free_count());
-    log("\n");
-}
-
-u64 kernel_root() {
-    return supervisor;
-}
-
-usize free_count() {
-    return free_pages;
-}
-
-u64 allocate() {
-    if (!free_pages)
-        return 0;
-    while (first_word < words && !available[first_word])
-        ++first_word;
-    if (first_word == words)
-        panic("frame accounting");
-    auto &word = available[first_word];
-    const auto pa = (first_word * 64 + __builtin_ctzll(word)) * page_size;
-    word &= word - 1;
-    --free_pages;
-    memset(direct(pa), 0, page_size);
-    return pa;
-}
-
-void release(u64 pa) {
-    if (!pa || pa % page_size || pa >= boot::physical_limit)
-        panic("bad frame");
-    const auto index = pa / page_size;
-    auto &word = available[index / 64];
-    const auto bit = 1ull << (index % 64);
-    if (word & bit)
-        panic("double frame release");
-    word |= bit;
-    first_word = min(first_word, index / 64);
-    ++free_pages;
-}
-
-bool Space::create() {
-    table_ = allocate();
-    if (!table_)
-        return false;
-    memcpy(direct<u64>(table_) + 256, direct<u64>(supervisor) + 256, 2048);
-    return true;
+bool Space::create(bool system) {
+    system_ = system;
+    return can_allocate() && pages_.create();
 }
 
 void Space::destroy() {
-    if (table_)
-        free_tree(table_, 4);
-    table_ = 0;
-}
-
-u64 *Space::walk(u64 va, bool create) const {
-    if (va < user_min || va >= user_end || !table_)
-        return nullptr;
-    auto *page = direct<u64>(table_);
-    for (int shift = 39; shift >= 21; shift -= 9) {
-        auto &entry = page[(va >> shift) & 511];
-        if (!(entry & present)) {
-            if (!create)
-                return nullptr;
-            auto p = allocate();
-            if (!p)
-                return nullptr;
-            entry = p | present | writable | user;
-        }
-        page = direct<u64>(entry & address_bits);
+    pages_.destroy();
+    while (head_) {
+        auto *old = head_;
+        head_ = old->next;
+        drop(old);
     }
-    return &page[(va >> 12) & 511];
+    recent_ = nullptr;
+    system_ = false;
 }
 
-bool Space::map(u64 va, u64 pa, u64 permissions, bool owned) {
-    if (!pa || (va | pa) % page_size || (permissions & write && permissions & execute))
-        return false;
-    auto *entry = walk(va, true);
-    if (!entry) {
-        if (va >= user_min && va < user_end && table_) {
-            synchronize(table_);
-            prune(va);
-        }
-        return false;
-    }
-    if (*entry & present)
-        return false;
-    *entry = pa | user | present | (owned ? private_page : 0) |
-             (permissions & write ? writable : 0) | (permissions & execute ? 0 : nx);
-    return true;
-}
-
-bool Space::fresh(u64 va, usize pages, u64 permissions) {
-    for (usize i = 0; i < pages; ++i) {
-        const auto pa = allocate();
-        if (!pa || !map(va + i * page_size, pa, permissions, true)) {
-            if (pa)
-                release(pa);
-            unmap(va, i);
-            return false;
+const Area *Space::lookup(u64 va) {
+    if (recent_ && va >= recent_->begin && va < recent_->end)
+        return recent_;
+    for (auto *area = head_; area && area->begin <= va; area = area->next) {
+        if (va < area->end) {
+            recent_ = area;
+            return area;
         }
     }
-    return true;
+    return nullptr;
 }
 
-void Space::prune(u64 va) {
-    auto *table = direct<u64>(table_);
-    u64 *parents[3];
-    unsigned depth = 0;
-    for (int shift = 39; shift >= 21; shift -= 9) {
-        auto &entry = table[(va >> shift) & 511];
-        if (!(entry & present))
-            break;
-        parents[depth++] = &entry;
-        table = direct<u64>(entry & address_bits);
-    }
-    while (depth) {
-        auto &entry = *parents[--depth];
-        const u64 pa = entry & address_bits;
-        auto *page = direct<u64>(pa);
-        for (usize i = 0; i < 512; ++i)
-            if (page[i])
-                return;
-        entry = 0;
-        release(pa);
-    }
-}
-
-void Space::unmap(u64 va, usize pages) {
-    if (!pages)
-        return;
-    // Other processors leave this address space before a translation or
-    // frame can be recycled. They cannot re-enter while the core lock is held.
-    synchronize(table_);
-    for (usize i = 0; i < pages; ++i) {
-        auto target = va + i * page_size;
-        auto *entry = walk(target, false);
-        if (!entry || !(*entry & present))
-            continue;
-        if (*entry & private_page)
-            release(*entry & address_bits);
-        *entry = 0;
-        if (i + 1 == pages || (target + page_size) % (2 << 20) == 0)
-            prune(target);
-    }
-}
-
-u64 Space::physical(u64 va, u64 permissions) const {
-    auto *entry = walk(va, false);
-    if (!entry || !(*entry & present) || !(*entry & user) ||
-        (permissions & write && !(*entry & writable)) || (permissions & execute && (*entry & nx)))
+u64 Space::find(u64 length, u64 alignment, u64 phase, u64 minimum) const {
+    if (!valid_alignment(alignment, phase) || !valid_range(user_min, length) || minimum >= user_end)
         return 0;
-    return (*entry & address_bits) | (va & (page_size - 1));
+    const auto aligned = [&](u64 cursor) { return cursor + ((phase - cursor) & (alignment - 1)); };
+    u64 cursor = aligned(max(minimum, user_min));
+    for (auto *area = head_; area; area = area->next) {
+        if (cursor + length <= area->begin)
+            return cursor;
+        if (cursor < area->end)
+            cursor = aligned(area->end);
+    }
+    return cursor + length <= user_end ? cursor : 0;
 }
 
-bool Space::load(const elf::Image &image) {
-    return image.load([&](const elf::Segment &s, const u8 *data) {
-        u64 permissions = ((s.flags & elf::Segment::write) ? write : read) |
-                          ((s.flags & elf::Segment::exec) ? execute : read);
-        if (!fresh(s.vaddr, align_up(s.memsz) / page_size, permissions))
+Status Space::insert(Area area) {
+    if (!valid_range(area.begin, area.end - area.begin) || !valid_access(area.access) ||
+        !allows(area.maximum, area.access))
+        return Status::invalid;
+    auto **link = &head_;
+    while (*link && (*link)->end <= area.begin)
+        link = &(*link)->next;
+    if (*link && (*link)->begin < area.end)
+        return Status::conflict;
+    if (!can_allocate())
+        return Status::no_memory;
+    auto *node = areas.take();
+    if (!node)
+        return Status::no_memory;
+    if (area.object)
+        area.object->retain();
+    area.next = *link;
+    *node = area;
+    *link = node;
+    return Status::ok;
+}
+
+i64 Space::map(const abi::MapRequest &request, Region *object, Access maximum) {
+    if (!valid_access(request.access) || !valid_alignment(request.alignment, request.phase) ||
+        request.offset % page_size || (!object && request.offset))
+        return i32(Status::invalid);
+    if (!allows(maximum, request.access))
+        return i32(Status::denied);
+    u64 length = request.length;
+    if (object) {
+        if (request.offset >= object->length || length > object->length - request.offset)
+            return i32(Status::invalid);
+        if (!length)
+            length = object->length - request.offset;
+    }
+    if (!valid_range(user_min, length))
+        return i32(Status::invalid);
+    u64 base = request.address;
+    if (base && (!valid_range(base, length) || base % request.alignment != request.phase))
+        return i32(Status::invalid);
+    if (!base)
+        base = find(length, request.alignment, request.phase);
+    if (!base)
+        return i32(Status::no_memory);
+    auto status = insert({base, base + length, request.access, maximum,
+                          object ? Use::shared : Use::anonymous, object, request.offset});
+    return status == Status::ok ? i64(base) : i32(status);
+}
+
+void Space::coalesce() {
+    auto *left = head_;
+    while (left && left->next) {
+        auto *right = left->next;
+        if (left->managed() && left->use == right->use && left->end == right->begin &&
+            left->access == right->access && left->maximum == right->maximum &&
+            left->object == right->object &&
+            (!left->object || left->offset + left->end - left->begin == right->offset) &&
+            left->bytes.data == right->bytes.data && left->bytes.size == right->bytes.size &&
+            left->data_address == right->data_address) {
+            left->end = right->end;
+            left->next = right->next;
+            drop(right);
+        } else {
+            left = right;
+        }
+    }
+}
+
+Status Space::change(u64 base, u64 length, Access access, bool erase, bool internal, bool seal) {
+    if (!valid_range(base, length) || !valid_access(access))
+        return Status::invalid;
+    const auto end = base + length;
+    auto **link = &head_;
+    while (*link && (*link)->end <= base)
+        link = &(*link)->next;
+
+    // Preflight every interval and both potential splits before editing
+    // anything. A hole, insufficient rights or OOM leaves the range intact.
+    auto *last = *link;
+    for (auto cursor = base;; last = last->next) {
+        if (!last || last->begin > cursor)
+            return Status::missing;
+        if ((!internal && !last->managed()) || !allows(last->maximum, access))
+            return Status::denied;
+        cursor = last->end;
+        if (cursor >= end)
+            break;
+    }
+    auto *first = *link;
+    Area *prefix = first->begin < base ? areas.take() : nullptr;
+    if (first->begin < base && !prefix)
+        return Status::no_memory;
+    Area *suffix = last->end > end ? areas.take() : nullptr;
+    if (last->end > end && !suffix) {
+        if (prefix)
+            areas.put(prefix);
+        return Status::no_memory;
+    }
+    recent_ = nullptr;
+    if (prefix) {
+        split(*first, prefix, base);
+        link = &first->next;
+        if (last == first)
+            last = prefix;
+    }
+    if (suffix)
+        split(*last, suffix, end);
+    pages_.change(base, end, access, erase);
+    while (*link && (*link)->begin < end) {
+        auto *node = *link;
+        if (erase) {
+            *link = node->next;
+            drop(node);
+        } else {
+            node->access = access;
+            if (seal)
+                node->maximum = access;
+            link = &node->next;
+        }
+    }
+    if (!erase)
+        coalesce();
+    return Status::ok;
+}
+
+bool Space::clone_into(Space &child) {
+    synchronize(root());
+    for (auto *area = head_; area; area = area->next) {
+        if (area->use == Use::ring || area->use == Use::startup)
+            continue;
+        if (child.insert(*area) != Status::ok)
             return false;
-        for (usize off = 0; off < s.filesz; off += page_size)
-            memcpy(direct(physical(s.vaddr + off)), data + off, min(page_size, s.filesz - off));
-        return true;
-    });
+        if (!area->object && area->use != Use::archive &&
+            !pages_.share(area->begin, area->end, child.pages_, area->begin))
+            return false;
+    }
+    return true;
 }
 
-bool Space::copy_from(void *output, u64 address, usize length) const {
+i64 Space::snapshot(u64 base, u64 length) {
+    if (!valid_range(base, length))
+        return i32(Status::invalid);
+    const u64 end = base + length;
+    for (auto va = base; va < end;) {
+        const auto *area = lookup(va);
+        if (!area)
+            return i32(Status::missing);
+        if (area->use != Use::anonymous)
+            return i32(Status::denied);
+        va = area->end;
+    }
+    const auto dest = find(length);
+    if (!dest || !can_allocate())
+        return i32(Status::no_memory);
+    synchronize(root());
+    u64 copied = 0;
+    while (copied < length) {
+        const auto *source = lookup(base + copied);
+        const auto size = min(source->end, end) - (base + copied);
+        const auto start = dest + copied;
+        auto status =
+            insert({start, start + size, source->access, source->maximum, Use::anonymous});
+        if (status != Status::ok ||
+            !pages_.share(base + copied, base + copied + size, pages_, start)) {
+            if (status == Status::ok)
+                copied += size;
+            if (copied)
+                unmap(dest, copied);
+            return i32(Status::no_memory);
+        }
+        copied += size;
+    }
+    return dest;
+}
+
+u64 Space::populate(const Area &area, u64 page) {
+    if (!can_allocate())
+        return 0;
+    const auto offset = area.offset + page - area.begin;
+    const auto owned = !area.object && area.use != Use::archive;
+    const auto pa = area.object                ? area.object->frame(offset, true)
+                    : area.use == Use::archive ? offset
+                                               : allocate();
+    if (!pa)
+        return 0;
+    if (area.bytes.size) {
+        const auto begin = max(page, area.data_address);
+        const auto end = min(page + page_size, area.data_address + area.bytes.size);
+        if (begin < end)
+            memcpy(direct(pa) + (begin - page), area.bytes.data + (begin - area.data_address),
+                   end - begin);
+    }
+    if (!pages_.insert(page, pa, area.access, owned)) {
+        if (owned)
+            release(pa);
+        return 0;
+    }
+    ++counters.demand_faults;
+    return pa;
+}
+
+u64 Space::physical(u64 va, Access needed) {
+    const auto *area = lookup(va);
+    if (!area || !allows(area->access, needed))
+        return 0;
+    const auto page = align_down(va);
+    u64 pa = pages_.acquire(page, allows(needed, Access::write), can_allocate());
+    if (!pa)
+        pa = populate(*area, page);
+    return pa ? pa + (va - page) : 0;
+}
+
+bool Space::fault(u64 va, u64 error) {
+    if (!(error & 4) || (error & 8))
+        return false;
+    return physical(va, error & 16 ? Access::execute : error & 2 ? Access::write : Access::read);
+}
+
+bool Space::copy_from(void *output, u64 address, usize length) {
     if (address >= user_end || length > user_end - address)
         return false;
     for (usize off = 0; off < length;) {
@@ -243,11 +306,11 @@ bool Space::copy_from(void *output, u64 address, usize length) const {
     return true;
 }
 
-bool Space::copy_to(u64 address, const void *input, usize length) const {
+bool Space::copy_to(u64 address, const void *input, usize length) {
     if (address >= user_end || length > user_end - address)
         return false;
     for (usize off = 0; off < length;) {
-        u64 pa = physical(address + off, write);
+        u64 pa = physical(address + off, Access::write);
         if (!pa)
             return false;
         auto n = min(length - off, page_size - pa % page_size);

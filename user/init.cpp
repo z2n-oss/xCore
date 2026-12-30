@@ -188,7 +188,14 @@ class Supervisor {
                 return 4;
             if (event.kind == Kind::exited)
                 exited(event);
-            else if (event.kind == Kind::request)
+            else if (event.kind == Kind::forked) {
+                for (auto &child : children_) {
+                    if (child.pid)
+                        continue;
+                    child = {event.source, u32(event.message.args[0]), Role::app, 0, 0};
+                    break;
+                }
+            } else if (event.kind == Kind::request)
                 handle(event);
         }
     }

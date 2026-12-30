@@ -10,8 +10,7 @@ namespace kernel {
 using namespace xc;
 using namespace xc::abi;
 
-constexpr unsigned max_processes = 32, max_threads = 96, max_handles = 48, max_mappings = 48,
-                   max_regions = 128, max_region_pages = 512;
+constexpr unsigned max_processes = 32, max_threads = 96, max_handles = 48;
 constexpr unsigned threads_per_process = 16;
 constexpr usize inbox_size = 16;
 
@@ -21,17 +20,7 @@ inline i64 result(Status status) {
 struct Thread;
 struct Process;
 
-struct Region {
-    u32 refs, count;
-    u64 frames[max_region_pages];
-    void retain();
-    void drop();
-};
-
-struct Mapping {
-    Region *region;
-    u64 base;
-};
+using vm::Region;
 
 struct Port {
     Process *server;
@@ -72,19 +61,22 @@ struct Queue {
     void publish(const Event &event);
 };
 
-enum class Phase : u8 { unused, runnable, executing, event, word, sleep, join, exited };
+enum class Phase : u8 { unused, runnable, executing, event, word, sleep, join, child, exited };
 
 struct Thread {
     Phase phase;
     Process *process;
     u32 id;
-    u32 slot;
+    u64 stack_base;
+    u64 queue_base;
+    u32 wait_pid;
     u32 cpu;
     u64 affinity;
     u64 order;
     u64 deadline;
     u64 word_pa;
     u64 word_va;
+    u64 thread_pointer;
     Thread *joiner;
     i32 exit_status;
     arch::Frame frame;
@@ -94,6 +86,7 @@ struct Thread {
     void unblock(i64 value);
     void block(Phase reason, u64 timeout = forever);
     bool install(u64 entry, u64 arg);
+    bool install_rings(u64 address);
     void discard();
 };
 
@@ -107,7 +100,11 @@ struct Process {
     u32 thread_count;
     vm::Space space;
     Capability handles[max_handles];
-    Mapping mappings[max_mappings];
+    u64 startup;
+    u64 stack_size;
+    u32 parent_id;
+    u32 image;
+    bool birth_pending, exit_pending;
     Port *listener;
     Event inbox[inbox_size];
     u32 head, tail;
@@ -120,8 +117,8 @@ struct Process {
     Status close(Handle handle);
     Status inherit(Process &from, const Grant &grant, Handle &out);
     i64 memory(usize pages);
-    i64 map(Handle handle, bool writable);
-    Status unmap(u64 base);
+    i64 map(const MapRequest &request);
+    void cancel_waits(u64 base, u64 length);
     void stop(i32 code, const arch::Frame *fault = nullptr, u64 address = 0);
     void reclaim();
     void reset();
@@ -132,11 +129,12 @@ extern Thread threads[max_threads];
 extern Process *supervisor;
 extern Process *serial_driver;
 extern Statistics stats;
-extern Region regions[max_regions];
 
 void bootstrap(const boot::Info &info);
 i64 launch(Process *parent, const Launch &spec);
 i64 new_thread(Process &process, u64 entry, u64 argument, u64 affinity);
+i64 fork_process(Thread &caller);
+i64 wait_process(Thread &caller, u64 pid);
 void end_thread(Thread &thread, i32 status);
 void make_ready(Thread &thread);
 void reschedule(unsigned cpu);

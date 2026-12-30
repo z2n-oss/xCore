@@ -25,7 +25,8 @@ Use process-local capability handles to authorize communication. Prioritize
 asynchronous queues and event loops so a service can handle multiple clients
 without dedicating a thread to every connection.
 
-Load native static ELF64 programs and provide a C++ user library. The internal
+Load native static and dynamic ELF64 programs and provide a C++ user library.
+Follow the [runtime specification](runtime.md) for VM, fork, linking and TLS. The internal
 ABI can evolve. Provide asynchronous submission, one-shot replies, event waits
 with timeouts, explicit backpressure on bounded queues and transfer of shared
 memory handles with reduced rights.

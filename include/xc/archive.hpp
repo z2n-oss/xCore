@@ -28,6 +28,25 @@ struct Archive {
         return true;
     }
 
+    // The initial linker namespace consists of the read-only boot files.
+    // Match either the bare name or its absolute path under /boot.
+    i32 find(const char *path) const {
+        if (*path == '/') {
+            for (auto ch : "/boot/")
+                if (ch && *path++ != ch)
+                    return -1;
+        }
+        for (u32 i = 0; i < count; ++i) {
+            const char *s = entries[i].name;
+            usize n = 0;
+            while (s[n] && s[n] == path[n])
+                ++n;
+            if (!s[n] && !path[n])
+                return i;
+        }
+        return -1;
+    }
+
     Bytes file(u32 index) const {
         if (index >= count)
             return {};

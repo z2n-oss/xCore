@@ -29,6 +29,9 @@ enum class Op : u32 {
     rmdir,
     ping,
     check_memory,
+    write_memory,
+    duplicate,
+    last_duplicate,
     crash
 };
 

@@ -71,7 +71,7 @@ void tick(unsigned cpu) {
     t.cpu = index;
     ++p.executing;
     arch::set_serial_access(p.serial);
-    arch::write_msr(0xc0000100, vm::queue_base(t.slot));
+    arch::write_msr(0xc0000100, t.thread_pointer);
     t.fpu.load();
     const auto root = p.space.root();
     __atomic_store_n(&local.active_root, root, __ATOMIC_RELEASE);
@@ -181,7 +181,7 @@ extern "C" [[noreturn]] void handle_trap(arch::Frame *frame) {
         if (vector == arch::syscall_vector && frame->rip < vm::user_end &&
             frame->rsp < vm::user_end)
             handle_syscall(*current);
-        else
+        else if (vector != 14 || !p->space.fault(address, frame->error))
             p->stop(-1, frame, address);
     } else if (!p) {
         panic("unassigned kernel interrupt");

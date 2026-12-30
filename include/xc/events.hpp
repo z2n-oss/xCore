@@ -11,10 +11,8 @@ class EventLoop {
     const abi::Completions *cq_;
 
   public:
-    EventLoop() {
-        asm volatile("movq %%fs:0, %0" : "=r"(sq_));
-        cq_ = reinterpret_cast<const abi::Completions *>(sq_->completions);
-    }
+    explicit EventLoop(Rings rings = current_rings())
+        : sq_(rings.submissions), cq_(rings.completions) {}
 
     // Exactly one thread owns each pair of rings. Queuing and reaping are
     // entirely local until the next enter operation.

@@ -16,6 +16,8 @@ and verify it with C++23, assembly, Clang/LLVM, xmake and headless QEMU.
       two processors executing user code.
 - [x] Deliver capability-authorized asynchronous IPC and user service supervision.
 - [x] Start the serial driver, file system, shell and standalone programs.
+- [ ] Implement the [expanded runtime](../specs/runtime.md) including demand
+      paging, COW, fork, user TLS and dynamic linking.
 - [ ] Verify the agreed system and document how to reproduce the checks.
 
 ## Verification
@@ -57,9 +59,12 @@ results at each layer.
 | Interactive q35 TCG session, two CPUs | `hello console` printed its PID. Created, appended, listed and removed a tmpfs file. Replacing the file, serial, echo and shell services raised their restart counts to 1 and preserved the file. A boot-file write returned read-only. |
 | `fault io`, `fault page`, `fault nx`, `fault text`, `fault` | The supervisor reported exception vectors 13, 14, 14, 14 and 6. Subsequent commands continued. |
 | Three `bg spin` processes, `ps`, `kill`, `stats` | Two CPUs preempted the three busy loops. Five system processes, 52,256 free pages and 10 capabilities remained, matching the pre-test counts in this build. |
+| VM and loader refactor, dual-core TCG | The kernel and host boot checks passed. The default LLD segment layout booted all services. The static PIE self-test applied 11 base-relative relocations and passed authority, rings, sharing and reclamation checks. Two warmed runs ended at 52,355 free pages and 10 handles. A tmpfs restart preserved a new file. |
+| Early clang-tidy check of the new allocator | Flagged a possible null pointer and the required spelling of the standard C++ aligned allocation type. Added an explicit null check and a narrowly scoped ABI naming exception. Also guarded the raw VM and dynamic table results. The subsequent lint pass covered 33 entries. |
+| Repeated guest VM and fork checks | Sparse 1 TiB private and 128 GiB shared ranges, split protection and unmap, memory snapshots, kernel writes through COW, C++ heap, inherited TLS and handles, fresh rings, late wait, fault status and multithreaded fork passed. Three consecutive suite runs returned to 52,319 free pages, 10 handles and five live threads. |
 
 ## Handoff
 
-The interactive services run in separate address spaces. Add repeatable
-guest concurrency and rights tests, automate serial sessions for both images
-and record quantitative results.
+The interactive services and static PIE now use the interval allocator and
+native thread pointer. Complete the user interpreter and SMP workload,
+automate serial sessions for both images and record quantitative results.

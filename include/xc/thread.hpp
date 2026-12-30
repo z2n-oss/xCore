@@ -95,8 +95,9 @@ class Thread {
     void *argument_{};
     u32 id_{};
 
-    [[noreturn]] static void trampoline(Thread *self) {
-        exit_thread(self->entry_(self->argument_));
+    [[noreturn]] static void trampoline(Thread *self, abi::Submissions *sq,
+                                        const abi::Completions *cq) {
+        detail::run_thread(self->entry_, self->argument_, {sq, cq});
     }
 
   public:

@@ -1,7 +1,6 @@
 #include "core.hpp"
 
 namespace kernel {
-Region regions[max_regions];
 
 namespace {
 Port ports[max_processes];
@@ -28,21 +27,6 @@ Handle install(Process &process, Object type, u32 badge, Rights rights, void *ob
     return {};
 }
 } // namespace
-
-void Region::retain() {
-    ++refs;
-}
-
-void Region::drop() {
-    if (!refs)
-        panic("region reference underflow");
-    if (--refs)
-        return;
-    for (u32 i = 0; i < count; ++i)
-        vm::release(frames[i]);
-    count = 0;
-    --stats.memory_objects;
-}
 
 void Capability::clear() {
     if (kind == Object::none)
@@ -114,71 +98,25 @@ i64 make_port(Process &process, bool bind) {
 }
 
 i64 Process::memory(usize pages) {
-    if (!pages || pages > max_region_pages)
+    if (!pages || pages >= vm::user_end / page_size)
         return result(Status::invalid);
-    // Preserve enough frames to run the supervisor and replace a failed service.
-    if (vm::free_count() < pages + 2048)
+    if (!space.can_allocate())
         return result(Status::no_memory);
-    for (auto &region : regions) {
-        if (region.refs)
-            continue;
-        auto handle = grant(region, Rights::all);
-        if (!handle)
-            return result(Status::limit);
-        ++stats.memory_objects;
-        region.count = 0;
-        for (usize i = 0; i < pages; ++i) {
-            auto pa = vm::allocate();
-            if (!pa) {
-                close(handle);
-                return result(Status::no_memory);
-            }
-            region.frames[region.count++] = pa;
-        }
-        return handle.value;
-    }
-    return result(Status::limit);
+    auto *object = Region::create(pages * page_size);
+    if (!object)
+        return result(Status::no_memory);
+    auto handle = grant(*object, Rights::all);
+    object->drop();
+    return handle ? i64(handle.value) : result(Status::limit);
 }
 
-i64 Process::map(Handle handle, bool writable) {
-    auto *cap = lookup(handle, Object::region);
-    if (!cap || !has(cap->rights, Rights::read) || (writable && !has(cap->rights, Rights::write)))
+i64 Process::map(const MapRequest &request) {
+    if (!request.memory)
+        return space.map(request, nullptr, Access::all);
+    auto *cap = lookup(request.memory, Object::region);
+    if (!cap || !has(cap->rights, Rights::read))
         return result(Status::denied);
-    auto &region = *cap->region;
-    for (u32 i = 0; i < max_mappings; ++i) {
-        auto &mapping = mappings[i];
-        if (mapping.region)
-            continue;
-        const u64 base = vm::mapping_base + vm::mapping_stride * i;
-        for (u32 j = 0; j < region.count; ++j) {
-            if (!space.map(base + j * page_size, region.frames[j],
-                           writable ? vm::write : vm::read)) {
-                space.unmap(base, j);
-                return result(Status::no_memory);
-            }
-        }
-        region.retain();
-        mapping = {&region, base};
-        return base;
-    }
-    return result(Status::limit);
-}
-
-Status Process::unmap(u64 base) {
-    for (auto &mapping : mappings) {
-        if (!mapping.region || mapping.base != base)
-            continue;
-        const auto length = mapping.region->count * page_size;
-        for (auto &thread : threads) {
-            if (thread.process == this && thread.phase == Phase::word && thread.word_va >= base &&
-                thread.word_va - base < length)
-                thread.unblock(result(Status::cancelled));
-        }
-        space.unmap(base, mapping.region->count);
-        mapping.region->drop();
-        mapping = {};
-        return Status::ok;
-    }
-    return Status::missing;
+    const auto maximum = has(cap->rights, Rights::write) ? Access::read_write : Access::read;
+    return space.map(request, cap->region, maximum);
 }
 } // namespace kernel

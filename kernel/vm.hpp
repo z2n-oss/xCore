@@ -1,58 +1,85 @@
 #pragma once
-#include <xc/boot.hpp>
-#include <xc/elf.hpp>
+#include "tables.hpp"
 
 namespace kernel::vm {
-using namespace xc;
-inline constexpr u64 user_min = 0x400000, image_end = 0x4000000, user_end = 1ull << 47;
-inline constexpr u64 startup = 0x10000000, archive_base = 0x20000000;
-inline constexpr u64 mapping_base = 0x100000000, mapping_stride = 8 << 20;
-inline constexpr usize stack_pages = 16;
+// An explicitly shared object owns its resident frames. Its lifetime is the
+// union of its open capabilities and its mappings, including split ranges.
+struct Region {
+    struct Chunk;
+    Chunk *chunks;
+    u64 length;
+    usize refs;
 
-constexpr u64 stack_top(unsigned slot) {
-    return 0x7fff00000000ull - (u64(slot) << 21);
-}
+    static Region *create(u64 bytes);
+    static usize count();
+    void retain();
+    void drop();
+    u64 frame(u64 offset, bool allow_allocation);
+};
 
-constexpr u64 queue_base(unsigned slot) {
-    return stack_top(slot) + page_size;
-}
+enum class Use : u8 { anonymous, shared, image, archive, startup, stack, guard, ring };
 
-template <class T = u8> T *direct(u64 pa) {
-    return reinterpret_cast<T *>(boot::direct_base + pa);
-}
+struct Area {
+    u64 begin, end;
+    Access access, maximum;
+    Use use;
+    Region *object{};
+    u64 offset{};
+    // Image initialization bytes are immutable slices of the boot archive.
+    // bytes may start or finish in the middle of the first or last page.
+    Bytes bytes{};
+    u64 data_address{};
+    Area *next{};
 
-void initialize(const boot::Info &info);
-u64 kernel_root();
-u64 allocate();
-void release(u64 pa);
-usize free_count();
-void synchronize(u64 root);
-
-enum Permission : u64 { read = 0, write = 1, execute = 2 };
+    bool managed() const {
+        return use == Use::anonymous || use == Use::shared || use == Use::image;
+    }
+};
 
 class Space {
-    u64 table_{};
-    u64 *walk(u64 va, bool create) const;
-    void prune(u64 va);
+    PageTable pages_;
+    Area *head_{};
+    Area *recent_{};
+    bool system_{};
+
+    Status change(u64 base, u64 length, Access access, bool erase, bool internal, bool seal);
+    void coalesce();
+    u64 populate(const Area &area, u64 page);
 
   public:
-    u64 root() const { return table_; }
+    u64 root() const { return pages_.root(); }
 
-    bool create();
+    bool create(bool system);
     void destroy();
-    bool map(u64 va, u64 pa, u64 permissions, bool owned = false);
-    bool fresh(u64 va, usize pages, u64 permissions);
-    void unmap(u64 va, usize pages);
-    bool load(const elf::Image &image);
-    u64 physical(u64 va, u64 permissions = read) const;
-    bool copy_from(void *output, u64 address, usize length) const;
-    bool copy_to(u64 address, const void *input, usize length) const;
 
-    template <class T> bool fetch(u64 address, T &object) const {
+    bool can_allocate() const { return system_ || !under_pressure(); }
+
+    const Area *lookup(u64 va);
+    u64 find(u64 length, u64 alignment = page_size, u64 phase = 0, u64 minimum = user_min) const;
+    Status insert(Area area);
+    i64 map(const abi::MapRequest &request, Region *object, Access maximum);
+
+    Status unmap(u64 base, u64 length, bool internal = false) {
+        return change(base, length, Access::none, true, internal, false);
+    }
+
+    Status protect(u64 base, u64 length, Access access, bool seal = false) {
+        return change(base, length, access, false, false, seal);
+    }
+
+    bool clone_into(Space &child);
+    i64 snapshot(u64 base, u64 length);
+
+    u64 physical(u64 va, Access needed = Access::read);
+    bool fault(u64 va, u64 error);
+    bool copy_from(void *output, u64 address, usize length);
+    bool copy_to(u64 address, const void *input, usize length);
+
+    template <class T> bool fetch(u64 address, T &object) {
         return copy_from(&object, address, sizeof(T));
     }
 
-    template <class T> bool store(u64 address, const T &object) const {
+    template <class T> bool store(u64 address, const T &object) {
         return copy_to(address, &object, sizeof(T));
     }
 };

@@ -13,3 +13,5 @@
 - Independent, incremental image targets and an `xmake lint` task for clang-format and clang-tidy.
 - Native static ELF programs, user threads, CPU affinity, address-based waits, shared pages, per-thread IPC rings and a freestanding C++ runtime.
 - A user-mode serial shell with native applications, process control, crash diagnostics and a supervised tmpfs that retains files across service restarts within a boot.
+- Address-space intervals, sparse anonymous and shared memory, partial unmapping, protection changes, copy-on-write snapshots and native fork and wait.
+- ELF program-header loading, per-thread FS.base, a freestanding C++ allocator and a port plan for a future libc.

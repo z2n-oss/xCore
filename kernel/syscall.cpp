@@ -37,13 +37,13 @@ i64 wait_word(Thread &t, u64 va, u32 expected, u64 timeout) {
     const auto pa = t.process->space.physical(va);
     if (!pa)
         return result(Status::fault);
-    // Compare and enqueue while serialized with wake and unmap. The physical
-    // key also works if another process maps this word at a different VA.
+    // Private waits follow the address through COW. The physical key is
+    // stable across aliases for explicitly shared objects only.
     if (__atomic_load_n(vm::direct<u32>(pa), __ATOMIC_ACQUIRE) != expected)
         return result(Status::conflict);
     if (!timeout)
         return result(Status::timeout);
-    t.word_pa = pa;
+    t.word_pa = t.process->space.lookup(va)->object ? pa : 0;
     t.word_va = va;
     t.block(Phase::word, timeout);
     return 0;
@@ -55,9 +55,11 @@ i64 wake_word(Process &p, u64 va, usize limit) {
     const auto pa = p.space.physical(va);
     if (!pa)
         return result(Status::fault);
+    const bool shared = p.space.lookup(va)->object != nullptr;
     usize count = 0;
     for (auto &t : threads) {
-        if (t.phase != Phase::word || t.word_pa != pa)
+        if (t.phase != Phase::word ||
+            (shared ? t.word_pa != pa : t.process != &p || t.word_va != va))
             continue;
         t.unblock(0);
         if (++count == limit)
@@ -105,6 +107,13 @@ i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
     case Call::thread_exit:
         end_thread(t, i32(a));
         return 0;
+    case Call::set_thread_pointer:
+        if (a >= vm::user_end)
+            return result(Status::invalid);
+        t.thread_pointer = a;
+        return 0;
+    case Call::get_thread_pointer:
+        return t.thread_pointer;
     case Call::join:
         return join(t, a);
     case Call::affinity: {
@@ -140,13 +149,37 @@ i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
     case Call::stats:
         stats.cpus = arch::cpu_count();
         stats.free_pages = vm::free_count();
+        stats.memory_objects = Region::count();
+        stats.demand_faults = vm::counters.demand_faults;
+        stats.cow_copies = vm::counters.cow_copies;
         return p.space.store(a, stats) ? 0 : result(Status::fault);
     case Call::create_memory:
         return p.memory(a);
-    case Call::map:
-        return p.map(Handle{u32(a)}, b != 0);
+    case Call::memory_size: {
+        auto *cap = p.lookup(Handle{u32(a)}, Object::region);
+        return cap ? i64(cap->region->length) : result(Status::denied);
+    }
+    case Call::map: {
+        MapRequest request;
+        if (!p.space.fetch(a, request))
+            return result(Status::fault);
+        return p.map(request);
+    }
     case Call::unmap:
-        return result(p.unmap(a));
+    case Call::protect: {
+        if (call == Call::protect && c > u32(Access::all))
+            return result(Status::invalid);
+        auto status = call == Call::unmap ? p.space.unmap(a, b) : p.space.protect(a, b, Access(c));
+        if (status == Status::ok && (call == Call::unmap || !c))
+            p.cancel_waits(a, b);
+        return result(status);
+    }
+    case Call::snapshot:
+        return p.space.snapshot(a, b);
+    case Call::fork_process:
+        return fork_process(t);
+    case Call::wait_process:
+        return wait_process(t, a);
     case Call::enter:
         return enter(t, a != 0, b);
     case Call::reply: {

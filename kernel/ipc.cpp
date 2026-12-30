@@ -39,10 +39,19 @@ bool take(Process &process, Event &event) {
     }
     if (process.supervisor) {
         for (auto &p : processes) {
-            if (p.life != Life::zombie)
+            if (p.birth_pending) {
+                p.birth_pending = false;
+                event.kind = Kind::forked;
+                event.source = p.id;
+                event.message.args[0] = p.image;
+                return true;
+            }
+            if (p.life != Life::zombie || !p.exit_pending)
                 continue;
             event = p.death;
-            p.life = Life::unused;
+            p.exit_pending = false;
+            if (!p.parent_id)
+                p.life = Life::unused;
             return true;
         }
     }
