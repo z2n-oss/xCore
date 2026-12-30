@@ -18,6 +18,7 @@ struct alignas(64) Cpu {
     vm::Residency *active{};
     u64 fs_base{};
     u64 switches{}, ticks{}, preemptions{};
+    u64 local_wakes{}, remote_wakes{}, polls{}, hits{};
     u32 notifications{};
     index::LocalQueue<max_threads> ready;
     index::Deadlines<max_threads> timers;
@@ -48,10 +49,9 @@ abi::Clock *clock_page;
 struct Placement : index::Parking {
     alignas(64) unsigned load[arch::max_cpus]{};
 
-    void move(unsigned from, unsigned to) {
-        __atomic_fetch_sub(&load[from], 1, __ATOMIC_RELAXED);
-        __atomic_fetch_add(&load[to], 1, __ATOMIC_RELAXED);
-    }
+    void depart(unsigned cpu) { __atomic_fetch_sub(&load[cpu], 1, __ATOMIC_RELAXED); }
+
+    void arrive(unsigned cpu) { __atomic_fetch_add(&load[cpu], 1, __ATOMIC_RELAXED); }
 } placement;
 
 void increment(u64 &counter) {
@@ -413,6 +413,10 @@ void read_cpu_stats(Statistics &out) {
         out.switches[i] = __atomic_load_n(&cpu.switches, __ATOMIC_RELAXED);
         out.context_switches += out.switches[i];
         out.preemptions += __atomic_load_n(&cpu.preemptions, __ATOMIC_RELAXED);
+        out.ipc_local += __atomic_load_n(&cpu.local_wakes, __ATOMIC_RELAXED);
+        out.ipc_remote += __atomic_load_n(&cpu.remote_wakes, __ATOMIC_RELAXED);
+        out.idle_hits += __atomic_load_n(&cpu.hits, __ATOMIC_RELAXED);
+        out.idle_polls += __atomic_load_n(&cpu.polls, __ATOMIC_RELAXED);
         const auto &events = vm::counters.per_cpu[i];
         out.demand_faults += events.demand_faults.read();
         out.cow_copies += events.cow_copies.read();
@@ -496,28 +500,52 @@ void Thread::block(Phase reason, u64 timeout) {
     start.resume();
 }
 
-// The caller is no longer runnable. A remote assignment is published
-// only after all of its saved state and completion records are visible.
-static Return transfer(Thread &peer, arch::Frame &frame, unsigned index) {
+// Publish a complete slot only after detaching its deadline and restoring
+// the saved result. A peer can dispatch immediately after the release.
+static unsigned resume_peer(Thread &peer, unsigned index, bool replacing) {
     auto &local = cpus[index];
-    auto &current = *local.current;
-    save(current, frame);
-    current.block(Phase::event, frame.rsi);
-    --current.process->assigned;
     peer.detach();
     peer.frame.rax = 0;
     peer.phase = Phase::scheduled;
     ++peer.process->assigned;
-    if (!local.ready.count() && (peer.affinity & (1ull << index)))
+    if (replacing && !local.ready.count() && (peer.affinity & (1ull << index)))
         place(peer, index);
+    else if (!(peer.affinity & (1ull << peer.cpu)))
+        place(peer, __builtin_ctzll(peer.affinity));
     const auto target = peer.cpu;
+    if (!replacing || target != index)
+        placement.arrive(target);
     if (target == index) {
+        increment(local.local_wakes);
         local.enqueue(&peer - threads);
     } else {
-        placement.move(index, target);
+        increment(local.remote_wakes);
         if (!cpus[target].posted.post(&peer - threads))
             panic("duplicate transfer");
         local.notifications |= placement.claim(1u << target);
+    }
+    return target;
+}
+
+static Return transfer(const Exchange &transaction, RouteClaims &claims, arch::Frame &frame,
+                       unsigned index) {
+    auto &local = cpus[index];
+    auto &current = *local.current;
+    if (transaction.block) {
+        save(current, frame);
+        current.block(Phase::event, frame.rsi);
+        --current.process->assigned;
+    }
+    const auto target = transaction.wake ? resume_peer(*transaction.wake, index, transaction.block)
+                                         : arch::max_cpus;
+    // No shared mailbox or blocked thread is touched below this point.
+    claims.reset();
+    if (!transaction.block) {
+        frame.rax = result(transaction.status);
+        return {&frame, local.active ? nullptr : &current, false, collect_wakes()};
+    }
+    if (target != index) {
+        placement.depart(index);
         local.admit();
         if (!local.ready.count()) {
             local.current = nullptr;
@@ -542,25 +570,28 @@ static Return transfer(Thread &peer, arch::Frame &frame, unsigned index) {
 
 static Result<Return> try_handoff(PendingBatch &batch, arch::Frame &frame, unsigned index) {
     auto &local = cpus[index];
-    if (!frame.rdi || !frame.rsi || !batch.transferable())
-        return std::unexpected(Status::busy);
+    if (!batch.transferable())
+        return std::unexpected(Status::unsupported);
     // A brief control transaction should not force all independent clients
     // into its ticket queue. Never retry with a participant or lock held.
+    unsigned conflicts = 0;
     for (unsigned attempt = 0; attempt < 512; ++attempt) {
-        TaskLock::Domain::Participant participant(scheduler_lock.domain, index);
-        if (!participant) {
+        if (attempt) {
             cooperate(index);
             arch::relax();
-            continue;
         }
+        TaskLock::Domain::Participant participant(scheduler_lock.domain, index);
+        if (!participant)
+            continue;
         local.admit();
         if (local.changes.pending())
             break;
         RouteClaims claims;
-        auto *peer = batch.try_transfer(claims);
-        if (!peer)
+        auto transaction = batch.try_route(claims, frame.rdi != 0, frame.rsi);
+        if (transaction)
+            return transfer(*transaction, claims, frame, index);
+        if (transaction.error() != Status::busy || ++conflicts == 32)
             break;
-        return transfer(*peer, frame, index);
     }
     return std::unexpected(Status::busy);
 }
@@ -773,6 +804,7 @@ static Return transition(arch::Frame *frame) {
 static Return await_post(unsigned index) {
     auto &local = cpus[index];
     const auto mask = 1u << index;
+    increment(local.polls);
     constexpr unsigned poll_limit = 256;
     for (unsigned i = 0; i < poll_limit && !local.posted.pending(); ++i)
         arch::relax();
@@ -783,6 +815,8 @@ static Return await_post(unsigned index) {
         if (!local.ready.count())
             return {};
         (void)placement.claim(mask);
+    } else {
+        increment(local.hits);
     }
     if (!local.changes.pending())
         return dispatch(local.take(index), index);

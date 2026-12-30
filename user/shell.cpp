@@ -288,6 +288,21 @@ class Shell {
             .decimal(s.replies);
         line(text.c_str());
         text.clear();
+        text.append("ipc_routed=")
+            .decimal(s.ipc_routed)
+            .append(" ipc_ordered=")
+            .decimal(s.ipc_ordered)
+            .append(" ipc_queued=")
+            .decimal(s.ipc_queued)
+            .append(" ipc_local=")
+            .decimal(s.ipc_local)
+            .append(" ipc_remote=")
+            .decimal(s.ipc_remote);
+        line(text.c_str());
+        text.clear();
+        text.append("idle_polls=").decimal(s.idle_polls).append(" idle_hits=").decimal(s.idle_hits);
+        line(text.c_str());
+        text.clear();
         text.append("pages_populated=")
             .decimal(s.demand_faults)
             .append(" cow_copies=")

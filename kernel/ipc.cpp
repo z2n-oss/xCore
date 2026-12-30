@@ -47,13 +47,12 @@ struct alignas(64) Batch {
     // Read only under exclusive scheduler ownership. An acceptance and
     // its completion may occur on different CPUs.
     u64 submitted, replied, accepted, completed;
+    u64 routed, ordered, queued;
     Submission items[depth];
 
     // Only plain requests to one port and replies to distinct slots of
     // one thread can be validated together. Fall back for every other case.
     bool uniform(u32 count) const {
-        if (count < 4)
-            return false;
         const auto action = items[0].action;
         u32 seen = 0;
         static_assert(depth <= 32);
@@ -278,6 +277,7 @@ Status submit(Thread &thread, const Submission &sqe) {
         output.commit();
         receiver->unblock(0);
     } else {
+        ++local().queued;
         deliver(thread, server, badge, sqe, attachment, nullptr);
     }
     return Status::ok;
@@ -307,6 +307,7 @@ Thread *send_all(Thread &thread, const Destination &route, const Submission *ite
         while (i < count && output.room())
             deliver(thread, server, badge, items[i++], {}, &output);
     }
+    cpu.queued += count - i;
     for (; i < count; ++i)
         deliver(thread, server, badge, items[i], {}, nullptr);
     return receiver;
@@ -335,27 +336,51 @@ void reply_all(Queue &queue, const Submission *items, u32 count) {
     }
 }
 
-bool send_batch(Thread &thread, const Submission *items, u32 count) {
-    auto &client = *thread.process;
-    const auto route = destination(client, items[0].port);
-    if (!route || route->server == &client || !can_send(thread, *route->server, count))
-        return false;
-    if (auto *receiver = send_all(thread, *route, items, count))
-        receiver->unblock(0);
-    return true;
-}
-
-bool reply_batch(Process &server, const Submission *items, u32 count) {
-    auto *first = request(items[0].token);
-    if (!first || first->target != &server || first->delivery)
-        return false;
-    auto &origin = *first->origin;
-    if (origin.process == &server || !can_reply(server, origin.queue, items, count))
-        return false;
+// Both directions claim the server first. A sender and a replier should
+// not each keep the lock that the other needs. The control path already
+// owns the domain. Nothing in the prefix has been published on failure.
+Result<Thread *> route_batch(Thread &caller, const Submission *items, u32 count,
+                             RouteClaims *claims) {
+    auto &p = *caller.process;
+    const auto acquire = [&](Process &server, Process &client) -> Result<> {
+        if (!claims)
+            return {};
+        if (!claims->server.try_acquire(server.route_lock) ||
+            !claims->client.try_acquire(client.route_lock))
+            return std::unexpected(Status::busy);
+        if (!caller.queue.refresh())
+            return std::unexpected(Status::invalid);
+        // Even a reply needs one credit in case it must be rejected.
+        if (!caller.queue.room())
+            return std::unexpected(Status::unsupported);
+        return {};
+    };
+    if (items[0].action == SubmissionKind::request) {
+        const auto port = destination(p, items[0].port);
+        if (!port || port->server == &p)
+            return std::unexpected(Status::unsupported);
+        auto &server = *port->server;
+        if (auto rc = acquire(server, p); !rc)
+            return std::unexpected(rc.error());
+        if (!can_send(caller, server, count))
+            return std::unexpected(Status::unsupported);
+        return send_all(caller, *port, items, count);
+    }
+    // A slot may still be under construction outside the control lock.
+    // Look at its tokens only after checking published membership.
+    const auto slot = (items[0].token >> 8) & 255;
+    if (slot >= max_threads)
+        return std::unexpected(Status::unsupported);
+    auto &origin = threads[slot];
+    auto *client = origin.process;
+    if (!client || client == &p || client->life != Life::running || !client->members.contains(slot))
+        return std::unexpected(Status::unsupported);
+    if (auto rc = acquire(p, *client); !rc)
+        return std::unexpected(rc.error());
+    if (!can_reply(p, origin.queue, items, count))
+        return std::unexpected(Status::unsupported);
     reply_all(origin.queue, items, count);
-    if (origin.phase == Phase::event)
-        origin.unblock(0);
-    return true;
+    return origin.phase == Phase::event ? &origin : nullptr;
 }
 } // namespace
 
@@ -365,6 +390,9 @@ Statistics collect_stats() {
         result.submissions += cpu.submitted;
         result.replies += cpu.replied;
         result.in_flight += cpu.accepted - cpu.completed;
+        result.ipc_routed += cpu.routed;
+        result.ipc_ordered += cpu.ordered;
+        result.ipc_queued += cpu.queued;
     }
     return result;
 }
@@ -430,54 +458,37 @@ PendingBatch::PendingBatch(Thread &thread) : caller_(thread) {
     uniform_ = batch.uniform(count_);
 }
 
-Thread *PendingBatch::try_transfer(RouteClaims &claims) {
-    // Membership, handles and lifetime are stable under the gate. Each
-    // mutable mailbox and all of its waiters share one process claim.
+Result<Exchange> PendingBatch::try_route(RouteClaims &claims, bool wait, u64 timeout) {
     auto &p = *caller_.process;
-    if (!uniform_ || p.life != Life::running || p.supervisor || p.devices || p.notifications)
-        return nullptr;
-    const bool sending = items_[0].action == SubmissionKind::request;
-    Destination route{};
-    Process *target;
-    Thread *receiver = nullptr;
-    if (sending) {
-        const auto port = destination(p, items_[0].port);
-        if (!port)
-            return nullptr;
-        route = *port;
-        target = route.server;
-    } else {
-        // Decode the slot before looking at any mutable token state.
-        const auto slot = (items_[0].token >> 8) & 255;
-        if (slot >= max_threads)
-            return nullptr;
-        receiver = &threads[slot];
-        target = receiver->process;
-        if (!target || target->life != Life::running || !target->members.contains(slot))
-            return nullptr;
-    }
-    if (target == &p || !claims.source.try_acquire(p.route_lock) || p.mailbox.waiting ||
-        !claims.destination.try_acquire(target->route_lock))
-        return nullptr;
-    if (sending)
-        receiver = target->receivers.first;
-    if (!receiver || receiver->phase != Phase::event ||
-        !(receiver->affinity & (1ull << receiver->cpu)))
-        return nullptr;
+    // The coordinator owns device and lifecycle delivery. Other mailboxes
+    // can accept and drain queued requests under their process claims.
+    if (!transferable() || p.life != Life::running || p.supervisor || p.devices || p.interrupts ||
+        p.notifications)
+        return std::unexpected(Status::unsupported);
     auto &q = caller_.queue;
-    if (q.reserved || !q.refresh() || q.consumed != q.cq->tail)
-        return nullptr;
-    if (sending) {
-        if (!can_send(caller_, *target, count_))
-            return nullptr;
-        send_all(caller_, route, items_, count_);
+    Exchange transaction;
+    if (count_) {
+        auto peer = route_batch(caller_, items_, count_, &claims);
+        if (!peer)
+            return std::unexpected(peer.error());
+        ++local().routed;
+        transaction.wake = *peer;
+        __atomic_store_n(&q.cq->submitted, head_ + count_, __ATOMIC_RELEASE);
     } else {
-        if (!can_reply(p, receiver->queue, items_, count_))
-            return nullptr;
-        reply_all(receiver->queue, items_, count_);
+        if (!claims.server.try_acquire(p.route_lock))
+            return std::unexpected(Status::busy);
+        if (!q.refresh())
+            return std::unexpected(Status::invalid);
     }
-    __atomic_store_n(&q.cq->submitted, head_ + count_, __ATOMIC_RELEASE);
-    return receiver;
+    if (__atomic_load_n(&p.incoming, __ATOMIC_ACQUIRE))
+        fill(caller_);
+    if (wait && q.cq->tail == q.consumed) {
+        if (timeout)
+            transaction.block = true;
+        else
+            transaction.status = Status::timeout;
+    }
+    return transaction;
 }
 
 i64 PendingBatch::enter(bool wait, u64 timeout, TaskGuard &state) {
@@ -490,6 +501,8 @@ i64 PendingBatch::enter(bool wait, u64 timeout, TaskGuard &state) {
     acquire_tasks(state);
     if (thread.process->life != Life::running)
         return result(Status::cancelled);
+    if (count)
+        ++local().ordered;
     if (!q.refresh())
         return result(Status::invalid);
 
@@ -497,11 +510,11 @@ i64 PendingBatch::enter(bool wait, u64 timeout, TaskGuard &state) {
     // credit only on rejection. Advance the shared cursor once per batch.
     u32 consumed = 0;
     if (uniform_ && q.room()) {
-        const bool sent = items[0].action == SubmissionKind::request
-                              ? send_batch(thread, items, count)
-                              : reply_batch(*thread.process, items, count);
-        if (sent)
+        if (auto peer = route_batch(thread, items, count, nullptr)) {
+            if (*peer)
+                (*peer)->unblock(0);
             consumed = count;
+        }
     }
     while (consumed < count && q.room()) {
         const auto &sqe = items[consumed++];

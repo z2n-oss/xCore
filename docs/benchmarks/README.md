@@ -601,3 +601,49 @@ even with fixed host affinities. The alternate layouts use the same
 placement. The hint versions require stronger ordering between posting
 and the final drain. Keep the simple counts and unconditional atomic
 idle-bit operations given the small or inconsistent differences here.
+
+## Shared service contention
+
+`contend` uses one echo thread for all clients. Each client has its own
+ring and pins itself to one CPU. Its timed IPC phase submits 128 batches
+per CPU, with 16 messages each. The [fan-in trials](fan-in.csv) cover
+21 builds at the same vCPU mapping as the parking comparison. The table
+gives the median of nine batch p99 values in guest ticks. One service
+thread still processes every message.
+
+| Receive and submit path | Two CPUs | Four CPUs | Eight CPUs |
+| --- | ---: | ---: | ---: |
+| Ordered | 23,788 | 51,924 | 92,272 |
+| Direct handoff only | 27,436 | 41,198 | 86,988 |
+| Queued batches, try a ticket | 18,222 | 42,158 | 84,526 |
+| Source first, 16 attempts | 22,576 | 46,616 | 85,096 |
+| Server first, 32 attempts | 19,002 | 42,002 | 88,336 |
+| Server first, isolated claim line | 16,406 | 36,054 | 86,572 |
+| With path counters | 19,890 | 42,534 | 84,094 |
+
+`source-N` and `server-N` label the first process claimed and the limit
+on failed attempts. `isolated` moves the mailbox and assignment count
+off the claim's line. `delayN` adds N pauses between attempts. The
+selected layout uses 32 attempts, one pause and an isolated line. Beyond
+that point the caller leaves local admission and joins the control queue.
+In the counted build the eight-CPU IPC phase took 9,951,054 ticks for
+16,384 calls, down from 11,510,430. Prioritize a bounded retry budget
+over a small gain on one topology.
+
+The [separate profiles](ipc-locks.csv) count boot, three runs and
+shutdown. Ordered and immediate-park builds used a host CPU mask.
+Ticket and claimed builds used individual vCPU affinities. Each number
+below is a count over one eight-CPU profile, so it includes unrelated
+work such as server startup, word waits and reaping.
+
+| Workload | Ordered scheduler queued | Claimed scheduler queued | Process claim misses |
+| --- | ---: | ---: | ---: |
+| Same CPU | 12,913 | 249 | 0 |
+| Across CPUs | 19,113 | 364 | 0 |
+| Shared echo, yields and waits | 7,656 | 10 | 58,052 |
+
+A miss can be a read of an already busy claim. It costs a retry and
+does not reserve a place in a queue. Instrumentation extends claim hold
+times. The uninstrumented timing results above include the cost of retries.
+The earlier ordered kernel had no process claims, so its missing nested
+claim counts appear as zero.

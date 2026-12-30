@@ -54,6 +54,7 @@
 - The `channels stress` regression covers timed waits, migration, endpoint reuse, late messages and grant reclamation. QEMU drivers now reserve one guest slot per build directory.
 - Independent clients can transfer an assignment directly to a waiting local peer. A per-CPU admission flag protects the transfer against stop, affinity changes and slot reuse.
 - Cross-CPU IPC posts runnable slots to their owners, with bounded polling after releasing every claim. `XCORE_VCPU_MAP` fixes the KVM thread layout for repeatable comparisons.
+- Plain asynchronous flushes and mailbox drains can claim just the communicating processes. Shell statistics distinguish queued messages, ordered batches, local and remote wakes, and idle polls.
 
 ### Fixed
 

@@ -11,6 +11,7 @@
 #include <optional>
 #include <span>
 #include <source_location>
+#include <utility>
 
 namespace {
 using namespace kernel;
@@ -28,6 +29,7 @@ Slots<64> frames;
 unsigned allocated;
 u64 waits[max_threads];
 std::barrier lookup_gate(2);
+thread_local unsigned host_cpu;
 } // namespace
 
 // Run the real rings, capability table and region allocator on the host.
@@ -42,7 +44,7 @@ void acquire_tasks(TaskGuard &state) {
 }
 
 unsigned arch::cpu() {
-    return 0;
+    return host_cpu;
 }
 
 [[noreturn]] void panic(const char *reason) {
@@ -77,6 +79,10 @@ bool under_pressure() {
 
 void Space::destroy() {
     require(!root(), "unexpected address space");
+}
+
+void PageTable::destroy() {
+    panic("unexpected host page table");
 }
 
 Result<u64> Space::map(const MapRequest &, RegionRef pin, Access maximum) {
@@ -195,6 +201,7 @@ struct Endpoint {
 
     Endpoint(Process &owner, unsigned slot, u32 start = 0) : thread(threads[slot]) {
         require(thread.phase == Phase::unused, "thread slot already live");
+        require(owner.members.give(slot), "duplicate thread membership");
         thread.process = &owner;
         thread.phase = Phase::scheduled;
         thread.queue.sq = &sq;
@@ -207,6 +214,7 @@ struct Endpoint {
     ~Endpoint() {
         thread.detach();
         abandon(thread);
+        require(thread.process->members.erase(&thread - threads), "missing thread membership");
         thread = {};
     }
 
@@ -895,6 +903,180 @@ void mixed_senders() {
                 "mixed sender counters disagree with model");
     }
 }
+
+// Keep the frozen SQ prefix on its originating CPU across failed attempts.
+// Both process claims must survive the block and wake, just as in transfer().
+void route(Endpoint &endpoint, bool block = false, Thread *wake = nullptr) {
+    PendingBatch batch(endpoint.thread);
+    for (;; std::this_thread::yield()) {
+        TaskLock::Domain::Participant participant(scheduler_lock.domain, arch::cpu());
+        if (!participant)
+            continue;
+        RouteClaims claims;
+        auto exchange = batch.try_route(claims, block, 7);
+        if (!exchange) {
+            require(exchange.error() == Status::busy, "uniform batch required ordered admission");
+            continue;
+        }
+        require(exchange->status == Status::ok && exchange->block == block &&
+                    exchange->wake == wake && endpoint.cq.submitted == endpoint.sq.tail,
+                "incorrect exchange or partial admission");
+        if (block)
+            endpoint.thread.block(Phase::event, 7);
+        if (wake)
+            wake->unblock(0);
+        return;
+    }
+}
+
+void concurrent_routes() {
+    constexpr unsigned lanes = 4, rounds = 128;
+    constexpr u32 badge = 0x716200;
+    static_assert(lanes < arch::max_cpus);
+    const auto before = collect_stats();
+    Process clients[lanes]{}, servers[lanes]{};
+    Handle listeners[lanes]{}, direct[lanes]{}, shared[lanes]{};
+    ScopeExit release{[&] {
+        for (unsigned i = 0; i < lanes; ++i) {
+            disconnect(servers[i]);
+            require(clients[i].close(direct[i]) == Status::ok &&
+                        clients[i].close(shared[i]) == Status::ok &&
+                        servers[i].close(listeners[i]) == Status::ok,
+                    "release concurrent ports");
+        }
+        require(stats.handles == before.handles, "concurrent port leak");
+    }};
+    std::optional<Endpoint> senders[lanes], receivers[lanes], workers[lanes];
+    for (unsigned i = 0; i < lanes; ++i) {
+        clients[i].life = servers[i].life = Life::running;
+        clients[i].id = i + 1;
+        servers[i].id = lanes + i + 1;
+        const auto port = make_port(servers[i], PortMode::bound);
+        require(port.has_value(), "create concurrent listener");
+        listeners[i] = *port;
+        require(clients[i].inherit(servers[i], {*port, Rights::send, badge + i}, direct[i]) ==
+                        Status::ok &&
+                    clients[i].inherit(servers[0], {listeners[0], Rights::send, badge + i},
+                                       shared[i]) == Status::ok,
+                "grant concurrent routes");
+        senders[i].emplace(clients[i], i, ~u32{} - i);
+        receivers[i].emplace(servers[i], lanes + i);
+        workers[i].emplace(servers[0], 2 * lanes + i);
+    }
+
+    // The control CPU sees only complete transactions, even when called
+    // in the middle of a concurrent send, drain or reply phase.
+    u64 previous[lanes][depth]{};
+    const auto inspect = [&](bool all_sent = false) {
+        TaskGuard control(scheduler_lock);
+        const auto sample = collect_stats();
+        u64 reserved = 0, active = 0, queued = 0;
+        for (unsigned i = 0; i < lanes; ++i) {
+            const auto &q = senders[i]->thread.queue;
+            require((!q.reserved || q.reserved == depth) &&
+                        u64(q.reserved) + (q.cq->tail - q.consumed) <= depth,
+                    "partial batch or overcommitted CQ");
+            if (all_sent) {
+                for (unsigned slot = 0; slot < depth; ++slot) {
+                    const auto &r = q.pending[slot];
+                    require(r.origin == &senders[i]->thread && r.token &&
+                                r.token != previous[i][slot] && !q.available.contains(slot),
+                            "invalid or reused reply token");
+                    previous[i][slot] = r.token;
+                }
+            }
+            reserved += q.reserved;
+            const auto &box = servers[i].mailbox;
+            queued += box.waiting;
+            for (auto *r = box.active.first; r; r = r->links.next)
+                require(++active <= lanes * depth && r->token && r->target == &servers[i] &&
+                            (!r->delivery || r->delivery->request == r),
+                        "incomplete active request");
+        }
+        require(!(queued % depth) && queued <= active && active == reserved &&
+                    reserved == sample.in_flight &&
+                    sample.submissions - before.submissions ==
+                        sample.replies - before.replies + active,
+                "control observed a partial batch");
+        return std::pair{active, queued};
+    };
+
+    std::barrier phase(lanes + 1);
+    std::jthread cpus[lanes];
+    for (unsigned lane = 0; lane < lanes; ++lane) {
+        cpus[lane] = std::jthread([&, lane] {
+            host_cpu = lane + 1;
+            auto &tx = *senders[lane];
+            for (unsigned round = 0; round < rounds; ++round) {
+                const bool fan_in = round % 2, wait = (round / 2) % 2;
+                auto &rx = fan_in ? *workers[lane] : *receivers[lane];
+                const auto port = fan_in ? shared[lane] : direct[lane];
+                const auto id = [round](unsigned origin, unsigned i) {
+                    return u32((round * lanes + origin) * depth + i);
+                };
+                if (!fan_in)
+                    route(rx, true);
+                for (unsigned i = 0; i < depth; ++i) {
+                    const auto n = id(lane, i);
+                    require(tx.loop.post(port, cookie(n), payload(n)) == Status::ok, "submit");
+                }
+                phase.arrive_and_wait();
+                route(tx, wait, fan_in ? nullptr : &rx.thread);
+                phase.arrive_and_wait();
+
+                // All producers finish before the shared workers drain.
+                // The first worker to claim the mailbox takes one full batch.
+                phase.arrive_and_wait();
+                if (fan_in)
+                    route(rx);
+                unsigned origin = lane;
+                for (unsigned i = 0; i < depth; ++i) {
+                    const auto event = rx.pop(Kind::request);
+                    if (fan_in && !i)
+                        origin = event.source - 1;
+                    const auto expected = payload(id(origin, i));
+                    require(origin < lanes && event.source == origin + 1 &&
+                                event.badge == badge + origin && event.token && !event.memory &&
+                                !event.cookie && event.status == Status::ok &&
+                                !memcmp(&event.message, &expected, sizeof(expected)),
+                            "interleaved batch or wrong sender");
+                    require(rx.loop.post_reply(event.token, Status::ok, expected) == Status::ok,
+                            "post concurrent reply");
+                }
+                rx.empty();
+                phase.arrive_and_wait();
+                route(rx, false, wait ? &senders[origin]->thread : nullptr);
+                phase.arrive_and_wait();
+                for (unsigned i = 0; i < depth; ++i) {
+                    const auto n = id(lane, i);
+                    tx.response(n, Status::ok, payload(n));
+                }
+                tx.empty();
+            }
+        });
+    }
+
+    for (unsigned round = 0; round < rounds; ++round) {
+        phase.arrive_and_wait();
+        inspect();
+        phase.arrive_and_wait();
+        const auto [active, queued] = inspect(true);
+        require(active == lanes * depth && queued == (round % 2 ? active : 0),
+                "incorrect mailbox occupancy");
+        phase.arrive_and_wait();
+        inspect();
+        phase.arrive_and_wait();
+        inspect();
+        phase.arrive_and_wait();
+        require(!inspect().first, "unreleased concurrent credits");
+    }
+    for (auto &cpu : cpus)
+        cpu.join();
+    const auto after = collect_stats();
+    require(after.submissions == before.submissions + rounds * lanes * depth &&
+                after.replies == before.replies + rounds * lanes * depth,
+            "lost or duplicated concurrent submissions");
+}
 } // namespace
 
 int main() {
@@ -913,5 +1095,6 @@ int main() {
     mixed_replies();
     invalid_submissions();
     mixed_senders();
+    concurrent_routes();
     std::puts("IPC lifecycle checks passed");
 }

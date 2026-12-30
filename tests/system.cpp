@@ -121,9 +121,21 @@ void stress(Guest &guest, const Config &config) {
             "translation invalidation accounting\n" + initial + completed);
     guest.expect("channels cancel", "CHANNELS CANCEL PASS replied=1 cancelled=15");
     guest.expect("channels stress", "CHANNELS STRESS PASS cpus=" + config.cpus);
+    auto routing = guest.command("stats");
     for (bool cross : {false, true}) {
         const auto command = cross ? "channels cross" : "channels";
         channel_sample(guest.expect(command, "CHANNELS PASS cpus=" + config.cpus), cpus, cross);
+        auto after = guest.command("stats");
+        const auto wakes = cross ? "ipc_remote=" : "ipc_local=";
+        // Exclude incidental shell traffic. Every pair must first queue
+        // one full batch while its server is away from the mailbox.
+        const auto minimum = cpus * 16;
+        require(field(after, "ipc_routed=") >= field(routing, "ipc_routed=") + minimum &&
+                    field(after, "ipc_queued=") >= field(routing, "ipc_queued=") + minimum &&
+                    field(after, wakes) >= field(routing, wakes) + minimum &&
+                    field(after, "idle_polls=") >= field(after, "idle_hits="),
+                "missing IPC fast path or invalid polling counters\n" + routing + after);
+        routing = std::move(after);
     }
     alias_sample(guest.expect("aliases", "ALIASES PASS cpus=" + config.cpus), cpus);
     const auto streams = guest.expect("streams", "STREAMS PASS cpus=" + config.cpus);

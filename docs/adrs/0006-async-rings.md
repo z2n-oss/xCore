@@ -30,6 +30,16 @@ possible error. Draining a batch and waiting for more service work can
 therefore share one entry. A synchronous reply remains available when the
 service needs the delivery result before changing its own state.
 
+For a uniform batch between processes, claim the server and then the
+client. Use bounded attempts and release both claims before changing
+address spaces or polling for new work. Both directions can make progress
+while unrelated endpoints exchange batches. If the server is busy, the
+sender's reserved slots also own the queued records. Receiving a request
+releases its delivery slot but keeps its token active. A fallback reuses
+the same frozen submissions. It covers grants, multiple destinations,
+mixed event classes, rejected entries and contention beyond the limit.
+See the [handoff ordering](0005-smp-transitions.md) for CPU ownership.
+
 An ordinary process can create one private receive endpoint. The kernel
 allocates its slot from a separate pool. Only fork passes a send-only
 handle to a child. The listener cannot mint a badge or rebind a service.

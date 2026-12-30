@@ -61,6 +61,36 @@ class TicketLock {
 static_assert(sizeof(TicketLock) == 2 * sizeof(u32));
 #endif
 
+// A route is never queued. Check a busy claim without taking its cache
+// line away from the owner. Only the successful CAS grants ownership.
+class ClaimLock {
+    u32 held_{};
+    [[no_unique_address]] contention::Probe probe_;
+
+  public:
+    constexpr explicit ClaimLock(contention::Group group) : probe_(group) {}
+
+    ClaimLock(const ClaimLock &) = delete;
+    ClaimLock &operator=(const ClaimLock &) = delete;
+
+    [[nodiscard]] bool try_lock() {
+        u32 free = 0;
+        if (__atomic_load_n(&held_, __ATOMIC_RELAXED) ||
+            !__atomic_compare_exchange_n(&held_, &free, 1, false, __ATOMIC_ACQUIRE,
+                                         __ATOMIC_RELAXED)) {
+            probe_.missed();
+            return false;
+        }
+        probe_.acquired(0);
+        return true;
+    }
+
+    void unlock() {
+        probe_.released();
+        __atomic_store_n(&held_, 0, __ATOMIC_RELEASE);
+    }
+};
+
 template <class Lock> class [[nodiscard]] HeldLock {
     Lock *owner_{};
 
@@ -117,4 +147,5 @@ template <class Lock> class [[nodiscard]] HeldLock {
 };
 
 using Guard = HeldLock<TicketLock>;
+using Claim = HeldLock<ClaimLock>;
 } // namespace kernel

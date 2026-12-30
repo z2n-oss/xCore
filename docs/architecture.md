@@ -69,10 +69,13 @@ runnable siblings can alternate without taking a shared lock. To move a
 thread, the owner saves its registers and posts its slot to the other
 CPU. A busy CPU can share work with an idle peer when affinity permits.
 
-A shared lock protects process state, blocking, placement and IPC routing.
-A separate VM lock protects each address space. Faults and snapshots in
-different processes can overlap. Submitting requests from an existing
-thread's rings needs no VM lock.
+While a process is running, ordinary batches between two endpoints can
+claim those processes locally. An idle peer receives the completed batch
+directly. A busy server drains accepted requests from its mailbox later.
+A stop, a handle change or more complex delivery closes admission and
+waits for bounded exchanges to finish. Each address space has its own VM
+lock. Faults and snapshots in different processes can overlap. Submitting
+requests from an existing thread's rings needs no VM lock.
 
 A CPU can keep its current address space across a short call. Before waiting
 for a VM lock, it switches to the supervisor root and clears its residency

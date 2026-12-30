@@ -261,6 +261,8 @@ struct Statistics {
     u64 free_pages;
     u64 processes, threads, memory_objects, handles, in_flight;
     u64 submissions, replies, context_switches, preemptions;
+    u64 ipc_routed, ipc_ordered, ipc_queued, ipc_local, ipc_remote;
+    u64 idle_polls, idle_hits;
     u64 demand_faults, cow_copies, forks;
     u64 tlb_batches, tlb_targets, tlb_acknowledged, tlb_departures, tlb_ipis, tlb_full;
     u64 switches[max_cpus];

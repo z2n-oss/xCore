@@ -169,8 +169,9 @@ struct Process {
     Port *listener;
     // Participants may only try these locks. Ordered control transactions
     // have already excluded all participants before touching this state.
-    alignas(64) TicketLock route_lock{contention::Group::route};
-    u32 assigned;
+    alignas(64) ClaimLock route_lock{contention::Group::route};
+    // Keep a busy reader off the cache line shared by mailbox writers.
+    alignas(64) u32 assigned;
     Waiters receivers;
     Mailbox mailbox;
     u32 interrupts;
@@ -227,7 +228,18 @@ void handle_syscall(Thread &thread, arch::Frame &frame, TaskGuard &state);
 void pump(Process &process);
 
 struct RouteClaims {
-    Guard source, destination;
+    Claim server, client;
+
+    void reset() {
+        client.reset();
+        server.reset();
+    }
+};
+
+struct Exchange {
+    Thread *wake{};
+    bool block{};
+    Status status{Status::ok};
 };
 
 // A frozen prefix of this CPU's submission scratch space. Validation is
@@ -241,9 +253,9 @@ class PendingBatch {
   public:
     explicit PendingBatch(Thread &thread);
 
-    bool transferable() const { return uniform_; }
+    bool transferable() const { return !count_ || uniform_; }
 
-    Thread *try_transfer(RouteClaims &claims);
+    [[nodiscard]] Result<Exchange> try_route(RouteClaims &claims, bool wait, u64 timeout);
     i64 enter(bool wait, u64 timeout, TaskGuard &state);
 };
 
