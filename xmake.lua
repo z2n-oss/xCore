@@ -99,6 +99,10 @@ host_tool("local-contracts", "tests/local.cpp")
     add_tests("local")
 target_end()
 
+host_tool("quiescence-contracts", "tests/quiescence.cpp")
+    add_tests("quiescence")
+target_end()
+
 host_tool("shootdown-contracts", "tests/shootdown.cpp")
     add_tests("shootdown")
 target_end()

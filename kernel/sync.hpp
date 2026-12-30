@@ -61,26 +61,26 @@ class TicketLock {
 static_assert(sizeof(TicketLock) == 2 * sizeof(u32));
 #endif
 
-class [[nodiscard]] Guard {
-    TicketLock *owner_{};
+template <class Lock> class [[nodiscard]] HeldLock {
+    Lock *owner_{};
 
   public:
-    Guard() = default;
+    HeldLock() = default;
 
-    explicit Guard(TicketLock &lock) { acquire(lock); }
+    explicit HeldLock(Lock &lock) { acquire(lock); }
 
-    Guard(const Guard &) = delete ("locks belong to one scope");
-    Guard &operator=(const Guard &) = delete ("locks belong to one scope");
+    HeldLock(const HeldLock &) = delete ("locks belong to one scope");
+    HeldLock &operator=(const HeldLock &) = delete ("locks belong to one scope");
 
-    ~Guard() { reset(); }
+    ~HeldLock() { reset(); }
 
     explicit operator bool() const { return owner_ != nullptr; }
 
-    void acquire(TicketLock &lock) {
+    void acquire(Lock &lock) {
         acquire(lock, [] {});
     }
 
-    template <class F> void acquire(TicketLock &lock, F on_wait) {
+    template <class F> void acquire(Lock &lock, F on_wait) {
         if (owner_ == &lock)
             return;
         if (owner_)
@@ -89,7 +89,7 @@ class [[nodiscard]] Guard {
         owner_ = &lock;
     }
 
-    [[nodiscard]] bool try_acquire(TicketLock &lock) {
+    [[nodiscard]] bool try_acquire(Lock &lock) {
         if (owner_)
             panic("lock already held");
         if (!lock.try_lock())
@@ -115,4 +115,6 @@ class [[nodiscard]] Guard {
         owner_ = nullptr;
     }
 };
+
+using Guard = HeldLock<TicketLock>;
 } // namespace kernel

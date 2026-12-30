@@ -30,8 +30,21 @@ waiting thread. The old owner ignores stale expirations. A new deadline
 on that same CPU replaces the old slot. The BSP publishes the common
 clock. No global ready queue or timer scan runs at each tick.
 
-The shared scheduling lock still orders process state, placement, blocking
-transitions, handle checks and IPC delivery. A per-process VM lock protects
+Process lifetime, migration, handle changes and general delivery take an
+exclusive scheduler ticket. The owner closes a gate and drains one active
+flag per CPU before changing these objects. A CPU can participate locally
+without contending on a shared reference count. Simultaneous admission
+and closure use sequentially consistent stores and checks. An admitted
+CPU clears its flag with release ordering after publishing its last change.
+Participants cannot nest, block, allocate or wait for another participant.
+
+An independent local exchange can transfer one CPU assignment between
+a caller and a blocked peer under that gate. Completion credits, deadlines
+and register state move together. A failed attempt reuses the frozen ring
+prefix for general delivery. Admission retries are bounded, service TLB
+requests between attempts and eventually join the ordered queue.
+
+A per-process VM lock protects
 address ranges, page-table edits and re-entry. A caller needing both takes
 the VM lock first. The dispatcher can try a destination VM lock once. On
 failure it releases scheduling state before waiting. No CPU waits for a VM

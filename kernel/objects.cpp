@@ -102,7 +102,7 @@ Handle Process::grant(Region &region, Rights rights) {
 
 Status Process::close(Handle handle) {
     RetiredRegions retired;
-    Guard state(scheduler_lock);
+    TaskGuard state(scheduler_lock);
     if (life != Life::running)
         return Status::cancelled;
     return close(handle, retired);
@@ -183,7 +183,7 @@ Result<Handle> Process::memory(usize pages) {
         return std::unexpected(Status::no_memory);
     // Construct before publication. The local reference also outlives
     // the guard if the process stops or its handle table is full.
-    Guard state(scheduler_lock);
+    TaskGuard state(scheduler_lock);
     if (life != Life::running)
         return std::unexpected(Status::cancelled);
     auto handle = grant(*object, Rights::memory_all);

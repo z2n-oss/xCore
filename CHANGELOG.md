@@ -52,6 +52,7 @@
 - Capability metadata and mapping requests read only their process's handle table. Mapping retains the referenced region before releasing the lock.
 - VM-owned area pools and acquire/release publication of resident shared pages remove pool and region locks from common mapping and fault paths.
 - The `channels stress` regression covers timed waits, migration, endpoint reuse, late messages and grant reclamation. QEMU drivers now reserve one guest slot per build directory.
+- Independent clients can transfer an assignment directly to a waiting local peer. A per-CPU admission flag protects the transfer against stop, affinity changes and slot reuse.
 
 ### Fixed
 

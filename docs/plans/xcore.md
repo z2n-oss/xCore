@@ -116,7 +116,8 @@ results at each layer.
 | Shared page publication | 17 KVM tests passed. TSan, ASan, UBSan and LeakSanitizer passed the host test with eight workers on nine object shapes. [Aliases](../benchmarks/README.md#shared-mappings) covers 405 KVM observations. Eight-CPU elapsed median fell from 10,347,736 to 5,277,278 guest ticks, with radix resident p99 down from 4,570 to 1,446. |
 | Parallel snapshot coordination | A two-vCPU KVM run completed all work but recorded no overlapping walks. A host simulation reproduced the early release. Two-stage rendezvous retained the peak assertion and recorded first-run peaks of 2, 4 and 8 in the next concurrent suite. |
 | Guest isolation and channel stress | A second 2-CPU miss under 18 concurrent guest CPUs on 12 host threads reproduced the load sensitivity. Three full KVM suites passed with per-build guest reservation, including both passes through the channel close, migration and timeout checks. No overlap assertion was relaxed. |
+| Local IPC | Three complete KVM runs passed all 18 tests. The 8-slot host quiescence test passed TSan. The [admission sweep](../benchmarks/README.md#local-ipc-admission) covers 189 observations. In a separate eight-CPU profile, scheduling acquisitions fell from 13,478 to 1,202, queued from 12,913 to 531. |
 
 ## Agent handoff
 
-Review the admission measurements and keep timers and control actions ordered during concurrent handoffs.
+Extend the transfer protocol to remote posts, race it against parking and quantify the effects on shared endpoints.

@@ -2,6 +2,7 @@
 #include "arch/x86_64/platform.hpp"
 #include "vm.hpp"
 #include "slots.hpp"
+#include "tasks.hpp"
 #include "index/list.hpp"
 #include <xc/abi.hpp>
 #include <xc/archive.hpp>
@@ -138,7 +139,7 @@ struct Thread {
     void block(Phase reason, u64 timeout = forever);
     bool install(u64 entry, u64 arg);
     bool install_rings(u64 address);
-    void discard(Guard &state);
+    void discard(TaskGuard &state);
 };
 
 enum class Life : u8 { unused, constructing, running, stopping, zombie };
@@ -188,9 +189,9 @@ struct Process {
     [[nodiscard]] Result<Handle> memory(usize pages);
     [[nodiscard]] Result<u64> map(const MapRequest &request);
     void cancel_waits(u64 base, u64 length);
-    void stop(Guard &state, i32 code, const arch::Frame *fault = nullptr, u64 address = 0);
-    void reclaim(Guard &state);
-    void reset(Guard &state, RetiredRegions &retired);
+    void stop(TaskGuard &state, i32 code, const arch::Frame *fault = nullptr, u64 address = 0);
+    void reclaim(TaskGuard &state);
+    void reset(TaskGuard &state, RetiredRegions &retired);
 };
 
 extern Process processes[max_processes];
@@ -200,7 +201,6 @@ void interrupt(unsigned line);
 bool take_interrupt(Process &p, Event &event);
 void release_device(Device &device, Process &p, Handle handle);
 extern Statistics stats;
-extern TicketLock scheduler_lock;
 u32 peak_users();
 
 void bootstrap(const boot::Info &info);
@@ -209,20 +209,38 @@ Process *find_process(u64 pid);
 bool take_lifecycle(Event &event);
 Thread *find_thread(Thread &self, u64 id);
 usize wake_waiters(Process &p, u64 va, u64 shared_pa, usize limit);
-[[nodiscard]] Result<u32> launch(Process *parent, const Launch &spec, Guard &state);
+[[nodiscard]] Result<u32> launch(Process *parent, const Launch &spec, TaskGuard &state);
 [[nodiscard]] Result<u32> new_thread(Process &process, u64 entry, u64 argument, u64 affinity,
-                                     Guard &state);
-[[nodiscard]] Result<u32> fork_process(Thread &caller, const arch::Frame &frame, Guard &state);
+                                     TaskGuard &state);
+[[nodiscard]] Result<u32> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &state);
 i64 wait_process(Thread &caller, u64 pid);
-void end_thread(Thread &thread, i32 status, Guard &state);
+void end_thread(Thread &thread, i32 status, TaskGuard &state);
 void make_ready(Thread &thread);
 void reconsider(Thread &thread);
 void read_cpu_stats(Statistics &out);
-void acquire_tasks(Guard &state);
-bool handle_control(Thread &thread, arch::Frame &frame, Guard &state);
-void handle_syscall(Thread &thread, arch::Frame &frame, Guard &state);
+void acquire_tasks(TaskGuard &state);
+bool handle_control(Thread &thread, arch::Frame &frame, TaskGuard &state);
+void handle_syscall(Thread &thread, arch::Frame &frame, TaskGuard &state);
 void pump(Process &process);
-i64 enter(Thread &thread, bool wait, u64 timeout, Guard &state);
+
+// A frozen prefix of this CPU's submission scratch space. Validation is
+// reused when an opportunistic handoff falls back to ordered admission.
+class PendingBatch {
+    Thread &caller_;
+    const Submission *items_;
+    u32 head_, count_;
+    bool uniform_;
+
+  public:
+    explicit PendingBatch(Thread &thread);
+
+    bool transferable() const { return uniform_; }
+
+    Thread *try_transfer(unsigned cpu);
+    i64 enter(bool wait, u64 timeout, TaskGuard &state);
+};
+
+Statistics collect_stats();
 i64 respond(Process &server, u64 token, Status status, const Message &message);
 void disconnect(Process &process, RetiredRegions &retired);
 void abandon(Thread &thread, RetiredRegions &retired);

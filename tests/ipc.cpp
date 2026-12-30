@@ -35,9 +35,9 @@ std::barrier lookup_gate(2);
 namespace kernel {
 Thread threads[max_threads]{};
 Statistics stats{};
-TicketLock scheduler_lock{contention::Group::scheduler};
+constinit TaskLock scheduler_lock;
 
-void acquire_tasks(Guard &state) {
+void acquire_tasks(TaskGuard &state) {
     state.acquire(scheduler_lock);
 }
 
@@ -52,7 +52,7 @@ unsigned arch::cpu() {
 
 namespace vm {
 u64 allocate() {
-    Guard unlocked;
+    TaskGuard unlocked;
     require(unlocked.try_acquire(scheduler_lock), "slab allocation under the scheduler lock");
     const auto slot = frames.take();
     require(slot < 64, "unexpected host memory exhaustion");
@@ -62,7 +62,7 @@ u64 allocate() {
 }
 
 void release(u64 pa) {
-    Guard unlocked;
+    TaskGuard unlocked;
     require(unlocked.try_acquire(scheduler_lock), "final free under the scheduler lock");
     const auto offset = reinterpret_cast<u64>(direct(pa)) - reinterpret_cast<u64>(pages);
     require(allocated && offset < sizeof(pages) && offset % page_size == 0 &&
@@ -127,19 +127,19 @@ void Thread::unblock(i64 value) {
 
 namespace {
 i64 enter(Thread &thread, bool wait, u64 timeout) {
-    Guard state;
-    return kernel::enter(thread, wait, timeout, state);
+    TaskGuard state;
+    return PendingBatch(thread).enter(wait, timeout, state);
 }
 
 void abandon(Thread &thread) {
     RetiredRegions retired;
-    Guard state(scheduler_lock);
+    TaskGuard state(scheduler_lock);
     kernel::abandon(thread, retired);
 }
 
 void disconnect(Process &process) {
     RetiredRegions retired;
-    Guard state(scheduler_lock);
+    TaskGuard state(scheduler_lock);
     kernel::disconnect(process, retired);
 }
 
@@ -161,11 +161,11 @@ struct Channel {
     }
 
     ~Channel() {
-        require(!stats.in_flight, "pending call survived sender exit");
+        require(!collect_stats().in_flight, "pending call survived sender exit");
         disconnect(server);
         {
             RetiredRegions retired;
-            Guard state(scheduler_lock);
+            TaskGuard state(scheduler_lock);
             for (auto *process : {&client, &server})
                 process->vacant.allocated(
                     [&](unsigned i) { process->handles[i].clear(*process, i, retired); });
@@ -334,7 +334,7 @@ void service_pressure() {
     last.empty();
     queued.empty();
     rx.empty();
-    require(!stats.in_flight, "leaked service credits");
+    require(!collect_stats().in_flight, "leaked service credits");
 
     // Rejected completions consume time, even across clock wrap.
     for (unsigned i = 0; i < 3; ++i)
@@ -352,7 +352,7 @@ void service_pressure() {
 void direct_delivery() {
     Channel c;
     Endpoint rx(c.server, 1), tx(c.client, 0);
-    const auto before = stats;
+    const auto before = collect_stats();
     rx.wait(7);
     tx.post(c, 1, true);
     tx.wait();
@@ -368,15 +368,16 @@ void direct_delivery() {
             "wrong process replied");
     require(respond(c.server, request.token, Status::ok, oversized) == result(Status::invalid),
             "oversized reply accepted");
-    require(stats.in_flight == 1 && tx.thread.phase == Phase::event, "rejection consumed token");
+    require(collect_stats().in_flight == 1 && tx.thread.phase == Phase::event,
+            "rejection consumed token");
     require(respond(c.server, request.token, Status::missing, payload(2)) == 0, "valid reply");
     require(respond(c.server, request.token, Status::ok, {}) == result(Status::denied),
             "duplicate reply accepted");
     tx.response(1, Status::missing, payload(2));
     tx.empty();
     require(c.server.close(request.memory) == Status::ok && !Region::count(), "release last grant");
-    require(stats.submissions == before.submissions + 1 && stats.replies == before.replies + 1 &&
-                !stats.in_flight,
+    require(collect_stats().submissions == before.submissions + 1 &&
+                collect_stats().replies == before.replies + 1 && !collect_stats().in_flight,
             "direct delivery counters");
 }
 
@@ -399,13 +400,13 @@ void last_grants() {
         require(allocated == depth + 1 && Region::count() == depth, "resident mailbox grants");
         {
             RetiredRegions retired;
-            Guard state(scheduler_lock);
+            TaskGuard state(scheduler_lock);
             if (sender_exit)
                 kernel::abandon(tx.thread, retired);
             else
                 kernel::disconnect(c.server, retired);
-            require(retired && allocated == depth + 1 && !Region::count() && !stats.in_flight &&
-                        stats.handles == 2,
+            require(retired && allocated == depth + 1 && !Region::count() &&
+                        !collect_stats().in_flight && stats.handles == 2,
                     "retirement must detach before release");
         }
         require(!allocated, "retired pages or slab survived unlock");
@@ -428,9 +429,9 @@ void cancellation() {
         delivered = rx.receive(c, 1);
         tx.post(c, 2, true);
         tx.flush();
-        require(stats.in_flight == 2 && stats.handles == baseline + 2, "pending grants");
+        require(collect_stats().in_flight == 2 && stats.handles == baseline + 2, "pending grants");
     }
-    require(!stats.in_flight && stats.handles == baseline + 1 &&
+    require(!collect_stats().in_flight && stats.handles == baseline + 1 &&
                 c.server.close(delivered.memory) == Status::ok,
             "exit must revoke only undelivered grants");
 
@@ -509,7 +510,7 @@ void private_endpoints() {
     listeners[0] = *replacement;
     for (unsigned i = 0; i < listeners.size(); ++i)
         require(owners[i].close(listeners[i]) == Status::ok, "return anonymous port");
-    require(!stats.handles && !stats.in_flight, "private endpoint cleanup");
+    require(!stats.handles && !collect_stats().in_flight, "private endpoint cleanup");
 }
 
 void worker_exit() {
@@ -529,7 +530,8 @@ void worker_exit() {
         grant = read.memory;
         require(stats.handles == baseline + depth, "published worker grants");
     }
-    require(stats.in_flight == 1 && stats.handles == baseline + 1, "unread worker requests");
+    require(collect_stats().in_flight == 1 && stats.handles == baseline + 1,
+            "unread worker requests");
     for (u32 i = 1; i < depth; ++i)
         tx.response(i, Status::cancelled);
     require(respond(channel.server, live, Status::ok, {}) == 0 &&
@@ -550,7 +552,8 @@ void worker_exit() {
         tx.flush();
         worker.sq.consumed += depth + 1;
     }
-    require(stats.handles == baseline && stats.in_flight == 1, "worker exit hit reused origin");
+    require(stats.handles == baseline && collect_stats().in_flight == 1,
+            "worker exit hit reused origin");
     Endpoint survivor(channel.server, 3);
     survivor.flush();
     require(respond(channel.server, survivor.receive(channel, 43).token, Status::ok, {}) == 0,
@@ -561,7 +564,7 @@ void worker_exit() {
 void receiver_exit() {
     Channel c;
     Endpoint rx(c.server, 1), tx(c.client, 2), other(c.client, 3);
-    const auto before = stats;
+    const auto before = collect_stats();
     tx.post(c, 1, true);
     tx.wait();
     rx.flush();
@@ -570,10 +573,10 @@ void receiver_exit() {
     for (u32 i = 0; i < depth; ++i)
         other.post(c, i + 2, true);
     other.wait();
-    require(stats.in_flight == depth + 1 && stats.handles == before.handles + depth + 1,
+    require(collect_stats().in_flight == depth + 1 && stats.handles == before.handles + depth + 1,
             "queued grants before disconnect");
     disconnect(c.server);
-    require(!stats.in_flight && stats.handles == before.handles + 1 &&
+    require(!collect_stats().in_flight && stats.handles == before.handles + 1 &&
                 c.server.close(delivered.memory) == Status::ok,
             "disconnect grant accounting");
     require(respond(c.server, delivered.token, Status::ok, {}) == result(Status::denied),
@@ -586,8 +589,8 @@ void receiver_exit() {
     tx.response(99, Status::peer_closed);
     rx.flush();
     rx.empty();
-    require(stats.replies == before.replies &&
-                stats.submissions == before.submissions + depth + 2 &&
+    require(collect_stats().replies == before.replies &&
+                collect_stats().submissions == before.submissions + depth + 2 &&
                 stats.handles == before.handles,
             "disconnect counters");
 }
@@ -602,7 +605,7 @@ void timeout() {
     tx.wait(3);
     rx.empty();
     tx.thread.unblock(result(Status::timeout));
-    require(stats.in_flight == 1 && enter(tx.thread, true, 0) == result(Status::timeout),
+    require(collect_stats().in_flight == 1 && enter(tx.thread, true, 0) == result(Status::timeout),
             "wait timeout cancelled a call");
     rx.flush();
     require(respond(c.server, rx.receive(c, 1).token, Status::ok, {}) == 0, "late reply");
@@ -626,7 +629,7 @@ void saturated_inbox() {
             source.post(c, n * depth + i);
         source.flush();
     }
-    require(c.server.mailbox.waiting == inbox_size && stats.in_flight == inbox_size,
+    require(c.server.mailbox.waiting == inbox_size && collect_stats().in_flight == inbox_size,
             "fill all inbox credits");
     other.post(c, 99, true);
     other.flush();
@@ -652,19 +655,19 @@ void saturated_inbox() {
             sender.response(id, Status::ok);
         }
     }
-    require(!stats.in_flight && !c.server.mailbox.waiting, "unreleased mailbox slot");
+    require(!collect_stats().in_flight && !c.server.mailbox.waiting, "unreleased mailbox slot");
 }
 
 void backpressure() {
     Channel c;
     // Both counters cross UINT32_MAX during this batch.
     Endpoint tx(c.client, 0, ~u32{} - 1), rx(c.server, 2, ~u32{} - 2);
-    const auto before = stats;
+    const auto before = collect_stats();
     for (u32 i = 0; i < depth; ++i)
         tx.post(c, i);
     require(tx.loop.post(c.port, 1, {}) == Status::busy, "full submission ring");
     tx.flush();
-    require(stats.in_flight == depth, "admitted batch");
+    require(collect_stats().in_flight == depth, "admitted batch");
     tx.post(c, depth);
     require(enter(tx.thread, false, 0) == result(Status::busy), "reserved credits overwritten");
 
@@ -678,7 +681,7 @@ void backpressure() {
     // One entry publishes every reply and waits for the next request.
     rx.wait(7);
     tx.flush();
-    require(!stats.in_flight, "unread completions overwritten");
+    require(!collect_stats().in_flight, "unread completions overwritten");
     for (u32 i = depth; i; --i)
         tx.response(i - 1, Status::ok);
 
@@ -687,8 +690,8 @@ void backpressure() {
     require(respond(c.server, rx.receive(c, depth).token, Status::ok, {}) == 0, "retry");
     tx.response(depth, Status::ok);
     tx.empty();
-    require(stats.submissions == before.submissions + depth + 1 &&
-                stats.replies == before.replies + depth + 1 && !stats.in_flight,
+    require(collect_stats().submissions == before.submissions + depth + 1 &&
+                collect_stats().replies == before.replies + depth + 1 && !collect_stats().in_flight,
             "batch counters");
 }
 
@@ -733,14 +736,14 @@ void partial_delivery() {
         for (u32 i = 0; i < depth; ++i)
             tx.response(i, Status::ok);
         tx.empty();
-        require(!stats.in_flight, "partial delivery lost a reply");
+        require(!collect_stats().in_flight, "partial delivery lost a reply");
     }
 }
 
 void mixed_replies() {
     Channel c;
     Endpoint tx(c.client, 0), rx(c.server, 1);
-    const auto before = stats;
+    const auto before = collect_stats();
     tx.post(c, 1);
     tx.post(c, 2);
     tx.wait();
@@ -771,7 +774,7 @@ void mixed_replies() {
     require(rx.loop.post_reply(second) == Status::ok && rx.loop.post_reply(first) == Status::ok,
             "retry reply after rejection");
     rx.flush();
-    require(stats.in_flight == 1, "reply passed a blocked submission");
+    require(collect_stats().in_flight == 1, "reply passed a blocked submission");
     for (u32 i = 0; i < depth; ++i)
         rx.rejected(0, Status::denied);
     rx.flush();
@@ -779,15 +782,15 @@ void mixed_replies() {
     rx.empty();
     tx.response(1, Status::ok);
     tx.empty();
-    require(!stats.in_flight && stats.submissions == before.submissions + 2 &&
-                stats.replies == before.replies + 2,
+    require(!collect_stats().in_flight && collect_stats().submissions == before.submissions + 2 &&
+                collect_stats().replies == before.replies + 2,
             "rejected replies changed counters");
 }
 
 void invalid_submissions() {
     Channel c;
     Endpoint tx(c.client, 0);
-    const auto before = stats;
+    const auto before = collect_stats();
     tx.sq.tail = depth + 1;
     require(enter(tx.thread, false, 0) == result(Status::invalid), "impossible producer distance");
     tx.sq.tail = 0;
@@ -807,7 +810,7 @@ void invalid_submissions() {
     for (u32 i = 2; i <= 4; ++i)
         tx.response(i, Status::denied);
     tx.response(5, Status::invalid);
-    require(stats.submissions == before.submissions + 5 && !stats.in_flight &&
+    require(collect_stats().submissions == before.submissions + 5 && !collect_stats().in_flight &&
                 stats.handles == before.handles,
             "invalid submission side effects");
 
@@ -818,7 +821,7 @@ void invalid_submissions() {
     tx.post(c, 6, true);
     tx.flush();
     tx.response(6, Status::limit);
-    require(!stats.in_flight && region.refs == refs, "failed grant leaked a reference");
+    require(!collect_stats().in_flight && region.refs == refs, "failed grant leaked a reference");
 }
 
 // Compare mixed senders against a FIFO with cancellation before and after
@@ -836,7 +839,7 @@ void mixed_senders() {
         Channel c;
         Endpoint a(c.client, 1), b(c.client, 2), rx(c.server, 0);
         Endpoint *senders[]{&a, &b};
-        const auto before = stats;
+        const auto before = collect_stats();
         const auto count = 1 + random() % depth;
         std::array<Call, depth> storage{};
         auto batch = std::span(storage).first(count);
@@ -855,7 +858,7 @@ void mixed_senders() {
         }
         if (cancel_early < 2)
             abandon(senders[cancel_early]->thread);
-        require(stats.in_flight == active && stats.handles == before.handles + grants,
+        require(collect_stats().in_flight == active && stats.handles == before.handles + grants,
                 "queued cancellation disagrees with model");
         rx.flush();
         for (auto &call : batch) {
@@ -886,9 +889,9 @@ void mixed_senders() {
         }
         a.empty();
         b.empty();
-        require(!stats.in_flight && stats.handles == before.handles &&
-                    stats.submissions == before.submissions + count &&
-                    stats.replies == before.replies + replies,
+        require(!collect_stats().in_flight && stats.handles == before.handles &&
+                    collect_stats().submissions == before.submissions + count &&
+                    collect_stats().replies == before.replies + replies,
                 "mixed sender counters disagree with model");
     }
 }

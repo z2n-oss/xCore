@@ -6,7 +6,7 @@
 #include "arch/x86_64/instructions.hpp"
 
 namespace kernel {
-alignas(64) TicketLock scheduler_lock{contention::Group::scheduler};
+alignas(64) constinit TaskLock scheduler_lock;
 
 namespace {
 // Each CPU owns its registers, FIFO, deadlines and counters. Senders
@@ -317,7 +317,7 @@ Return rotate(arch::Frame *frame, unsigned index) {
 
 // Process stop and affinity changes at the owner. The running thread
 // is handled separately since its live state can still be in registers.
-void reconsider_ready(unsigned index, Guard &state) {
+void reconsider_ready(unsigned index, TaskGuard &state) {
     auto &cpu = cpus[index];
     while (cpu.changes.pending()) {
         cpu.admit();
@@ -380,19 +380,21 @@ void vm::Residency::revoke() {
     __atomic_store_n(&evict_, 0, __ATOMIC_RELEASE);
 }
 
-void acquire_tasks(Guard &state) {
+static void cooperate(unsigned index) {
+    auto &local = cpus[index];
+    if (local.active) {
+        if (local.active->evicting())
+            deactivate(local, index);
+        else
+            local.active->service(index);
+    }
+}
+
+void acquire_tasks(TaskGuard &state) {
     // No VM lock is held. Cooperate with a concurrent invalidation even
     // when its initiator is holding scheduling state and IF is clear.
     const auto index = arch::cpu();
-    auto &local = cpus[index];
-    state.acquire(scheduler_lock, [&] {
-        if (local.active) {
-            if (local.active->evicting())
-                deactivate(local, index);
-            else
-                local.active->service(index);
-        }
-    });
+    state.acquire(scheduler_lock, [&] { cooperate(index); });
 }
 
 void reconsider(Thread &thread) {
@@ -492,13 +494,53 @@ void Thread::block(Phase reason, u64 timeout) {
 [[noreturn]] void enter_scheduler() {
     Return start;
     {
-        Guard guard(scheduler_lock);
+        TaskGuard guard(scheduler_lock);
         const auto index = arch::cpu();
         reconsider_ready(index, guard);
         cpus[index].admit();
         start = dispatch(cpus[index].take(index), index);
     }
     start.resume();
+}
+
+static Result<Return> try_handoff(PendingBatch &batch, arch::Frame &frame, unsigned index) {
+    auto &local = cpus[index];
+    if (!frame.rdi || !frame.rsi || !batch.transferable() || local.ready.count() ||
+        local.posted.pending())
+        return std::unexpected(Status::busy);
+    // A brief control transaction should not force all independent clients
+    // into its ticket queue. Never retry with a participant or lock held.
+    for (unsigned attempt = 0; attempt < 512; ++attempt) {
+        TaskLock::Domain::Participant participant(scheduler_lock.domain, index);
+        if (!participant) {
+            cooperate(index);
+            arch::relax();
+            continue;
+        }
+        if (local.changes.pending())
+            break;
+        auto *next = batch.try_transfer(index);
+        if (!next)
+            break;
+        auto &current = *local.current;
+        save(current, frame);
+        current.block(Phase::event, frame.rsi);
+        --current.process->assigned;
+        next->detach();
+        next->frame.rax = 0;
+        next->phase = Phase::scheduled;
+        ++next->process->assigned;
+        local.current = next;
+        increment(local.switches);
+        Guard destination;
+        if (destination.try_acquire(next->process->vm_lock)) {
+            activate(*next, index, true);
+            return Return{&next->frame};
+        }
+        deactivate(local, index);
+        return Return{&next->frame, next, true};
+    }
+    return std::unexpected(Status::busy);
 }
 
 static Return transition(arch::Frame *frame) {
@@ -567,7 +609,7 @@ static Return transition(arch::Frame *frame) {
             return {};
     }
 
-    Guard state;
+    TaskGuard state;
     Guard memory;
     auto *p = current ? current->process : nullptr;
     if (rotating) {
@@ -576,7 +618,12 @@ static Return transition(arch::Frame *frame) {
         if (timer)
             expire(index);
     } else if (p && (syscall || vector == 14)) {
-        if (!syscall || !handle_control(*current, *frame, state)) {
+        if (syscall && Call(frame->rax) == Call::enter) {
+            PendingBatch batch(*current);
+            if (auto switched = try_handoff(batch, *frame, index))
+                return *switched;
+            frame->rax = batch.enter(frame->rdi != 0, frame->rsi, state);
+        } else if (!syscall || !handle_control(*current, *frame, state)) {
             // Drop the root before waiting for a writer that may be revoking it.
             if (!memory.try_acquire(p->vm_lock)) {
                 deactivate(local, index);

@@ -52,11 +52,11 @@ void recycle(Process &p) {
 // The scheduler protects the slot. The draft owns its unpublished
 // resources and can unwind a partial address space outside that lock.
 class NewProcess {
-    Guard &state_;
+    TaskGuard &state_;
     Process *slot_{};
 
   public:
-    explicit NewProcess(Guard &state) : state_(state) {
+    explicit NewProcess(TaskGuard &state) : state_(state) {
         const auto slot = free_processes.take();
         if (slot == max_processes)
             return;
@@ -114,7 +114,7 @@ void start_thread(Thread *thread) {
     make_ready(*thread);
 }
 
-Result<NewThread> build_thread(Process &p, u64 entry, u64 arg, u64 mask, Guard &state) {
+Result<NewThread> build_thread(Process &p, u64 entry, u64 arg, u64 mask, TaskGuard &state) {
     if (p.thread_count >= threads_per_process)
         return std::unexpected(Status::limit);
     if (!mask || mask >> arch::cpu_count())
@@ -137,7 +137,7 @@ Result<NewThread> build_thread(Process &p, u64 entry, u64 arg, u64 mask, Guard &
     return thread;
 }
 
-Result<u32> prepare(Process &p, Process *parent, const Launch &spec, Guard &state) {
+Result<u32> prepare(Process &p, Process *parent, const Launch &spec, TaskGuard &state) {
     Startup start{};
     start.pid = p.id;
     p.image = start.image = spec.image;
@@ -261,7 +261,7 @@ void bootstrap(const boot::Info &info) {
             continue;
         Launch spec{};
         spec.image = i;
-        Guard state(scheduler_lock);
+        TaskGuard state(scheduler_lock);
         if (!launch(nullptr, spec, state))
             panic("cannot launch initial task");
         log("xCore: initial task ");
@@ -272,7 +272,7 @@ void bootstrap(const boot::Info &info) {
     panic("initial image missing");
 }
 
-Result<u32> launch(Process *parent, const Launch &spec, Guard &state) {
+Result<u32> launch(Process *parent, const Launch &spec, TaskGuard &state) {
     if (parent && !parent->supervisor)
         return std::unexpected(Status::denied);
     if (spec.image >= images->count || spec.args[max_args - 1])
@@ -328,7 +328,7 @@ bool Thread::install(u64 entry, u64 arg) {
     return true;
 }
 
-Result<u32> new_thread(Process &p, u64 entry, u64 arg, u64 mask, Guard &state) {
+Result<u32> new_thread(Process &p, u64 entry, u64 arg, u64 mask, TaskGuard &state) {
     auto thread = build_thread(p, entry, arg, mask, state);
     if (!thread)
         return std::unexpected(thread.error());
@@ -337,7 +337,7 @@ Result<u32> new_thread(Process &p, u64 entry, u64 arg, u64 mask, Guard &state) {
     return id;
 }
 
-Result<u32> fork_process(Thread &caller, const arch::Frame &frame, Guard &state) {
+Result<u32> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &state) {
     auto &parent = *caller.process;
     if (parent.supervisor || (parent.listener && !parent.listener->anonymous) || parent.devices)
         return std::unexpected(Status::denied);
@@ -432,7 +432,7 @@ void Process::cancel_waits(u64 base, u64 bytes) {
     });
 }
 
-void Thread::discard(Guard &state) {
+void Thread::discard(TaskGuard &state) {
     const auto size = process->stack_size + 4 * page_size;
     process->cancel_waits(stack_base, size);
     if (state.unlocked([&] { return process->space.unmap(stack_base, size, true); }) != Status::ok)
@@ -443,7 +443,7 @@ void Thread::discard(Guard &state) {
     recycle_thread(this);
 }
 
-void end_thread(Thread &t, i32 status, Guard &state) {
+void end_thread(Thread &t, i32 status, TaskGuard &state) {
     auto *owner = t.process;
     RetiredRegions retired;
     abandon(t, retired);
@@ -459,7 +459,7 @@ void end_thread(Thread &t, i32 status, Guard &state) {
         owner->stop(state, status);
 }
 
-void Process::stop(Guard &state, i32 code, const arch::Frame *fault, u64 address) {
+void Process::stop(TaskGuard &state, i32 code, const arch::Frame *fault, u64 address) {
     if (life != Life::running)
         return;
     if (supervisor) {
@@ -495,7 +495,7 @@ void Process::stop(Guard &state, i32 code, const arch::Frame *fault, u64 address
         reclaim(state);
 }
 
-void Process::reset(Guard &state, RetiredRegions &retired) {
+void Process::reset(TaskGuard &state, RetiredRegions &retired) {
     vacant.allocated([&](unsigned slot) { handles[slot].clear(*this, slot, retired); });
     state.unlocked([&] {
         retired.drain();
@@ -510,7 +510,7 @@ void Process::reset(Guard &state, RetiredRegions &retired) {
     listener = nullptr;
 }
 
-void Process::reclaim(Guard &state) {
+void Process::reclaim(TaskGuard &state) {
     if (assigned)
         panic("reclaim of active address space");
     RetiredRegions retired;

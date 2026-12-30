@@ -531,3 +531,29 @@ runs and shutdown. At eight CPUs, queued pool acquisitions went from
 34,393 to zero, queued region acquisitions from 16,138 to 2,483, and
 scheduler acquisitions from 19,986 to 1,553. The initial two builds had
 no separate handle lock. Their retired ready-lock column contained zeros.
+
+## Local IPC admission
+
+`channels` runs a client and a server on each CPU with one private endpoint
+per pair. Each client verifies backpressure before timing 256 batches of 16
+requests. Servers reply in reverse order. Clients check every cookie. Rates
+use completed calls per **billion guest TSC ticks**. Latencies cover a whole
+batch, including the user loop. The host has six physical cores and SMT.
+As with the other guest comparisons, these are medians over nine runs at
+each CPU count. The [raw samples](admission.csv) include all attempts.
+
+| Admission policy | 2 CPU rate | 4 CPU rate | 8 CPU rate | 8 CPU p99 |
+| --- | ---: | ---: | ---: | ---: |
+| Ordered delivery | 4,628,839 | 3,944,140 | 3,340,208 | 48,064 |
+| Gate only | 4,575,549 | 3,918,079 | 3,366,066 | 48,620 |
+| One attempt | 4,937,622 | 4,150,685 | 3,037,704 | 52,720 |
+| Up to 8 | 4,925,219 | 4,015,922 | 3,367,260 | 57,628 |
+| Up to 32 | 4,630,529 | 5,342,404 | 3,645,148 | 67,120 |
+| Up to 128 | 4,944,835 | 9,584,044 | 11,489,215 | 20,574 |
+| Up to 512 | 4,947,439 | 9,620,556 | 11,915,038 | 14,270 |
+
+An exclusive operation can send every arriving client into the ticket
+queue. Each queued operation closes admission again. Briefly retrying
+a closed gate breaks this feedback loop. Use a 512-attempt ceiling here.
+An ineligible pair falls back immediately after admission. The next
+experiment extends this to remote destinations and multiple clients.

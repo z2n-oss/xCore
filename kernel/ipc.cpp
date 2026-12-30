@@ -44,6 +44,9 @@ Result<Destination> destination(Process &client, Handle port) {
 // Kernel entry is non-preemptible. Each CPU owns one scratch area for the
 // duration of enter(), avoiding per-thread storage and stack clearing.
 struct alignas(64) Batch {
+    // Read only under exclusive scheduler ownership. An acceptance and
+    // its completion may occur on different CPUs.
+    u64 submitted, replied, accepted, completed;
     Submission items[depth];
 
     // Only plain requests to one port and replies to distinct slots of
@@ -73,6 +76,10 @@ struct alignas(64) Batch {
 };
 
 constinit Batch batches[arch::max_cpus]{};
+
+Batch &local() {
+    return batches[arch::cpu()];
+}
 
 // All writes occur while routing is locked. Even an early return publishes
 // exactly the initialized prefix, in one release store to the user page.
@@ -157,7 +164,7 @@ void complete(Request &r, Status status, const Message &message) {
     auto &origin = *r.origin;
     const auto cookie = r.cookie;
     unlink(r);
-    --stats.in_flight;
+    ++local().completed;
     Publication(origin.queue).response(cookie, status, message);
     if (origin.phase == Phase::event)
         origin.unblock(0);
@@ -264,7 +271,7 @@ Status submit(Thread &thread, const Submission &sqe) {
             return Status::limit;
     }
 
-    ++stats.in_flight;
+    ++local().accepted;
     if (receiver) {
         Publication output(receiver->queue);
         deliver(thread, server, badge, sqe, attachment, &output);
@@ -278,53 +285,46 @@ Status submit(Thread &thread, const Submission &sqe) {
 
 // One destination and at most one waiting receiver. Any failed precondition
 // sends the entire batch through the ordered, per-entry admission path.
-bool send_batch(Thread &thread, const Submission *items, u32 count) {
+bool can_send(Thread &thread, Process &server, u32 count) {
     static_assert(depth <= inbox_size);
-    auto &client = *thread.process;
-    const auto route = destination(client, items[0].port);
-    if (!route || route->server == &client)
-        return false;
-    const auto [server, badge] = *route;
     auto &q = thread.queue;
-    if (server->mailbox.waiting + count > inbox_size ||
-        q.cq->tail - q.consumed + q.reserved + count > depth ||
-        outboxes[&thread - threads].sequence > last_sequence - count)
-        return false;
+    auto *receiver = server.receivers.first;
+    return server.mailbox.waiting + count <= inbox_size &&
+           (!receiver || (!receiver->links.next && !server.mailbox.waiting)) &&
+           q.cq->tail - q.consumed + q.reserved + count <= depth &&
+           outboxes[&thread - threads].sequence <= last_sequence - count;
+}
+
+Thread *send_all(Thread &thread, const Destination &route, const Submission *items, u32 count) {
+    const auto [server, badge] = route;
     auto *receiver = server->receivers.first;
-    if (receiver && (receiver->links.next || server->mailbox.waiting))
-        return false;
-    stats.submissions += count;
-    stats.in_flight += count;
+    auto &cpu = local();
+    cpu.submitted += count;
+    cpu.accepted += count;
     u32 i = 0;
     if (receiver) {
         Publication output(receiver->queue);
         while (i < count && output.room())
             deliver(thread, server, badge, items[i++], {}, &output);
-        output.commit();
-        receiver->unblock(0);
     }
     for (; i < count; ++i)
         deliver(thread, server, badge, items[i], {}, nullptr);
-
-    return true;
+    return receiver;
 }
 
-bool reply_batch(Process &server, const Submission *items, u32 count) {
-    auto *first = request(items[0].token);
-    if (!first || first->target != &server || first->delivery)
-        return false;
-    auto &origin = *first->origin;
-    auto &client = *origin.process;
-    if (&client == &server)
-        return false;
-    auto &queue = origin.queue;
-    for (u32 i = 1; i < count; ++i) {
+bool can_reply(Process &server, const Queue &queue, const Submission *items, u32 count) {
+    for (u32 i = 0; i < count; ++i) {
         const auto &r = queue.pending[items[i].token & 255];
         if (r.token != items[i].token || !r.token || r.target != &server || r.delivery)
             return false;
     }
-    stats.replies += count;
-    stats.in_flight -= count;
+    return true;
+}
+
+void reply_all(Queue &queue, const Submission *items, u32 count) {
+    auto &cpu = local();
+    cpu.replied += count;
+    cpu.completed += count;
     Publication output(queue);
     for (u32 i = 0; i < count; ++i) {
         const auto &item = items[i];
@@ -333,13 +333,41 @@ bool reply_batch(Process &server, const Submission *items, u32 count) {
         unlink(r);
         output.response(cookie, item.status, item.message);
     }
-    output.commit();
+}
+
+bool send_batch(Thread &thread, const Submission *items, u32 count) {
+    auto &client = *thread.process;
+    const auto route = destination(client, items[0].port);
+    if (!route || route->server == &client || !can_send(thread, *route->server, count))
+        return false;
+    if (auto *receiver = send_all(thread, *route, items, count))
+        receiver->unblock(0);
+    return true;
+}
+
+bool reply_batch(Process &server, const Submission *items, u32 count) {
+    auto *first = request(items[0].token);
+    if (!first || first->target != &server || first->delivery)
+        return false;
+    auto &origin = *first->origin;
+    if (origin.process == &server || !can_reply(server, origin.queue, items, count))
+        return false;
+    reply_all(origin.queue, items, count);
     if (origin.phase == Phase::event)
         origin.unblock(0);
-
     return true;
 }
 } // namespace
+
+Statistics collect_stats() {
+    auto result = stats;
+    for (const auto &cpu : batches) {
+        result.submissions += cpu.submitted;
+        result.replies += cpu.replied;
+        result.in_flight += cpu.accepted - cpu.completed;
+    }
+    return result;
+}
 
 Event &Mailbox::enqueue(Request &r) {
     if (waiting == inbox_size || r.delivery)
@@ -384,25 +412,78 @@ void pump(Process &process) {
     }
 }
 
-i64 enter(Thread &thread, bool wait, u64 timeout, Guard &state) {
+PendingBatch::PendingBatch(Thread &thread) : caller_(thread) {
     auto &q = thread.queue;
-    const u32 head = q.cq->submitted;
-    const u32 end = __atomic_load_n(&q.sq->tail, __ATOMIC_ACQUIRE);
-    const u32 count = end - head;
+    head_ = q.cq->submitted;
+    count_ = __atomic_load_n(&q.sq->tail, __ATOMIC_ACQUIRE) - head_;
+    auto &batch = local();
+    items_ = batch.items;
+    uniform_ = false;
+    if (!count_ || count_ > depth)
+        return;
+    // Freeze the entire prefix before taking shared scheduler state.
+    const auto start = head_ % depth;
+    const auto first = min(count_, depth - start);
+    memcpy(batch.items, q.sq->entries + start, first * sizeof(Submission));
+    if (first < count_)
+        memcpy(batch.items + first, q.sq->entries, (count_ - first) * sizeof(Submission));
+    uniform_ = batch.uniform(count_);
+}
+
+Thread *PendingBatch::try_transfer(unsigned cpu) {
+    if (!uniform_)
+        return nullptr;
+    // The gate stabilizes membership, CPU assignment, handles and lifetime.
+    // Restrict the mutable part of the transaction to this CPU's threads.
+    const auto eligible = [](const Process &p) {
+        return p.life == Life::running && p.thread_count == 1;
+    };
+    auto &p = *caller_.process;
+    if (!eligible(p) || p.supervisor || p.devices || p.notifications || p.mailbox.waiting)
+        return nullptr;
+    const bool sending = items_[0].action == SubmissionKind::request;
+    Destination route{};
+    u32 slot;
+    if (sending) {
+        const auto port = destination(p, items_[0].port);
+        if (!port || !eligible(*port->server))
+            return nullptr;
+        route = *port;
+        slot = route.server->members.first();
+    } else {
+        slot = (items_[0].token >> 8) & 255;
+    }
+    if (slot >= max_threads)
+        return nullptr;
+    auto &other = threads[slot];
+    auto *target = other.process;
+    if (!target || target == &p || !eligible(*target) || !target->members.contains(slot) ||
+        other.cpu != cpu || other.phase != Phase::event || !(other.affinity & (1ull << cpu)))
+        return nullptr;
+
+    auto &q = caller_.queue;
+    if (q.reserved || !q.refresh() || q.consumed != q.cq->tail)
+        return nullptr;
+    if (sending) {
+        if (target->receivers.first != &other || !can_send(caller_, *target, count_))
+            return nullptr;
+        send_all(caller_, route, items_, count_);
+    } else {
+        if (!can_reply(p, other.queue, items_, count_))
+            return nullptr;
+        reply_all(other.queue, items_, count_);
+    }
+    __atomic_store_n(&q.cq->submitted, head_ + count_, __ATOMIC_RELEASE);
+    return &other;
+}
+
+i64 PendingBatch::enter(bool wait, u64 timeout, TaskGuard &state) {
+    auto &thread = caller_;
+    auto &q = thread.queue;
+    const auto *items = items_;
+    const auto head = head_, count = count_;
     if (count > depth)
         return result(Status::invalid);
-    // One thread owns this submission page. Freeze the entire prefix in
-    // at most two copies, before taking any shared scheduler state.
-    auto &batch = batches[arch::cpu()];
-    auto *items = batch.items;
-    if (count) {
-        const auto start = head % depth;
-        const auto first = min(count, depth - start);
-        memcpy(items, q.sq->entries + start, first * sizeof(Submission));
-        if (first < count)
-            memcpy(items + first, q.sq->entries, (count - first) * sizeof(Submission));
-    }
-    const bool uniform = batch.uniform(count);
     acquire_tasks(state);
     if (thread.process->life != Life::running)
         return result(Status::cancelled);
@@ -412,7 +493,7 @@ i64 enter(Thread &thread, bool wait, u64 timeout, Guard &state) {
     // A request reserves a credit for its reply. A queued reply needs a
     // credit only on rejection. Advance the shared cursor once per batch.
     u32 consumed = 0;
-    if (uniform && q.room()) {
+    if (uniform_ && q.room()) {
         const bool sent = items[0].action == SubmissionKind::request
                               ? send_batch(thread, items, count)
                               : reply_batch(*thread.process, items, count);
@@ -436,7 +517,7 @@ i64 enter(Thread &thread, bool wait, u64 timeout, Guard &state) {
                 });
             continue;
         }
-        ++stats.submissions;
+        ++local().submitted;
         auto status = submit(thread, sqe);
         if (status != Status::ok)
             Publication(q).response(sqe.cookie, status, {});
@@ -463,7 +544,7 @@ i64 respond(Process &server, u64 token, Status status, const Message &message) {
     if (message.length > max_text)
         return result(Status::invalid);
     complete(*r, status, message);
-    ++stats.replies;
+    ++local().replied;
     return 0;
 }
 
@@ -473,7 +554,7 @@ void abandon(Thread &thread, RetiredRegions &retired) {
         auto &request = q.pending[slot];
         withdraw(request, retired);
         unlink(request);
-        --stats.in_flight;
+        ++local().completed;
     });
 
     auto &server = *thread.process;

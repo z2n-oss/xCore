@@ -25,6 +25,7 @@ You can also run one case, for example `xmake test system/volume`.
 | `serial-contracts/uart` | UART service queue and interrupt behavior |
 | `ipc-contracts/ipc` | Ring credits, cancellation, grants, capability lifetime and reply tokens |
 | `local-contracts/local` | CPU-owned FIFO and concurrent remote posts |
+| `quiescence-contracts/quiescence` | Exclusive control and publication across eight concurrent CPU slots |
 | `shootdown-contracts/shootdown` | Translation invalidation, acknowledgment and departure |
 | `ownership/rollback` | VM rollback, reclamation and shared page publication |
 | `index-bench/indexes`, `scheduler-bench/scheduler` | Compare range, ready and timer indexes with reference models |

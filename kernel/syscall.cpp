@@ -3,7 +3,7 @@
 
 namespace kernel {
 namespace {
-i64 join(Thread &t, u64 id, Guard &state) {
+i64 join(Thread &t, u64 id, TaskGuard &state) {
     auto *other = find_thread(t, id);
     if (!other || other == &t)
         return result(Status::invalid);
@@ -23,7 +23,7 @@ i64 join(Thread &t, u64 id, Guard &state) {
     return 0;
 }
 
-i64 wait_word(Thread &t, u64 va, u32 expected, u64 timeout, Guard &state) {
+i64 wait_word(Thread &t, u64 va, u32 expected, u64 timeout, TaskGuard &state) {
     if (va % sizeof(u32))
         return result(Status::invalid);
     const auto pa = t.process->space.physical(va);
@@ -47,7 +47,7 @@ i64 wait_word(Thread &t, u64 va, u32 expected, u64 timeout, Guard &state) {
     return 0;
 }
 
-i64 wake_word(Process &p, u64 va, usize limit, Guard &state) {
+i64 wake_word(Process &p, u64 va, usize limit, TaskGuard &state) {
     if (va % sizeof(u32) || !limit)
         return result(Status::invalid);
     const auto *area = p.space.lookup(va);
@@ -64,7 +64,7 @@ i64 wake_word(Process &p, u64 va, usize limit, Guard &state) {
     return wake_waiters(p, va, shared, limit);
 }
 
-i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
+i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
     auto &p = *t.process;
     const auto call = Call(frame.rax);
     const auto a = frame.rdi, b = frame.rsi, c = frame.rdx;
@@ -107,7 +107,7 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
         auto status = call == Call::unmap ? p.space.unmap(a, b, false, cancel ? &removed : nullptr)
                                           : p.space.protect(a, b, Access(c), call == Call::seal);
         if (status == Status::ok && cancel) {
-            Guard tasks(scheduler_lock);
+            TaskGuard tasks(scheduler_lock);
             p.cancel_waits(a, b);
         }
         return result(status);
@@ -191,7 +191,7 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
     case Call::join:
         return join(t, a, state);
     case Call::stats: {
-        auto snapshot = stats;
+        auto snapshot = collect_stats();
         state.reset();
         read_cpu_stats(snapshot);
         snapshot.parallel_peak = peak_users();
@@ -221,7 +221,7 @@ i64 invoke(Thread &t, const arch::Frame &frame, Guard &state) {
 
 // A live thread pins its ring pages and task slot until dispatch. These
 // calls need no walk of the caller's memory and cannot change I/O leases.
-bool handle_control(Thread &t, arch::Frame &frame, Guard &state) {
+bool handle_control(Thread &t, arch::Frame &frame, TaskGuard &state) {
     auto &p = *t.process;
     const auto a = frame.rdi, b = frame.rsi;
     const auto route = [&](auto work) {
@@ -230,9 +230,6 @@ bool handle_control(Thread &t, arch::Frame &frame, Guard &state) {
         return true;
     };
     switch (Call(frame.rax)) {
-    case Call::enter:
-        frame.rax = enter(t, a != 0, b, state);
-        return true;
     case Call::affinity:
         return route([&]() -> i64 {
             auto *other = find_thread(t, a);
@@ -266,7 +263,7 @@ bool handle_control(Thread &t, arch::Frame &frame, Guard &state) {
     }
 }
 
-void handle_syscall(Thread &t, arch::Frame &frame, Guard &state) {
+void handle_syscall(Thread &t, arch::Frame &frame, TaskGuard &state) {
     frame.rax = invoke(t, frame, state);
 }
 } // namespace kernel
