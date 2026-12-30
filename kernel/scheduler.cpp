@@ -1,5 +1,7 @@
 #include "trace.hpp"
 #include "sync.hpp"
+#include "index/ready.hpp"
+#include "index/deadlines.hpp"
 #include "core.hpp"
 #include "arch/x86_64/instructions.hpp"
 
@@ -9,11 +11,21 @@ struct alignas(64) Cpu {
     Thread *current;
     u64 active_root;
     u64 fs_base;
-    bool idle;
 };
 
 Cpu cpus[arch::max_cpus];
-u64 sequence;
+u32 idle_cpus;
+constinit index::Ready<max_threads, arch::max_cpus> ready;
+constinit index::Deadlines<max_threads> timers;
+Waiters words[128];
+
+Waiters &bucket(const Process &p, u64 va, u64 shared_pa) {
+    // Private addresses stay stable across COW. Shared aliases use the
+    // object's physical word. Store full keys on waiters to resolve clashes.
+    const auto identity = shared_pa ? shared_pa : va ^ (u64(p.id) << 32);
+    return words[(identity * 0x9e3779b97f4a7c15ull) >> 57];
+}
+
 alignas(64) TicketLock scheduler_lock;
 
 struct Return {
@@ -55,26 +67,12 @@ bool query(arch::Frame &frame, const Thread &t, unsigned index) {
 }
 
 Thread *pick(unsigned cpu) {
-    Thread *best = nullptr;
 #ifdef XCORE_PROFILE
-    u32 eligible = 0, runnable = 0;
-    for (const auto &t : threads) {
-        if (t.phase == Phase::runnable && t.process->life == Life::running) {
-            ++runnable;
-            if (t.affinity & (1ull << cpu))
-                ++eligible;
-        }
-    }
-    trace::record(trace::Op::schedule, 0, cpu, runnable, eligible, arch::cpu_count());
+    trace::record(trace::Op::schedule, 0, cpu, ready.count(), ready.eligible(cpu),
+                  arch::cpu_count());
 #endif
-    for (auto &t : threads) {
-        if (t.phase != Phase::runnable || !(t.affinity & (1ull << cpu)) ||
-            t.process->life != Life::running)
-            continue;
-        if (!best || t.order < best->order)
-            best = &t;
-    }
-    return best;
+    const auto slot = ready.take(cpu);
+    return slot == max_threads ? nullptr : &threads[slot];
 }
 
 void tick(unsigned cpu) {
@@ -82,11 +80,12 @@ void tick(unsigned cpu) {
     if (cpu)
         return;
     __atomic_store_n(&stats.uptime_ms, stats.uptime_ms + arch::tick_ms, __ATOMIC_RELAXED);
-    for (auto &t : threads) {
-        if (t.phase != Phase::sleep && t.phase != Phase::word && t.phase != Phase::event)
-            continue;
-        if (t.deadline <= stats.uptime_ms)
-            t.unblock(t.phase == Phase::sleep ? 0 : result(Status::timeout));
+    for (;;) {
+        const auto slot = timers.expired(stats.uptime_ms);
+        if (slot == max_threads)
+            break;
+        auto &t = threads[slot];
+        t.unblock(t.phase == Phase::sleep ? 0 : result(Status::timeout));
     }
 }
 
@@ -99,8 +98,8 @@ Return dispatch(Thread *next, u32 previous_id) {
     if (switching && local.current && local.current->phase != Phase::unused)
         local.current->fpu.save();
     local.current = next;
-    local.idle = !next;
     if (!next) {
+        idle_cpus |= 1u << index;
         arch::select_io({});
         return {};
     }
@@ -153,28 +152,73 @@ void reschedule(unsigned cpu) {
     arch::wake(cpu);
 }
 
+void configure_scheduler() {
+    ready.configure(arch::cpu_count());
+}
+
 void make_ready(Thread &thread) {
     thread.phase = Phase::runnable;
-    thread.order = ++sequence;
-    for (unsigned i = 0; i < arch::cpu_count(); ++i) {
-        if (cpus[i].idle && (thread.affinity & (1ull << i)) && i != arch::cpu()) {
-            cpus[i].idle = false;
-            arch::wake(i);
-            break;
-        }
+    ready.push(&thread - threads, thread.affinity);
+    if (const auto idle = idle_cpus & thread.affinity) {
+        const auto target = __builtin_ctzll(idle);
+        idle_cpus &= ~(1u << target);
+        arch::wake(target);
     }
 }
 
+usize wake_waiters(Process &p, u64 va, u64 shared_pa, usize limit) {
+    usize count = 0;
+    for (auto *t = bucket(p, va, shared_pa).first; t;) {
+        auto *next = t->links.next;
+        if (t->word_pa == shared_pa && (shared_pa || (t->process == &p && t->word_va == va))) {
+            t->unblock(0);
+            if (++count == limit)
+                break;
+        }
+        t = next;
+    }
+    return count;
+}
+
+void Thread::detach() {
+    const auto slot = this - threads;
+    if (phase == Phase::runnable)
+        ready.erase(slot);
+    if (wait_queue) {
+        wait_queue->erase(*this);
+        wait_queue = nullptr;
+    }
+    if (phase == Phase::word)
+        process->word_waits.erase(slot);
+    if (waiting_for) {
+        waiting_for->waiter = nullptr;
+        waiting_for = nullptr;
+    }
+    timers.erase(slot);
+}
+
 void Thread::unblock(i64 value) {
-    if (process->life != Life::running)
-        return;
-    frame.rax = value;
-    make_ready(*this);
+    detach();
+    if (process->life == Life::running) {
+        frame.rax = value;
+        make_ready(*this);
+    }
 }
 
 void Thread::block(Phase reason, u64 timeout) {
+    const auto slot = this - threads;
     phase = reason;
-    deadline = timeout >= forever - stats.uptime_ms ? forever : stats.uptime_ms + timeout;
+    if (reason == Phase::word) {
+        wait_queue = &bucket(*process, word_va, word_pa);
+        process->word_waits.give(slot);
+    }
+    // With every credit already reserved, only a response can wake us.
+    if (reason == Phase::event && queue.room())
+        wait_queue = &process->receivers;
+    if (wait_queue)
+        wait_queue->push(*this);
+    if (timeout < forever - stats.uptime_ms)
+        timers.set(slot, stats.uptime_ms + timeout);
 }
 
 [[noreturn]] void enter_scheduler() {
@@ -214,7 +258,7 @@ static Return transition(arch::Frame *frame) {
         panic("kernel exception");
     }
     Guard guard(scheduler_lock);
-    local.idle = false;
+    idle_cpus &= ~(1u << index);
     auto *p = current ? current->process : nullptr;
     const auto previous = current ? current->id : 0;
     if (current)

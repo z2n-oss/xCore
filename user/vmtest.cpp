@@ -101,6 +101,30 @@ bool objects() {
            alias->protect(Access::read_execute) == Status::denied;
 }
 
+// Force a split in the backing index, then fault through a second view
+// after the original handle and mapping have both been released.
+bool scattered() {
+    constexpr u64 count = 256, pages = 1ull << 25;
+    auto object = create_memory(pages);
+    if (!object)
+        return false;
+    auto source = Mapping::map(object->get(), true);
+    auto alias = Mapping::map(object->get(), false);
+    if (!source || !alias)
+        return false;
+    object->reset();
+    auto offset = [](u64 i) { return (i * 0x145773ull % pages) * page_size; };
+    auto *data = source->data<volatile u8>();
+    for (u64 i = 0; i < count; ++i)
+        data[offset(i)] = u8(i ^ 0x3d);
+    source->reset();
+    auto *other = alias->data<volatile u8>();
+    for (u64 i = 0; i < count; ++i)
+        if (other[offset(i)] != u8(i ^ 0x3d))
+            return false;
+    return true;
+}
+
 bool snapshots() {
     auto source = Mapping::allocate(4);
     if (!source)
@@ -255,6 +279,10 @@ int app_main(const abi::Startup &startup) {
         line(text.append(ok ? "PASS " : "FAIL ").append(check.name).c_str());
         if (!ok)
             return 2;
+    }
+    if (equal(startup.args, "stress") && !scattered()) {
+        line("FAIL scattered shared pages");
+        return 3;
     }
     if (equal(startup.args, "stress") && !fragmented()) {
         line("FAIL fragmented ranges");

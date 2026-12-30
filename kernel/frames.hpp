@@ -1,4 +1,5 @@
 #pragma once
+#include "sync.hpp"
 #include <xc/boot.hpp>
 #include <xc/ownership.hpp>
 #include <new>
@@ -13,6 +14,7 @@ template <class T = u8> T *direct(u64 pa) {
 void initialize(const boot::Info &info);
 u64 kernel_root();
 u64 allocate();
+u64 duplicate(u64 source);
 void retain(u64 pa);
 bool unique(u64 pa);
 void release(u64 pa);
@@ -46,6 +48,7 @@ template <class T> class Pool {
 
     static_assert(sizeof(Slab) <= page_size && alignof(Slot) <= sizeof(usize));
     static inline Slab *first_{};
+    alignas(64) static inline TicketLock lock_;
 
     static void insert(Slab *slab) {
         slab->next = first_;
@@ -67,6 +70,7 @@ template <class T> class Pool {
   public:
     static void put(T *value) {
         value->~T();
+        Guard guard(lock_);
         auto *slot = reinterpret_cast<Slot *>(value);
         const auto va = align_down(reinterpret_cast<u64>(slot));
         auto *slab = reinterpret_cast<Slab *>(va);
@@ -76,6 +80,7 @@ template <class T> class Pool {
         slab->free = slot;
         if (!--slab->used) {
             unlink(slab);
+            guard.reset();
             slab->~Slab();
             release(va - boot::direct_base);
         }
@@ -84,6 +89,7 @@ template <class T> class Pool {
     using Item = UniqueResource<T *, put>;
 
     [[nodiscard]] static Item take() {
+        Guard guard(lock_);
         if (!first_) {
             auto pa = allocate();
             if (!pa)
@@ -101,6 +107,7 @@ template <class T> class Pool {
         if (!slab->free)
             unlink(slab);
         ++slab->used;
+        guard.reset();
         return Item{::new (&slot->value) T{}};
     }
 };

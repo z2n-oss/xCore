@@ -227,6 +227,13 @@ u64 allocate() {
     return 0;
 }
 
+u64 duplicate(u64 source) {
+    auto pa = allocate();
+    if (pa)
+        std::memcpy(direct(pa), direct(source), page_size);
+    return pa;
+}
+
 void retain(u64 pa) {
     require(refs(pa) != 0, "retain after free");
     ++refs(pa);

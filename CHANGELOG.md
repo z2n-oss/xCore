@@ -26,3 +26,5 @@
 - KVM trace collection, 29 range-index candidates, a packed interval index with allocation-free tree promotion and a guest fragmentation test.
 - Scope-bound acquisition and rollback for image loading, kernel reservations, shared regions, heap and TLS storage, service handles and test processes. Native VM tests exercise partial allocations and independent unmapping under pressure.
 - Direct returns for register-only queries, checked SYSRETQ, FPU saves on handoff, batched translation revocation, a syscall microbenchmark and processor-state tests.
+- Indexed scheduling and deadlines, direct task lookup, wait queues by address and event source, and hierarchical free-slot maps. Shared memory adapts its page index to object size.
+- Direct IPC delivery to waiting receivers, indexed outstanding calls, and guest checks for wait cancellation, shared aliases and simultaneous snapshot workloads.

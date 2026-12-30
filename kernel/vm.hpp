@@ -1,6 +1,7 @@
 #pragma once
 #include "tables.hpp"
 #include "index/packed.hpp"
+#include "index/pages.hpp"
 #include "index/binary.hpp"
 #include <xc/result.hpp>
 
@@ -10,8 +11,16 @@ namespace kernel::vm {
 class RegionRef;
 
 struct Region {
-    struct Chunk;
-    Chunk *chunks;
+    struct Backend {
+        static u64 allocate() { return vm::allocate(); }
+
+        static u64 *data(u64 pa) { return direct<u64>(pa); }
+
+        static void release(u64 pa) { vm::release(pa); }
+    };
+
+    index::Pages<Backend> pages;
+    TicketLock lock;
     u64 length;
     usize refs;
 

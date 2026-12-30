@@ -2,6 +2,7 @@
 #include "arch/x86_64/platform.hpp"
 #include "vm.hpp"
 #include "slots.hpp"
+#include "index/list.hpp"
 #include <xc/abi.hpp>
 #include <xc/archive.hpp>
 #include <xc/memory.hpp>
@@ -63,11 +64,32 @@ struct Capability {
     void clear(Process &owner, u32 index);
 };
 
+struct Delivery;
+
+// Each accepted call belongs to one origin slot and the target's list of
+// outstanding calls. Only requests still in the inbox hold a delivery.
 struct Request {
     Thread *origin;
     Process *target;
     u64 token, cookie;
-    bool delivered;
+    Delivery *delivery;
+    index::Links<Request> links;
+};
+
+struct Delivery {
+    Event event;
+    Request *request;
+    index::Links<Delivery> links;
+};
+
+struct Mailbox {
+    Slots<inbox_size> vacant;
+    Delivery messages[inbox_size];
+    index::List<Delivery> queued;
+    index::List<Request> active;
+
+    Event &enqueue(Request &r);
+    void remove(Delivery &message);
 };
 
 struct Queue {
@@ -75,11 +97,27 @@ struct Queue {
     Completions *cq;
     u32 consumed;
     u32 reserved;
+    Slots<depth> available;
     Request pending[depth];
     bool refresh();
     bool room() const;
-    void publish(const Event &event);
+
+    // Construct in the completion page. Only the release store makes a
+    // fully initialized event visible to its single user-mode consumer.
+    template <class F> bool publish(F write) {
+        if (!room())
+            panic("IPC credit accounting");
+        const u32 index = cq->tail;
+        if (!write(cq->entries[index % depth]))
+            return false;
+        __atomic_store_n(&cq->tail, index + 1, __ATOMIC_RELEASE);
+        return true;
+    }
+
+    void response(u64 cookie, Status status, const Message &message);
 };
+
+using Waiters = index::List<Thread>;
 
 enum class Phase : u8 { unused, runnable, executing, event, word, sleep, join, child, exited };
 
@@ -89,11 +127,11 @@ struct Thread {
     u32 id;
     u64 stack_base;
     u64 queue_base;
-    u32 wait_pid;
+    Process *waiting_for;
+    Waiters *wait_queue;
+    index::Links<Thread> links;
     u32 cpu;
     u64 affinity;
-    u64 order;
-    u64 deadline;
     u64 word_pa;
     u64 word_va;
     u64 thread_pointer;
@@ -103,6 +141,7 @@ struct Thread {
     arch::Fpu fpu;
     Queue queue;
 
+    void detach();
     void unblock(i64 value);
     void block(Phase reason, u64 timeout = forever);
     bool install(u64 entry, u64 arg);
@@ -110,7 +149,7 @@ struct Thread {
     void discard();
 };
 
-enum class Life : u8 { unused, running, stopping, zombie };
+enum class Life : u8 { unused, constructing, running, stopping, zombie };
 
 struct Process {
     Life life;
@@ -119,18 +158,20 @@ struct Process {
     arch::IoRange io;
     u32 devices;
     u32 executing;
-    u32 thread_count;
+    u32 thread_count, live_threads;
+    Slots<max_threads, false> members, word_waits;
+    Waiters receivers;
     vm::Space space;
     Capability handles[max_handles];
     Slots<max_handles> vacant;
     u64 startup;
     u64 stack_size;
-    u32 parent_id;
+    Process *parent;
+    Thread *waiter;
+    Slots<max_processes, false> children;
     u32 image;
-    bool birth_pending, exit_pending;
     Port *listener;
-    Event inbox[inbox_size];
-    u32 head, tail;
+    Mailbox mailbox;
     u32 interrupts;
     u64 notifications;
     Event death;
@@ -162,6 +203,11 @@ void release_device(Device &device, Process &p, Handle handle);
 extern Statistics stats;
 
 void bootstrap(const boot::Info &info);
+void configure_scheduler();
+Process *find_process(u64 pid);
+bool take_lifecycle(Event &event);
+Thread *find_thread(Thread &self, u64 id);
+usize wake_waiters(Process &p, u64 va, u64 shared_pa, usize limit);
 [[nodiscard]] Result<u32> launch(Process *parent, const Launch &spec);
 [[nodiscard]] Result<u32> new_thread(Process &process, u64 entry, u64 argument, u64 affinity);
 [[nodiscard]] Result<u32> fork_process(Thread &caller);

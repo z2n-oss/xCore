@@ -10,8 +10,9 @@ Process *supervisor;
 Statistics stats;
 
 namespace {
-u32 next_pid;
-u32 next_tid;
+Slots<max_processes> free_processes;
+Slots<max_threads> free_threads;
+Slots<max_processes, false> births, deaths;
 const boot::Archive *images;
 boot::Range volume;
 
@@ -32,7 +33,7 @@ bool publish(Process &process, const Startup &start) {
 
 Result<u32> prepare(Process &p, Process *parent, const Launch &spec) {
     Startup start{};
-    p.id = start.pid = ++next_pid;
+    start.pid = p.id;
     p.image = start.image = spec.image;
     memcpy(start.args, spec.args, sizeof(start.args));
     p.supervisor = !parent;
@@ -77,24 +78,118 @@ Result<u32> prepare(Process &p, Process *parent, const Launch &spec) {
     return p.id;
 }
 
-i64 collect(Process &child) {
-    child.parent_id = 0;
-    if (!child.exit_pending)
-        child.life = Life::unused;
-    const auto &event = child.death;
-    const auto fault = event.status == Status::fault ? u64(event.message.op) + 1 : 0;
-    return (fault << 32) | u32(event.message.args[0]);
+// IDs encode the slot and its generation. A slot whose next ID would wrap
+// is retired, so a delayed operation can never select a newer occupant.
+void recycle(Process &p) {
+    p.life = Life::unused;
+    if (p.id <= ~u32{} - max_processes && !free_processes.give(&p - processes))
+        panic("process slot already free");
 }
 
-Thread *available_thread() {
-    for (auto &thread : threads)
-        if (thread.phase == Phase::unused)
-            return &thread;
-    return nullptr;
+void rollback(Process *p) {
+    p->reset();
+    recycle(*p);
+}
+
+using NewProcess = UniqueResource<Process *, rollback>;
+
+NewProcess reserve_process() {
+    const auto slot = free_processes.take();
+    if (slot == max_processes)
+        return {};
+    auto &p = processes[slot];
+    p.life = Life::constructing;
+    p.id = p.id ? p.id + max_processes : slot + 1;
+    return NewProcess{&p};
+}
+
+void recycle_thread(Thread *thread) {
+    thread->phase = Phase::unused;
+    thread->process = nullptr;
+    if (thread->id <= ~u32{} - max_threads && !free_threads.give(thread - threads))
+        panic("thread slot already free");
+}
+
+using NewThread = UniqueResource<Thread *, recycle_thread>;
+
+NewThread reserve_thread(Process &p) {
+    const auto slot = free_threads.take();
+    if (slot == max_threads)
+        return {};
+    auto &t = threads[slot];
+    const auto id = t.id ? t.id + max_threads : slot + 1;
+    t = {};
+    t.id = id;
+    t.process = &p;
+    return NewThread{&t};
+}
+
+void start_thread(Thread *thread) {
+    auto &p = *thread->process;
+    p.members.give(thread - threads);
+    ++p.thread_count;
+    ++p.live_threads;
+    ++stats.threads;
+    make_ready(*thread);
+}
+
+void orphan(Process &child) {
+    const auto slot = &child - processes;
+    child.parent->children.erase(slot);
+    child.parent = nullptr;
+    child.waiter = nullptr;
+    if (child.life == Life::zombie && !deaths.contains(slot))
+        recycle(child);
+}
+
+i64 collect(Process &child) {
+    const auto &event = child.death;
+    const auto fault = event.status == Status::fault ? u64(event.message.op) + 1 : 0;
+    const auto value = (fault << 32) | u32(event.message.args[0]);
+    orphan(child);
+    return value;
 }
 } // namespace
 
+Process *find_process(u64 pid) {
+    if (!pid || pid > ~u32{})
+        return nullptr;
+    auto &p = processes[(pid - 1) % max_processes];
+    return p.life != Life::unused && p.life != Life::constructing && p.id == pid ? &p : nullptr;
+}
+
+Thread *find_thread(Thread &self, u64 id) {
+    if (!id)
+        return &self;
+    auto &t = threads[(id - 1) % max_threads];
+    return t.phase != Phase::unused && t.id == id && t.process == self.process ? &t : nullptr;
+}
+
+bool take_lifecycle(Event &event) {
+    const auto born = births.first();
+    const auto exited = deaths.first();
+    if (born == max_processes && exited == max_processes)
+        return false;
+    // A short-lived child may exit before init can read its birth record.
+    if (born <= exited) {
+        births.erase(born);
+        auto &p = processes[born];
+        event = {};
+        event.kind = Kind::forked;
+        event.source = p.id;
+        event.message.args[0] = p.image;
+    } else {
+        deaths.erase(exited);
+        auto &p = processes[exited];
+        event = p.death;
+        if (!p.parent)
+            recycle(p);
+    }
+    return true;
+}
+
 void bootstrap(const boot::Info &info) {
+    configure_scheduler();
     volume = info.archive;
     images = vm::direct<boot::Archive>(volume.start);
     if (!images->valid(volume.size))
@@ -119,16 +214,13 @@ Result<u32> launch(Process *parent, const Launch &spec) {
         return std::unexpected(Status::denied);
     if (spec.image >= images->count || spec.args[max_args - 1])
         return std::unexpected(Status::invalid);
-    for (auto &p : processes) {
-        if (p.life != Life::unused)
-            continue;
-        ScopeExit rollback{[&] { p.reset(); }};
-        auto status = prepare(p, parent, spec);
-        if (status)
-            rollback.release();
-        return status;
-    }
-    return std::unexpected(Status::limit);
+    auto p = reserve_process();
+    if (!p)
+        return std::unexpected(Status::limit);
+    auto status = prepare(*p, parent, spec);
+    if (status)
+        (void)p.release();
+    return status;
 }
 
 bool Thread::install_rings(u64 address) {
@@ -178,21 +270,15 @@ Result<u32> new_thread(Process &p, u64 entry, u64 arg, u64 mask) {
         return std::unexpected(Status::limit);
     if (!mask || mask >> arch::cpu_count() || !p.space.physical(entry, Access::execute))
         return std::unexpected(Status::invalid);
-    auto *t = available_thread();
-    if (!t)
+    auto thread = reserve_thread(p);
+    if (!thread)
         return std::unexpected(Status::limit);
-    *t = {};
-    t->process = &p;
-    t->id = ++next_tid;
-    t->affinity = mask;
-    ScopeExit rollback{[&] { t->process = nullptr; }};
-    if (!t->install(entry, arg))
+    thread->affinity = mask;
+    if (!thread->install(entry, arg))
         return std::unexpected(Status::no_memory);
-    rollback.release();
-    ++stats.threads;
-    ++p.thread_count;
-    make_ready(*t);
-    return t->id;
+    const auto id = thread->id;
+    start_thread(thread.release());
+    return id;
 }
 
 Result<u32> fork_process(Thread &caller) {
@@ -203,89 +289,80 @@ Result<u32> fork_process(Thread &caller) {
     if (!q.refresh() || q.reserved || q.cq->tail != q.consumed ||
         __atomic_load_n(&q.sq->tail, __ATOMIC_ACQUIRE) != q.cq->submitted)
         return std::unexpected(Status::busy);
-    auto *t = available_thread();
+    auto process = reserve_process();
+    if (!process)
+        return std::unexpected(Status::limit);
+    auto &child = *process;
+    auto t = reserve_thread(child);
     if (!t)
         return std::unexpected(Status::limit);
-    for (auto &child : processes) {
-        if (child.life != Life::unused)
-            continue;
-        child.id = ++next_pid;
-        child.image = parent.image;
-        child.startup = parent.startup;
-        child.stack_size = parent.stack_size;
-        *t = {};
-        t->process = &child;
-        ScopeExit rollback{[&] {
-            t->process = nullptr;
-            child.reset();
-        }};
-        Startup start{};
-        if (!parent.space.fetch(parent.startup, start))
-            panic("missing process startup record");
-        start.pid = child.id;
-        // Keep user pointers, thread-local state and the calling stack valid.
-        // Queue contents and kernel reply credits belong to the parent.
-        if (child.space.create(false))
-            trace::record(trace::Op::open, child.space.root(), child.image);
-        if (!child.space.root() || !parent.space.clone_into(child.space) ||
-            !publish(child, start) || !t->install_rings(caller.queue_base))
-            return std::unexpected(Status::no_memory);
-        rollback.release();
-        child.vacant = parent.vacant;
-        for (usize i = 0; i < max_handles; ++i) {
-            auto &cap = child.handles[i];
-            cap = parent.handles[i];
-            if (cap.kind == Object::none)
-                continue;
-            if (cap.kind == Object::region)
-                cap.region->retain();
-            else
-                ++cap.port->refs;
-            ++stats.handles;
-        }
-        t->id = ++next_tid;
-        t->affinity = caller.affinity;
-        t->stack_base = caller.stack_base;
-        t->thread_pointer = caller.thread_pointer;
-        // The live parent still owns the hardware registers.
-        t->fpu.save();
-        t->frame = caller.frame;
-        t->frame.rax = 0;
-        child.life = Life::running;
-        child.parent_id = parent.id;
-        child.birth_pending = true;
-        child.thread_count = 1;
-        ++stats.processes;
-        ++stats.threads;
-        ++stats.forks;
-        make_ready(*t);
-        pump(*supervisor);
-        return child.id;
-    }
-    return std::unexpected(Status::limit);
+    child.image = parent.image;
+    child.startup = parent.startup;
+    child.stack_size = parent.stack_size;
+    Startup start{};
+    if (!parent.space.fetch(parent.startup, start))
+        panic("missing process startup record");
+    start.pid = child.id;
+    // Keep user pointers, thread-local state and the calling stack valid.
+    // Queue contents and kernel reply credits belong to the parent.
+    if (child.space.create(false))
+        trace::record(trace::Op::open, child.space.root(), child.image);
+    if (!child.space.root() || !parent.space.clone_into(child.space) || !publish(child, start) ||
+        !t->install_rings(caller.queue_base))
+        return std::unexpected(Status::no_memory);
+    child.vacant = parent.vacant;
+    // Inherit stale generations as well as live capabilities.
+    memcpy(child.handles, parent.handles, sizeof(child.handles));
+    child.vacant.allocated([&](unsigned i) {
+        auto &cap = child.handles[i];
+        if (cap.kind == Object::none)
+            return;
+        if (cap.kind == Object::region)
+            cap.region->retain();
+        else
+            ++cap.port->refs;
+        ++stats.handles;
+    });
+    t->affinity = caller.affinity;
+    t->stack_base = caller.stack_base;
+    t->thread_pointer = caller.thread_pointer;
+    // The live parent still owns the hardware registers.
+    t->fpu.save();
+    t->frame = caller.frame;
+    t->frame.rax = 0;
+    child.life = Life::running;
+    child.parent = &parent;
+    const auto slot = &child - processes;
+    parent.children.give(slot);
+    births.give(slot);
+    ++stats.processes;
+    ++stats.forks;
+    start_thread(t.release());
+    (void)process.release();
+    pump(*supervisor);
+    return child.id;
 }
 
 i64 wait_process(Thread &caller, u64 pid) {
-    for (auto &child : processes) {
-        if (child.life == Life::unused || child.parent_id != caller.process->id || child.id != pid)
-            continue;
-        if (child.life == Life::zombie)
-            return collect(child);
-        for (auto &thread : threads)
-            if (thread.phase == Phase::child && thread.wait_pid == pid)
-                return result(Status::busy);
-        caller.wait_pid = pid;
-        caller.block(Phase::child);
-        return 0;
-    }
-    return result(Status::missing);
+    auto *child = find_process(pid);
+    if (!child || child->parent != caller.process)
+        return result(Status::missing);
+    if (child->life == Life::zombie)
+        return collect(*child);
+    if (child->waiter)
+        return result(Status::busy);
+    child->waiter = &caller;
+    caller.waiting_for = child;
+    caller.block(Phase::child);
+    return 0;
 }
 
 void Process::cancel_waits(u64 base, u64 bytes) {
-    for (auto &t : threads)
-        if (t.phase == Phase::word && t.process == this && t.word_va >= base &&
-            t.word_va - base < bytes)
+    word_waits.each([&](unsigned slot) {
+        auto &t = threads[slot];
+        if (t.word_va >= base && t.word_va - base < bytes)
             t.unblock(result(Status::cancelled));
+    });
 }
 
 void Thread::discard() {
@@ -295,8 +372,8 @@ void Thread::discard() {
         panic("incomplete thread mapping");
     --process->thread_count;
     --stats.threads;
-    phase = Phase::unused;
-    process = nullptr;
+    process->members.erase(this - threads);
+    recycle_thread(this);
 }
 
 void end_thread(Thread &t, i32 status) {
@@ -308,10 +385,8 @@ void end_thread(Thread &t, i32 status) {
         t.joiner->unblock(u32(status));
         t.discard();
     }
-    for (auto &peer : threads)
-        if (peer.process == owner && peer.phase != Phase::exited)
-            return;
-    owner->stop(status);
+    if (!--owner->live_threads)
+        owner->stop(status);
 }
 
 void Process::stop(i32 code, const arch::Frame *fault, u64 address) {
@@ -340,64 +415,45 @@ void Process::stop(i32 code, const arch::Frame *fault, u64 address) {
         death.message.args[2] = address;
         death.message.args[3] = fault->error;
     }
-    for (auto &t : threads)
-        if (t.process == this && t.phase == Phase::executing && t.cpu != arch::cpu())
+    members.each([&](unsigned slot) {
+        auto &t = threads[slot];
+        t.detach();
+        if (t.phase == Phase::executing && t.cpu != arch::cpu())
             reschedule(t.cpu);
+    });
     if (!executing)
         reclaim();
 }
 
 void Process::reset() {
-    for (auto &cap : handles)
-        cap.clear(*this, &cap - handles);
+    vacant.allocated([&](unsigned slot) { handles[slot].clear(*this, slot); });
     space.destroy();
-    head = tail = executing = thread_count = 0;
+    executing = thread_count = live_threads = 0;
     startup = stack_size = 0;
-    parent_id = 0;
-    birth_pending = exit_pending = false;
     interrupts = 0;
     notifications = 0;
     supervisor = false;
     listener = nullptr;
-    life = Life::unused;
 }
 
 void Process::reclaim() {
     if (executing)
         panic("reclaim of active address space");
     disconnect(*this);
-    for (auto &t : threads) {
-        if (t.process != this)
-            continue;
+    members.each([&](unsigned slot) {
+        auto &t = threads[slot];
         abandon(t);
-        t.phase = Phase::unused;
-        t.process = nullptr;
+        members.erase(slot);
+        recycle_thread(&t);
         --stats.threads;
-    }
-    for (auto &child : processes) {
-        if (child.parent_id != id)
-            continue;
-        child.parent_id = 0;
-        if (child.life == Life::zombie && !child.exit_pending)
-            child.life = Life::unused;
-    }
-    const auto parent = parent_id;
-    const auto announce = birth_pending;
+    });
+    children.each([](unsigned slot) { orphan(processes[slot]); });
     reset();
-    parent_id = parent;
-    birth_pending = announce;
     life = Life::zombie;
-    exit_pending = true;
+    deaths.give(this - processes);
     --stats.processes;
-    if (parent_id) {
-        for (auto &thread : threads) {
-            if (thread.phase == Phase::child && thread.wait_pid == id &&
-                thread.process->id == parent_id) {
-                thread.unblock(collect(*this));
-                break;
-            }
-        }
-    }
+    if (auto *joiner = waiter)
+        joiner->unblock(collect(*this));
     pump(*kernel::supervisor);
 }
 } // namespace kernel

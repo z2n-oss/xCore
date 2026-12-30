@@ -264,7 +264,7 @@ u64 Space::populate(const Area &area, u64 page) {
     if (!pages_.insert(page, pa, area.access, owned))
         return 0;
     (void)frame.release();
-    ++counters.demand_faults;
+    __atomic_fetch_add(&counters.demand_faults, 1, __ATOMIC_RELAXED);
     return pa;
 }
 

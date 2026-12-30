@@ -70,3 +70,72 @@ and local coalescing as well as the index. Independent guest runs are noisy.
 | --- | ---: | ---: | ---: |
 | 8c4b110 with the new test | 6653 | 42507 | 30662 |
 | Inline 127 with tree promotion | 3185 | 5503 | 4797 |
+
+## Ready threads and timers
+
+```sh
+xmake build scheduler-bench
+XCORE_BENCH_CPU=5 build/release/scheduler-bench four.trace eight.trace 3391 > scheduler.csv
+```
+
+Use the two profile outputs above for `four.trace` and `eight.trace`. Each
+scheduling decision records the requesting CPU, number of runnable threads
+and number eligible. [Replay](scheduler.csv) reconstructs two possible
+affinity distributions. Thread identities and queue history are synthetic.
+Medians below are host nanoseconds per operation, including changes to the
+ready set. None of the host timings include a real context switch.
+
+A compact queue holds up to eight slot and mask pairs. Larger sets promote
+to shared and CPU-specific FIFO queues, with arrival order breaking ties.
+The compact implementation measured 2.23 to 2.37 ns on both reconstructions
+against 25.75 to 27.66 for a slot scan. A single FIFO was close for small
+sets, but took 180.30 ns with 96 ineligible threads against 2.07 for the
+selected queue. The latter costs 2,664 bytes across all eight CPUs.
+
+A 912-byte tournament tree indexes deadlines directly by thread slot. Each
+change visits at most seven levels. A tick checks the minimum first. The
+synthetic tests include expirations, cancellations and reinsertion.
+
+| Pattern | Scan per tick | Binary heap | Tournament |
+| --- | ---: | ---: | ---: |
+| Two random timers | 27.18 | **1.27** | 2.75 |
+| 96 random timers | 10.17 | 9.42 | **4.90** |
+| 96 simultaneous timers | **4.29** | 7.24 | 4.40 |
+| 16 rearms per tick, 96 timers | **4.37** | 15.67 | 8.32 |
+
+The heap wins for a few timers. A scan amortizes well when almost every
+tick changes many timers. The tournament bounds cancellation and avoids
+scanning all 96 thread slots on a quiet tick.
+
+## Slots and shared pages
+
+```sh
+xmake build pages-bench
+XCORE_BENCH_CPU=7 build/release/pages-bench four.trace 42 > pages-4.csv
+XCORE_BENCH_CPU=7 build/release/pages-bench eight.trace 97531 > pages-8.csv
+```
+
+The [first replay](pages-4.csv) and [second replay](pages-8.csv) use recorded
+handle slot numbers to model occupancy and group shared page accesses by
+object size. Neither profile carries object identities. The frame allocation
+and large sparse cases are synthetic. Byte counts cover index storage and
+exclude data pages.
+
+| Workload | Previous method | Selected method | Host ns/op, previous → selected |
+| --- | --- | --- | ---: |
+| Handle slots | Scan | One bitmap word | 2.12 → 1.21 |
+| Dense frame sequence | Word cursor | Hierarchical bitmap | 1.63 → 1.79 |
+| Sparse frame sequence | Word cursor | Hierarchical bitmap | 24.21 → 3.00 |
+| Alternate ends of 4 GiB | Word cursor | Hierarchical bitmap | 1088.82 → 3.48 |
+| 237 shared page probes | Chunk list | Adaptive index | 2.13 → 1.46 |
+| Build and drop 768 scattered pages | Chunk list | Adaptive index | 2128.38 → 114.66 |
+
+The frame summary adds 2,080 bytes to a cursor for 1,048,576 frames.
+A free list can be faster for reuse, costs about 4 MiB at this size and
+gives up lowest-slot allocation. Shared objects store up to two page
+addresses inline, use radix pages up to 2 GiB, and split hashed leaves
+by a distinguishing three-bit digit for larger objects. In the scattered
+case the chosen index needed 36,896 bytes against 7,303,200 for two-root
+radix. Fixed hash tables also performed well on this distribution. The
+splitting implementation bounds probe lengths without a fixed capacity
+for the entire object. A failed split leaves previous mappings intact.

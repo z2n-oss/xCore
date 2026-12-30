@@ -134,6 +134,7 @@ bool take_interrupt(Process &p, Event &event) {
         return false;
     const auto line = __builtin_ctz(p.interrupts);
     p.interrupts &= p.interrupts - 1;
+    event = {};
     event.kind = Kind::interrupt;
     event.badge = lines[line]->lease.value;
     event.message.args[0] = line;

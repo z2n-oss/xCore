@@ -115,17 +115,16 @@ u64 PageTable::acquire(u64 va, bool writing, bool allow_allocation) {
         if (!unique(pa)) {
             if (!allow_allocation)
                 return 0;
-            auto copy = allocate();
+            auto copy = duplicate(pa);
             if (!copy)
                 return 0;
-            memcpy(direct(copy), direct(pa), page_size);
             // Retire the old translation on every processor before substituting
             // another frame at this virtual address.
             synchronize(root_);
             *entry = leaf(copy, Access::read_write, true);
             release(pa);
             pa = copy;
-            ++counters.cow_copies;
+            __atomic_fetch_add(&counters.cow_copies, 1, __ATOMIC_RELAXED);
         } else {
             *entry |= writable;
         }

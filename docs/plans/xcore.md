@@ -23,7 +23,7 @@ and verify it with C++26, assembly, Clang/LLVM, xmake and headless QEMU.
       paging, COW, fork, user TLS and dynamic linking.
 - [x] Move I/O and interrupt assignments to user space and authorize privileged calls with explicit handles.
 - [x] Compile service definitions into the boot archive, implement supervision and test long-running services, one-shot jobs and periodic jobs.
-- [ ] Capture actual operation traces, compare indexing strategies and quantify their trade-offs.
+- [x] Capture actual operation traces, compare indexing strategies and quantify their trade-offs.
 - [ ] Index memory, task, wait and IPC paths. Narrow lock scope, run independent kernel work in parallel and measure it.
 - [ ] Verify the agreed system and document how to reproduce the checks.
 
@@ -85,7 +85,8 @@ results at each layer.
 | Range benchmarks and fragmented VM | All eight KVM release checks passed. Compared 29 indexes on four and eight CPU recordings. The selected inline index and local edits reduced the guest median split and conflict pair from 42,507 to 5,503 ticks. |
 | Ownership review | Nine KVM and host checks passed, including fault injection in the production VM and RAII cleanup after failed links. The range candidates and core rollback cases also passed ASan, UBSan and LeakSanitizer. |
 | System-call entry and return | 13 measurements on two KVM CPUs, three runs each. Median self query fell from 1,398 to 204 ticks with 52 ticks of instrumentation. Two- and four-CPU register checks passed, including a four-CPU TCG fallback boot. |
+| Index integration and IPC delivery | All eleven KVM and host tests passed, including queue saturation, 12 waiters, stale IDs, 256 scattered shared pages and 2/4 CPU workloads. Ownership, scheduler and page-index models passed ASan, UBSan and LeakSanitizer. |
 
 ## Agent handoff
 
-Integrate indexed ready, deadline, wait and memory data structures, split locking and verify concurrent kernel work.
+Separate VM work from dispatch, shorten event paths and verify actual concurrent kernel work.

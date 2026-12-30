@@ -1,0 +1,227 @@
+#include "protocol.hpp"
+#include <xc/objects.hpp>
+#include <xc/thread.hpp>
+
+namespace {
+using namespace services;
+using abi::Call;
+constexpr u64 watchdog_ms = 10000;
+constexpr usize all = ~usize{};
+
+// A cancelled mapping may be gone by the time the owner cleans up.
+i64 wake(u64 address, usize count = all) {
+    return detail::invoke(Call::wake_word, address, count);
+}
+
+class Waiters {
+    struct Worker {
+        u64 address{};
+        Status expected{};
+        u32 phase{}, stopping{};
+        Thread thread;
+
+        static i32 park(void *arg) {
+            auto &self = *static_cast<Worker *>(arg);
+            __atomic_store_n(&self.phase, 1, __ATOMIC_RELEASE);
+            if (__atomic_load_n(&self.stopping, __ATOMIC_ACQUIRE))
+                return i32(Status::cancelled);
+            const auto rc = detail::invoke(Call::wait_word, self.address, 0, watchdog_ms);
+            __atomic_store_n(&self.phase, 2, __ATOMIC_RELEASE);
+            return i32(rc);
+        }
+    };
+
+    static constexpr unsigned capacity = 12;
+    Worker workers_[capacity];
+    unsigned used_{};
+
+  public:
+    ~Waiters() {
+        // Release partial batches before Thread destructors join. Each wait
+        // also has a deadline in case a failed test lost a wake.
+        for (auto &worker : workers_)
+            if (worker.thread.id()) {
+                __atomic_store_n(&worker.stopping, 1, __ATOMIC_RELEASE);
+                (void)wake(worker.address);
+            }
+    }
+
+    bool add(u64 address, unsigned count, Status expected = Status::ok) {
+        if (count > capacity - used_)
+            return false;
+        for (unsigned i = 0; i < count; ++i) {
+            auto &worker = workers_[used_];
+            worker.address = address;
+            worker.expected = expected;
+            if (worker.thread.start(Worker::park, &worker, 1) != Status::ok)
+                return false;
+            ++used_;
+        }
+        return true;
+    }
+
+    bool parked() const {
+        // All participants are pinned to CPU 0. A timer can preempt a worker
+        // between publishing phase 1 and entering the kernel. Run one full
+        // FIFO turn without preemption before inspecting those phases.
+        const auto start = clock_ms();
+        do {
+            const auto before = statistics().timer_irqs[0];
+            yield();
+            if (statistics().timer_irqs[0] != before)
+                continue;
+            bool started = true;
+            for (unsigned i = 0; i < used_; ++i) {
+                const auto phase = __atomic_load_n(&workers_[i].phase, __ATOMIC_ACQUIRE);
+                if (phase == 2)
+                    return false;
+                started &= phase == 1;
+            }
+            if (started)
+                return true;
+        } while (clock_ms() - start < watchdog_ms);
+        return false;
+    }
+
+    bool check() {
+        for (unsigned i = 0; i < used_; ++i) {
+            auto &worker = workers_[i];
+            auto result = worker.thread.join();
+            if (!result || *result != i32(worker.expected))
+                return false;
+        }
+        return true;
+    }
+};
+
+bool expiry() {
+    EventLoop loop;
+    Event event{};
+    if (loop.wait(event, 1) != Status::timeout || loop.wait(event, 1) != Status::timeout)
+        return false;
+    u32 word{};
+    Thread first;
+    auto expire = [](void *p) { return i32(wait_word(*static_cast<u32 *>(p), 0, 1)); };
+    if (first.start(expire, &word, 1) != Status::ok)
+        return false;
+    const auto stale = first.id();
+    auto result = first.join();
+    if (!result || *result != i32(Status::timeout) || wake_word(word) != 0)
+        return false;
+    Waiters next;
+    return next.add(detail::address(&word), 1) && next.parked() &&
+           set_affinity(1, stale) == Status::invalid &&
+           detail::invoke(Call::join, stale) == i32(Status::invalid) && wake_word(word) == 1 &&
+           next.check();
+}
+
+bool keys() {
+    auto page = Mapping::allocate(1);
+    auto object = create_memory(1);
+    if (!page || !object)
+        return false;
+    *page->data<volatile u32>() = 0; // Force both private views to start on the same frame.
+    auto copy = page->snapshot();
+    auto first = Mapping::map(object->get(), true);
+    auto second = Mapping::map(object->get(), true);
+    if (!copy || !first || !second)
+        return false;
+    const auto a = page->address(), b = copy->address();
+    const auto x = first->address(), y = second->address();
+    Waiters group;
+    if (!group.add(a, 3) || !group.add(b, 2) || !group.add(x, 3) || !group.add(y, 3) ||
+        !group.add(x + sizeof(u32), 1) || !group.parked())
+        return false;
+    if (wake(a, 0) != i32(Status::invalid) || wake(b) != 2)
+        return false;
+    page->data<volatile u32>()[1] = 1; // Keep waits on a through a COW fault.
+    return wake(a, 1) == 1 && wake(a) == 2 && wake(a) == 0 && wake(y, 2) == 2 && wake(x) == 4 &&
+           wake(y) == 0 && wake(y + sizeof(u32)) == 1 && group.check();
+}
+
+bool cancel() {
+    auto object = create_memory(1);
+    if (!object)
+        return false;
+    auto first = Mapping::map(object->get(), true);
+    auto second = Mapping::map(object->get(), true);
+    auto third = Mapping::map(object->get(), true);
+    if (!first || !second || !third)
+        return false;
+    const auto a = first->address(), b = second->address(), c = third->address();
+    Waiters group;
+    return group.add(a, 3, Status::cancelled) && group.add(b, 3, Status::cancelled) &&
+           group.add(c, 2) && group.parked() && first->unmap() == Status::ok &&
+           second->protect(Access::none) == Status::ok && wake(a) == i32(Status::fault) &&
+           wake(b) == i32(Status::fault) && wake(c) == 2 && group.check() &&
+           second->protect(Access::read_write) == Status::ok && wake(b) == 0;
+}
+
+bool processes() {
+    auto page = Mapping::allocate(1);
+    auto object = create_memory(1);
+    if (!page || !object)
+        return false;
+    auto shared = Mapping::map(object->get(), true);
+    if (!shared)
+        return false;
+    const auto a = page->address(), b = shared->address();
+    Waiters parent;
+    if (!parent.add(a, 1) || !parent.add(b, 1) || !parent.parked())
+        return false;
+    auto first = fork_process();
+    if (!first)
+        return false;
+    if (!*first)
+        exit_process(wake(a) == 0 && wake(b) == 1 ? 0 : 1);
+    auto child = wait_process(*first);
+    if (!child || child->vector != -1 || child->code || wake(a) != 1 || wake(b) != 0 ||
+        !parent.check())
+        return false;
+
+    auto second = fork_process();
+    if (!second)
+        return false;
+    if (!*second) {
+        Waiters pending;
+        // Prove a wait was enqueued, then stop with the other five pending.
+        exit_process(pending.add(b, 6) && pending.parked() && wake(b, 1) == 1 ? 37 : 1);
+    }
+    const bool stale = wait_process(*first) == std::unexpected(Status::missing);
+    child = wait_process(*second);
+    if (!stale || !child || child->vector != -1 || child->code != 37 || wake(b) != 0 ||
+        wait_process(*second) != std::unexpected(Status::missing))
+        return false;
+    Waiters reused;
+    return reused.add(b, 6) && reused.parked() && wake(b) == 6 && reused.check();
+}
+} // namespace
+
+int app_main(const abi::Startup &) {
+    const auto mask = affinity();
+    if (!mask || set_affinity(1) != Status::ok) {
+        line("WAITTEST FAIL stage=affinity");
+        return 1;
+    }
+    ScopeExit restore{[&] { (void)set_affinity(mask); }};
+    if (cpu() != 0) {
+        line("WAITTEST FAIL stage=migration");
+        return 1;
+    }
+
+    struct Test {
+        const char *name;
+        bool (*run)();
+    };
+
+    constexpr Test tests[] = {
+        {"expiry", expiry}, {"keys", keys}, {"cancel", cancel}, {"processes", processes}};
+    for (auto test : tests)
+        if (!test.run()) {
+            Text<64> failure;
+            line(failure.append("WAITTEST FAIL stage=").append(test.name).c_str());
+            return 1;
+        }
+    line("WAITTEST PASS");
+    return 0;
+}

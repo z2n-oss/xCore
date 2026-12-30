@@ -1,5 +1,6 @@
 #include "frames.hpp"
 #include "log.hpp"
+#include "slots.hpp"
 #include <xc/memory.hpp>
 
 namespace kernel::vm {
@@ -7,12 +8,12 @@ namespace {
 constexpr u64 present = 1, writable = 2, large = 128, nx = 1ull << 63;
 constexpr u64 address_bits = 0x000ffffffffff000ull;
 constexpr usize frame_capacity = boot::physical_limit / page_size;
-constexpr usize words = frame_capacity / 64;
 constexpr usize counts_per_page = page_size / sizeof(u32);
 
-u64 available[words];
+constinit Slots<frame_capacity, false> available;
+alignas(64) TicketLock frame_lock;
 u32 *counts[frame_capacity / counts_per_page];
-usize first_word, free_pages, reserve;
+usize free_pages, reserve;
 u64 supervisor;
 
 u32 &references(u64 pa) {
@@ -25,28 +26,26 @@ u32 &references(u64 pa) {
 }
 
 void make_free(u64 pa) {
-    const auto index = pa / page_size;
-    auto &word = available[index / 64];
-    const auto bit = 1ull << (index % 64);
-    if (word & bit)
+    if (!available.give(pa / page_size))
         panic("double frame release");
-    word |= bit;
-    first_word = min(first_word, index / 64);
-    ++free_pages;
+    __atomic_store_n(&free_pages, free_count() + 1, __ATOMIC_RELAXED);
 }
 
+// Keep clearing and copying a page out of the allocator critical section.
+// The caller owns the frame exclusively once it leaves the bitmap.
 u64 take_frame() {
-    if (!free_pages)
+    Guard guard(frame_lock);
+    const auto index = available.take();
+    if (index == frame_capacity)
         return 0;
-    while (first_word < words && !available[first_word])
-        ++first_word;
-    if (first_word == words)
-        panic("frame accounting");
-    auto &word = available[first_word];
-    const auto pa = (first_word * 64 + __builtin_ctzll(word)) * page_size;
-    word &= word - 1;
-    --free_pages;
-    memset(direct(pa), 0, page_size);
+    __atomic_store_n(&free_pages, free_count() - 1, __ATOMIC_RELAXED);
+    return u64(index) * page_size;
+}
+
+u64 obtain() {
+    const auto pa = take_frame();
+    if (pa)
+        __atomic_store_n(&references(pa), 1, __ATOMIC_RELAXED);
     return pa;
 }
 
@@ -73,7 +72,6 @@ void protect_alias(const boot::Range range) {
 } // namespace
 
 void initialize(const boot::Info &info) {
-    first_word = words;
     for (u32 i = 0; i < info.count; ++i) {
         const auto &r = info.usable[i];
         for (u64 pa = r.start; pa < r.start + r.size; pa += page_size)
@@ -89,10 +87,11 @@ void initialize(const boot::Info &info) {
             const auto pa = take_frame();
             if (!pa)
                 panic("no memory for frame reference counts");
+            memset(direct(pa), 0, page_size);
             counts[j] = direct<u32>(pa);
         }
     }
-    reserve = min(free_pages / 32, 1024);
+    reserve = min(free_count() / 32, 1024);
     supervisor = allocate();
     if (!supervisor)
         panic("no memory for kernel root");
@@ -109,36 +108,44 @@ u64 kernel_root() {
 }
 
 usize free_count() {
-    return free_pages;
+    return __atomic_load_n(&free_pages, __ATOMIC_RELAXED);
 }
 
 bool under_pressure() {
-    return free_pages <= reserve;
+    return free_count() <= reserve;
 }
 
 u64 allocate() {
-    const auto pa = take_frame();
+    const auto pa = obtain();
     if (pa)
-        references(pa) = 1;
+        memset(direct(pa), 0, page_size);
+    return pa;
+}
+
+u64 duplicate(u64 source) {
+    const auto pa = obtain();
+    if (pa)
+        memcpy(direct(pa), direct(source), page_size);
     return pa;
 }
 
 void retain(u64 pa) {
-    auto &count = references(pa);
-    if (!count || count == ~u32{})
+    const auto before = __atomic_fetch_add(&references(pa), 1, __ATOMIC_RELAXED);
+    if (!before || before == ~u32{})
         panic("frame reference overflow");
-    ++count;
 }
 
 bool unique(u64 pa) {
-    return references(pa) == 1;
+    return __atomic_load_n(&references(pa), __ATOMIC_ACQUIRE) == 1;
 }
 
 void release(u64 pa) {
-    auto &count = references(pa);
-    if (!count)
+    const auto before = __atomic_fetch_sub(&references(pa), 1, __ATOMIC_ACQ_REL);
+    if (!before)
         panic("frame reference underflow");
-    if (!--count)
+    if (before == 1) {
+        Guard guard(frame_lock);
         make_free(pa);
+    }
 }
 } // namespace kernel::vm

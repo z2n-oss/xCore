@@ -2,7 +2,10 @@
 
 namespace kernel {
 namespace {
-u64 next_token;
+// A thread slot keeps its sequence across owners. Token decoding needs no
+// lookup table, and independent senders do not share a sequence counter.
+u64 issued[max_threads];
+static_assert(max_threads <= 256 && depth <= 256);
 
 Request *request(u64 token) {
     const u32 thread_index = (token >> 8) & 255;
@@ -13,18 +16,29 @@ Request *request(u64 token) {
     return r.token == token ? &r : nullptr;
 }
 
+void retire(Request &r) {
+    auto &server = *r.target;
+    if (auto *message = r.delivery) {
+        const auto handle = message->event.memory;
+        server.mailbox.remove(*message);
+        // An undelivered grant still belongs to the mailbox. Delivery
+        // transfers ownership to the receiver, even if the client exits.
+        if (handle)
+            server.close(handle);
+    }
+    server.mailbox.active.erase(r);
+    auto &q = r.origin->queue;
+    q.available.give(&r - q.pending);
+    --q.reserved;
+    --stats.in_flight;
+    r.token = 0;
+}
+
 void complete(Request &r, Status status, const Message &message) {
     auto &origin = *r.origin;
-    auto &queue = origin.queue;
-    Event event{};
-    event.kind = Kind::response;
-    event.cookie = r.cookie;
-    event.status = status;
-    event.message = message;
-    --queue.reserved;
-    --stats.in_flight;
-    r = {};
-    queue.publish(event);
+    const auto cookie = r.cookie;
+    retire(r);
+    origin.queue.response(cookie, status, message);
     if (origin.phase == Phase::event)
         origin.unblock(0);
 }
@@ -33,6 +47,7 @@ void complete(Request &r, Status status, const Message &message) {
 // cannot be lost to a full service inbox or a slow supervisor.
 bool take(Process &process, Event &event) {
     if (process.notifications) {
+        event = {};
         event.kind = Kind::notification;
         event.message.args[0] = process.notifications;
         process.notifications = 0;
@@ -40,41 +55,20 @@ bool take(Process &process, Event &event) {
     }
     if (take_interrupt(process, event))
         return true;
-    if (process.supervisor) {
-        for (auto &p : processes) {
-            if (p.birth_pending) {
-                p.birth_pending = false;
-                event.kind = Kind::forked;
-                event.source = p.id;
-                event.message.args[0] = p.image;
-                return true;
-            }
-            if (p.life != Life::zombie || !p.exit_pending)
-                continue;
-            event = p.death;
-            p.exit_pending = false;
-            if (!p.parent_id)
-                p.life = Life::unused;
-            return true;
-        }
-    }
-    if (process.head == process.tail)
+    if (process.supervisor && take_lifecycle(event))
+        return true;
+    auto &box = process.mailbox;
+    auto *message = box.queued.first;
+    if (!message)
         return false;
-    event = process.inbox[process.head++ % inbox_size];
-    auto *r = request(event.token);
-    if (!r || r->target != &process)
-        panic("stale IPC inbox");
-    r->delivered = true;
+    event = message->event;
+    box.remove(*message);
     return true;
 }
 
 void fill(Thread &thread) {
     auto &q = thread.queue;
-    while (q.room()) {
-        Event event{};
-        if (!take(*thread.process, event))
-            break;
-        q.publish(event);
+    while (q.room() && q.publish([&](Event &out) { return take(*thread.process, out); })) {
     }
 }
 
@@ -88,37 +82,93 @@ Status submit(Thread &thread, const Submission &sqe) {
     auto *server = cap->port->server;
     if (!server || !cap->port->published || server->life != Life::running)
         return Status::peer_closed;
-    if (server->tail - server->head == inbox_size)
+
+    auto *receiver = server->receivers.first;
+    auto &box = server->mailbox;
+    if (!receiver && box.vacant.first() == inbox_size)
         return Status::busy;
     auto &queue = thread.queue;
-    unsigned slot = 0;
-    while (slot < depth && queue.pending[slot].token)
-        ++slot;
+    const auto origin = &thread - threads;
+    auto &sequence = issued[origin];
+    if (sequence == (~u64{} >> 16))
+        return Status::limit;
+    const auto slot = queue.available.first();
     if (slot == depth)
         return Status::busy;
-    Event event{};
+
+    Handle attachment{};
     if (sqe.memory) {
         auto *memory = sender.lookup(sqe.memory, Object::region);
         if (!memory || !has(memory->rights, Rights::transfer) || !has(memory->rights, sqe.rights) ||
             !has(sqe.rights, Rights::read))
             return Status::denied;
-        event.memory = server->grant(*memory->region, sqe.rights);
-        if (!event.memory)
+        attachment = server->grant(*memory->region, sqe.rights);
+        if (!attachment)
             return Status::limit;
     }
-    event.kind = Kind::request;
-    event.source = sender.id;
-    event.badge = cap->badge;
-    event.message = sqe.message;
-    event.token = (++next_token << 16) | (u64(&thread - threads) << 8) | slot;
-    queue.pending[slot] = {&thread, server, event.token, sqe.cookie, false};
+
+    // From here on admission cannot fail. Reserve the reply credit before
+    // publishing a request to an already waiting receiver.
+    const auto token = (++sequence << 16) | (u64(origin) << 8) | slot;
+    auto &pending = queue.pending[slot];
+    queue.available.erase(slot);
+    pending = {&thread, server, token, sqe.cookie, nullptr, {}};
+    box.active.push(pending);
     ++queue.reserved;
     ++stats.in_flight;
-    server->inbox[server->tail++ % inbox_size] = event;
-    pump(*server);
+    const auto write = [&](Event &event) {
+        event = {.cookie = 0,
+                 .token = token,
+                 .source = sender.id,
+                 .badge = cap->badge,
+                 .memory = attachment,
+                 .status = Status::ok,
+                 .kind = Kind::request,
+                 .reserved = 0,
+                 .message = sqe.message};
+        return true;
+    };
+    if (receiver) {
+        receiver->queue.publish(write);
+        receiver->unblock(0);
+    } else {
+        write(box.enqueue(pending));
+    }
     return Status::ok;
 }
 } // namespace
+
+Event &Mailbox::enqueue(Request &r) {
+    const auto slot = vacant.take();
+    if (slot == inbox_size)
+        panic("inbox admission mismatch");
+    auto &message = messages[slot];
+    message.request = &r;
+    r.delivery = &message;
+    queued.push(message);
+    return message.event;
+}
+
+void Mailbox::remove(Delivery &message) {
+    queued.erase(message);
+    message.request->delivery = nullptr;
+    vacant.give(&message - messages);
+}
+
+void Queue::response(u64 cookie, Status status, const Message &message) {
+    publish([&](Event &event) {
+        event = {.cookie = cookie,
+                 .token = 0,
+                 .source = 0,
+                 .badge = 0,
+                 .memory = {},
+                 .status = status,
+                 .kind = Kind::response,
+                 .reserved = 0,
+                 .message = message};
+        return true;
+    });
+}
 
 bool Queue::refresh() {
     const u32 next = __atomic_load_n(&sq->consumed, __ATOMIC_ACQUIRE);
@@ -132,24 +182,15 @@ bool Queue::room() const {
     return cq->tail - consumed + reserved < depth;
 }
 
-void Queue::publish(const Event &event) {
-    if (!room())
-        panic("IPC credit accounting");
-    const u32 index = cq->tail;
-    cq->entries[index % depth] = event;
-    __atomic_store_n(&cq->tail, index + 1, __ATOMIC_RELEASE);
-}
-
 void pump(Process &process) {
     if (process.life != Life::running)
         return;
-    for (auto &thread : threads) {
-        if (thread.process != &process || thread.phase != Phase::event)
-            continue;
-        auto &q = thread.queue;
-        fill(thread);
-        if (q.cq->tail != q.consumed)
-            thread.unblock(0);
+    while (auto *thread = process.receivers.first) {
+        auto &q = thread->queue;
+        fill(*thread);
+        if (q.cq->tail == q.consumed)
+            break;
+        thread->unblock(0);
     }
 }
 
@@ -167,13 +208,8 @@ i64 enter(Thread &thread, bool wait, u64 timeout) {
         __atomic_store_n(&q.cq->submitted, head + 1, __ATOMIC_RELEASE);
         ++stats.submissions;
         auto status = submit(thread, sqe);
-        if (status != Status::ok) {
-            Event failure{};
-            failure.kind = Kind::response;
-            failure.cookie = sqe.cookie;
-            failure.status = status;
-            q.publish(failure);
-        }
+        if (status != Status::ok)
+            q.response(sqe.cookie, status, {});
     }
     fill(thread);
     if (q.cq->tail != q.consumed)
@@ -190,7 +226,7 @@ i64 enter(Thread &thread, bool wait, u64 timeout) {
 
 i64 respond(Process &server, u64 token, Status status, const Message &message) {
     auto *r = request(token);
-    if (!r || !r->delivered || r->target != &server)
+    if (!r || r->delivery || r->target != &server)
         return result(Status::denied);
     if (message.length > max_text)
         return result(Status::invalid);
@@ -200,25 +236,8 @@ i64 respond(Process &server, u64 token, Status status, const Message &message) {
 }
 
 void abandon(Thread &thread) {
-    for (auto &r : thread.queue.pending) {
-        if (!r.token)
-            continue;
-        if (!r.delivered) {
-            auto &server = *r.target;
-            u32 write = server.head;
-            for (u32 i = server.head; i != server.tail; ++i) {
-                auto &e = server.inbox[i % inbox_size];
-                if (e.token != r.token)
-                    server.inbox[write++ % inbox_size] = e;
-                else if (e.memory)
-                    server.close(e.memory);
-            }
-            server.tail = write;
-        }
-        r = {};
-        --stats.in_flight;
-    }
-    thread.queue.reserved = 0;
+    auto &q = thread.queue;
+    q.available.allocated([&](unsigned slot) { retire(q.pending[slot]); });
 }
 
 void disconnect(Process &process) {
@@ -227,13 +246,7 @@ void disconnect(Process &process) {
         process.listener->server = nullptr;
     }
     process.listener = nullptr;
-    for (auto &thread : threads) {
-        if (thread.phase == Phase::unused)
-            continue;
-        for (auto &r : thread.queue.pending)
-            if (r.target == &process)
-                complete(r, Status::peer_closed, {});
-    }
-    process.head = process.tail = 0;
+    while (auto *call = process.mailbox.active.first)
+        complete(*call, Status::peer_closed, {});
 }
 } // namespace kernel

@@ -3,15 +3,6 @@
 
 namespace kernel {
 namespace {
-Thread *find_thread(Thread &self, u64 id) {
-    if (!id)
-        return &self;
-    for (auto &t : threads)
-        if (t.process == self.process && t.id == id)
-            return &t;
-    return nullptr;
-}
-
 i64 join(Thread &t, u64 id) {
     auto *other = find_thread(t, id);
     if (!other || other == &t)
@@ -57,16 +48,7 @@ i64 wake_word(Process &p, u64 va, usize limit) {
     if (!pa)
         return result(Status::fault);
     const bool shared = bool(p.space.lookup(va)->object);
-    usize count = 0;
-    for (auto &t : threads) {
-        if (t.phase != Phase::word ||
-            (shared ? t.word_pa != pa : t.process != &p || t.word_va != va))
-            continue;
-        t.unblock(0);
-        if (++count == limit)
-            break;
-    }
-    return count;
+    return wake_waiters(p, va, shared ? pa : 0, limit);
 }
 
 i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
@@ -97,15 +79,14 @@ i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
     case Call::stop:
         if (!p.authorized(Handle{u32(c)}, Rights::manage))
             return result(Status::denied);
-        for (auto &other : processes) {
-            if (other.life == Life::running && other.id == a && !other.supervisor) {
-                if (call == Call::notify) {
-                    other.notifications |= b;
-                    pump(other);
-                } else
-                    other.stop(i32(b));
-                return 0;
-            }
+        if (auto *other = find_process(a);
+            other && other->life == Life::running && !other->supervisor) {
+            if (call == Call::notify) {
+                other->notifications |= b;
+                pump(*other);
+            } else
+                other->stop(i32(b));
+            return 0;
         }
         return result(Status::missing);
     case Call::make_port:
@@ -140,7 +121,11 @@ i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
             return result(Status::invalid);
         if (!b)
             return other->affinity;
+        if (b == other->affinity)
+            return 0;
         other->affinity = b;
+        if (other->phase == Phase::runnable)
+            make_ready(*other);
         if (other->phase == Phase::executing && other != &t && !(b & (1ull << other->cpu)))
             reschedule(other->cpu);
         return 0;
@@ -168,8 +153,8 @@ i64 invoke(Thread &t, Call call, u64 a, u64 b, u64 c) {
         stats.cpus = arch::cpu_count();
         stats.free_pages = vm::free_count();
         stats.memory_objects = Region::count();
-        stats.demand_faults = vm::counters.demand_faults;
-        stats.cow_copies = vm::counters.cow_copies;
+        stats.demand_faults = __atomic_load_n(&vm::counters.demand_faults, __ATOMIC_RELAXED);
+        stats.cow_copies = __atomic_load_n(&vm::counters.cow_copies, __ATOMIC_RELAXED);
         return p.space.store(a, stats) ? 0 : result(Status::fault);
     case Call::create_memory:
         return encode(p.memory(a));

@@ -83,6 +83,7 @@ void applications(Guest &guest) {
     guest.expect("selftest", "SELFTEST PASS");
     contains(guest.expect("vmtest stress", "VM PASS"), "vm ranges=3072");
     guest.expect("forktest", "FORK PASS");
+    guest.expect("waittest", "WAITTEST PASS");
     guest.expect("cpustate", "CPUSTATE PASS peers=2 rounds=4 migrations=16 fork=1");
     const auto output = guest.expect("dynamic", "DYNAMIC PASS");
     contains(output, "DYNAMIC FINI PASS");
@@ -96,6 +97,11 @@ void stress(Guest &guest, const Config &config) {
     const auto before = guest.command("stats");
     for (unsigned round = 0; round < 2; ++round) {
         applications(guest);
+        const auto parallel = guest.expect("parallel", "PARALLEL PASS cpus=" + config.cpus);
+        require(field(parallel, "snapshots=") == cpus * 16 &&
+                    field(parallel, "writes=") == cpus * 4096 &&
+                    field(parallel, "echoes=") == cpus * 16 && field(parallel, "elapsed_tsc="),
+                "parallel workload mismatch");
         auto output = guest.expect("smp stress", "SMP PASS cpus=" + config.cpus);
         require(field(output, "rounds=") == 32 && field(output, "increments=") == cpus * 32 * 256 &&
                     field(output, "TLS destructors=") == cpus * 33,
