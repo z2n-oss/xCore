@@ -1,3 +1,4 @@
+#include "measure.hpp"
 #include "protocol.hpp"
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
@@ -10,12 +11,6 @@ constexpr u32 width = abi::depth;
 constexpr u32 total = width * batches;
 constexpr u64 watchdog_ms = 5000;
 static_assert(width == 16);
-
-u64 timestamp() {
-    u32 lo, hi;
-    asm volatile("lfence; rdtsc; lfence" : "=a"(lo), "=d"(hi)::"memory");
-    return (u64(hi) << 32) | lo;
-}
 
 // Each client writes only its own cache line in the measured loop. The
 // coordinator sleeps until both clients have drained their final batch.
@@ -166,10 +161,10 @@ bool measure(Shared &shared, u64 &elapsed) {
         return false;
     if (cpu() != 0)
         return shared.fail("timer cpu");
-    const auto begin = timestamp();
+    const auto begin = benchmark::timestamp();
     if (!shared.signal(Shared::start) || !shared.wait(Shared::done))
         return false;
-    const auto end = timestamp();
+    const auto end = benchmark::timestamp();
     if (end <= begin || cpu() != 0)
         return shared.fail("timer");
     elapsed = end - begin;

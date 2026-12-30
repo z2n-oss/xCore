@@ -1,3 +1,4 @@
+#include "measure.hpp"
 #include "protocol.hpp"
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
@@ -9,12 +10,6 @@ using detail::invoke;
 
 constexpr usize samples = 1024;
 constexpr usize iterations = 4096;
-
-u64 stamp() {
-    u32 lo, hi;
-    asm volatile("lfence; rdtsc; lfence" : "=a"(lo), "=d"(hi)::"memory");
-    return (u64(hi) << 32) | lo;
-}
 
 // Measure the timer pair with a live return value and no transition.
 i64 timer_only() {
@@ -85,22 +80,22 @@ class Series {
         // Retain timer overhead and preemption in the distribution. Check the
         // result after timing each individual call.
         for (auto &sample : ticks_) {
-            const auto start = stamp();
+            const auto start = benchmark::timestamp();
             const auto result = call();
-            const auto end = stamp();
+            const auto end = benchmark::timestamp();
             if (end < start || !valid(result))
                 return failed(name, "sample", result);
             sample = end - start;
         }
         // A separate tight loop amortizes the timer pair. This total includes
         // the per-call result check and loop control.
-        const auto start = stamp();
+        const auto start = benchmark::timestamp();
         for (usize i = 0; i < iterations; ++i) {
             const auto result = call();
             if (!valid(result))
                 return failed(name, "loop", result);
         }
-        const auto end = stamp();
+        const auto end = benchmark::timestamp();
         return end > start && cpu() == 0 && report(name, end - start);
     }
 };
@@ -210,11 +205,7 @@ bool pinned(u64 previous) {
     if (!previous || previous >> abi::max_cpus || set_affinity(1) != Status::ok)
         return false;
 
-    struct Restore {
-        u64 mask;
-
-        ~Restore() { (void)set_affinity(mask); }
-    } restore{previous};
+    ScopeExit restore{[&] { (void)set_affinity(previous); }};
 
     return cpu() == 0 && affinity() == 1 && run();
 }

@@ -99,7 +99,8 @@ results at each layer.
 | Read-only execution state | All 13 checks and repeat four- and eight-CPU KVM suites passed. The 2-CPU guest measured 62–64 ticks for mapped reads alongside 188–190 for calls and 52 for instrumentation. Migration, child identity, write faults, denied edits and kernel stores were exercised. |
 | Asynchronous UART | All 14 release tests passed with KVM and TCG. The serial model passed ASan, UBSan and LeakSanitizer with blocked writes, FIFO limits, exhaustion, clock wrap and cancellation. A guest transferred all 11,357 license bytes, normalized for serial newlines, before responding to the next queued command. |
 | Service reply loop | All 14 KVM and host checks and lint passed. Repeating the service suite twice and the eight-CPU suite once passed. An early build let a self-restart notice precede the acknowledgement. The supervisor now acknowledges it immediately. The test repeats shell restarts three times. Sanitized host coverage includes a full SQ and CQ together and deadline accounting after revoked tokens. |
+| Page-table control | All 14 checks passed. A new guest test covers 512 contiguous leaves, 512 scattered leaves and 32 snapshots. Warming the first sparse test before measuring prevents an executable page fault from skewing exact reclamation counts. The scaling driver captured nine control samples per topology. |
 
 ## Agent handoff
 
-Compare table occupancy and sparse reclamation under dense and scattered mappings.
+Compare table occupancy counts and COW walks against the scan control.

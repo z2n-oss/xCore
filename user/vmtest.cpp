@@ -1,3 +1,4 @@
+#include "measure.hpp"
 #include "protocol.hpp"
 #include <xc/heap.hpp>
 #include <xc/objects.hpp>
@@ -7,7 +8,7 @@
 namespace {
 using namespace services;
 
-bool sparse() {
+[[gnu::noinline]] bool sparse_pass(bool measured) {
     constexpr u64 span = 1ull << 40;
     constexpr u64 alignment = 1ull << 21;
     const auto before = statistics();
@@ -33,8 +34,16 @@ bool sparse() {
         protect_range(address, page_size, Access::read_write) != Status::ok || data[0] != 19 ||
         data[span - 1] != 37)
         return false;
-    memory->reset();
-    return statistics().free_pages == before.free_pages;
+    if (memory->unmap() != Status::ok)
+        return false;
+    const auto after = statistics();
+    return !measured || after.free_pages == before.free_pages;
+}
+
+bool sparse() {
+    // The code or stack of this very test can fault in a private page.
+    // Warm the same path first, then require exact frame recovery.
+    return sparse_pass(false) && sparse_pass(true);
 }
 
 bool pieces() {
@@ -169,13 +178,8 @@ bool fragmented() {
     if (!range || unmap_range(*range, count * stride) != Status::ok)
         return false;
     auto address = [&](u32 i) { return *range + (i % count) * stride; };
-    auto counter = [] {
-        u32 lo, hi;
-        asm volatile("lfence; rdtsc; lfence" : "=a"(lo), "=d"(hi)::"memory");
-        return (u64(hi) << 32) | lo;
-    };
 
-    const auto start = counter();
+    const auto start = benchmark::timestamp();
     for (u32 i = 0; i < count; ++i) {
         const auto slot = (251 * i + 19) % count;
         auto base = address(slot);
@@ -186,7 +190,7 @@ bool fragmented() {
         if (!(i % 8))
             *reinterpret_cast<volatile u64 *>(base) = base;
     }
-    const auto mapped = counter();
+    const auto mapped = benchmark::timestamp();
     for (u32 i = 0; i < count; ++i) {
         auto base = address(761 * i + 23);
         if (protect_range(base + page_size, page_size, Access::read) != Status::ok ||
@@ -194,7 +198,7 @@ bool fragmented() {
                 std::unexpected(Status::conflict))
             return false;
     }
-    const auto split = counter();
+    const auto split = benchmark::timestamp();
     // A request larger than any interior gap must skip the entire set.
     auto probe = Mapping::allocate(5);
     if (!probe || (probe->address() >= *range && probe->address() < *range + (count - 1) * stride))
@@ -207,7 +211,7 @@ bool fragmented() {
             allocations[(491 * i + 29) % count].unmap() != Status::ok)
             return false;
     }
-    const auto finished = counter();
+    const auto finished = benchmark::timestamp();
     auto again = Mapping::create({.length = count * stride, .address = *range});
     if (!again)
         return false;
@@ -222,6 +226,77 @@ bool fragmented() {
         .decimal((finished - split) / count);
     line(output.c_str());
     return true;
+}
+
+// Use the same number of areas, leaves and syscalls in both layouts.
+struct Timing {
+    u64 populate{}, erase{};
+};
+
+bool leaf_tables(bool sparse, Timing &time) {
+    constexpr usize count = 512;
+    constexpr usize span = count * page_size;
+    const auto stride = sparse ? span : page_size;
+    Mapping slots[count];
+    auto reservation = Mapping::create({.length = count * stride, .alignment = span});
+    if (!reservation)
+        return false;
+    const auto base = reservation->address();
+    if (reservation->unmap() != Status::ok)
+        return false;
+    const auto start = benchmark::timestamp();
+    for (usize i = 0; i < count; ++i) {
+        const auto offset = sparse ? (i * 251 % count) * page_size : 0;
+        auto page = Mapping::create({.length = page_size, .address = base + i * stride + offset});
+        if (!page)
+            return false;
+        slots[i] = std::move(*page);
+        *slots[i].data<volatile u64>() = i;
+    }
+    const auto mapped = benchmark::timestamp();
+    for (usize i = 0; i < count; ++i)
+        if (*slots[i].data<volatile u64>() != i || slots[i].unmap() != Status::ok)
+            return false;
+    time = {mapped - start, benchmark::timestamp() - mapped};
+    return true;
+}
+
+bool tables() {
+    const auto mask = affinity();
+    if (!mask || set_affinity(1) != Status::ok)
+        return false;
+    ScopeExit restore{[&] { (void)set_affinity(mask); }};
+    Timing dense, sparse;
+    if (!leaf_tables(false, dense) || !leaf_tables(true, sparse))
+        return false;
+    auto source = Mapping::allocate(512);
+    if (!source)
+        return false;
+    for (usize i = 0; i < 512; ++i)
+        source->data<volatile u8>()[i * page_size] = u8(i);
+    const auto start = benchmark::timestamp();
+    for (usize i = 0; i < 32; ++i) {
+        auto copy = source->snapshot();
+        if (!copy || copy->data<volatile u8>()[i * page_size] != u8(i) ||
+            copy->unmap() != Status::ok)
+            return false;
+    }
+    const auto share = benchmark::timestamp() - start;
+    Text<224> row;
+    row.append("TABLES PASS pages=512 snapshots=32 elapsed_tsc=")
+        .decimal(dense.populate + dense.erase + sparse.populate + sparse.erase + share)
+        .append(" dense_add=")
+        .decimal(dense.populate)
+        .append(" dense_drop=")
+        .decimal(dense.erase)
+        .append(" sparse_add=")
+        .decimal(sparse.populate)
+        .append(" sparse_drop=")
+        .decimal(sparse.erase)
+        .append(" share=")
+        .decimal(share)
+        .append('\n');
+    return !row.truncated() && print(row.c_str()) == Status::ok;
 }
 
 bool heap() {
@@ -263,6 +338,9 @@ bool heap() {
 int app_main(const abi::Startup &startup) {
     if (!startup.load_bias || !startup.phdr || !startup.phnum || !startup.entry)
         return 1;
+
+    if (equal(startup.args, "tables"))
+        return tables() ? 0 : 4;
 
     const struct Check {
         const char *name;

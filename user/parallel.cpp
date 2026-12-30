@@ -1,3 +1,4 @@
+#include "measure.hpp"
 #include "protocol.hpp"
 #include <xc/objects.hpp>
 #include <xc/ownership.hpp>
@@ -9,12 +10,6 @@ using namespace services;
 constexpr u32 rounds = 16;
 constexpr u32 pages = 256;
 constexpr u64 watchdog_ms = 10000;
-
-u64 stamp() {
-    u32 lo, hi;
-    asm volatile("lfence; rdtsc; lfence" : "=a"(lo), "=d"(hi)::"memory");
-    return (u64(hi) << 32) | lo;
-}
 
 // Every stage gets its own arrival mask. Fast peers can enter the next
 // stage without resetting a word that another process may still be reading.
@@ -113,7 +108,7 @@ bool worker(Team &team, u32 id, u32 cpus, u64 &elapsed) {
     u32 generation = 0;
     if (!team.arrive(0, id, cpus))
         return false;
-    const auto start = stamp();
+    const auto start = benchmark::timestamp();
     for (u32 round = 1; round <= rounds; ++round) {
         if (!team.arrive(round, id, cpus))
             return false;
@@ -153,7 +148,7 @@ bool worker(Team &team, u32 id, u32 cpus, u64 &elapsed) {
     }
     if (!team.arrive(rounds + 1, id, cpus))
         return false;
-    const auto end = stamp();
+    const auto end = benchmark::timestamp();
     if (end <= start)
         return team.fail(id, "tsc");
     elapsed = end - start;

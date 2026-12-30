@@ -1,3 +1,4 @@
+#include "measure.hpp"
 #include "protocol.hpp"
 #include <xc/thread.hpp>
 
@@ -6,12 +7,6 @@ using namespace services;
 constexpr unsigned samples = 1024;
 constexpr unsigned yields = 4096;
 constexpr u64 window_ms = 250;
-
-u64 timestamp() {
-    u32 lo, hi;
-    asm volatile("lfence; rdtsc; lfence" : "=a"(lo), "=d"(hi)::"memory");
-    return (u64(hi) << 32) | lo;
-}
 
 bool batch(unsigned count) {
     EventLoop loop;
@@ -39,10 +34,10 @@ bool latency() {
         if (!batch(1))
             return false;
     for (auto &value : values) {
-        const auto start = timestamp();
+        const auto start = benchmark::timestamp();
         if (!batch(1))
             return false;
-        value = timestamp() - start;
+        value = benchmark::timestamp() - start;
     }
     // Sort outside the timed interval and use nearest-rank percentiles.
     for (usize i = 1; i < samples; ++i) {
@@ -111,11 +106,11 @@ bool switching() {
     while (!__atomic_load_n(&ready, __ATOMIC_ACQUIRE))
         yield();
     const auto before = statistics();
-    const auto start = timestamp();
+    const auto start = benchmark::timestamp();
     __atomic_store_n(&ready, 2, __ATOMIC_RELEASE);
     for (unsigned i = 0; i < yields; ++i)
         yield();
-    const auto elapsed = timestamp() - start;
+    const auto elapsed = benchmark::timestamp() - start;
     const auto after = statistics();
     const auto switches = after.switches[0] - before.switches[0];
     auto result = other.join();

@@ -86,6 +86,10 @@ void preempt(Guest &guest) {
 void applications(Guest &guest) {
     guest.expect("selftest", "SELFTEST PASS");
     contains(guest.expect("vmtest stress", "VM PASS"), "vm ranges=3072");
+    const auto tables = guest.expect("vmtest tables", "TABLES PASS pages=512 snapshots=32");
+    require(field(tables, "dense_drop=") && field(tables, "sparse_drop=") &&
+                field(tables, "share="),
+            "missing page table measurements");
     guest.expect("forktest", "FORK PASS");
     guest.expect("waittest", "WAITTEST PASS");
     guest.expect("cpustate", "CPUSTATE PASS peers=2 rounds=4 migrations=16 fork=1");
