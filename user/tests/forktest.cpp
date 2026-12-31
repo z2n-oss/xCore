@@ -3,6 +3,7 @@
 #include "forkstress.hpp"
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
+#include <new>
 #include <utility>
 
 namespace {
@@ -18,6 +19,74 @@ bool incomplete() {
         return false;
     Event event;
     return loop.wait(event, 2000) == Status::ok && event.status == Status::ok && event.cookie == 44;
+}
+
+// A listener can fork while a grant waits for delivery. Only after the
+// fork does the parent tell the second child which handle to inspect.
+bool mailbox_grant() {
+    struct Signal {
+        forkstress::Gate queued, delivered;
+        Handle grant;
+    };
+
+    auto channel = create_channel();
+    auto memory = create_memory(1);
+    if (!channel || !memory)
+        return false;
+    auto mapping = Mapping::map(memory->get(), true);
+    if (!mapping)
+        return false;
+    auto &signal = *::new (mapping->data()) Signal{};
+    const auto before = statistics();
+    forkstress::Children children;
+    ScopeExit abort{[&] {
+        signal.delivered.cancel();
+        channel->reset();
+    }};
+    auto sender = fork_process();
+    if (!sender)
+        return false;
+    if (!*sender) {
+        auto source = create_memory(1);
+        EventLoop loop;
+        if (!source || loop.post(channel->get(), 1, {}, source->get()) != Status::ok ||
+            loop.flush() != Status::ok)
+            exit_process(0);
+        source->reset();
+        Event result{};
+        exit_process(signal.queued.arrive() &&
+                             loop.wait(result, forkstress::timeout_ms) == Status::ok &&
+                             result.kind == Kind::response && result.status == Status::ok
+                         ? 1
+                         : 0);
+    }
+    children.pids[children.count++] = *sender;
+    if (!signal.queued.wait())
+        return false;
+    auto observer = fork_process();
+    if (!observer)
+        return false;
+    if (!*observer)
+        exit_process(signal.delivered.wait() &&
+                             inspect(signal.grant) == std::unexpected(Status::denied) &&
+                             Mapping::map(signal.grant) == std::unexpected(Status::denied)
+                         ? 2
+                         : 0);
+    children.pids[children.count++] = *observer;
+    EventLoop loop;
+    Event request{};
+    if (loop.wait(request, forkstress::timeout_ms) != Status::ok || request.kind != Kind::request ||
+        request.source != *sender || !request.memory)
+        return false;
+    UniqueHandle grant{request.memory};
+    signal.grant = grant.get();
+    if (!inspect(grant.get()) || !signal.delivered.arrive() || reply(request.token) != Status::ok ||
+        !children.collect())
+        return false;
+    abort.release();
+    grant.reset();
+    const auto after = statistics();
+    return before.handles == after.handles && before.memory_objects == after.memory_objects;
 }
 
 bool isolated() {
@@ -235,6 +304,9 @@ int app_main(const abi::Startup &startup) {
     if (!incomplete() || wait_process(environment().pid) != std::unexpected(Status::missing))
         return 1;
     line("PASS fork queue admission");
+    if (!mailbox_grant())
+        return 7;
+    line("PASS fork excludes mailbox grants");
     if (!isolated())
         return 2;
     line("PASS fork private, shared, TLS and IPC");

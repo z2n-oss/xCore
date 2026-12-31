@@ -91,7 +91,9 @@ void applications(Guest &guest) {
     require(field(tables, "dense_drop=") && field(tables, "sparse_drop=") &&
                 field(tables, "share="),
             "missing page table measurements");
-    contains(guest.expect("forktest", "FORK PASS"), "PASS fork runtime locks and TLS cleanup");
+    const auto forked = guest.expect("forktest", "FORK PASS");
+    contains(forked, "PASS fork runtime locks and TLS cleanup");
+    contains(forked, "PASS fork excludes mailbox grants");
     guest.expect("waittest", "WAITTEST PASS");
     guest.expect("cpustate", "CPUSTATE PASS peers=2 rounds=4 migrations=16 fork=1");
     const auto output = guest.expect("dynamic", "DYNAMIC PASS");

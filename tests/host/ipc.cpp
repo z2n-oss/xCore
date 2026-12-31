@@ -1264,6 +1264,105 @@ void grant_lifetimes() {
     }
 }
 
+enum class GrantOutcome { queued, direct, withdrawn };
+
+void fork_grant(bool claimed, GrantOutcome outcome) {
+    Process parent{}, sender{}, child{};
+    parent.life = sender.life = child.life = Life::running;
+    auto listener = make_port(parent, PortMode::anonymous);
+    require(listener.has_value(), "anonymous fork listener");
+    {
+        TaskGuard state(scheduler_lock);
+        sender.inherit_handles(parent);
+    }
+    auto source = sender.memory(1);
+    require(source.has_value(), "fork grant source");
+    auto *region = sender.lookup(*source)->region;
+    ThreadRings tx(sender, 0);
+    Handle grant;
+    const bool direct = outcome == GrantOutcome::direct;
+    const bool withdraw = outcome == GrantOutcome::withdrawn;
+    if (withdraw)
+        for (unsigned i = 0; i < max_handles; ++i)
+            if (i != HandleTable::index(*listener))
+                parent.handles[i].generation = Capability::last_generation - 1;
+    {
+        ThreadRings sibling(parent, 1);
+        if (direct)
+            sibling.wait();
+        require(tx.loop.post(*listener, cookie(1), {}, *source, Rights::memory_all) == Status::ok,
+                "submit to fork listener");
+        {
+            TaskGuard state(scheduler_lock);
+            // Injection point for fork_process's VM clone window.
+            state.unlocked([&] {
+                if (claimed)
+                    route(tx, false, direct ? &sibling.thread : nullptr);
+                else
+                    tx.flush();
+            });
+            child.inherit_handles(parent);
+        }
+        if (direct) {
+            grant = sibling.cq.entries[0].memory;
+            require(child.lookup(grant) && child.lookup(grant)->region == region &&
+                        region->refs == 3 && count_handles() == 6,
+                    "unread CQ grant missing from fork");
+        } else {
+            auto *queued = parent.endpoint.mailbox.queued.first;
+            require(queued && queued->event.memory, "missing mailbox grant");
+            grant = queued->event.memory;
+            require(!parent.lookup(grant) && !parent.lookup(Handle{grant.value | 0x80000000}) &&
+                        !parent.export_region(grant, Rights::read) &&
+                        parent.map({.memory = grant}) == std::unexpected(Status::denied) &&
+                        parent.try_close_memory(grant) == Status::denied &&
+                        parent.close(grant) == Status::denied,
+                    "reservation escaped before delivery");
+            const auto index = HandleTable::index(grant);
+            const auto bank = index / HandleTable::width;
+            const auto offset = index % HandleTable::width;
+            require(!child.lookup(grant) && region->refs == 2 && count_handles() == 5 &&
+                        child.handles[index].generation == grant.value >> 8 &&
+                        child.handles.banks[bank].vacant().contains(offset) == !withdraw,
+                    "fork inherited a reservation or reset its generation");
+            {
+                RetiredRegions retired;
+                TaskGuard state(scheduler_lock);
+                child.handles.next = bank;
+                auto fresh = child.grant(*region, Rights::read);
+                require(fresh && fresh != grant &&
+                            (HandleTable::index(fresh) == index) == !withdraw,
+                        "fork reused a stale or retired handle");
+                require(child.close(fresh, retired) == Status::ok && !retired,
+                        "close replacement grant");
+            }
+            if (withdraw) {
+                disconnect(parent);
+                require(!parent.lookup(grant) &&
+                            !parent.handles.banks[bank].vacant().contains(offset),
+                        "withdrawal recycled an exhausted generation");
+            } else if (claimed)
+                route(sibling);
+            else
+                sibling.flush();
+        }
+        if (!withdraw)
+            require(sibling.cq.tail == 1 && sibling.cq.entries[0].memory == grant &&
+                        parent.lookup(grant) && parent.lookup(grant)->region == region,
+                    "sibling missed the grant");
+    }
+    tx.response(1, withdraw ? Status::peer_closed : Status::cancelled);
+    require(!parent.lookup(grant) && bool(child.lookup(grant)) == direct &&
+                region->refs == (direct ? 2u : 1u),
+            "worker exit crossed the fork ownership boundary");
+    if (direct)
+        require(child.close(grant) == Status::ok, "release inherited grant");
+    require(child.close(*listener) == Status::ok && sender.close(*source) == Status::ok &&
+                sender.close(*listener) == Status::ok && parent.close(*listener) == Status::ok &&
+                !count_handles() && !Region::count() && !allocated,
+            "leaked fork grants");
+}
+
 void concurrent_port_filter() {
     Channel c;
     ThreadRings tx(c.client, 0);
@@ -1497,6 +1596,9 @@ int main() {
     partial_delivery(true);
     rejected_grants();
     grant_lifetimes();
+    for (bool claimed : {false, true})
+        for (auto outcome : {GrantOutcome::queued, GrantOutcome::direct, GrantOutcome::withdrawn})
+            fork_grant(claimed, outcome);
     concurrent_port_filter();
     mixed_replies();
     invalid_submissions();

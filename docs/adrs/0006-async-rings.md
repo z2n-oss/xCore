@@ -55,7 +55,11 @@ Failure falls back to ordered per-entry results, so valid neighbours of a
 denied request can still succeed. After preflight, retain one reference
 per grant and issue distinct handles. Keep destination banks locked
 through mailbox or completion publication. An undelivered grant belongs
-to the mailbox and is released on withdrawal. See the
+to the mailbox. Its reserved generation cannot be looked up or inherited.
+Fork preserves the consumed generation in the child and releases the
+child's copy of the slot without retaining the object. Delivery makes the
+handle usable before publishing the completion cursor. Withdrawal releases
+a still-reserved slot without exposing it. See the
 [grant trials](../benchmarks/README.md#grant-transfer).
 
 An ordinary process can create one private receive endpoint. The kernel

@@ -26,6 +26,7 @@ struct Process {
     vm::Space space;
     // A region edit requires scheduling ownership or local admission
     // plus its bank lock. Readers can pin an object with the lock alone.
+    // The endpoint can publish an existing reservation with a release store.
     HandleTable handles;
     u64 startup;
     u64 stack_size;
@@ -49,6 +50,8 @@ struct Process {
     Status use_device(Handle handle, Object kind, TaskGuard &state);
     Handle grant(Port &port, u32 badge, Rights rights);
     Handle grant(Region &region, Rights rights);
+    Handle reserve_grant(Region &region, Rights rights);
+    void withdraw_grant(Handle handle, RetiredRegions &retired);
     Region *export_region(Handle handle, Rights rights);
     [[nodiscard]] Status try_close_memory(Handle handle);
     Status close(Handle handle);

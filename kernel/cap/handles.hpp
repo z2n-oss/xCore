@@ -20,6 +20,10 @@ struct Process;
 inline constexpr unsigned max_handles = 48;
 
 struct Capability {
+    // A user handle carries at most 24 generation bits. Reserve one
+    // unreachable bit so even a predicted handle fails ordinary lookup.
+    static constexpr u32 reserved = 1u << 31;
+    static constexpr u32 last_generation = 0x7fffff;
     u32 generation{};
     Object kind;
     Rights rights;
@@ -30,6 +34,11 @@ struct Capability {
         Device *device;
         Port *port;
     };
+
+    static Capability reservation(vm::Region &object, Rights rights) {
+        return {
+            .generation = reserved, .kind = Object::region, .rights = rights, .region = &object};
+    }
 
     void clear(Process &owner, u32 index, vm::RetiredRegions &retired);
 };
@@ -100,9 +109,29 @@ struct HandleTable {
         if (i >= max_handles)
             return nullptr;
         auto &cap = (*this)[i];
-        if (cap.kind == Object::none || cap.generation != handle.value >> 8)
+        if (__atomic_load_n(&cap.generation, __ATOMIC_ACQUIRE) != handle.value >> 8 ||
+            cap.kind == Object::none)
             return nullptr;
         return type == Object::none || cap.kind == type ? &cap : nullptr;
+    }
+
+    // Delivery and withdrawal are mutually exclusive under the endpoint
+    // claim or scheduling ownership. Only delivery can make the slot
+    // visible to a sibling that holds just its bank guard.
+    Capability &reservation(Handle handle) {
+        const auto i = index(handle);
+        if (i >= max_handles)
+            panic("invalid grant slot");
+        auto &cap = (*this)[i];
+        if (cap.generation != (Capability::reserved | (handle.value >> 8)) ||
+            cap.kind != Object::region)
+            panic("missing grant reservation");
+        return cap;
+    }
+
+    void publish_grant(Handle handle) {
+        auto &cap = reservation(handle);
+        __atomic_store_n(&cap.generation, handle.value >> 8, __ATOMIC_RELEASE);
     }
 
     // A port cannot change under admission. Other slots can change

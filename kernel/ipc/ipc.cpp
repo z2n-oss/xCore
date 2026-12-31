@@ -168,7 +168,7 @@ void withdraw(Request &r, RetiredRegions &retired) {
         // An undelivered grant still belongs to the mailbox. Delivery
         // transfers ownership to the receiver, even if the client exits.
         if (handle)
-            server.close(handle, retired);
+            server.withdraw_grant(handle, retired);
     }
 }
 
@@ -204,6 +204,8 @@ bool take(Process &process, Event &event) {
     }
     event = message->event;
     box.remove(*message);
+    if (event.memory)
+        process.handles.publish_grant(event.memory);
     return true;
 }
 
@@ -243,6 +245,8 @@ void deliver(Thread &thread, Process *server, u32 badge, const Submission &sqe, 
     };
     if (receiver) {
         receiver->publish(write);
+        if (attachment)
+            server->handles.publish_grant(attachment);
     } else {
         const bool empty = !box.queued.first;
         write(box.enqueue(pending));
@@ -277,7 +281,7 @@ Status submit(Thread &thread, const Submission &sqe) {
         auto *memory = sender.export_region(sqe.memory, sqe.rights);
         if (!memory)
             return Status::denied;
-        attachment = server->grant(*memory, sqe.rights);
+        attachment = server->reserve_grant(*memory, sqe.rights);
         if (!attachment)
             return Status::limit;
     }

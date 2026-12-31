@@ -47,10 +47,11 @@ Handle issue(HandleTable &table, unsigned b, Capability next) {
         return {};
     trace::record(trace::Op::handle, 0, offset, HandleTable::width);
     auto &cap = bank.entries[offset];
-    next.generation = cap.generation + 1;
+    const auto generation = cap.generation + 1;
+    next.generation = (next.generation & Capability::reserved) | generation;
     cap = next;
     const auto i = b * HandleTable::width + offset;
-    return Handle{(cap.generation << 8) | (i + 1)};
+    return Handle{(generation << 8) | (i + 1)};
 }
 
 Handle install_locked(HandleTable &table, unsigned b, Capability next) {
@@ -94,15 +95,16 @@ Handle install(Process &process, Capability next) {
     return handle;
 }
 
-void remove_locked(Process &owner, unsigned index) {
-    auto &cap = owner.handles[index];
-    if (cap.kind == Object::port && !owner.handles.ports.erase(index))
-        panic("missing port slot");
+void vacate(HandleTable &table, unsigned index) {
+    auto &cap = table[index];
     cap.kind = Object::none;
     // Exhausted generations never wrap to a previously valid handle.
-    if (cap.generation < 0x7fffff) {
-        owner.handles.banks[index / HandleTable::width].give(index % HandleTable::width);
-    }
+    if (cap.generation < Capability::last_generation)
+        table.banks[index / HandleTable::width].give(index % HandleTable::width);
+}
+
+void remove_locked(Process &owner, unsigned index) {
+    vacate(owner.handles, index);
     --deltas[arch::cpu()].live;
 }
 } // namespace
@@ -124,6 +126,14 @@ void Process::inherit_handles(const Process &parent) {
         auto &cap = handles[i];
         if (cap.kind == Object::none)
             return;
+        // Snapshot after clone re-entry. Keep the consumed generation,
+        // but never retain a reference owned by the parent's mailbox.
+        if (cap.generation & Capability::reserved) {
+            cap.region = nullptr;
+            cap.generation &= ~Capability::reserved;
+            vacate(handles, i);
+            return;
+        }
         if (cap.kind == Object::region) {
             cap.region->retain();
         } else {
@@ -144,6 +154,9 @@ void Capability::clear(Process &owner, u32 index, RetiredRegions &retired) {
         // Exclusive scheduling ownership prevents slot reuse until
         // release of any port or device state has completed.
         Guard table(owner.handles.banks[index / HandleTable::width].lock);
+        if (kind == Object::port && !owner.handles.ports.erase(index))
+            panic("missing port slot");
+        generation &= ~reserved;
         remove_locked(owner, index);
     }
     if (previous == Object::region)
@@ -183,6 +196,14 @@ Handle Process::grant(Port &port, u32 badge, Rights rights) {
 
 Handle Process::grant(Region &region, Rights rights) {
     return install(*this, {.kind = Object::region, .rights = rights, .region = &region});
+}
+
+Handle Process::reserve_grant(Region &region, Rights rights) {
+    return install(*this, Capability::reservation(region, rights));
+}
+
+void Process::withdraw_grant(Handle handle, RetiredRegions &retired) {
+    handles.reservation(handle).clear(*this, HandleTable::index(handle), retired);
 }
 
 Region *Process::export_region(Handle handle, Rights rights) {
@@ -257,8 +278,7 @@ Result<u32> GrantBatch::transfer(Process &sender, Process &server, const Submiss
         region->retain(end - first);
         for (auto i = first; i < end; ++i) {
             grants_[i] =
-                issue(target, plan[next++],
-                      {.kind = Object::region, .rights = items[i].rights, .region = region});
+                issue(target, plan[next++], Capability::reservation(*region, items[i].rights));
             if (!grants_[i])
                 panic("missing grant slot");
         }

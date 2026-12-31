@@ -82,6 +82,8 @@
 
 ### Fixed
 
+- Mailbox grants remain private until delivery. A fork of the receiver cannot inherit an undelivered grant.
+
 - CPU-local handoffs check for the required runnable slot. The scheduler retires its saved thread pointer when releasing the assignment.
 
 - Serial lines can span arbitrary message boundaries without losing the tail of a long report.

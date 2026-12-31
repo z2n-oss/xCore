@@ -109,6 +109,25 @@ local and preserve raw control images independently of the working tree.
 - [ ] **U9.** Repeat the integrated matrix. Update the reader guides,
   decision records, current numbers and remaining limits.
 
+### Request ownership checkpoints
+
+1. Charge a mailbox grant at admission. Hide the reserved slot from
+   ordinary lookup and fork. Publish at delivery or release on withdrawal.
+   Compare ordered and claimed delivery, including a sibling CQ, the last
+   usable generation and an anonymous listener that forks during a send.
+2. Use a one-based 64-bit submission position and origin TID for identity.
+   Cookies remain application data. Keep one correlation word in each
+   event, interpreted by kind. Reject backward or exhausted positions.
+   Check old 32-bit boundaries, partial submission and repeated cookies.
+3. Make withdrawal independent of free submission space. A local request
+   can become a cancellation entry. An accepted request spends its own
+   reserved completion credit. Race reply, withdrawal and disconnect and
+   account for every grant and credit.
+4. Use one elapsed-time budget across retries. An idle synchronous caller
+   may wait exclusively for one new reply. Reject preexisting work without
+   consuming it. Leave unrelated service arrivals available to a dispatcher.
+   Test the ordered and claimed paths and a busy service with a fake clock.
+
 ### Follow-through after stabilization
 
 Continue immediately with the [coordination experiments](concurrency.md).
@@ -202,7 +221,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | U2 | Boot and ELF formats now have separate public directories. A full rebuild reproduced both images, kernel, archive and manifest. KVM and TCG passed 18/18 each. All 84 headers compiled independently, all 291 links resolved and xmake lint passed 143 files. |
 | U3 wire | Replaced the aggregate service header with explicit operation codes for each domain, scoped slots and badges, console I/O and lifecycle clients. The shell no longer includes tmpfs. KVM passed 18/18 and all 93 private and public headers compiled independently. |
 | U3 | Launch and recovery share a checked public listener table. File and manager clients validate replies. Service contracts and KVM service and volume scenarios passed 3/3. The dependency and link check covered 96 headers and 293 links. |
+| U4 grants | A reserved handle becomes visible at delivery. Ordered and claimed paths passed six fork, sibling and withdrawal cases, including exhausted generations. The IPC host model and four-CPU KVM standalone image passed 2/2. The child of a live anonymous listener could not inspect or map the queued grant. |
 
 ## Agent handoff
 
-Start U4 with mailbox grant ownership during fork. Give each request a sequence independent of its cookie before exposing cancellation and bounded waits.
+Add submission sequence identity, then cancellation. Keep the completion record at 232 bytes and the queued delivery at 256 bytes.
