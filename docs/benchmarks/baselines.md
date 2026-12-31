@@ -43,3 +43,69 @@ separate targets. They may never have occurred together.
   stabilized system against K6, including the mixed Echo and tmpfs case.
 - [Scheduling coordination](coordination/README.md) measures unrelated
   work sharing the scheduling admission protocol.
+
+## Querying the ledger
+
+Run from the repository root. No VM or third-party Python package is
+required. The [stage registry](history/stages.csv) identifies the
+source table, selected variant, revision, local capture, release volume
+and driver for each entry. Keep rows in measurement order. The
+[earlier inventory](history/early.csv) includes older single boots,
+controls, profiles, repeated data and differences in placement.
+
+```sh
+# Best recorded rate and batch p99, with each result's own source stage
+python3 scripts/baselines.py --workload cross grants --metric rpc_per_gtsc p99
+# Every stage that has a comparable result for this case
+python3 scripts/baselines.py --history --workload streams --cpus 8
+# Check a recorded stage, including boot-by-boot direction
+python3 scripts/baselines.py --stage Fix --paired k6 --metric ipc_p99 wake_p99
+# Inspect a candidate before deciding whether it belongs in the registry
+python3 scripts/baselines.py --trial docs/benchmarks/coordination/tails quick \
+  --paired unabridged --metric yield16_p99 wake_p99 p99
+```
+
+`previous` is the last accepted checkpoint that actually ran this case.
+`prior_best` considers all earlier accepted configurations and fresh
+measurements of those same configurations marked `reference`. A reference
+can improve an observed maximum without replacing the current system.
+The historical comparison includes only pinned KVM series with at least
+two complete boots. A new workload can have a previous value before it
+has a confirmed historical target. A candidate under review never changes
+the registered baseline.
+
+Percentages are changes in the raw metric. A positive value helps rates
+and hurts times. `min_boot` and `max_boot` are the extremes of the boot
+medians. `paired_losses` counts strictly worse boot medians against a
+control **in the same export**. Matching letters in unrelated studies do
+not define pairs. These counts are evidence for investigation. Multiple
+timing modes can move the pooled median in the opposite direction.
+Read the raw distributions before attributing a change.
+
+Use `--verify-artifacts --history` on the benchmark host to check the
+volume and driver hashes too. The original parking volume was recovered
+from the archived comparisons. Its driver was rebuilt at `17295b0`.
+The registry records the rebuilt driver for replay. Its historical
+samples keep their published values. `Fix` is U9 with the queue, tmpfs
+and byte routine changes. `Main` also contains the C1 workload and C2
+identity publication. Source patches and per-boot logs remain in the
+local capture directories.
+
+## Earlier records
+
+The 77 inventory entries map to the published CSVs. `recorded_at`
+identifies the recording commit. A `|` separates alternatives and
+`{boot}` expands to the recorded tag. An explicit selector such as
+`run=2` filters the named column. The raw files below
+`artifacts/benchmarks/` use `CAP` for `capability/`, `REC` for
+`capbase-7b8ea7c/raw/` and `OLD` for the `xc-comparisons/` members of
+`capbase-7b8ea7c/previous-comparisons.tar.gz`. Append `.csv` to a raw stem.
+The companion checks archive contains the historical serial transcripts.
+
+The fixed CPU order is `0,2,4,6,8,10,1,3`. A CPU mask, a suggested repeat
+command and unknown affinities do not establish this placement. Earlier
+`parallel` trials used a different launch protocol. The old
+`ipc/fan-in.csv` measures shared Echo, while `system/ticket-locks.csv`
+contains ordinary timings. The inventory marks 27 reused rows as
+duplicates and one early stream result as tracked only. Leave such
+results available for investigation outside the pooled ranking.

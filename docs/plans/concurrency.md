@@ -122,6 +122,28 @@ drift. Use the exact same guest workload for C2.
 
 ### C2 candidates and gates
 
+Before changing admission, isolate the two-CPU scheduling tails. Compare a
+voluntary yield with no other ready work against ordinary slice processing.
+Keep the order of remote posts and control checks. For a cached private
+wake, test a negative check inside admission using the bucket claim and
+the existing per-process waiter bitmap. A wake must never miss a waiter
+that observed an old user value. Preserve bucket exclusion for shared
+aliases, real waiters and concurrent registration. Measure each change
+alone and together. Check obligatory handoffs, blocked wakeups, migration
+and page revocation. Retain a branch only if it helps the target workload
+without shifting a reproducible loss onto another path.
+
+The first two-CPU trial improved yield latency and lost time on mandatory
+shared handoffs. Isolate the poll return. While a CPU polls with interrupts
+masked, the general-registers-only kernel preserves the outgoing FPU and
+TLS registers. A full save remains mandatory before relinquishing the old
+assignment. Compare reloading with reusing that live state only if the same
+non-reused thread ID returns to the same uninterrupted poll, the current
+root is still resident and its latest save was on this CPU. A different
+thread, an intervening execution anywhere else, root eviction or a control
+operation must use ordinary restoration. Check migration, FPU/TLS contents,
+stop, slot reuse, real blocked wakes and unrelated IPC.
+
 1. Measure the existing participant flag, a process mask in each CPU row
    and separate cache lines per process and CPU. Model intersecting,
    disjoint and discovered peers. Delay one participant deliberately.
@@ -204,7 +226,8 @@ drift. Use the exact same guest workload for C2.
 | U9 tmpfs | The [isolated result and name changes](../benchmarks/regressions/README.md#reconstructing-each-reply) restored the tmpfs lane on both diagnostic topologies. The publication contract passed in release and ASan with UBSan and leak checks. It now covers long-to-short reuse and the full empty success reply. |
 | U9 queue publication | Eliminating temporary submissions and completions helped separately and together. Direct publication retained the private kernel copy of submissions. The IPC model passed in release, TSan and ASan with UBSan and leak checks, including repeated request to reply reuse of every slot. |
 | U9 recovery | [372 KVM boots](../benchmarks/regressions/README.md) across eight series isolated the losses and verified the combined fix. The original service pair beats K6 and U9 in 12/12 pairs. Mainline passed 3 host contracts, all 6 KVM system scenarios, ASan with UBSan and leak checks, IPC TSan and lint on 151 entries. The production archive matches the restored U9 programs plus C1 interference. |
+| Performance ledger | Verified 21 [stage and reference captures](../benchmarks/history/stages.csv) against archived volume and driver digests, with 1,725 per-metric results. The historical mapping preserves another 77 source selectors. Two host script tests cover partial and duplicate boots, pairing and metric direction. [72 mainline KVM boots](../benchmarks/coordination/recovery/interference.csv) pair C1 and the recovered branch. |
 
 ## Agent handoff
 
-Keep four-CPU cross throughput and two-CPU yield and word tails in the admission work. Compare the current mainline with the restored U9 and C1 controls before replacing the gate.
+Review the scheduling tail trials, compare four-CPU cross with the original parked image and return to scoped coordination.

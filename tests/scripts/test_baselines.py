@@ -1,0 +1,39 @@
+import csv
+from pathlib import Path
+import tempfile
+import unittest
+
+from scripts.baselines import comparison, observations
+
+
+class Ledger(unittest.TestCase):
+    def test_throughput_and_tail_have_opposite_directions(self):
+        rate, tail = ("cross", 4, "rpc_per_gtsc"), ("cross", 4, "p99")
+        samples = {rate: {"a": [10], "b": [20]}, tail: {"a": [10], "b": [20]}}
+        control = {key: {"a": [9], "b": [20]} for key in samples}
+        rows = list(comparison("new", samples, {rate: ("last", 12)}, {rate: ("best", 30)},
+                               control))
+        self.assertEqual(rows[0][-1], 1)
+        self.assertEqual(rows[1][5:], [15, 10, 20, "last", 12, 25, "best", 30, -50, 0])
+        control[rate]["c"] = [12]
+        with self.assertRaisesRegex(ValueError, "unpaired"):
+            list(comparison("new", samples, {}, {}, control))
+
+    def test_only_complete_boot_series(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "samples.csv"
+            with path.open("w") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(["variant", "workload", "accelerator", "cpus", "boot",
+                                 "iteration", "elapsed_tsc"])
+                for i in range(1, 9):
+                    writer.writerow(["picked", "streams", "kvm", 2, "a", i, i])
+            with self.assertRaisesRegex(ValueError, "partial"):
+                observations(path.parent, "picked")
+            for attempt in range(2):
+                with path.open("a") as stream:
+                    stream.write("picked,streams,kvm,2,a,9,9\n")
+                if attempt == 0:
+                    self.assertEqual(len(observations(path.parent, "picked")), 1)
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                observations(path.parent, "picked")

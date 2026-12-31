@@ -4,6 +4,7 @@
 
 ### Added
 
+- A [KVM baseline ledger](docs/benchmarks/baselines.md) compares each workload, topology and metric with both the prior stage and earlier best measurements.
 - The KVM scaling driver measures independent IPC beside thread creation and retirement. Lock profiles distinguish scheduler ticket wait from time spent closing admission.
 
 - Ctrl+C stops the active foreground application. The shell preserves queued commands and waits for a readiness event when the serial driver is replaced.

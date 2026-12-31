@@ -1,0 +1,78 @@
+source,recorded_at,variant_field,variant,boot,workload,affinity,role,raw_stem,notes
+capability/handles.csv,4159a41,kernel,control-{boot},b|c,handles|siblings,pinned,control,CAP/control/{boot}-{workload}-scaling-{cpu},1f204c7 kernel with sibling client
+capability/handles.csv,4159a41,kernel,local-{boot},b|c,handles|siblings,pinned,anchor,CAP/local/{boot}-{workload}-scaling-{cpu},Accepted bank layout and register ABI
+capability/channels.csv,4159a41,kernel,control-{boot},b|c,channels|cross|grants,pinned,control,CAP/control/{boot}-{workload}-scaling-{cpu},Same test series as handles
+capability/channels.csv,4159a41,kernel,local-{boot},b|c,channels|cross|grants,pinned,anchor,CAP/local/{boot}-{workload}-scaling-{cpu},Independent handle changes with ordered grant delivery
+capability/channels.csv,445d719,kernel,local-{boot},d|e,channels|cross|grants,pinned,control,CAP/local/{boot}-{workload}-scaling-{cpu},Port bitmap comparison with ports
+capability/channels.csv,445d719,kernel,fanlocal-{boot},b|c,channels|cross|grants,pinned,control,CAP/fanlocal/{boot}-{workload}-scaling-{cpu},Fan-in client archive comparison against fanplan and inline
+capability/fanin.csv,445d719,kernel,fanlocal-{boot},b|c,fanin|fanin_grants,pinned,control,CAP/fanlocal/{boot}-{workload}-scaling-{cpu},Same kernel as local with different archive
+capability/channels.csv,445d719,kernel,fanlocal-{boot},h|i,channels,pinned,control,CAP/fanlocal/{boot}-{workload}-scaling-{cpu},One private pair on each CPU
+capability/channels.csv,445d719,kernel,classify-{boot},h|i,channels,pinned,anchor,CAP/classify/{boot}-{workload}-scaling-{cpu},One private pair on each CPU
+capability/channels.csv,445d719,kernel,fanlocal-{boot},h|i|j|k|l|m|n,cross|grants,pinned,control,CAP/fanlocal/{boot}-{workload}-scaling-{cpu},Cross-CPU private pairs
+capability/channels.csv,445d719,kernel,classify-{boot},h|i|j|k|l|m|n,cross|grants,pinned,anchor,CAP/classify/{boot}-{workload}-scaling-{cpu},Accepted grant classifier
+capability/fanin.csv,445d719,kernel,fanlocal-{boot},h|i,fanin|fanin_grants,pinned,control,CAP/fanlocal/{boot}-{workload}-scaling-{cpu},One shared receiver
+capability/fanin.csv,445d719,kernel,classify-{boot},h|i,fanin|fanin_grants,pinned,anchor,CAP/classify/{boot}-{workload}-scaling-{cpu},One shared receiver
+capability/contend.csv,445d719,kernel,fanlocal-{boot},h|i|j|k|l|m|n,contend,pinned,control,CAP/fanlocal/{boot}-{workload}-scaling-{cpu},Actual wakes only in serial
+capability/contend.csv,445d719,kernel,classify-{boot},h|i|j|k|l|m|n,contend,pinned,anchor,CAP/classify/{boot}-{workload}-scaling-{cpu},Actual wakes only in serial
+capability/streams.csv,445d719,kernel,fanlocal-{boot},h|i,streams,pinned,control,CAP/fanlocal/{boot}-{workload}-scaling-{cpu},Joint elapsed only
+capability/streams.csv,445d719,kernel,classify-{boot},h|i,streams,pinned,anchor,CAP/classify/{boot}-{workload}-scaling-{cpu},Joint elapsed only
+capability/locks.csv,4159a41,kernel,control-{boot},b,channels|cross|grants|handles|siblings,pinned,profile,CAP/control/{boot}-{workload}-locks-{cpu},Ordered control
+capability/locks.csv,4159a41,kernel,local-{boot},b,channels|cross|grants|handles|siblings,pinned,profile,CAP/local/{boot}-{workload}-locks-{cpu},Bank checkpoint
+capability/locks.csv,445d719,kernel,fanlocal-{boot},h,channels|cross|grants|fanin|fanin_grants|contend,pinned,profile,CAP/fanlocal/{boot}-{workload}-locks-{cpu},Transfer control
+capability/locks.csv,445d719,kernel,classify-{boot},h,channels|cross|grants|fanin|fanin_grants|contend,pinned,profile,CAP/classify/{boot}-{workload}-locks-{cpu},Transfer checkpoint
+capability/channels.csv,c37d72b,kernel,recovered,once,channels|cross|grants,unknown,history,REC/{workload}capbase{cpu},7b8ea7c with archived worktree patch
+capability/handles.csv,c37d72b,kernel,recovered,once,handles,unknown,history,REC/{workload}capbase{cpu},No sibling workload in this archive
+capability/locks.csv,c37d72b,kernel,recovered,once,channels|cross|grants|handles,unknown,profile,REC/{workload}capbase-locks{cpu},CSV only for these per-workload profiles
+ipc/streams.csv,c73aafd,kernel,deferred,once,streams,mask,history,OLD/defer{cpu},Deferred wake checkpoint
+ipc/streams.csv,2a5acb1,kernel,shared-checks,once,streams,mask,history,tracked-only,No matching first timed values found in the archived CSVs or serial transcripts
+ipc/streams.csv,2a5acb1,kernel,publication,once,streams,mask,history,OLD/publish{cpu},Separate intermediate before sharing checks
+ipc/mailbox.csv,81eb8cf,kernel,credits128,once,contend,unknown,history,OLD/out128{cpu},128 sender credits
+ipc/mailbox.csv,81eb8cf,kernel,repeat128,once,contend,mask,history,OLD/control{cpu},Identical to system/contention shared
+system/contention.csv,d195a8d,kernel,shared,once,contend,mask,duplicate,OLD/control{cpu},Same 27 observations as ipc/mailbox repeat128
+system/contention.csv,d195a8d,kernel,balanced,once,contend,mask,history,OLD/balance{cpu},CPU-local FIFO with balancing
+ipc/handoffs.csv,d195a8d,kernel,balanced,once,dispatch,mask,history,OLD/dispatchbalance{cpu},Two threads per CPU and 1024 rounds
+system/locks.csv,d195a8d,kernel,balanced,once,mixed,mask,profile,OLD/balance-locks{cpu},Three rounds of four workloads with legacy ready group
+ipc/admission.csv,2eb3128,kernel,handoff-512,once,channels,unknown,history,OLD/channelsra512{cpu},Local independent pairs before per-vCPU pin support
+scheduler/parking.csv,17295b0,kernel,poll-256,boot=1,cross,pinned,history,OLD/crossspin256-fixed-{cpu},First fixed boot
+scheduler/parking.csv,17295b0,kernel,poll-256,boot=2,cross,pinned,history,OLD/crossspin256-two-{cpu},Second fixed boot
+scheduler/parking.csv,17295b0,kernel,poll-256,boot=3,cross,pinned,history,OLD/crossspin256-three-{cpu},Third fixed boot
+ipc/fan-in.csv,13d448d,kernel,isolated-32,once,contend,pinned,history,OLD/separate-{cpu},Shared echo claim policy before path counters
+ipc/fan-in.csv,13d448d,kernel,counted,once,contend,pinned,history,OLD/batches{cpu},Shared echo with path counters
+ipc/ipc-locks.csv,13d448d,kernel,claimed,once,channels|cross|contend,pinned,profile,OLD/{workload}flushed-locks{cpu},Route group present and no word group
+scheduler/timers.csv,92ecd69,kernel,owntime,once,deadlines,unknown,history,OLD/deadlineowntime{cpu},Excess delay in ms with 5 ms ticks
+scheduler/timers.csv,92ecd69,kernel,owntimer,once,deadlines,unknown,history,OLD/deadlineowntimer{cpu},Repeat of owntime
+scheduler/timer-locks.csv,92ecd69,kernel,owntime,once,deadlines,unknown,profile,OLD/deadlinesowntime-locks{cpu},Three workload runs
+system/ticket-locks.csv,c927c93,kernel,mixed,run=1,channels|cross|aliases|parallel|tables,unknown,history,OLD/{workload}mixedq{cpu},Timing only
+system/ticket-locks.csv,c927c93,kernel,mixed,run=2,channels|cross|aliases|parallel|tables,unknown,history,OLD/{workload}mixedqr{cpu},Reverse order timing only
+system/ticket-locks.csv,c927c93,kernel,mixed,run=1,contend,unknown,history,OLD/mixedq{cpu},Timing only
+system/ticket-locks.csv,c927c93,kernel,mixed,run=2,contend,unknown,history,OLD/mixedqr{cpu},Reverse order timing only
+scheduler/relays.csv,1e75d7c,kernel,selected,once,relays,recommended,history,OLD/relayswordfinal{cpu},256 mandatory waits per CPU and whole-circuit tails
+scheduler/private-waits.csv,1e75d7c,kernel,selected,once,contend,recommended,history,OLD/wordfinal{cpu},Full three-phase timing with actual wakes in serial
+scheduler/priv-spin.csv,1e75d7c,probes,8,once,contend,recommended,history,OLD/spinword8c{cpu},Only private wake statistics and actual wakes in tracked data
+ipc/placement.csv,1e75d7c,kernel,per-sender,once,cross,recommended,history,OLD/crossdeltaw{cpu},Sender accounting control
+ipc/placement.csv,1e75d7c,kernel,per-sender-repeat,once,cross,recommended,history,OLD/crossdeltawrev{cpu},Repeat with reversed order
+scheduler/word-locks.csv,1e75d7c,kernel,selected,once,relays|contend,recommended,profile,OLD/{workload}wordfinal-locks{cpu},Includes word group
+system/scaling.csv,facc97a,kernel,invlpg,once,parallel,mask,history,OLD/single{cpu},Earlier bounded rendezvous
+structures/frames.csv,feeeec7,kernel,64,once,parallel,mask,history,OLD/band64{cpu},Earlier bounded rendezvous
+structures/frames.csv,feeeec7,kernel,64-repeat,once,parallel,mask,history,OLD/band64rep{cpu},Earlier bounded rendezvous
+vm/tables.csv,bc4a173,kernel,checked,once,tables,unknown,history,OLD/tabchecked{cpu},Single pinned client independent of CPU count
+vm/shootdown.csv,40ee9e9,kernel,selected,once,shoot,mask,history,OLD/shootbatchvm{cpu},256 single-page downgrades
+vm/shootdown.csv,40ee9e9,kernel,repeat,once,shoot,mask,history,OLD/shootbatchrepeat{cpu},Repeat of selected
+vm/invalidation.csv,40ee9e9,kernel,selected,once,sweep,mask,history,OLD/sweepbatchvm{cpu},Per-size and per-role percentiles
+vm/invalidation.csv,40ee9e9,kernel,repeat,once,sweep,mask,history,OLD/sweepbatchrepeat{cpu},Repeat of selected
+vm/vm-cow.csv,40ee9e9,kernel,selected,once,parallel,mask,history,OLD/parallelbatchvm{cpu},Earlier bounded rendezvous
+vm/vm-cow.csv,40ee9e9,kernel,repeat,once,parallel,mask,history,OLD/parallelbatchrepeat{cpu},Earlier bounded rendezvous
+structures/frame-guests.csv,f5570a2,candidate,ticket,pass=1,parallel|aliases|tables,mask,history,OLD/{workload}fticket{cpu},Earlier bounded rendezvous for parallel
+structures/frame-guests.csv,f5570a2,candidate,ticket,pass=2,parallel|aliases|tables,mask,history,OLD/{workload}fticketr{cpu},Reverse order
+vm/aliases.csv,779cc44,kernel,private,once,aliases,unknown,history,OLD/aliasesownarea{cpu},Private area pools
+vm/alias-locks.csv,779cc44,kernel,private,once,aliases,unknown,profile,OLD/aliasesownarea-locks{cpu},Handle group present
+vm/multicast.csv,d73d742,kernel,selected,once,targets,unknown,history,OLD/targetsmulticast{cpu},CPUs 2 through 8 and key by peers within iteration
+vm/unchanged.csv,cd767b0,kernel,changes,once,unchanged,unknown,history,OLD/unchangedtrimmed{cpu},Protect snapshot and unmap are distinct
+vm/change-control.csv,cd767b0,kernel,changes,run=1,tables|shoot|parallel|aliases|sparse,unknown,history,OLD/{workload}trimmed{cpu},Elapsed-only controls
+vm/sparse.csv,50cd7fa,kernel,published,once,sparse|stride,unknown,history,OLD/{workload}published{cpu},Keep scattered and fixed stride separate
+vm/sparse-alias.csv,50cd7fa,kernel,published,once,aliases,unknown,history,OLD/aliasespublished{cpu},Same-page control
+vm/sparse-dual.csv,50cd7fa,kernel,published,run=1|2|3|4,sparse,unknown,history,OLD/sparsepublished-x{boot}-{cpu},Only 2 CPUs
+vm/sparse-locks.csv,50cd7fa,kernel,published,once,sparse|stride|aliases,unknown,profile,OLD/{workload}published-locks{cpu},One separate boot per workload
+vm/reclaim.csv,a772d70,kernel,selected,once,reclaim,unknown,history,OLD/reclaimreturns{cpu},Only unmap in operation samples
+vm/reclaim-parallel.csv,a772d70,kernel,selected,once,parallel,unknown,history,OLD/parallelreturns{cpu},Two-stage rendezvous after 0735418
+vm/reclaim-locks.csv,a772d70,kernel,selected,once,reclaim|parallel,unknown,profile,OLD/{workload}returns-locks{cpu},Separate lock profiles
