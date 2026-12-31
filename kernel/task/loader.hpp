@@ -1,8 +1,12 @@
 #pragma once
-#include "core.hpp"
-#include <xc/elf.hpp>
+#include <xc/abi.hpp>
+#include <xc/boot.hpp>
+#include <xc/result.hpp>
 
 namespace kernel {
+using namespace xc;
+struct Process;
+
 [[nodiscard]] Result<u64> load_program(Process &process, boot::Range volume, bool expose_archive,
-                                       Startup &info);
+                                       abi::Startup &info);
 } // namespace kernel

@@ -1,7 +1,17 @@
+#include "process.hpp"
+#include "thread.hpp"
+#include "syscall.hpp"
+#include "diag/stats.hpp"
+#include "ipc/port.hpp"
+#include "ipc/route.hpp"
+#include "sched/scheduler.hpp"
+#include <xc/archive.hpp>
+#include <xc/memory.hpp>
 #include "diag/trace.hpp"
 #include "loader.hpp"
 
 namespace kernel {
+using namespace xc::abi;
 // Boot-lifetime storage. Reaping a process resets its space immediately.
 // There is no hosted exit registry at kernel shutdown.
 [[clang::no_destroy]] constinit Process processes[max_processes]{};

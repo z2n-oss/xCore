@@ -1,6 +1,11 @@
-#include "core.hpp"
+#include "device.hpp"
+#include "ipc/route.hpp"
+#include "task/process.hpp"
+#include "task/syscall.hpp"
 
 namespace kernel {
+using namespace xc::abi;
+
 namespace {
 constexpr unsigned device_count = 64;
 Device devices[device_count];

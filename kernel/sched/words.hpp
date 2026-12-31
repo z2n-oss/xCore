@@ -1,5 +1,6 @@
 #pragma once
-#include "core.hpp"
+#include "task/process.hpp"
+#include "task/thread.hpp"
 
 namespace kernel {
 // An address belongs to the caller's VM. Private waits follow the VA

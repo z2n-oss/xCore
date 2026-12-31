@@ -1,6 +1,17 @@
-#include "core.hpp"
+#include "route.hpp"
+#include "state.hpp"
+#include "port.hpp"
+#include "cap/transfer.hpp"
+#include "device/device.hpp"
+#include "diag/stats.hpp"
+#include "task/process.hpp"
+#include "task/syscall.hpp"
+#include "task/thread.hpp"
+#include <xc/memory.hpp>
 
 namespace kernel {
+using namespace xc::abi;
+
 namespace {
 // A thread slot keeps its sequence across owners. Token decoding needs no
 // lookup table, and independent senders do not share a sequence counter.

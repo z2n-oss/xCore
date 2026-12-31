@@ -1,4 +1,11 @@
-#include "../kernel/core.hpp"
+#include "device/device.hpp"
+#include "diag/stats.hpp"
+#include "ipc/port.hpp"
+#include "ipc/route.hpp"
+#include "task/process.hpp"
+#include "task/syscall.hpp"
+#include "task/thread.hpp"
+#include <xc/memory.hpp>
 #include "../user/service_loop.hpp"
 #include <xc/events.hpp>
 #include <algorithm>
@@ -17,6 +24,7 @@
 
 namespace {
 using namespace kernel;
+using namespace xc::abi;
 
 static_assert([] {
     constexpr HandleInfo sample{
@@ -51,6 +59,7 @@ thread_local unsigned host_cpu;
 // Run the real rings, capability table and region allocator on the host.
 // The host supplies a bounded set of frames and explicit wakeups.
 namespace kernel {
+using namespace xc::abi;
 Thread threads[max_threads]{};
 Statistics stats{};
 constinit TaskLock scheduler_lock;

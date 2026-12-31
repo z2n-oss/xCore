@@ -38,4 +38,5 @@ class TaskLock {
 
 using TaskGuard = HeldLock<TaskLock>;
 extern TaskLock scheduler_lock;
+void acquire_tasks(TaskGuard &state);
 } // namespace kernel

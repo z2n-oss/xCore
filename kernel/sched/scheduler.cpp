@@ -3,11 +3,18 @@
 #include "index/local.hpp"
 #include "index/parking.hpp"
 #include "index/deadlines.hpp"
-#include "core.hpp"
+#include "scheduler.hpp"
+#include "device/device.hpp"
+#include "diag/stats.hpp"
+#include "ipc/route.hpp"
+#include "task/process.hpp"
+#include "task/syscall.hpp"
+#include "task/thread.hpp"
 #include "words.hpp"
 #include "arch/x86_64/instructions.hpp"
 
 namespace kernel {
+using namespace xc::abi;
 alignas(64) constinit TaskLock scheduler_lock;
 
 namespace {

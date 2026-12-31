@@ -161,7 +161,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | --- | --- |
 | Entry | `445d719` passed 18/18 on both accelerators, host ownership and IPC sanitizers and 122 lint entries. The [implementation log](xcore.md#agent-handoff) identifies the protected samples. |
 | K1 | Moved 25 kernel files. A recursive glob changed section placement. Explicit xmake source order restored byte identity for the production and lock kernels, boot archive, volume and standalone EFI. Rebuilt all three kernels, passed 18/18 KVM checks and verified 246 local links. |
+| K2 headers | Removed the aggregate header. All 42 kernel headers compiled alone with the target flags. The 64-header kernel and xc graph had no cycle. KVM passed 18/18. The loadable bytes matched the control with llvm-objcopy. The ELF symbol string table differed. |
 
 ## Agent handoff
 
-K2 starts with state declarations. Preserve link and object layouts on the first pass. Then group endpoint and device state and check ownership transitions.
+Group the per-process endpoint and hardware state. Check teardown, fallback and rollbacks before marking K2 complete.

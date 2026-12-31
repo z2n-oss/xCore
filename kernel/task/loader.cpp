@@ -1,8 +1,13 @@
+#include "process.hpp"
+#include <xc/archive.hpp>
+#include <xc/elf.hpp>
 #include "loader.hpp"
 #include <xc/dynamic.hpp>
 #include <xc/image.hpp>
 
 namespace kernel {
+using namespace xc::abi;
+
 namespace {
 // Static images and the interpreter may need base-relative fixups. All
 // dependency traversal and symbol lookup take place in user mode.

@@ -1,7 +1,16 @@
 #include "diag/trace.hpp"
-#include "core.hpp"
+#include "device/device.hpp"
+#include "syscall.hpp"
+#include "process.hpp"
+#include "thread.hpp"
+#include "diag/stats.hpp"
+#include "ipc/port.hpp"
+#include "ipc/route.hpp"
+#include "sched/scheduler.hpp"
 
 namespace kernel {
+using namespace xc::abi;
+
 namespace {
 i64 join(Thread &t, u64 id, TaskGuard &state) {
     auto *other = find_thread(t, id);

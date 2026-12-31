@@ -1,4 +1,6 @@
-#include "../kernel/core.hpp"
+#include "arch/x86_64/platform.hpp"
+#include "sync.hpp"
+#include "task/limits.hpp"
 #include "../kernel/index/deadlines.hpp"
 #include "../kernel/index/local.hpp"
 #include "../kernel/index/parking.hpp"

@@ -1,7 +1,13 @@
 #include "diag/trace.hpp"
-#include "core.hpp"
+#include "handles.hpp"
+#include "transfer.hpp"
+#include "device/device.hpp"
+#include "ipc/port.hpp"
+#include "ipc/route.hpp"
+#include "task/process.hpp"
 
 namespace kernel {
+using namespace xc::abi;
 
 namespace {
 // Anonymous listeners have an independent quota. A live send handle
