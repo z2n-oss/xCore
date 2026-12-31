@@ -30,6 +30,7 @@ and public header in isolation with its freestanding Clang search paths.
 | `runtime-contracts/elf` | ELF layout, dynamic metadata, relocations and TLS |
 | `service-contracts/services` | Manifest validation, dependencies, simulated time, retries, stale events and shutdown order |
 | `job-contracts/foreground` | Exit before or after ETX, late acknowledgement, serial replacement and failed recovery |
+| `tmpfs-contracts/publication` | Partial writes, deletion and reuse, fresh mounts, damaged metadata, capacity and archive protection |
 | `serial-contracts/uart` | UART service queue and interrupt behavior |
 | `ipc-contracts/ipc` | Ring credits, cancellation, mixed grants, stale slots, partial delivery, concurrent transfers, capability lifetime and reply tokens |
 | `local-contracts/local` | CPU-owned FIFO and concurrent remote posts |

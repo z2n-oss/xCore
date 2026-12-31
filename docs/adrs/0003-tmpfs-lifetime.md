@@ -13,15 +13,32 @@ replacing that process during the same boot.
 
 On first launch, the user supervisor allocates the RAM backing store and
 retains its capability until reboot. Each new instance gets a mapping
-capability. Only the file service interprets the directory and file layout. Publish
-complete updates before replying to clients and use the image as the source
-of read-only boot contents.
+capability. Only the file service interprets directory and file records.
+The boot archive provides read-only files. The backing image holds a
+metadata page and two payload pages for each of the 64 slots. The initial
+format touches only the metadata page and publishes its signature last.
+
+One writer publishes a complete record in one aligned 64-bit store before
+replying. Stage a replacement in the other bank. Append into the invisible
+suffix and publish its new length. A live entry keeps its name and parent.
+Clearing the record removes the entry. An interrupted write may already
+be visible if the service dies between publication and acknowledgement.
+
+Before announcing readiness, check the mapping extent, signature, names,
+parents and reachability. Rebuild the vacancy and child masks locally.
+Retry only a clearly interrupted initial format. Reject a damaged image
+without reformatting it. The request adapter copies a borrowed view into
+the reply before another mutation.
 
 ## Alternatives
 
 Keeping the only copy in the server's private memory would lose acknowledged
 writes on a process fault. A disk-backed journal would change tmpfs semantics
 and require a storage stack outside this delivery.
+
+Copying an entire 4 KiB file on each append also permits atomic publication
+but reads and writes the old prefix unnecessarily. An in-place overwrite
+could expose torn data after a service fault.
 
 ## Consequences
 

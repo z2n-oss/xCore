@@ -1,6 +1,5 @@
 #include "bench/measure.hpp"
 #include "client/console.hpp"
-#include "protocol/files.hpp"
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
 #include <new>
@@ -12,7 +11,7 @@ constexpr u32 pairs = 16;
 constexpr u64 watchdog_ms = 10000;
 
 // The two tiny capacities fit in the object. The other paths cover a
-// tmpfs-sized direct array, a two-level radix tree and a sparse tree.
+// fixed 144-page direct array, a two-level radix tree and a sparse tree.
 // Publish more keys than the sparse directory can hold before revisiting them.
 struct Group {
     const char *name;
@@ -21,7 +20,7 @@ struct Group {
 };
 
 constexpr Group groups[]{{"tiny", 3 * pairs, 0},
-                         {"direct", 64, fs::backing_pages},
+                         {"direct", 64, 144},
                          {"radix", 64, 2 * 512 * 512},
                          {"sparse", 208, 1ull << 33}};
 constexpr u32 group_count = sizeof(groups) / sizeof(Group);

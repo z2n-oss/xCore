@@ -99,7 +99,7 @@ local and preserve raw control images independently of the working tree.
   pending control replies from supervisor transitions. Keep the state
   machine single-owner. Test restart limits, readiness, graceful and forced
   stop, periodic work, stale exits and reply cleanup.
-- [ ] **U7.** Separate tmpfs storage and reattachment from path operations
+- [x] **U7.** Separate tmpfs storage and reattachment from path operations
   and message handling. Check exhaustion, read-only boot content,
   replacement after acknowledged writes and empty state after a reboot.
 - [ ] **U8.** Separate CRT entry, TLS and exit responsibilities. Split
@@ -148,6 +148,16 @@ local and preserve raw control images independently of the working tree.
    deadline. Reinstall the watch on success. Otherwise stop the job so
    that recovery remains possible. Check ETX both with and after the command,
    subsequent input, process counts and natural completion on KVM.
+
+### tmpfs publication
+
+The single writer follows [ADR-0003](../adrs/0003-tmpfs-lifetime.md).
+Keep the allocated extent in the launch contract. Only the adapter reads
+the wire format, and only the store interprets persistent-within-boot
+bytes. Model interrupted format, overwrite, append, deletion and slot
+reuse. Check malformed and remapped images, all name and capacity limits,
+real service restart and reboot. Preserve the direct-array VM benchmark's
+original 144-page workload independently of the new layout.
 
 ### Follow-through after stabilization
 
@@ -249,7 +259,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | U5 terminal | The serial model passed wrap, denied acknowledgements, preserved typeahead and saturated interrupts. The four-CPU KVM requests scenario confirmed that ordinary applications cannot watch for console interrupts. |
 | U6 | The supervisor now tracks opaque PIDs, shell-owned jobs and active control waits independently of service state. Service contracts and the KVM recovery scenario passed 2/2. The serial and service models passed TSan, ASan, UBSan and leak detection. Tests cover failed readiness publication, deadline wrap, stale commands and slot reuse. |
 | U5 | Seven deterministic foreground event orders passed. The service model and KVM service replacement passed. Four-CPU KVM requests and two-CPU KVM volume passed, including two ETX timings, queued commands, background survival, shell replacement, faults and reboot. A debug probe traced the first extra page to a shell stack write at 0x102ff0 next to RSP 0x102fe0. The probe was removed. After first use all six resource counts match exactly. The result now carries only exit fields. All 102 headers compiled and 297 links resolved. |
+| U7 | Separated tmpfs wire handling, namespace lookup and atomic record publication. The host contract and ASan, UBSan and leak checks passed, including remapping, interrupted mutations and all 64 slots. The two-CPU KVM volume showed an acknowledged write across a crash and append across a manual restart, then a clean reboot. Updated the expected tmpfs restart count to two. All 104 headers passed the dependency check. |
 
 ## Agent handoff
 
-U7 separates tmpfs publication from path lookup and message handling. Compare old and new backing semantics, retain read-only boot files and within-boot recovery. Use the dedicated concurrency stage for throughput and index comparisons.
+Split CRT startup, TLS, callback ownership and heap. Keep the process callback lock ahead of the heap lock across fork. Verify registration during finalization, early thread exit, alignment, failure and page reuse.

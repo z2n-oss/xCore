@@ -76,6 +76,8 @@
 
 ### Changed
 
+- tmpfs initializes one metadata page, appends without copying the previous prefix and validates the committed tree when the service restarts. Its private backing grant now spans 129 pages.
+
 - Init separates immutable startup configuration, child registration, launch authority, lifecycle state and pending controls. Failed readiness acknowledgements and publication attempts retain the original deadline.
 
 - The C++ event loop returns a ticket for each queued request. Cookies may repeat. The submission cursor is now 64 bits and each response carries its ticket without growing the ring pages.

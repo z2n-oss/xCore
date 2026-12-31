@@ -36,6 +36,9 @@ void files(Guest &guest, const Config &config) {
     guest.expect("cat log", "first-second");
     guest.quiet("write log replaced");
     guest.expect("cat log", "replaced");
+    guest.quiet("append log -committed");
+    guest.expect("svc restart tmpfs", "tmpfs  service  running");
+    guest.expect("cat log", "replaced-committed");
     guest.quiet("rm log");
     guest.quiet("cd ..");
     guest.quiet("rmdir demo");
@@ -49,7 +52,8 @@ void recovery(Guest &guest) {
     guest.expect("crash serial", "serial disconnected, replacement ready");
     guest.expect("crash shell", "Type 'help' for commands.");
     const auto tasks = guest.command("ps");
-    for (const auto *service : {"tmpfs", "serial", "echo", "shell"})
+    contains(tasks, "tmpfs  system  2");
+    for (const auto *service : {"serial", "echo", "shell"})
         contains(tasks, std::string(service) + "  system  1");
     guest.expect("cat /tmp/reboot", "temporary");
     guest.expect("run init", "error: permission denied");

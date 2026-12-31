@@ -1,7 +1,6 @@
 #pragma once
 #include "protocol/startup.hpp"
 #include "protocol/manager.hpp"
-#include "protocol/files.hpp"
 #include <xc/memory.hpp>
 #include <xc/objects.hpp>
 #include <xc/units.hpp>
@@ -88,7 +87,7 @@ class Policy {
             // Allocation failure belongs to this launch. Once allocated,
             // init keeps the backing even when an instance exits.
             if (!storage_) {
-                auto store = create_memory(fs::backing_pages);
+                auto store = create_memory(tmpfs_backing_pages);
                 if (!store)
                     return std::unexpected(store.error());
                 storage_ = std::move(*store);

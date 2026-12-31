@@ -24,7 +24,7 @@ path crosses most of the system.
 | Microkernel | Address spaces, threads, preemption, interrupts, capabilities, IPC and initial ELF mappings | [Kernel](../kernel/) |
 | Supervisor | Launch policy, capability grants, service replacement and tmpfs backing memory | [init](../user/supervisor/init.cpp) |
 | Serial service | COM1 register access, interrupt acknowledgement and terminal I/O | [serial](../user/services/serial/serial.cpp) |
-| File service | Directory lookup, file operations, read-only archive and RAM tree | [tmpfs](../user/services/tmpfs/tmpfs.hpp) |
+| File service | Directory lookup, file operations, read-only archive and RAM tree | [tmpfs](../user/services/tmpfs/filesystem.hpp) |
 | Shell | Command parsing and current working directory | [shell](../user/shell/shell.cpp) |
 | Runtime | Symbol resolution, TLS, C++ lifetime and dynamic allocation | [linker](../user/linker/), [CRT](../user/runtime/runtime.cpp), [heap](../user/runtime/heap.cpp) |
 
@@ -55,9 +55,10 @@ fresh request. The [service lifecycle](specs/services.md) defines readiness,
 retry limits, manual control and job scheduling. The [device capabilities](adrs/0009-device-authority.md)
 assign the driver its I/O range and interrupt without naming the UART in the kernel.
 
-Each mutable file slot has two copies. A writer prepares the inactive copy,
-then publishes one selector. A failure before publication leaves the old
-copy visible. A failure after publication but before a reply can leave a
+The [RAM store](../user/services/tmpfs/store.hpp) publishes one record
+per change. A replacement writes into an inactive page. An append fills
+the suffix beyond the current length. The old version remains visible
+until publication. A failure after publication but before a reply can leave a
 completed write whose caller never received confirmation. An application
 should check the result before repeating an append. See the
 [tmpfs decision](adrs/0003-tmpfs-lifetime.md).

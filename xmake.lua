@@ -83,6 +83,11 @@ host_tool("service-contracts", "tests/host/services.cpp")
     add_tests("services")
 target_end()
 
+host_tool("tmpfs-contracts", "tests/host/tmpfs.cpp")
+    add_includedirs("user")
+    add_tests("publication")
+target_end()
+
 host_tool("job-contracts", "tests/host/jobs.cpp")
     add_includedirs("user")
     add_tests("foreground")

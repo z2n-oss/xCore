@@ -19,6 +19,7 @@ constexpr xc::u32 index(Slot slot) {
 }
 
 inline constexpr auto port_count = index(Slot::echo) + 1;
+inline constexpr xc::usize tmpfs_backing_pages = 129;
 static_assert(index(Slot::irq) < xc::abi::grant_count);
 
 struct Binding {
