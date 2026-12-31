@@ -1,6 +1,7 @@
 #pragma once
 #include "cap/handles.hpp"
 #include "word_waits.hpp"
+#include "thread.hpp"
 #include "device/device.hpp"
 #include "ipc/endpoint.hpp"
 #include "limits.hpp"
@@ -21,7 +22,7 @@ struct Process {
     bool supervisor;
     DeviceState devices;
     u32 thread_count, live_threads;
-    Slots<max_threads, false> members;
+    index::List<Thread, &Thread::member_links> members;
     vm::MetadataPool<WordWaits>::Item word_waits;
     TicketLock vm_lock{contention::Group::vm};
     vm::Space space;

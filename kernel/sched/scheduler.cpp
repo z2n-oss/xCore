@@ -229,12 +229,15 @@ Resume reschedule(Cpu &local, arch::Frame *frame, Process *p, SwitchLocks &locks
                         (rotation == Rotation::donate && parking.idle_target(current->affinity)))) {
             local.current = nullptr;
             unassign(*current, *p, local);
+            const bool retiring = current->phase == Phase::retiring;
+            if (retiring)
+                current->retire();
             if (p->life == Life::stopping) {
                 deactivate(local);
                 memory.reset();
                 if (!p->departures)
                     p->reclaim(state);
-            } else if (current->phase != Phase::unused && current->phase != Phase::exited) {
+            } else if (!retiring && current->phase != Phase::exited) {
                 save(*current, *frame);
                 if (current->phase == Phase::scheduled)
                     assign(*current, local);

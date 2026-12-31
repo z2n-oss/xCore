@@ -25,7 +25,7 @@
 #include <thread>
 
 namespace kernel {
-constinit Thread threads[max_threads]{};
+constinit Thread threads[3]{};
 constinit TaskLock scheduler_lock;
 
 void sched::cooperate(sched::Cpu &) {}
@@ -51,7 +51,7 @@ unsigned arch::cpu_count() {
 
 namespace {
 using namespace kernel::index;
-constexpr unsigned slots = kernel::max_threads;
+constexpr unsigned slots = 97;
 constexpr unsigned cpus = kernel::arch::max_cpus;
 static_assert(slots > 64 && cpus >= 2);
 

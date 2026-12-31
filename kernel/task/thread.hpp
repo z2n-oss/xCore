@@ -2,7 +2,6 @@
 #include "arch/x86_64/thread_bases.hpp"
 #include "ipc/state.hpp"
 #include "index/deadlines.hpp"
-#include "limits.hpp"
 #include "lock.hpp"
 #include "wait.hpp"
 #include <xc/abi.hpp>
@@ -33,6 +32,7 @@ struct alignas(64) Thread {
     arch::Frame frame;
     arch::Fpu fpu;
     Queue queue;
+    index::Links<Thread> member_links; // Owned by the process until final departure.
     index::Links<Thread> change_links; // Ordered stop and affinity requests.
     index::Deadline timer;
     index::Links<Thread> word_links; // Per-address-space cancellation chain.
@@ -43,12 +43,12 @@ struct alignas(64) Thread {
     bool install(u64 entry, u64 arg);
     bool install_rings(u64 address);
     void discard(TaskGuard &state);
+    void retire();
 };
 
 static_assert(offsetof(Thread, id) == 64);
 static_assert(sizeof(Thread) <= page_size);
 
-extern Thread threads[max_threads];
 Thread *find_thread(Thread &self, u64 id);
 [[nodiscard]] Result<u64> new_thread(Process &process, u64 entry, u64 argument, u64 affinity,
                                      TaskGuard &state);

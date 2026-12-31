@@ -87,6 +87,7 @@
 
 - Device records grow with live grants. A failed claim releases both the hardware reservation and any private storage before returning.
 - Capability handles preserve a 64-bit slot and generation across grants, fork and interrupt delivery. Handle tables and port storage grow on demand.
+- Thread records are allocated on demand. Join withdraws a TID before unmapping its stack. The payload and directory slot stay reserved until the CPU gives up its assignment.
 - Address-space cancellation walks its own word waiters. Inserting and removing waiters reuses the existing hash bucket lock.
 - IPC allocates one private delivery page per live thread. Only accepted requests occupy the active and queued lists.
 - CPUs accept remote runnable threads in publication order. The FIFO, remote inbox and coalesced control requests no longer reserve a slot per potential thread.

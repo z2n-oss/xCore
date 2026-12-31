@@ -1,5 +1,6 @@
 #include "process.hpp"
 #include "thread.hpp"
+#include "storage.hpp"
 #include "syscall.hpp"
 #include "diag/stats.hpp"
 #include "ipc/port.hpp"
@@ -16,14 +17,14 @@ using namespace xc::abi;
 // Boot-lifetime storage. Reaping a process resets its space immediately.
 // There is no hosted exit registry at kernel shutdown.
 [[clang::no_destroy]] constinit Process processes[max_processes]{};
-[[clang::no_destroy]] constinit Thread threads[max_threads]{};
+
 Process *supervisor;
 Statistics stats;
 
 namespace {
 constinit vm::MetadataPool<WordWaits>::LocalPool word_indexes;
 Slots<max_processes> free_processes;
-Slots<max_threads> free_threads;
+[[clang::no_destroy]] constinit TaskStorage<Thread, ThreadCell> thread_storage;
 Slots<max_processes, false> births, deaths;
 const boot::Archive *images;
 boot::Range volume;
@@ -96,38 +97,26 @@ class NewProcess {
     void commit() noexcept { slot_ = nullptr; }
 };
 
-void recycle_thread(Thread *thread) {
-    thread_owners[thread - threads].set(nullptr);
-    if (thread->queue.reserved)
-        panic("thread retired with pending requests");
-    thread->queue.outbox.reset();
-    thread->phase = Phase::unused;
-    thread->process = nullptr;
-    if (TaskId{thread->id}.reusable() && !free_threads.give(thread - threads))
-        panic("thread slot already free");
+void drop_draft(Thread *thread) {
+    thread_storage.release(*thread);
 }
 
-using NewThread = UniqueResource<Thread *, recycle_thread>;
+using NewThread = UniqueResource<Thread *, drop_draft>;
 
-NewThread reserve_thread(Process &p) {
-    const auto slot = free_threads.take();
-    if (slot == max_threads)
-        return {};
-    auto &t = threads[slot];
-    const auto id = TaskId{t.id}.next(slot);
-    t = {};
-    t.id = id;
-    t.process = &p;
-    return NewThread{&t};
+Result<NewThread> reserve_thread(Process &p) {
+    auto reserved = thread_storage.create();
+    if (!reserved)
+        return std::unexpected(reserved.error());
+    auto *thread = *reserved;
+    thread->process = &p;
+    return NewThread{thread};
 }
 
 void start_thread(Thread *thread) {
     auto &p = *thread->process;
     thread->queue.cq->thread = {thread->id, 0, thread->affinity};
-    const auto slot = thread - threads;
-    if (!p.members.give(slot))
-        panic("duplicate thread membership");
-    thread_owners[slot].set(&p);
+    p.members.push(*thread);
+    thread_cell(TaskId{thread->id}.index())->owner.set(&p);
     ++p.thread_count;
     ++p.live_threads;
     ++stats.threads;
@@ -139,9 +128,10 @@ Result<NewThread> build_thread(Process &p, u64 entry, u64 arg, u64 mask, TaskGua
         return std::unexpected(Status::limit);
     if (!mask || mask >> arch::cpu_count())
         return std::unexpected(Status::invalid);
-    auto thread = reserve_thread(p);
-    if (!thread)
-        return std::unexpected(Status::limit);
+    auto reserved = reserve_thread(p);
+    if (!reserved)
+        return std::unexpected(reserved.error());
+    auto thread = std::move(*reserved);
     // Phase::unused hides the slot from lookup. Other threads can still
     // stop this process while we construct the stack and queue pair.
     const auto status = state.unlocked(Owner{p}, [&] {
@@ -238,6 +228,10 @@ i64 collect(Process &child) {
 }
 } // namespace
 
+ThreadCell *thread_cell(u32 slot) {
+    return thread_storage.lookup(slot);
+}
+
 Process *find_process(u64 pid) {
     const auto slot = TaskId{pid}.index();
     if (slot >= max_processes)
@@ -249,11 +243,11 @@ Process *find_process(u64 pid) {
 Thread *find_thread(Thread &self, u64 id) {
     if (!id)
         return &self;
-    const auto slot = TaskId{id}.index();
-    if (slot >= max_threads || thread_owners[slot].get() != self.process)
+    auto *cell = thread_cell(TaskId{id}.index());
+    if (!cell || cell->owner.get() != self.process)
         return nullptr;
-    auto &t = threads[slot];
-    return t.id == id ? &t : nullptr;
+    auto *t = cell->object;
+    return t->id == id ? t : nullptr;
 }
 
 bool take_lifecycle(Event &event) {
@@ -384,9 +378,10 @@ Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
     child.word_waits = word_indexes.take();
     if (!child.word_waits)
         return std::unexpected(Status::no_memory);
-    auto t = reserve_thread(child);
-    if (!t)
-        return std::unexpected(Status::limit);
+    auto reserved = reserve_thread(child);
+    if (!reserved)
+        return std::unexpected(reserved.error());
+    auto t = std::move(*reserved);
     child.image = parent.image;
     child.startup = parent.startup;
     child.stack_size = parent.stack_size;
@@ -455,19 +450,28 @@ void Process::cancel_waits(u64 base, u64 bytes) {
     });
 }
 
+void Thread::retire() {
+    if (assigned || queue.reserved || phase.read().owner != arch::max_cpus)
+        panic("retiring a live thread");
+    thread_cell(TaskId{id}.index())->owner.set(nullptr);
+    process->members.erase(*this);
+    --process->thread_count;
+    --stats.threads;
+    thread_storage.release(*this);
+}
+
 void Thread::discard(TaskGuard &state) {
+    // A join consumes the public identity. The current assignment
+    // still pins the object across VM work and a concurrent stop.
+    thread_cell(TaskId{id}.index())->owner.set(nullptr);
+    phase = Phase::retiring;
     const auto size = process->stack_size + 4 * page_size;
     if (state.unlocked(Owner{*process},
                        [&] { return process->space.unmap(stack_base, size, true); }) != Status::ok)
         panic("incomplete thread mapping");
-    // The final invalidation drains in-flight readers of this private stack.
     process->cancel_waits(stack_base, size);
-    --process->thread_count;
-    --stats.threads;
-    process->members.erase(this - threads);
-    // A thread exiting into a waiting joiner still owns its CPU slot.
-    // Keep assigned intact until dispatch drops it under this same guard.
-    recycle_thread(this);
+    if (!assigned)
+        retire();
 }
 
 void end_thread(Thread &t, i32 status, TaskGuard &state) {
@@ -516,8 +520,8 @@ void Process::stop(TaskGuard &state, i32 code, const arch::Frame *fault, u64 add
     // Admission is closed. Count assigned slots during the existing
     // cancellation walk. Each owner owes exactly one departure, even
     // if a thread is already inside the exit syscall.
-    members.each([&](unsigned slot) {
-        auto &t = threads[slot];
+    for (auto *member = members.first; member; member = member->member_links.next) {
+        auto &t = *member;
         auto links = sched::lock_wait(t.phase.read());
         t.detach();
         if (t.assigned) {
@@ -525,7 +529,7 @@ void Process::stop(TaskGuard &state, i32 code, const arch::Frame *fault, u64 add
             if (t.phase == Phase::scheduled)
                 reconsider(t);
         }
-    });
+    }
     if (!departures)
         reclaim(state);
 }
@@ -539,7 +543,7 @@ void Process::reset(TaskGuard &state, RetiredRegions &retired) {
         handles.reset();
         space.destroy();
     });
-    departures = thread_count = live_threads = 0;
+    departures = live_threads = 0;
     startup = stack_size = 0;
     if (!devices.idle())
         panic("retiring a device owner");
@@ -560,16 +564,16 @@ void Process::reclaim(TaskGuard &state) {
         state.unlocked(Owner{*this}, [&] { space.residents().revoke(); });
     RetiredRegions retired;
     disconnect(*this, retired, state);
-    members.each([&](unsigned slot) { abandon(threads[slot], retired, state); });
+    for (auto *t = members.first; t; t = t->member_links.next)
+        abandon(*t, retired, state);
     children.each([](unsigned slot) { orphan(processes[slot]); });
     // The last dispatch still refers to its outgoing thread. Keep all
     // slots reserved until the private page tree has been destroyed.
     reset(state, retired);
-    members.each([&](unsigned slot) {
-        members.erase(slot);
-        recycle_thread(&threads[slot]);
-        --stats.threads;
-    });
+    while (auto *thread = members.first)
+        thread->retire();
+    if (thread_count)
+        panic("incomplete thread retirement");
     life = Life::zombie;
     deaths.give(this - processes);
     --stats.processes;

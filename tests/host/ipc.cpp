@@ -58,7 +58,8 @@ Slots<64> frames;
 std::mutex frame_lock;
 bool parallel_allocations;
 unsigned allocated;
-u64 waits[max_threads];
+constexpr unsigned fixture_threads = 131;
+u64 waits[fixture_threads];
 std::latch mapping_pinned(1), resume_mapping(1);
 std::atomic<unsigned> metadata_pages{};
 thread_local unsigned remaining_pages = ~0u;
@@ -71,7 +72,13 @@ thread_local const char *forbidden_wait;
 // The host supplies a bounded set of frames and explicit wakeups.
 namespace kernel {
 using namespace xc::abi;
-Thread threads[max_threads]{};
+Thread threads[fixture_threads]{};
+ThreadCell cells[fixture_threads]{};
+
+ThreadCell *thread_cell(u32 i) {
+    return i < fixture_threads ? &cells[i] : nullptr;
+}
+
 Statistics stats{};
 constinit TaskLock scheduler_lock;
 
@@ -349,12 +356,14 @@ struct ThreadRings {
         require(thread.phase == Phase::unused, "thread slot already live");
         const auto id = TaskId{thread.id}.next(slot);
         require(id && thread.queue.install(&sq, &cq), "thread queue setup");
-        require(owner.members.give(slot), "duplicate thread membership");
+        require(!owner.members.contains(thread), "duplicate thread membership");
+        owner.members.push(thread);
         thread.process = &owner;
         cq.thread.id = thread.id = id;
         thread.phase = Phase::scheduled;
         sq.tail = sq.consumed = cq.tail = cq.submitted = thread.queue.consumed = start;
-        thread_owners[slot].set(&owner);
+        cells[slot].object = &thread;
+        cells[slot].owner.set(&owner);
     }
 
     ThreadRings(const ThreadRings &) = delete;
@@ -362,8 +371,10 @@ struct ThreadRings {
     ~ThreadRings() {
         thread.detach();
         abandon(thread);
-        require(thread.process->members.erase(&thread - threads), "missing thread membership");
-        thread_owners[&thread - threads].set(nullptr);
+        require(thread.process->members.contains(thread), "missing thread membership");
+        thread.process->members.erase(thread);
+        cells[&thread - threads].owner.set(nullptr);
+        cells[&thread - threads].object = nullptr;
         require(!thread.queue.reserved, "retired queue still has requests");
         const auto id = thread.id;
         thread = {};
@@ -585,7 +596,7 @@ void cancellation() {
     const auto baseline = count_handles();
     Event delivered{};
     {
-        ThreadRings tx(c.client, max_threads - 1);
+        ThreadRings tx(c.client, fixture_threads - 1);
         tx.post(c, 1, true);
         tx.flush();
         rx.flush();
@@ -599,7 +610,7 @@ void cancellation() {
                 c.server.close(delivered.memory) == Status::ok,
             "exit must revoke only undelivered grants");
 
-    ThreadRings next(c.client, max_threads - 1);
+    ThreadRings next(c.client, fixture_threads - 1);
     next.post(c, 3);
     next.flush();
     rx.flush();
@@ -925,13 +936,13 @@ void publication() {
     listener.unbind(first);
     require(first.close(*handle) == Status::ok, "close released port");
 
-    constexpr auto last = max_threads - 1;
+    constexpr auto last = fixture_threads - 1;
     for (auto *p : {&first, &second}) {
-        require(!thread_owners[last].get(), "retired identity retained");
+        require(!cells[last].owner.get(), "retired identity retained");
         ThreadRings rings(*p, last);
-        require(thread_owners[last].get() == p, "owner slot publication");
+        require(cells[last].owner.get() == p, "owner slot publication");
     }
-    require(!thread_owners[last].get(), "owner survived reuse");
+    require(!cells[last].owner.get(), "owner survived reuse");
 }
 
 void private_endpoints() {
@@ -1861,7 +1872,7 @@ void reused_origin(bool same) {
 // layout. Every single-bit change must leave the outstanding call intact.
 void reply_identity() {
     Channel c;
-    ThreadRings tx(c.client, max_threads - 1), rx(c.server, 1);
+    ThreadRings tx(c.client, fixture_threads - 1), rx(c.server, 1);
     tx.post(c, 1);
     route(tx);
     route(rx);

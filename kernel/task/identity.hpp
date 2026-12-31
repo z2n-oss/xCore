@@ -1,6 +1,5 @@
 #pragma once
 #include <xc/base.hpp>
-#include "limits.hpp"
 
 namespace kernel {
 struct Process;
@@ -35,6 +34,15 @@ class PublishedProcess {
     void set(Process *owner) { __atomic_store_n(&owner_, owner, __ATOMIC_RELEASE); }
 };
 
-// Keep the directory outside the payload overwritten by reserve_thread.
-inline constinit PublishedProcess thread_owners[max_threads];
+struct Thread;
+
+// Read the owner first. A participant that covered that gate and
+// rechecked it can follow object until it leaves admission.
+struct ThreadCell {
+    TaskId name{};
+    PublishedProcess owner;
+    Thread *object{};
+};
+
+ThreadCell *thread_cell(xc::u32 slot);
 } // namespace kernel

@@ -29,16 +29,19 @@ struct ReplyKey {
 
     constexpr u32 thread() const { return TaskId{token.origin}.index(); }
 
-    Process *owner(RouteClaims *claims = nullptr) const {
-        if (!token || thread() >= max_threads)
-            return nullptr;
-        auto *p = thread_owners[thread()].get();
-        return p && (!claims || claims->scope.contains(Owner{*p})) ? p : nullptr;
+    Owner owners() const {
+        auto *cell = token ? thread_cell(thread()) : nullptr;
+        auto *p = cell ? cell->owner.get() : nullptr;
+        return p ? Owner{*p} : Owner{};
     }
 
-    Owner owners() const {
-        auto *p = owner();
-        return p ? Owner{*p} : Owner{};
+    Thread *origin(RouteClaims *claims = nullptr) const {
+        auto *cell = token ? thread_cell(thread()) : nullptr;
+        auto *p = cell ? cell->owner.get() : nullptr;
+        if (!p || (claims && !claims->scope.contains(Owner{*p})))
+            return nullptr;
+        auto *object = cell->object;
+        return object->id == token.origin ? object : nullptr;
     }
 };
 
@@ -198,9 +201,10 @@ bool delivered(const Request &pending, Process &server, ReplyToken token) {
 
 Request *request(Process &server, ReplyToken token) {
     const ReplyKey key{token};
-    if (!key.owner())
+    auto *origin = key.origin();
+    if (!origin)
         return nullptr;
-    auto &r = threads[key.thread()].queue.pending[key.credit()];
+    auto &r = origin->queue.pending[key.credit()];
     return delivered(r, server, token) ? &r : nullptr;
 }
 
@@ -467,17 +471,17 @@ Result<Thread *> route_batch(Thread &caller, const Submission *items, u32 count,
         return send_all(caller, *port, items, count, [](u32) { return Handle{}; });
     }
     const ReplyKey key{items[0].token};
-    auto *client = key.owner(claims);
+    auto *origin = key.origin(claims);
+    auto *client = origin ? origin->process : nullptr;
     if (!client || client == &p || client->life != Life::running)
         return std::unexpected(Status::unsupported);
     if (auto rc = acquire(p, *client); !rc)
         return std::unexpected(rc.error());
-    auto &origin = threads[key.thread()];
     // A failed reply must have space for its rejection.
-    if (!caller.queue.room() || !can_reply(p, origin.queue, items, count))
+    if (!caller.queue.room() || !can_reply(p, origin->queue, items, count))
         return std::unexpected(Status::unsupported);
-    reply_all(origin.queue, items, count);
-    return origin.phase == Phase::event ? &origin : nullptr;
+    reply_all(origin->queue, items, count);
+    return origin->phase == Phase::event ? origin : nullptr;
 }
 } // namespace
 
@@ -649,7 +653,8 @@ Result<Exchange> PendingBatch::try_group(RouteClaims &claims) {
             const ReplyKey key{item.token};
             if (!claims.scope.extend(key.owners()))
                 return std::unexpected(Status::busy);
-            other = key.owner(&claims);
+            auto *origin = key.origin(&claims);
+            other = origin ? origin->process : nullptr;
             if (!other || other->life != Life::running)
                 return std::unexpected(Status::unsupported);
         } else {

@@ -11,7 +11,7 @@ using Waiters = index::List<Thread>;
 
 // Scheduled threads are either executing or waiting on exactly one CPU.
 // Only that CPU moves a thread between its local queue and the registers.
-enum class Phase : u8 { unused, scheduled, event, word, sleep, join, child, exited };
+enum class Phase : u8 { unused, scheduled, event, word, sleep, join, child, exited, retiring };
 
 // Sleep belongs to a single CPU. A reply may arrive while that CPU
 // enters or leaves sleep. Publish the reason and timer owner in one word

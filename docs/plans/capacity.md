@@ -117,6 +117,8 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.3 word cancellation** A process indexes its active word waits under the same bucket locks used for publication. The last whole-thread signal table is gone. Four concurrent writers inserted and removed 4,097 wait nodes and verified sparse cancellation. The local and IPC suites passed normally and with TSan, ASan, UBSan and leak checking. KVM requests, SMP and volume passed. The [120-boot KVM comparison](../benchmarks/coordination/capacity/README.md#admission-and-scheduling-checkpoints) covers the preceding gate, timer and ready queue checkpoints.
 
+**P0.3 threads** The kernel allocates a payload page for each live thread, uses its directory cell for reply and timer lookup and follows the owning process's member list for stop and cleanup. An exiting CPU withdraws a joined TID before unmap but keeps the assignment and payload until departure. The host IPC fixture now crosses slot 128. The local and IPC suites and KVM requests, services, SMP and volume passed. The process-local policy and global process storage remain to be converted.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -125,4 +127,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes process and thread ownership, lifecycle delivery and quota-backed guest stress tests.
+Next work includes per-owner limits and a guest check that crosses both historical thread ceilings, followed by dynamic processes and supervisor lifecycle delivery.

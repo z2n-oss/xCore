@@ -113,7 +113,13 @@ these policies under CPU load.
 Keep the assignment bit on the thread. Once admission closes for a stop,
 count outstanding assignments in the cancellation walk. Count an exiting
 thread even if it has already saved its exit code but still owns a CPU.
-Only the last departure can reclaim the process. A running process incurs
+Only the last departure can reclaim the process. Joining an exited
+thread withdraws its published owner before removing the stack mapping.
+If the joining thread was already waiting, the exiting CPU performs that
+removal while still assigned. Mark the exit as retiring and keep it on
+the member list through the CPU's final departure. A concurrent stop
+must still count this obligation. Release the queue page and thread
+payload before returning the slot to the vacancy index. A running process incurs
 no write to a shared reference count on a block or wake.
 
 Process lifetime, migration, port and device changes and general delivery
