@@ -37,7 +37,7 @@ i64 join(Thread &t, u64 id, TaskGuard &state) {
 // another CPU, so take scheduler ownership only for the final decision.
 template <class Spec, class F>
 i64 controlled(Process &p, TaskGuard &state, u64 handle, Rights required, u64 address, F commit) {
-    const Handle authority{u32(handle)};
+    const Handle authority{handle};
     {
         Guard table(p.handles.lock(authority));
         if (!p.authorized(authority, required))
@@ -69,7 +69,7 @@ i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
         return controlled<Resource>(p, state, a, Rights::hardware, b,
                                     [&](const Resource &request) { return p.claim(request); });
     case Call::close:
-        return result(p.close(Handle{u32(a)}));
+        return result(p.close(Handle{a}));
     case Call::map: {
         MapRequest request;
         if (!p.space.fetch(a, request))
@@ -115,7 +115,7 @@ i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
         p.stop(state, i32(a));
         return 0;
     case Call::publish_port: {
-        auto *cap = p.lookup(Handle{u32(a)}, Object::port);
+        auto *cap = p.lookup(Handle{a}, Object::port);
         if (!cap || !has(cap->rights, Rights::bind) || cap->port->anonymous)
             return result(Status::denied);
         const auto *server = cap->port->bound();
@@ -127,7 +127,7 @@ i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
     }
     case Call::notify:
     case Call::stop:
-        if (!p.authorized(Handle{u32(c)}, Rights::manage))
+        if (!p.authorized(Handle{c}, Rights::manage))
             return result(Status::denied);
         if (auto *other = find_process(a);
             other && other->life == Life::running && !other->supervisor) {
@@ -143,11 +143,11 @@ i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
     case Call::make_port:
         if (a == 1 && !b)
             return encode(make_port(p, PortMode::anonymous));
-        if (!p.authorized(Handle{u32(b)}, Rights::allocate_port))
+        if (!p.authorized(Handle{b}, Rights::allocate_port))
             return result(Status::denied);
         return encode(make_port(p, a ? PortMode::bound : PortMode::detached));
     case Call::shutdown:
-        if (!p.authorized(Handle{u32(a)}, Rights::power))
+        if (!p.authorized(Handle{a}, Rights::power))
             return result(Status::denied);
         log("xCore: shutdown\n");
         state.cover(Owners::all());
@@ -178,9 +178,9 @@ i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
     case Call::fork_process:
         return encode(fork_process(t, frame, state));
     case Call::enable_io:
-        return result(p.use_device(Handle{u32(a)}, Object::io_ports, state));
+        return result(p.use_device(Handle{a}, Object::io_ports, state));
     case Call::interrupt_ack:
-        return result(p.use_device(Handle{u32(a)}, Object::interrupt, state));
+        return result(p.use_device(Handle{a}, Object::interrupt, state));
     default:
         return result(Status::unsupported);
     }
@@ -202,7 +202,7 @@ bool handle_control(Thread &t, arch::Frame &frame, TaskGuard &state) {
         frame.rax = result(cancel_request(t, Ticket{a, b}));
         return true;
     case Call::describe_handle: {
-        const Handle handle{u32(a)};
+        const Handle handle{a};
         Guard table(p.handles.lock(handle));
         const auto *cap = p.lookup(handle);
         if (!cap) {
@@ -225,7 +225,7 @@ bool handle_control(Thread &t, arch::Frame &frame, TaskGuard &state) {
         frame.rax = encode(p.memory(a));
         return true;
     case Call::close: {
-        const auto rc = p.try_close_memory(Handle{u32(a)});
+        const auto rc = p.try_close_memory(Handle{a});
         if (rc == Status::busy || rc == Status::unsupported)
             return false;
         frame.rax = result(rc);
@@ -249,7 +249,7 @@ bool handle_control(Thread &t, arch::Frame &frame, TaskGuard &state) {
     case Call::wait_process:
         return route([&] { return wait_process(t, a); });
     case Call::memory_size: {
-        const Handle handle{u32(a)};
+        const Handle handle{a};
         Guard table(p.handles.lock(handle));
         auto *cap = p.lookup(handle, Object::region);
         frame.rax = cap ? i64(cap->region->length) : result(Status::denied);

@@ -83,6 +83,7 @@
 
 ### Changed
 
+- Capability handles preserve a 64-bit slot and generation across grants, fork and interrupt delivery. Handle tables and port storage grow on demand.
 - Task IDs carry an independent generation in the high word. The supervisor tracks active children by full PID in a growing ordered index. Shell control, fork, join, cancellation and event sources use the complete 64-bit identity.
 - IPC uses the current port binding for requests and a full thread identity plus a local sequence and credit for replies. Both delivery paths use the same frozen submission prefix and wait policy. Contended operations have one bounded retry loop.
 

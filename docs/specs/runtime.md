@@ -56,8 +56,10 @@ contract, a native libc and porting Bash remain future work.
 
 Own a handle with [UniqueHandle](../../include/xc/objects.hpp). Borrow it
 with `get()` and transfer ownership with `release()`. A handle names a
-generation of a process slot. Its value gives no allocation order or CPU
-affinity. Any thread in the process can close it. A mapping holds its own
+generation of a process-local slot. Preserve all 64 bits across the
+system call boundary. An interrupt event carries the complete device
+lease in `correlation`. Its badge is reserved for service authorization.
+A handle gives no allocation order or CPU affinity. Any thread in the process can close it. A mapping holds its own
 reference, so a successful map survives a concurrent close.
 
 `inspect(handle)` returns one consistent [HandleInfo](../../include/xc/abi.hpp)

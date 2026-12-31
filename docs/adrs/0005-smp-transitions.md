@@ -162,11 +162,21 @@ lock once. On failure it leaves the old root and releases scheduling
 state before waiting.
 
 Divide each [handle table](../../kernel/cap/handles.hpp) into cache-line aligned
-banks. Prefer the local CPU's bank for memory objects. A relaxed full hint
-can skip a bank, but only an exclusive scan can report exhaustion. The slot
-and generation still name one process-wide capability. Retire exhausted
-slots permanently. Fork copies live slots, generation history and vacancy
-maps into a private child while the parent is covered.
+banks. Each bank lists its non-full groups. Prefer the local CPU's bank
+for memory objects. A relaxed full hint can skip a bank. Only a writer
+that has drained admission can confirm exhaustion, append another page
+of groups or report a quota refusal. A published group never moves. The
+first page includes the locks. Additional pages use a radix directory
+whose height follows the segment number. Lookup takes a bounded number
+of digits even after a process has held many more grants than it still
+owns. A process retains the pages and generation history until reset.
+
+An unsigned slot and a positive generation name one process-wide capability.
+Keep the sign bit for hidden reservations, reject it on input and retire
+exhausted slots permanently. Fork copies live slots, generation history
+and vacancy maps into a private child while the parent is covered.
+A private slab pool under the ordered writer owns ports. The last handle
+returns its slot even if the listener detached long ago.
 
 Allocate a region before taking a bank lock. Queue for one bank before
 trying local admission. If the owner is closed, drop the bank before joining

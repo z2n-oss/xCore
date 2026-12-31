@@ -163,7 +163,7 @@ class Console {
                     return loop_.flush() == Status::ok ? 0 : 1;
                 }
                 if (interrupt) {
-                    if (event.badge != irq_.value)
+                    if (event.correlation != irq_.value)
                         return 1;
                     // Deassert both sources before rearming this edge route.
                     uart_.interrupts(false, false);

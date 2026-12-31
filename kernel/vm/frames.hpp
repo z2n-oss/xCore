@@ -100,11 +100,13 @@ bool under_pressure();
 // Each CPU allocates from its own list of non-full slabs. A remote free
 // returns to the slab's owner. Locks protect only links and occupancy.
 // The last return immediately releases the slab's physical frame.
-// A private pool can instead reuse its address-space lock. Such nodes
-// never transfer between spaces and their owner outlives every slot.
+// A private pool can instead reuse its owner's lock. Its owner must
+// outlive all slots. Each pool returns pages to its own frame source.
 enum class PoolMode { per_cpu, private_space };
 
-template <class T, PoolMode Mode = PoolMode::per_cpu> class Pool {
+template <class T, PoolMode Mode = PoolMode::per_cpu, u64 (*Acquire)() = allocate,
+          void (*Return)(u64) = release>
+class Pool {
     static constexpr bool private_space = Mode == PoolMode::private_space;
 
     union Slot {
@@ -139,7 +141,7 @@ template <class T, PoolMode Mode = PoolMode::per_cpu> class Pool {
     static void discard(Slab *slab) {
         const auto pa = reinterpret_cast<u64>(slab) - boot::direct_base;
         slab->~Slab();
-        release(pa);
+        Return(pa);
     }
 
     using OwnedSlab = UniqueResource<Slab *, discard>;
@@ -215,7 +217,7 @@ template <class T, PoolMode Mode = PoolMode::per_cpu> class Pool {
     }
 
     [[gnu::noinline]] static Slot *grow(Arena &home) {
-        const auto pa = allocate();
+        const auto pa = Acquire();
         if (!pa) {
             // Allocation under pressure can borrow an existing slot. Each
             // probe releases its lock before trying the next arena.

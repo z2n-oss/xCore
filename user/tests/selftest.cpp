@@ -258,23 +258,33 @@ bool resources() {
     if (create_memory(0) != std::unexpected(Status::invalid) ||
         create_memory(~usize{}) != std::unexpected(Status::invalid))
         return false;
-    const auto before = statistics();
-    {
-        UniqueHandle objects[64];
-        unsigned created = 0;
+    // Warm the directory once. Reusing its slots must leave the number
+    // of frames and referenced objects unchanged.
+    Handle stale{};
+    const auto churn = [&] {
+        UniqueHandle objects[273];
         for (auto &object : objects) {
             auto r = create_memory(1);
-            if (!r) {
-                if (r.error() != Status::limit)
-                    return false;
-                break;
-            }
+            if (!r)
+                return false;
             object = std::move(*r);
-            ++created;
         }
-        if (created < 8 || created == 64)
+        for (auto &object : objects) {
+            const auto h = object.get();
+            if (!inspect(h) ||
+                inspect(Handle{h.value ^ (1ull << 40)}) != std::unexpected(Status::denied))
+                return false;
+        }
+        if (stale && inspect(stale) != std::unexpected(Status::denied))
             return false;
-    }
+        stale = objects[272].get();
+        return true;
+    };
+    if (!churn())
+        return false;
+    const auto before = statistics();
+    if (!churn())
+        return false;
     for (unsigned i = 0; i < 64; ++i) {
         auto page = Mapping::allocate(3);
         if (!page)

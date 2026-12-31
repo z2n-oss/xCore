@@ -101,7 +101,7 @@ struct alignas(64) Batch {
     // one thread can be validated together. Fall back for every other case.
     BatchKind classify(u32 count) const {
         if (items[0].action == SubmissionKind::request) {
-            u32 memory = 0;
+            u64 memory = 0;
             for (unsigned i = 0; i < count; ++i) {
                 const auto &item = items[i];
                 if (item.port != items[0].port || !valid_request(item))
@@ -359,9 +359,10 @@ Status submit(Thread &thread, const Submission &sqe, u64 position, EventWait wai
         auto *memory = sender.export_region(sqe.memory, sqe.rights);
         if (!memory)
             return Status::denied;
-        attachment = server->reserve_grant(*memory, sqe.rights);
-        if (!attachment)
-            return Status::limit;
+        auto reserved = server->reserve_grant(*memory, sqe.rights);
+        if (!reserved)
+            return reserved.error();
+        attachment = *reserved;
     }
 
     ++local().accepted;

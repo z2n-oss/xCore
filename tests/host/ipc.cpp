@@ -10,6 +10,7 @@
 #include <xc/events.hpp>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <barrier>
 #include <latch>
 #include <thread>
@@ -59,6 +60,8 @@ bool parallel_allocations;
 unsigned allocated;
 u64 waits[max_threads];
 std::latch mapping_pinned(1), resume_mapping(1);
+std::atomic<unsigned> metadata_pages{};
+thread_local unsigned remaining_pages = ~0u;
 thread_local unsigned host_cpu;
 thread_local std::latch *on_drain;
 thread_local const char *forbidden_wait;
@@ -101,6 +104,25 @@ void check_unlocked(TaskGuard &guard, const char *reason) {
 
 void Residency::revoke() {
     panic("unexpected device in IPC test");
+}
+
+// Registry pages form a leaf allocation domain. Keep the stronger
+// no-writer checks below for VM and ordinary region storage.
+u64 metadata_frame() {
+    if (!remaining_pages)
+        return 0;
+    if (remaining_pages != ~0u)
+        --remaining_pages;
+    auto *page = std::aligned_alloc(page_size, page_size);
+    require(page != nullptr, "host metadata allocation");
+    ++metadata_pages;
+    memset(page, 0, page_size);
+    return reinterpret_cast<u64>(page) - boot::direct_base;
+}
+
+void release_metadata(u64 pa) {
+    require(metadata_pages.fetch_sub(1) != 0, "unowned metadata page");
+    std::free(direct(pa));
 }
 
 u64 allocate() {
@@ -230,12 +252,18 @@ void disconnect(Process &process) {
     kernel::disconnect(process, retired, state);
 }
 
+Handle issued(Result<Handle> result, std::source_location where = std::source_location::current()) {
+    require(result.has_value(), "missing handle", where);
+    return *result;
+}
+
 struct Channel {
     Process client{}, server{};
     Handle port{}, memory{};
     static constexpr u32 badge = 0xfedcbau;
 
-    Channel() {
+    explicit Channel(HandleLimits limits = {}) {
+        require(server.handles.prepare(limits) == Status::ok, "server handle policy");
         client.slot = 1;
         server.slot = 2;
         client.life = server.life = Life::running;
@@ -323,6 +351,9 @@ struct ThreadRings {
     EventLoop loop{Rings{&sq, &cq}};
 
     ThreadRings(Process &owner, unsigned slot, u32 start = 0) : thread(threads[slot]) {
+        // Match launch, including services with no initial grants.
+        if (!owner.handles.segments())
+            require(owner.handles.prepare() == Status::ok, "process handle storage");
         require(thread.phase == Phase::unused, "thread slot already live");
         require(owner.members.give(slot), "duplicate thread membership");
         thread.process = &owner;
@@ -614,20 +645,22 @@ void mapping_pin() {
 void handle_limits() {
     Process p{};
     p.life = Life::running;
-    p.handles[0].generation = 0x7ffffe;
+    constexpr unsigned quota = 2 * HandleTable::per_segment + 7;
+    require(p.handles.prepare({quota}) == Status::ok, "partial handle segment");
+    p.handles[0].generation = Capability::last_generation - 1;
     auto last = p.memory(1);
-    require(last && p.try_close_memory(*last) == Status::ok &&
-                p.try_close_memory(*last) == Status::denied &&
-                !p.handles.banks[0].vacant().contains(0),
+    require(last && HandleTable::generation(*last) == Capability::last_generation &&
+                p.try_close_memory(*last) == Status::ok &&
+                p.try_close_memory(*last) == Status::denied,
             "exhausted generation recycled");
-    Handle live[max_handles - 1]{};
+    Handle live[quota - 1]{};
     for (auto &handle : live) {
         auto object = p.memory(1);
         require(object.has_value(), "early slot exhaustion");
         handle = *object;
     }
-    require(p.memory(1) == std::unexpected(Status::limit) && Region::count() == max_handles - 1 &&
-                count_handles() == max_handles - 1,
+    require(p.memory(1) == std::unexpected(Status::limit) && Region::count() == quota - 1 &&
+                count_handles() == quota - 1,
             "failed publication leaked an object");
     {
         TaskGuard control(scheduler_lock, Owners::all());
@@ -641,6 +674,172 @@ void handle_limits() {
     for (auto handle : live)
         require(p.try_close_memory(handle) == Status::ok, "lost handle after rejection");
     require(!count_handles() && !Region::count() && !allocated, "leaked exhausted table");
+}
+
+// The frame allowance belongs to the allocator stub, never to production.
+struct MetadataBudget {
+    explicit MetadataBudget(unsigned n) { remaining_pages = n; }
+
+    ~MetadataBudget() { remaining_pages = ~0u; }
+
+    MetadataBudget(const MetadataBudget &) = delete;
+    MetadataBudget &operator=(const MetadataBudget &) = delete;
+};
+
+void table_growth() {
+    const auto before = metadata_pages.load();
+    Process owner{};
+    owner.life = Life::running;
+    {
+        MetadataBudget none(0);
+        require(owner.handles.prepare() == Status::no_memory && !owner.handles.segments(),
+                "partial root after page failure");
+    }
+    require(owner.handles.prepare() == Status::ok, "retry root");
+    {
+        MetadataBudget none(0);
+        require(make_port(owner, PortMode::anonymous) == std::unexpected(Status::no_memory) &&
+                    !owner.endpoint.listener && !count_handles(),
+                "published a listener without storage");
+    }
+
+    auto object = Region::create(page_size);
+    require(bool(object), "shared test object");
+    RetiredRegions retired;
+    TaskGuard state(scheduler_lock, Owners{owner});
+    const auto grant = [&] { return owner.grant(*object, Rights::read); };
+    const auto first = issued(grant());
+    const auto *stable = owner.lookup(first);
+    require(stable && first.value > ~u32{} && !owner.lookup(Handle{u32(first.value)}) &&
+                !owner.lookup(Handle{first.value | (1ull << 63)}) &&
+                !owner.lookup(Handle{first.value & (~u64{} << 32)}) &&
+                !owner.lookup(Handle{~u64{}}),
+            "malformed index or generation accepted");
+    constexpr auto segment = HandleTable::per_segment;
+    const auto fill_to = [&](u32 n) {
+        while (count_handles() < n)
+            (void)issued(grant());
+        require(owner.lookup(first) == stable && object->refs == u64(n) + 1,
+                "growth moved a capability or lost references");
+    };
+    const auto rollback = [&](unsigned pages) {
+        const auto storage = metadata_pages.load();
+        const auto handles = count_handles();
+        const auto depth = owner.handles.segments();
+        for (unsigned n = 0; n < pages; ++n) {
+            MetadataBudget fail(n);
+            require(grant() == std::unexpected(Status::no_memory) &&
+                        storage == metadata_pages.load() && count_handles() == handles &&
+                        object->refs == handles + 1 && owner.handles.segments() == depth &&
+                        owner.lookup(first) == stable,
+                    "incomplete directory path escaped");
+        }
+    };
+    fill_to(segment);
+    rollback(2);
+    fill_to(2 * segment + 1);
+    {
+        Process copy{};
+        const auto storage = metadata_pages.load();
+        const auto refs = object->refs;
+        for (unsigned n = 0; n < 4; ++n) {
+            MetadataBudget fail(n);
+            require(copy.inherit_handles(owner) == Status::no_memory && !copy.handles.segments() &&
+                        object->refs == refs && metadata_pages.load() == storage,
+                    "failed fork retained slots or references");
+        }
+        require(copy.inherit_handles(owner) == Status::ok && copy.lookup(first) &&
+                    copy.lookup(first) != stable && copy.lookup(first)->region == object.get(),
+                "multi-segment fork snapshot");
+        copy.handles.allocated([&](u32 i) { copy.handles[i].clear(copy, i, retired); });
+        require(object->refs == refs && !retired, "fork release");
+    }
+
+    // The next segment needs a second directory level. Every failed
+    // allocation must leave the current level and its entries reachable.
+    constexpr unsigned boundary = segment * (page_size / sizeof(u64));
+    fill_to(boundary);
+    rollback(3);
+    auto high = issued(grant());
+    require(HandleTable::index(high) >= boundary && owner.lookup(high)->region == object.get(),
+            "second radix tier");
+    {
+        MetadataBudget none(0);
+        require(owner.close(high, retired, state) == Status::ok && !owner.lookup(high),
+                "high generation stayed reachable");
+        owner.handles.next = HandleTable::stripe(HandleTable::index(high));
+        const auto next = issued(grant());
+        require(HandleTable::index(next) == HandleTable::index(high) && high != next &&
+                    !owner.lookup(high),
+                "high slot reuse");
+    }
+    owner.handles.allocated([&](u32 i) { owner.handles[i].clear(owner, i, retired); });
+    require(!retired && !count_handles() && object->refs == 1, "tiered table references");
+    owner.handles.reset();
+    require(metadata_pages.load() == before, "tiered table metadata release");
+}
+
+void competing_growth() {
+    constexpr unsigned workers = 4, per_worker = 83;
+    Process p{};
+    p.life = Life::running;
+    const auto root = issued(p.memory(1));
+    const auto *stable = p.lookup(root);
+    parallel_allocations = true;
+    ScopeExit restore{[] { parallel_allocations = false; }};
+    std::barrier phase(workers + 1);
+    std::jthread cpu[workers];
+    Handle slots[workers][per_worker]{};
+    for (unsigned i = 0; i < workers; ++i) {
+        cpu[i] = std::jthread([&, i] {
+            host_cpu = i + 1;
+            for (unsigned pass = 0; pass < 2; ++pass) {
+                for (auto &handle : slots[i]) {
+                    handle = issued(p.memory(i + 1));
+                    Guard guard(p.handles.lock(root));
+                    require(p.lookup(root) == stable, "reader observed a moved slot");
+                }
+                phase.arrive_and_wait();
+                phase.arrive_and_wait();
+                const auto peer = (i + 1) % workers;
+                for (auto handle : slots[peer]) {
+                    {
+                        Guard guard(p.handles.lock(handle));
+                        auto *cap = p.lookup(handle, Object::region);
+                        require(cap && cap->region->length == (peer + 1) * page_size,
+                                "partially initialized cross-CPU slot");
+                    }
+                    auto status = p.try_close_memory(handle);
+                    if (status == Status::busy)
+                        status = p.close(handle);
+                    require(status == Status::ok, "cross-CPU slot close");
+                }
+                phase.arrive_and_wait();
+                phase.arrive_and_wait();
+            }
+        });
+    }
+    unsigned pages = 0;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        phase.arrive_and_wait();
+        require(count_handles() == workers * per_worker + 1 && p.handles.segments() >= 3,
+                "lost concurrent growth");
+        if (!pass)
+            pages = metadata_pages.load();
+        else
+            require(metadata_pages.load() == pages, "second pass grew past the high-water mark");
+        phase.arrive_and_wait();
+        phase.arrive_and_wait();
+        for (auto &row : slots)
+            for (auto stale : row)
+                require(!p.lookup(stale), "concurrent close left a live handle");
+        phase.arrive_and_wait();
+    }
+    for (auto &thread : cpu)
+        thread.join();
+    require(p.try_close_memory(root) == Status::ok && !count_handles() && !Region::count() &&
+                !allocated,
+            "competing growth leaked a capability");
 }
 
 void concurrent_handles() {
@@ -688,7 +887,7 @@ void concurrent_handles() {
     const auto inspect = [&] {
         TaskGuard control(scheduler_lock, Owners::all());
         Process child{};
-        child.inherit_handles(p);
+        require(child.inherit_handles(p) == Status::ok, "concurrent handle snapshot");
         unsigned count = 0;
         RetiredRegions retired;
         child.handles.allocated([&](unsigned slot) {
@@ -741,43 +940,38 @@ void publication() {
 }
 
 void private_endpoints() {
-    std::array<Process, max_processes + 1> owners{};
-    std::array<Handle, max_processes> listeners{};
-    for (auto &p : owners)
-        p.life = Life::running;
-    auto &spare = owners.back();
-    for (unsigned i = 0; i < max_processes; ++i) {
-        auto listener = make_port(owners[i], PortMode::anonymous);
-        require(listener && owners[i].endpoint.listener && owners[i].endpoint.listener->anonymous,
-                "anonymous listener creation");
-        listeners[i] = *listener;
-        Handle copy{};
-        require(spare.inherit(owners[i], {*listener, Rights::send, 42}, copy) == Status::denied,
-                "private endpoint delegated a badge");
-        require(make_port(owners[i], PortMode::anonymous) == std::unexpected(Status::conflict),
-                "two private listeners");
-    }
-    require(make_port(spare, PortMode::anonymous) == std::unexpected(Status::limit),
-            "anonymous quota");
-    auto reserved = make_port(spare, PortMode::detached);
-    require(reserved && spare.close(*reserved) == Status::ok, "managed quota");
-
-    // Keep the child-side send handle alive across close and slot reuse.
-    auto send = spare.grant(*owners[0].endpoint.listener, 0, Rights::send);
+    Process owner{}, spare{};
+    owner.life = spare.life = Life::running;
+    spare.slot = 1;
     ThreadRings client(spare, 0);
-    require(client.loop.post(send, cookie(7), {}).has_value(), "submit to private port");
-    client.wait();
-    require(owners[0].close(listeners[0]) == Status::ok && !owners[0].endpoint.listener,
-            "release bound anonymous listener");
-    client.response(7, Status::peer_closed);
-    require(make_port(owners[0], PortMode::anonymous) == std::unexpected(Status::limit),
-            "old send handle pins disconnected listener");
-    require(spare.close(send) == Status::ok, "release last peer");
-    auto replacement = make_port(owners[0], PortMode::anonymous);
-    require(replacement && *replacement != listeners[0], "listener generation");
-    listeners[0] = *replacement;
-    for (unsigned i = 0; i < listeners.size(); ++i)
-        require(owners[i].close(listeners[i]) == Status::ok, "return anonymous port");
+    // Pin enough unbound listeners to cross the old port and handle
+    // ceilings while reusing just one receiving process.
+    std::array<Handle, 257> pinned{};
+    Port *first = nullptr;
+    for (auto &send : pinned) {
+        auto listener = make_port(owner, PortMode::anonymous);
+        auto *port = owner.endpoint.listener;
+        require(listener && port && port->anonymous && port != first, "anonymous listener");
+        if (!first)
+            first = port;
+        Handle copy{};
+        require(spare.inherit(owner, {*listener, Rights::send, 42}, copy) == Status::denied,
+                "private endpoint delegated a badge");
+        require(make_port(owner, PortMode::anonymous) == std::unexpected(Status::conflict),
+                "two private listeners");
+        send = issued(spare.grant(*port, 0, Rights::send));
+        require(client.loop.post(send, cookie(7), {}).has_value(), "submit to private port");
+        client.wait();
+        require(owner.close(*listener) == Status::ok && !owner.endpoint.listener,
+                "release bound anonymous listener");
+        client.response(7, Status::peer_closed);
+    }
+    auto reserved = make_port(spare, PortMode::detached);
+    require(reserved && spare.close(*reserved) == Status::ok, "independent managed port");
+    require(spare.lookup(pinned.front())->port == first && !first->destination(),
+            "disconnected listener lost its stable address");
+    for (auto handle : pinned)
+        require(spare.close(handle) == Status::ok, "release detached peer");
     require(!count_handles() && !collect_stats().in_flight, "private endpoint cleanup");
 }
 
@@ -1073,7 +1267,7 @@ void mixed_replies() {
 }
 
 void invalid_submissions() {
-    Channel c;
+    Channel c({2 * depth + 1});
     ThreadRings tx(c.client, 0);
     const auto before = collect_stats();
     tx.sq.tail = depth + 1;
@@ -1293,9 +1487,9 @@ void crossing_peers() {
     third.life = Life::running;
     const auto local = make_port(third, PortMode::bound);
     require(bool(local), "third listener");
-    const auto send = c.client.grant(*third.endpoint.listener, c.badge, Rights::send);
-    const auto back = third.grant(*c.server.endpoint.listener, c.badge, Rights::send);
-    const auto forward = c.server.grant(*third.endpoint.listener, c.badge, Rights::send);
+    const auto send = issued(c.client.grant(*third.endpoint.listener, c.badge, Rights::send));
+    const auto back = issued(third.grant(*c.server.endpoint.listener, c.badge, Rights::send));
+    const auto forward = issued(c.server.grant(*third.endpoint.listener, c.badge, Rights::send));
     require(send && back && forward, "crossing grants");
     ThreadRings tx(c.client, 0), worker(c.server, 1), side(third, 2);
     const auto covered = Owners{c.client} | Owners{c.server} | Owners{third};
@@ -1471,7 +1665,7 @@ void closed_listener() {
     other.life = Life::running;
     auto port = make_port(other, PortMode::bound);
     require(bool(port), "independent listener");
-    const auto side = c.client.grant(*other.endpoint.listener, c.badge, Rights::send);
+    const auto side = issued(c.client.grant(*other.endpoint.listener, c.badge, Rights::send));
     require(bool(side), "independent send right");
     ThreadRings tx(c.client, 0), rx(other, 1), original(c.server, 2);
     std::latch closed(1), release(1);
@@ -1548,8 +1742,8 @@ void rebound_port() {
     auto stale = prepare(tx.thread);
     const auto i = HandleTable::index(c.port);
     require(c.client.close(c.port) == Status::ok, "release port generation");
-    c.client.handles.next = i / HandleTable::width;
-    const auto replacement = c.client.grant(port, 99, Rights::send);
+    c.client.handles.next = HandleTable::stripe(i);
+    const auto replacement = issued(c.client.grant(port, 99, Rights::send));
     require(replacement != c.port && HandleTable::index(replacement) == i, "port slot not reused");
     tx.last_submission().port = replacement;
     require(!attempt(stale) && tx.cq.submitted == 1, "stale badge reached target");
@@ -1565,7 +1759,7 @@ void reused_origin(bool same) {
     other.life = Life::running;
     other.slot = 3;
     auto &owner = same ? c.client : other;
-    const auto send = owner.grant(*c.server.endpoint.listener, c.badge, Rights::send);
+    const auto send = issued(owner.grant(*c.server.endpoint.listener, c.badge, Rights::send));
     require(bool(send), "replacement send capability");
     ThreadRings rx(c.server, 1), sibling(c.server, 2);
     std::optional<ThreadRings> old{std::in_place, c.client, 0};
@@ -1884,8 +2078,89 @@ void cancellation_race() {
     }
 }
 
-void rejected_grants() {
+void segmented_grants() {
     Channel c;
+    ThreadRings tx(c.client, 0), rx(c.server, 1);
+    auto &object = *c.client.lookup(c.memory)->region;
+    constexpr unsigned segment = HandleTable::per_segment;
+    Handle source{};
+    {
+        TaskGuard state(scheduler_lock, Owners{c.client} | Owners{c.server});
+        for (unsigned i = 0; i < 2 * segment; ++i)
+            source = issued(c.client.grant(object, Rights::memory_all));
+        for (unsigned i = 1; i < segment; ++i)
+            (void)issued(c.server.grant(object, Rights::read));
+    }
+    require(HandleTable::index(source) > 255 && c.server.handles.segments() == 1,
+            "missing high-index source");
+    const auto send = [&](u32 n) {
+        require(tx.loop.post(c.port, cookie(n), payload(n), source, Rights::read).has_value(),
+                "submit high-index attachment");
+    };
+    const auto refs = object.refs;
+    {
+        MetadataBudget none(0);
+        send(90);
+        auto batch = prepare(tx.thread);
+        {
+            auto participant = admit(batch);
+            RouteClaims claims(participant);
+            require(participant && !batch.try_route(claims) && !tx.cq.submitted &&
+                        !tx.thread.queue.reserved && object.refs == refs,
+                    "unprovisioned route committed a grant");
+        }
+        retry_ordered(batch);
+        tx.response(90, Status::no_memory);
+        require(!collect_stats().in_flight && object.refs == refs,
+                "ordered growth failure leaked a grant");
+    }
+    send(91);
+    tx.flush();
+    route(rx);
+    auto event = rx.receive(c, 91);
+    require(event.memory && HandleTable::index(event.memory) >= segment &&
+                c.server.try_close_memory(event.memory) == Status::ok &&
+                respond(c.server, event.token(), Status::ok, {}) == Status::ok,
+            "ordered handle growth");
+    tx.response(91, Status::ok);
+
+    // Leave exactly one free slot in the same stripe of three pages.
+    // A batch can plan all three without allocating or taking a ticket.
+    Handle holes[3]{};
+    {
+        RetiredRegions retired;
+        TaskGuard state(scheduler_lock, Owners{c.server});
+        for (unsigned i = 0; i < 2 * segment; ++i)
+            (void)issued(c.server.grant(object, Rights::read));
+        for (unsigned i = 0; i < 3; ++i) {
+            const auto slot = i * segment + 1;
+            holes[i] = HandleTable::encode(slot, c.server.handles[slot].generation);
+            require(c.server.close(holes[i], retired, state) == Status::ok && !retired,
+                    "opening cross-segment slots");
+        }
+    }
+    MetadataBudget none(0);
+    for (u32 i = 0; i < 3; ++i)
+        send(i);
+    route(tx);
+    route(rx);
+    for (u32 i = 0; i < 3; ++i) {
+        const auto result = rx.receive(c, i);
+        auto *cap = c.server.lookup(result.memory, Object::region);
+        const auto slot = HandleTable::index(result.memory);
+        require(slot % segment == 1 && slot / segment < 3 &&
+                    !c.server.lookup(holes[slot / segment]) && cap && cap->region == &object &&
+                    cap->rights == Rights::read &&
+                    c.server.try_close_memory(result.memory) == Status::ok &&
+                    respond(c.server, result.token(), Status::ok, {}) == Status::ok,
+                "cross-segment transfer");
+        tx.response(i, Status::ok);
+    }
+}
+
+void rejected_grants() {
+    constexpr unsigned quota = 3 * depth + 3;
+    Channel c({quota});
     ThreadRings tx(c.client, 0, ~u32{} - 2), rx(c.server, 1);
     const auto reject = [&](PendingBatch &batch, Status expected) {
         const auto before = collect_stats();
@@ -1920,7 +2195,7 @@ void rejected_grants() {
     {
         Guard held[HandleTable::count];
         for (unsigned b = 0; b < HandleTable::count; ++b)
-            held[b].acquire(c.server.handles.banks[b].lock);
+            held[b].acquire(c.server.handles.bank(b).lock);
         reject(busy, Status::busy);
     }
     route(tx);
@@ -1949,7 +2224,7 @@ void rejected_grants() {
     // A less privileged record between two valid records must still
     // yield just its own error. An untrusted edit cannot change the copy.
     auto *object = c.client.lookup(c.memory)->region;
-    auto limited = c.client.grant(*object, Rights::read | Rights::transfer);
+    auto limited = issued(c.client.grant(*object, Rights::read | Rights::transfer));
     require(bool(limited), "limited source");
     for (u32 i = 1; i <= 3; ++i) {
         tx.post(c, i, true);
@@ -1977,7 +2252,7 @@ void rejected_grants() {
 
     // Keep only a single free slot. A complete grant batch must fall
     // back, accepting one call and reporting limit for its neighbour.
-    for (unsigned i = 0; i < max_handles - 2; ++i)
+    for (unsigned i = 0; i < quota - 2; ++i)
         require(bool(c.server.memory(1)), "fill grant table");
     tx.post(c, 4, true);
     tx.post(c, 5, true);
@@ -2017,7 +2292,7 @@ void grant_lifetimes() {
         }
         // A busy first bank cannot stall a different bank with free slots.
         {
-            Guard held(c.server.handles.banks[0].lock);
+            Guard held(c.server.handles.bank(0).lock);
             route(tx, true);
         }
         require(c.server.endpoint.mailbox.waiting == depth, "queued batch size");
@@ -2057,7 +2332,7 @@ void fork_grant(bool claimed, GrantOutcome outcome) {
     require(listener.has_value(), "anonymous fork listener");
     {
         TaskGuard state(scheduler_lock, Owners::all());
-        sender.inherit_handles(parent);
+        require(sender.inherit_handles(parent) == Status::ok, "copy anonymous sender");
     }
     auto source = sender.memory(1);
     require(source.has_value(), "fork grant source");
@@ -2067,7 +2342,7 @@ void fork_grant(bool claimed, GrantOutcome outcome) {
     const bool direct = outcome == GrantOutcome::direct;
     const bool withdraw = outcome == GrantOutcome::withdrawn;
     if (withdraw)
-        for (unsigned i = 0; i < max_handles; ++i)
+        for (unsigned i = 0; i < HandleTable::per_segment; ++i)
             if (i != HandleTable::index(*listener))
                 parent.handles[i].generation = Capability::last_generation - 1;
     {
@@ -2085,7 +2360,7 @@ void fork_grant(bool claimed, GrantOutcome outcome) {
                 else
                     tx.flush();
             });
-            child.inherit_handles(parent);
+            require(child.inherit_handles(parent) == Status::ok, "fork queued grant");
         }
         if (direct) {
             grant = sibling.cq.entries[0].memory;
@@ -2096,24 +2371,22 @@ void fork_grant(bool claimed, GrantOutcome outcome) {
             auto *queued = parent.endpoint.mailbox.queued.first;
             require(queued && queued->event.memory, "missing mailbox grant");
             grant = queued->event.memory;
-            require(!parent.lookup(grant) && !parent.lookup(Handle{grant.value | 0x80000000}) &&
+            require(!parent.lookup(grant) && !parent.lookup(Handle{grant.value | (1ull << 63)}) &&
                         !parent.export_region(grant, Rights::read) &&
                         parent.map({.memory = grant}) == std::unexpected(Status::denied) &&
                         parent.try_close_memory(grant) == Status::denied &&
                         parent.close(grant) == Status::denied,
                     "reservation escaped before delivery");
             const auto index = HandleTable::index(grant);
-            const auto bank = index / HandleTable::width;
-            const auto offset = index % HandleTable::width;
+            const auto bank = HandleTable::stripe(index);
             require(!child.lookup(grant) && region->refs == 2 && count_handles() == 5 &&
-                        child.handles[index].generation == grant.value >> 8 &&
-                        child.handles.banks[bank].vacant().contains(offset) == !withdraw,
+                        child.handles[index].generation == HandleTable::generation(grant),
                     "fork inherited a reservation or reset its generation");
             {
                 RetiredRegions retired;
                 TaskGuard state(scheduler_lock, Owners::all());
                 child.handles.next = bank;
-                auto fresh = child.grant(*region, Rights::read);
+                auto fresh = issued(child.grant(*region, Rights::read));
                 require(fresh && fresh != grant &&
                             (HandleTable::index(fresh) == index) == !withdraw,
                         "fork reused a stale or retired handle");
@@ -2122,8 +2395,10 @@ void fork_grant(bool claimed, GrantOutcome outcome) {
             }
             if (withdraw) {
                 disconnect(parent);
-                require(!parent.lookup(grant) &&
-                            !parent.handles.banks[bank].vacant().contains(offset),
+                parent.handles.next = bank;
+                const auto replacement = issued(parent.grant(*region, Rights::read));
+                require(!parent.lookup(grant) && HandleTable::index(replacement) != index &&
+                            parent.close(replacement) == Status::ok,
                         "withdrawal recycled an exhausted generation");
             } else if (claimed)
                 route(sibling);
@@ -2174,8 +2449,8 @@ void concurrent_port_replacement() {
                 const auto previous = c.port;
                 require(c.client.close(previous, retired, state) == Status::ok,
                         "retire send handle");
-                c.client.handles.next = index / HandleTable::width;
-                c.port = c.client.grant(listener, c.badge, Rights::send);
+                c.client.handles.next = HandleTable::stripe(index);
+                c.port = issued(c.client.grant(listener, c.badge, Rights::send));
                 require(c.port && c.port != previous && c.port != stale &&
                             HandleTable::index(c.port) == index,
                         "replacement missed original slot");
@@ -2222,7 +2497,7 @@ void concurrent_port_filter() {
     ThreadRings tx(c.client, 0);
     // The next CPU will repeatedly reuse the first slot in its bank.
     // A bogus port index must never read a concurrently changing record.
-    const Handle wrong{(1u << 8) | (HandleTable::width + 1)};
+    const auto wrong = HandleTable::encode(HandleTable::width, 1);
     require(tx.loop.post(wrong, cookie(8), {}).has_value(), "submit wrong object");
     auto batch = prepare(tx.thread);
     parallel_allocations = true;
@@ -2441,6 +2716,8 @@ int main() {
     cancellation();
     mapping_pin();
     handle_limits();
+    table_growth();
+    competing_growth();
     concurrent_handles();
     publication();
     private_endpoints();
@@ -2468,6 +2745,7 @@ int main() {
     partial_delivery(false);
     partial_delivery(true);
     rejected_grants();
+    segmented_grants();
     grant_lifetimes();
     for (bool claimed : {false, true})
         for (auto outcome : {GrantOutcome::queued, GrantOutcome::direct, GrantOutcome::withdrawn})
@@ -2478,5 +2756,6 @@ int main() {
     invalid_submissions();
     mixed_senders();
     concurrent_routes();
+    require(!metadata_pages.load(), "leaked metadata pages");
     std::puts("IPC lifecycle checks passed");
 }

@@ -330,19 +330,25 @@ void foreground(Guest &guest) {
     // First use can populate another demand-backed shell stack page.
     contains(guest.interrupt("spin", "hello queued"), "Hello, queued!");
     guest.expect("ps", "shell  system");
-    const auto before = guest.command("stats");
-    const auto background = field(guest.command("bg spin"), "started pid=");
-    contains(guest.interrupt("run spin ready", "hello later", "spin ready to interrupt"),
-             "Hello, later!");
-    const auto tasks = guest.command("ps");
-    contains(tasks, std::to_string(background) + "  spin  app");
-    require(field(guest.command("stats"), "processes=") == field(before, "processes=") + 1,
-            "foreground process survived interrupt");
-    guest.quiet("kill " + std::to_string(background));
-    const auto [first, second] = guest.pipeline("hello first", "hello next");
-    contains(first, "Hello, first!");
-    contains(second, "Hello, next!");
-    const auto after = guest.command("stats");
+    // Populate the same demand-backed pages, including the job list and
+    // kill command, before measuring a second complete transaction.
+    const auto transaction = [&] {
+        const auto before = guest.command("stats");
+        const auto background = field(guest.command("bg spin"), "started pid=");
+        contains(guest.interrupt("run spin ready", "hello later", "spin ready to interrupt"),
+                 "Hello, later!");
+        const auto tasks = guest.command("ps");
+        contains(tasks, std::to_string(background) + "  spin  app");
+        require(field(guest.command("stats"), "processes=") == field(before, "processes=") + 1,
+                "foreground process survived interrupt");
+        guest.quiet("kill " + std::to_string(background));
+        const auto [first, second] = guest.pipeline("hello first", "hello next");
+        contains(first, "Hello, first!");
+        contains(second, "Hello, next!");
+        return guest.command("stats");
+    };
+    const auto before = transaction();
+    const auto after = transaction();
     require(resources(before) == resources(after), "foreground resource change\n" + before + after);
     guest.expect("crash shell", "Type 'help' for commands.");
     contains(guest.interrupt("spin", "hello new-shell"), "Hello, new-shell!");

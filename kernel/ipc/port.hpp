@@ -10,7 +10,7 @@ using namespace xc;
 enum class PortMode { detached, bound, anonymous };
 
 struct Port {
-    u32 refs{};
+    usize refs{};
     bool anonymous{};
 
   private:

@@ -1,4 +1,3 @@
-#include "diag/trace.hpp"
 #include "handles.hpp"
 #include "transfer.hpp"
 #include "device/device.hpp"
@@ -10,14 +9,10 @@ namespace kernel {
 using namespace xc::abi;
 
 namespace {
-// Anonymous listeners have an independent quota. A live send handle
-// pins the slot even if the creating server has already gone away.
-struct PortPool {
-    Port ports[max_processes];
-    Slots<max_processes> available;
-};
-
-constinit PortPool managed{}, local{};
+// The ordered writer protects the free list and reference counts.
+// A live send handle keeps its listener stable after unbinding.
+using Ports = vm::Pool<Port, vm::PoolMode::private_space, vm::metadata_frame, vm::release_metadata>;
+constinit Ports::LocalPool ports;
 
 // The CPU that releases a handle can differ from the installing CPU.
 // Unsigned deltas wrap individually. Their sum is exact under exclusive
@@ -44,53 +39,16 @@ class [[nodiscard]] LocalTable {
     explicit operator bool() const { return bool(admitted_); }
 };
 
-Handle issue(HandleTable &table, unsigned b, Capability next) {
-    auto &bank = table.banks[b];
-    const auto offset = bank.take();
-    if (offset == HandleTable::width)
-        return {};
-    trace::record(trace::Op::handle, 0, offset, HandleTable::width);
-    auto &cap = bank.entries[offset];
-    const auto generation = cap.generation + 1;
-    next.generation = (next.generation & Capability::reserved) | generation;
-    cap = next;
-    const auto i = b * HandleTable::width + offset;
-    return Handle{(generation << 8) | (i + 1)};
-}
-
-Handle install_locked(HandleTable &table, unsigned b, Capability next) {
-    auto handle = issue(table, b, next);
-    if (handle)
-        ++deltas[arch::cpu()].live;
-    return handle;
-}
-
-// Exclusive ownership stabilizes every vacancy map. Take only the
-// selected bank to exclude readers that pin without joining admission.
-Handle install_ordered(HandleTable &table, unsigned first, Capability next) {
-    for (unsigned i = 0; i < HandleTable::count; ++i) {
-        const auto b = (first + i) % HandleTable::count;
-        auto &bank = table.banks[b];
-        if (bank.vacant().first() == HandleTable::width)
-            continue;
-        Guard guard(bank.lock);
-        return install_locked(table, b, next);
-    }
-    trace::record(trace::Op::handle, 0, HandleTable::width, HandleTable::width);
-    return {};
-}
-
-Handle install(Process &process, Capability next) {
+Result<Handle> install(Process &process, Capability next) {
     auto &table = process.handles;
-    auto handle = install_ordered(table, table.next, next);
+    auto handle = table.install(table.next, next);
     if (!handle)
-        return {};
+        return std::unexpected(handle.error());
+    ++deltas[arch::cpu()].live;
     table.next = (table.next + 1) % HandleTable::count;
-    if (next.kind == Object::port) {
-        if (!table.ports.give(HandleTable::index(handle)))
-            panic("duplicate port slot");
+    if (next.kind == Object::port)
         ++next.port->refs;
-    } else if (next.kind == Object::region)
+    else if (next.kind == Object::region)
         next.region->retain();
     else if (next.kind == Object::io_ports || next.kind == Object::interrupt) {
         ++next.device->refs;
@@ -99,16 +57,8 @@ Handle install(Process &process, Capability next) {
     return handle;
 }
 
-void vacate(HandleTable &table, unsigned index) {
-    auto &cap = table[index];
-    cap.kind = Object::none;
-    // Exhausted generations never wrap to a previously valid handle.
-    if (cap.generation < Capability::last_generation)
-        table.banks[index / HandleTable::width].give(index % HandleTable::width);
-}
-
 void remove_locked(Process &owner, unsigned index) {
-    vacate(owner.handles, index);
+    owner.handles.vacate(index);
     --deltas[arch::cpu()].live;
 }
 } // namespace
@@ -120,22 +70,17 @@ u64 count_handles() {
     return total;
 }
 
-void Process::inherit_handles(const Process &parent) {
-    handles.next = parent.handles.next;
-    handles.ports = parent.handles.ports;
-    for (unsigned b = 0; b < HandleTable::count; ++b)
-        handles.banks[b].inherit(parent.handles.banks[b]);
+Status Process::inherit_handles(const Process &parent) {
+    if (auto status = handles.inherit(parent.handles); status != Status::ok)
+        return status;
     auto &live = deltas[arch::cpu()].live;
     handles.allocated([&](unsigned i) {
         auto &cap = handles[i];
-        if (cap.kind == Object::none)
-            return;
         // Snapshot after clone re-entry. Keep the consumed generation,
         // but never retain a reference owned by the parent's mailbox.
         if (cap.generation & Capability::reserved) {
             cap.region = nullptr;
-            cap.generation &= ~Capability::reserved;
-            vacate(handles, i);
+            handles.vacate(i);
             return;
         }
         if (cap.kind == Object::region) {
@@ -148,6 +93,7 @@ void Process::inherit_handles(const Process &parent) {
         }
         ++live;
     });
+    return Status::ok;
 }
 
 void Capability::clear(Process &owner, u32 index, RetiredRegions &retired) {
@@ -157,31 +103,26 @@ void Capability::clear(Process &owner, u32 index, RetiredRegions &retired) {
     {
         // Exclusive scheduling ownership prevents slot reuse until
         // release of any port or device state has completed.
-        Guard table(owner.handles.banks[index / HandleTable::width].lock);
-        if (kind == Object::port && !owner.handles.ports.erase(index))
-            panic("missing port slot");
-        generation &= ~reserved;
+        Guard table(owner.handles.bank(HandleTable::stripe(index)).lock);
         remove_locked(owner, index);
     }
     if (previous == Object::region)
         retired.drop(*region);
-    if (previous == Object::port && !--port->refs) {
-        auto &pool = port->anonymous ? local : managed;
-        pool.available.give(port - pool.ports);
-    }
+    if (previous == Object::port && !--port->refs)
+        Ports::put(port);
     if (previous == Object::io_ports || previous == Object::interrupt) {
-        release_device(*device, owner, Handle{(generation << 8) | (index + 1)});
+        release_device(*device, owner, HandleTable::encode(index, generation));
         --owner.devices.handles;
     }
 }
 
-Handle Process::grant(Device &device) {
+Result<Handle> Process::grant(Device &device) {
     return install(
         *this,
         {.kind = device.range.kind, .rights = Rights::use | Rights::transfer, .device = &device});
 }
 
-Handle Process::authority() {
+Result<Handle> Process::authority() {
     Capability system{};
     system.kind = Object::system;
     system.rights = Rights::launch | Rights::manage | Rights::power | Rights::allocate_port |
@@ -194,15 +135,15 @@ bool Process::authorized(Handle handle, Rights rights) {
     return cap && has(cap->rights, rights);
 }
 
-Handle Process::grant(Port &port, u32 badge, Rights rights) {
+Result<Handle> Process::grant(Port &port, u32 badge, Rights rights) {
     return install(*this, {.kind = Object::port, .rights = rights, .badge = badge, .port = &port});
 }
 
-Handle Process::grant(Region &region, Rights rights) {
+Result<Handle> Process::grant(Region &region, Rights rights) {
     return install(*this, {.kind = Object::region, .rights = rights, .region = &region});
 }
 
-Handle Process::reserve_grant(Region &region, Rights rights) {
+Result<Handle> Process::reserve_grant(Region &region, Rights rights) {
     return install(*this, Capability::reservation(region, rights));
 }
 
@@ -236,11 +177,10 @@ Result<u32> GrantBatch::transfer(Process &sender, Process &server, const Submiss
             ++i;
             continue;
         }
-        const auto index = HandleTable::index(item.memory);
-        if (index >= max_handles)
+        if (!sender.handles.valid(item.memory))
             return std::unexpected(Status::denied);
-        const auto b = index / HandleTable::width;
-        if (!source[b] && !source[b].try_acquire(sender.handles.banks[b].lock))
+        const auto b = HandleTable::stripe(HandleTable::index(item.memory));
+        if (!source[b] && !source[b].try_acquire(sender.handles.bank(b).lock))
             return std::unexpected(Status::busy);
         auto *region = sender.export_region(item.memory, item.rights);
         if (!region)
@@ -259,15 +199,15 @@ Result<u32> GrantBatch::transfer(Process &sender, Process &server, const Submiss
     bool busy = false;
     for (unsigned i = 0; planned < grants && i < HandleTable::count; ++i) {
         const auto b = (cpu + i) % HandleTable::count;
-        auto &bank = target.banks[b];
+        auto &bank = target.bank(b);
         if (bank.full_hint())
             continue;
         if (!destination_[b].try_acquire(bank.lock)) {
             busy = true;
             continue;
         }
-        auto free = bank.vacant();
-        while (planned < grants && free.take() != HandleTable::width)
+        const auto end = planned + bank.available(grants - planned);
+        while (planned < end)
             plan[planned++] = u8(b);
     }
     if (planned < grants)
@@ -282,7 +222,7 @@ Result<u32> GrantBatch::transfer(Process &sender, Process &server, const Submiss
         region->retain(end - first);
         for (auto i = first; i < end; ++i) {
             grants_[i] =
-                issue(target, plan[next++], Capability::reservation(*region, items[i].rights));
+                target.issue(plan[next++], Capability::reservation(*region, items[i].rights));
             if (!grants_[i])
                 panic("missing grant slot");
         }
@@ -341,27 +281,30 @@ Status Process::inherit(Process &from, const Grant &source, Handle &out) {
     auto *cap = from.lookup(source.handle);
     if (!cap || !has(cap->rights, Rights::transfer | source.rights))
         return Status::denied;
+    const auto accept = [&](Result<Handle> result) {
+        if (!result)
+            return result.error();
+        out = *result;
+        return Status::ok;
+    };
     switch (cap->kind) {
     case Object::region:
         if (!has(source.rights, Rights::read) || source.badge)
             return Status::denied;
-        out = grant(*cap->region, source.rights);
-        break;
+        return accept(grant(*cap->region, source.rights));
     case Object::port:
         if (source.rights != Rights::send || !has(cap->rights, Rights::bind))
             return Status::denied;
-        out = grant(*cap->port, source.badge, source.rights);
-        break;
+        return accept(grant(*cap->port, source.badge, source.rights));
     case Object::io_ports:
     case Object::interrupt:
         if (source.rights != Rights::use || source.badge)
             return Status::denied;
-        out = install(*this, {.kind = cap->kind, .rights = source.rights, .device = cap->device});
-        break;
+        return accept(
+            install(*this, {.kind = cap->kind, .rights = source.rights, .device = cap->device}));
     default:
         return Status::denied;
     }
-    return out ? Status::ok : Status::limit;
 }
 
 Result<Handle> make_port(Process &process, PortMode mode) {
@@ -369,20 +312,16 @@ Result<Handle> make_port(Process &process, PortMode mode) {
     if (bind && process.endpoint.listener)
         return std::unexpected(Status::conflict);
     const bool anonymous = mode == PortMode::anonymous;
-    auto &pool = anonymous ? local : managed;
-    const auto slot = pool.available.take();
-    if (slot == max_processes)
-        return std::unexpected(Status::limit);
-    ScopeExit undo{[&] { pool.available.give(slot); }};
-    auto &port = pool.ports[slot];
-    if (port.refs || port.bound() || port.destination())
-        panic("live port in free pool");
+    auto owned = ports.take();
+    if (!owned)
+        return std::unexpected(Status::no_memory);
+    auto &port = *owned;
     port.anonymous = anonymous;
     const auto rights = Rights::send | Rights::bind;
     auto handle = process.grant(port, 0, anonymous ? rights : rights | Rights::transfer);
     if (!handle)
-        return std::unexpected(Status::limit);
-    undo.release();
+        return std::unexpected(handle.error());
+    (void)owned.release();
     if (bind) {
         if (!port.bind(process))
             panic("duplicate port binding");
@@ -405,9 +344,10 @@ Result<Handle> Process::memory(usize pages) {
     const Capability next{
         .kind = Object::region, .rights = Rights::memory_all, .region = object.get()};
     const auto first = arch::cpu() % HandleTable::count;
-    for (unsigned i = 0; i < HandleTable::count; ++i) {
+    const auto stripes = handles.segments() ? HandleTable::count : 0u;
+    for (unsigned i = 0; i < stripes; ++i) {
         const auto b = (first + i) % HandleTable::count;
-        auto &bank = handles.banks[b];
+        auto &bank = handles.bank(b);
         if (bank.full_hint())
             continue;
         LocalTable table(*this, bank.lock);
@@ -415,7 +355,8 @@ Result<Handle> Process::memory(usize pages) {
             break;
         if (life != Life::running)
             return std::unexpected(Status::cancelled);
-        if (auto handle = install_locked(handles, b, next)) {
+        if (auto handle = handles.issue(b, next)) {
+            ++deltas[arch::cpu()].live;
             (void)object.release();
             return handle;
         }
@@ -425,9 +366,10 @@ Result<Handle> Process::memory(usize pages) {
     TaskGuard state(scheduler_lock, Owners{*this});
     if (life != Life::running)
         return std::unexpected(Status::cancelled);
-    auto handle = install_ordered(handles, first, next);
+    auto handle = handles.install(first, next);
     if (!handle)
-        return std::unexpected(Status::limit);
+        return std::unexpected(handle.error());
+    ++deltas[arch::cpu()].live;
     (void)object.release();
     return handle;
 }

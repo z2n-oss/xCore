@@ -159,9 +159,14 @@ Result<u64> prepare(Process &p, Process *parent, const Launch &spec, TaskGuard &
     p.image = start.image = spec.image;
     memcpy(start.args, spec.args, sizeof(start.args));
     p.supervisor = !parent;
-    if (!parent)
-        start.authority = p.authority();
-    else if (spec.archive && !parent->authorized(spec.archive, Rights::boot_files))
+    if (auto status = p.handles.prepare(); status != Status::ok)
+        return std::unexpected(status);
+    if (!parent) {
+        auto authority = p.authority();
+        if (!authority)
+            return std::unexpected(authority.error());
+        start.authority = *authority;
+    } else if (spec.archive && !parent->authorized(spec.archive, Rights::boot_files))
         return std::unexpected(Status::denied);
     if (parent) {
         for (usize i = 0; i < grant_count; ++i) {
@@ -395,7 +400,8 @@ Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
         return std::unexpected(Status::no_memory);
     if (parent.life != Life::running)
         return std::unexpected(Status::cancelled);
-    child.inherit_handles(parent);
+    if (auto status = child.inherit_handles(parent); status != Status::ok)
+        return std::unexpected(status);
     t->affinity = caller.affinity;
     t->stack_base = caller.stack_base;
     caller.bases.save();
@@ -523,6 +529,7 @@ void Process::reset(TaskGuard &state, RetiredRegions &retired) {
     handles.allocated([&](unsigned slot) { handles[slot].clear(*this, slot, retired); });
     state.unlocked([&] {
         retired.drain();
+        handles.reset();
         space.destroy();
     });
     departures = thread_count = live_threads = 0;

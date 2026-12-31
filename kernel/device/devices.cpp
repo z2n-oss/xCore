@@ -79,7 +79,7 @@ Result<Handle> Process::claim(const Resource &range) {
         lines[range.first] = &device;
     auto handle = grant(device);
     if (!handle)
-        return std::unexpected(Status::limit);
+        return std::unexpected(handle.error());
     reservation.release();
     return handle;
 }
@@ -152,7 +152,7 @@ bool take_interrupt(Process &p, Event &event) {
     p.devices.interrupts &= p.devices.interrupts - 1;
     event = {};
     event.kind = Kind::interrupt;
-    event.badge = lines[line]->lease.value;
+    event.correlation = lines[line]->lease.value;
     event.message.args[0] = line;
     return true;
 }

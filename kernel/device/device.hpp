@@ -20,7 +20,7 @@ struct DeviceState {
 
 struct Device {
     abi::Resource range;
-    u32 refs;
+    usize refs;
     Process *owner;
     Handle lease;
 };

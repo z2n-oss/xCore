@@ -45,20 +45,20 @@ struct Process {
     }
 
     bool authorized(Handle handle, Rights rights);
-    Handle authority();
-    Handle grant(Device &device);
+    [[nodiscard]] Result<Handle> authority();
+    [[nodiscard]] Result<Handle> grant(Device &device);
     [[nodiscard]] Result<Handle> claim(const abi::Resource &resource);
     Status use_device(Handle handle, Object kind, TaskGuard &state);
-    Handle grant(Port &port, u32 badge, Rights rights);
-    Handle grant(Region &region, Rights rights);
-    Handle reserve_grant(Region &region, Rights rights);
+    [[nodiscard]] Result<Handle> grant(Port &port, u32 badge, Rights rights);
+    [[nodiscard]] Result<Handle> grant(Region &region, Rights rights);
+    [[nodiscard]] Result<Handle> reserve_grant(Region &region, Rights rights);
     void withdraw_grant(Handle handle, RetiredRegions &retired);
     Region *export_region(Handle handle, Rights rights);
     [[nodiscard]] Status try_close_memory(Handle handle);
     Status close(Handle handle);
     Status close(Handle handle, RetiredRegions &retired, TaskGuard &state);
     Status inherit(Process &from, const abi::Grant &grant, Handle &out);
-    void inherit_handles(const Process &parent);
+    [[nodiscard]] Status inherit_handles(const Process &parent);
     [[nodiscard]] Result<Handle> memory(usize pages);
     [[nodiscard]] Result<u64> map(const abi::MapRequest &request);
     void cancel_waits(u64 base, u64 length);

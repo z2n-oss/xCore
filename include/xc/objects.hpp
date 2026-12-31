@@ -15,7 +15,7 @@ using UniqueHandle = UniqueResource<Handle, detail::close_handle>;
 // handle. Closing the listener resolves pending calls with peer_closed.
 [[nodiscard]] inline Result<UniqueHandle> create_channel() {
     return decode_value(detail::invoke(abi::Call::make_port, 1, 0)).transform([](u64 value) {
-        return UniqueHandle{Handle{u32(value)}};
+        return UniqueHandle{Handle{value}};
     });
 }
 
@@ -24,12 +24,12 @@ using UniqueHandle = UniqueResource<Handle, detail::close_handle>;
     if (!environment().authority)
         return std::unexpected(Status::denied);
     return decode_value(detail::invoke(abi::Call::make_port, listen, environment().authority.value))
-        .transform([](u64 value) { return UniqueHandle{Handle{u32(value)}}; });
+        .transform([](u64 value) { return UniqueHandle{Handle{value}}; });
 }
 
 [[nodiscard]] inline Result<UniqueHandle> create_memory(usize pages) {
     return decode_value(detail::invoke(abi::Call::create_memory, pages)).transform([](u64 value) {
-        return UniqueHandle{Handle{u32(value)}};
+        return UniqueHandle{Handle{value}};
     });
 }
 
@@ -45,7 +45,7 @@ using UniqueHandle = UniqueResource<Handle, detail::close_handle>;
 [[nodiscard]] inline Result<UniqueHandle> claim(const abi::Resource &resource) {
     const auto rc =
         detail::invoke(abi::Call::claim, environment().authority.value, detail::address(&resource));
-    return decode_value(rc).transform([](u64 value) { return UniqueHandle{Handle{u32(value)}}; });
+    return decode_value(rc).transform([](u64 value) { return UniqueHandle{Handle{value}}; });
 }
 
 inline Status enable_io(Handle handle) {

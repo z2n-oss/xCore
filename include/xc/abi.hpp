@@ -25,7 +25,7 @@ enum class Status : i32 {
 };
 
 struct Handle {
-    u32 value{};
+    u64 value{};
 
     explicit constexpr operator bool() const { return value != 0; }
 
@@ -299,7 +299,7 @@ struct alignas(64) Completions {
     ThreadInfo thread;
 };
 
-static_assert(sizeof(Message) == 192 && sizeof(Submission) == 240 && sizeof(Event) == 240);
+static_assert(sizeof(Message) == 192 && sizeof(Submission) == 248 && sizeof(Event) == 248);
 static_assert(sizeof(Submissions) <= page_size && sizeof(Completions) <= page_size);
 static_assert((depth & (depth - 1)) == 0);
 

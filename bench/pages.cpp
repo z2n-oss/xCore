@@ -655,8 +655,9 @@ Profile read_trace(const char *path) {
         file.read(reinterpret_cast<char *>(&r), sizeof(r));
         require(bool(file), "truncated trace");
         if (r.op == Op::handle) {
-            // Retain replay of the original single-table traces.
-            require((r.b == kernel::HandleTable::width || r.b == kernel::max_handles) &&
+            // The earlier banked and single-table traces used groups
+            // of six and forty-eight entries respectively.
+            require((r.b == kernel::HandleTable::width || r.b == 6 || r.b == 48) &&
                         (!capacity || r.b == capacity) && r.a <= r.b,
                     "invalid trace handle");
             capacity = unsigned(r.b);
@@ -757,8 +758,10 @@ void benchmark(const Profile &profile, Random &random) {
     auto generator = random;
     if (profile.handles.available.size() == kernel::HandleTable::width)
         compare_slots<kernel::HandleTable::width>(profile.handles, random);
+    else if (profile.handles.available.size() == 6)
+        compare_slots<6>(profile.handles, random);
     else
-        compare_slots<kernel::max_handles>(profile.handles, random);
+        compare_slots<48>(profile.handles, random);
     compare_slots<16>(slots(16, generator), random);
     compare_slots<96>(slots(96, generator), random);
     compare_slots<4096>(slots(4096, generator), random);

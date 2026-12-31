@@ -1,4 +1,5 @@
 #include "frames.hpp"
+#include "metadata.hpp"
 #include "log.hpp"
 #include "index/frames.hpp"
 #include "arch/x86_64/platform.hpp"
@@ -118,6 +119,14 @@ u64 allocate() {
     if (pa)
         memset(direct(pa), 0, page_size);
     return pa;
+}
+
+u64 metadata_frame() {
+    return allocate();
+}
+
+void release_metadata(u64 pa) {
+    release(pa);
 }
 
 u64 duplicate(u64 source) {
