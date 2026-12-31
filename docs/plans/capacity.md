@@ -1,0 +1,102 @@
+# Capacity, identity and ownership
+
+This is the P0 work immediately after [C2](concurrency.md). It takes
+precedence over tuning task retirement, IPC, TLS, clocks and services.
+The [C2 checkpoint](../benchmarks/coordination/acceptance.md#decision-and-remaining-costs)
+is the small-system control. Preserve its per-lane costs along with
+its throughput. The [design rule](../adrs/0011-simplicity.md) applies
+to each change here as well.
+
+## Why resizing a table is insufficient
+
+At `a75eed8`, adding a process would change the mask in every scheduler
+participant, the stride used for every PID, the interpretation of reply
+tokens and the size of every parent's child set. Another thread would
+change every CPU's FIFO, deadline tree and notification arrays. The
+same values reach tests and services through assumptions about PID
+distribution, object pressure and the number of tracked clients.
+
+Separate five decisions.
+
+1. **Storage.** Provide pages as objects become live. An object that
+   other CPUs can reach has a stable address. Allocation failure unwinds
+   the draft before any externally visible publication. Account for
+   directory storage separately from live payloads.
+2. **Identity.** Use a 64-bit name with an index and a generation.
+   Reserve zero and the signed error range. The generation survives
+   reuse. Never derive a stride from a configured limit. Reject an old
+   name after replacement, including after a directory segment grows.
+3. **Lifetime.** A name selects what to check. A running CPU, ready
+   queue, accepted request or explicit guard pins the corresponding
+   object. Unpublish before releasing the last reference. Reuse only
+   after all outstanding CPU and queue obligations have ended.
+4. **Synchronization.** Protect the objects involved in an operation.
+   An unrelated segment created later must require no change to the
+   coordination protocol. Cover unbounded teardown incrementally.
+   Keep global exclusion for genuinely global observations.
+5. **Policy.** Distinguish a quota refusal from allocator failure,
+   malformed input and a full queue. Account at the owner. A process
+   with spare quota can still encounter physical memory pressure.
+   Never embed an administrative limit in a token or an index format.
+
+## Inventory at the C2 checkpoint
+
+| Area | Coupling or physical constraint | Replacement or review |
+| --- | --- | --- |
+| Task registry | Arrays of 32 processes and 96 threads, a 16-thread process limit, pointer subtraction and modulo reuse | Segmented registry, stable cells, independent generation and explicit budgets |
+| Scheduler and SMP | Whole-machine process mask, one row per possible CPU, eight-bit FIFO links and load, whole-table deadline and notification bitmaps | Object-scoped admission, owner queues, active deadlines and coalesced posts |
+| Lifecycle | Slot bitmaps for children, members, word waits, births and exits | Intrusive membership at the owner, an event queue and direct identity lookup |
+| IPC | A 5/7/4-bit token split, per-possible-thread delivery records, mailbox size derived from CPU count | Full origin identity plus request sequence and local credit, backing owned by a live queue, local backpressure |
+| Capability | 48 entries in fixed banks, eight-bit index, fixed port pool | Stable, independently growing banks and ports, generation-checked handles, ordered growth when nonblocking capacity runs out |
+| CPU | ACPI stops at eight, eight-bit xAPIC logical destinations, packed shootdown mask, static CPU-local arrays, fixed statistics and affinity | Separate discovery, online set, addressing mode and affinity representation. Check logical and physical delivery, boot policy and unsupported hardware explicitly |
+| VM and boot | A 4 GiB physical map, fixed range list and whole-PFN bitmap. Area index already spills into an ordered tree. Shared objects already use sparse pages | Firmware-supplied ranges, sparse frame metadata and group summaries. Preserve low bootstrap requirements separately |
+| Services | Supervisor child table with 64 records, PID hash based on that count, boot manifest and policy masks, foreground IDs and retained replies | Single-owner growing records, stable enumeration and independent service policy. Preserve recovery on allocation failure |
+| Runtime, protocols and tests | PID, TID, handle and token narrowing, fixed stress populations and hardcoded exhaustion results | End-to-end 64-bit transport, malformed IDs, allocation pressure and real boundary crossings |
+| Local bounds | Page size, SQ and CQ depth, message size, hardware descriptor fields, handoff scratch and per-operation batches | Verify the bound follows from the unit of work or hardware. A local batch limit cannot cap the number of live objects |
+
+## Sequence and acceptance
+
+- [ ] **P0.1 Identity.** Move task names, handle transport and reply
+  origins across the ABI without truncation. Keep both rings within
+  one page each. Exercise high generations, stale replies, rejection,
+  transfer, cancellation, fork and service management.
+- [ ] **P0.2 Directory and admission.** Compare a free-segment list
+  with a hierarchical bitmap. Consider sparse, block-keyed containers
+  for non-dense membership. Test empty, dense, sparse and churned
+  segments. Keep scheduling scopes independent from identity width.
+  Test concurrent publication, refusal, teardown and unrelated progress
+  under delayed ownership. A failure to grow cannot lose an old object.
+- [ ] **P0.3 Task storage.** Allocate payloads on demand. Replace
+  whole-machine membership sets and CPU queues. Test more than 32
+  simultaneous processes and 96 threads, over 16 siblings, delayed
+  messages and deadlines after reuse, join, exit, migration, stop and
+  accounting against the same policy before and after growth.
+- [ ] **P0.4 Capabilities and services.** Cross the old port, handle
+  and supervisor limits. Test grant rollback, duplicate delivery,
+  service restart, foreground cancellation, process listing and
+  orderly shutdown with many children.
+- [ ] **P0.5 Machine resources.** Check sparse and high memory,
+  range handoff, CPU discovery, shootdown targets and affinity beyond
+  the old limits. Test small and larger machines, allocation failure
+  and reclamation after peak pressure.
+- [ ] **P0.6 Review.** Compare identical logical workloads at small
+  scale before and after growing the registries. Separate unavoidable
+  work proportional to live objects from scans of empty capacity.
+  Measure direct lookup, creation, retirement, IPC, scheduling, p99,
+  per-client progress, memory per live object and retained metadata.
+  Check fault recovery, run sanitizer and lint checks and remove unused
+  mechanisms. Resume [C3](concurrency.md#c3-order-of-experiments) only
+  on the new ownership model.
+
+Use KVM for development. Freeze a separate validation load before
+choosing an index or admission mechanism. Record incompatible ABIs
+and compare the same workload source, machine and drivers. Preserve
+older images and raw inputs. Reuse identical test artifacts.
+
+## Agent handoff
+
+The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
+are evidence for ordering and costs. Their fixed-size slot pool and
+96-slot exhaustion assertions are superseded by this plan. Carry forward
+the last CPU departure requirement, the stale timer check, and the
+queue ownership requirement for a quiet exit.

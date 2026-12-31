@@ -95,6 +95,9 @@ Keep failure evidence and retest the repair before measuring again.
   point for each transition. Keep unrelated CPU-local work independent while
   a lifecycle operation waits. Exercise progress with a delayed owner and
   a concurrent teardown. Check the model with host threads and TSan.
+- [ ] **P0. Capacity and ownership.** Complete the [capacity plan](capacity.md)
+  before C3. Keep the C2 controls and the outstanding fairness and mixed
+  tail measurements. Rework the experiments below for growing registries.
 - [ ] **C3. Task lifetime and scheduling.** Apply the selected design to
   control, local dispatch, migration, affinity changes, joins, child waits,
   exits and reclamation. Replace shared writes with CPU-owned accounting and

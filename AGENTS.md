@@ -7,6 +7,7 @@
 - Preserve [performance baselines](docs/benchmarks/baselines.md). Compare with the previous stage and earlier best results. Investigate, optimize and retest repeatable losses before accepting a change.
 - Follow [ADR-0011](docs/adrs/0011-simplicity.md). Improve algorithms, data layout and ownership first. Never specialize code or tune constants to a benchmark, CPU count, topology or traffic pattern. Share semantics across paths.
 - Isolate each cache, predictor, synchronization primitive and special path. Preserve proven general gains. Require evidence for removals too. Prefer simpler designs at comparable performance. Validate independently and review coupling and redundant work at each stage.
+- Keep object storage, lifetime, identity, synchronization and quotas independent. Bound local operations explicitly. Avoid [system-wide capacity assumptions](docs/plans/capacity.md).
 - Prefer RAII for ownership and rollback. Keep explicit transfers at resource boundaries.
 - Start with the [documentation map](docs/README.md). Save decisions, progress, and check results as you work so others can resume without the chat.
 - Keep reader guides separate from agent instructions. Label agent-only sections and handoff notes explicitly.

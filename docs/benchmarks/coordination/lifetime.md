@@ -170,3 +170,49 @@ recheck before committing mappings and the same unmap-before-wake
 order for every waiting joiner. Avoid a second per-CPU copy of the
 live-thread count if an exact snapshot already excludes membership
 changes. Retest fairness and interference before selecting.
+
+## Integration criteria
+
+Retain the earlier controls. Check the following ownership changes in
+isolation with the selected IPC code. Use the same guest archive across
+controls. Count total dispatches as well as lock acquisition, conflict
+and wait time. Run the user-visible lifetime checks on KVM and reserve
+an independent load until the selection is frozen.
+
+1. A self-directed migration transfers an existing assignment. Save
+   the live frame before posting. An unrelated wake can invalidate an
+   old timer and run the waiter elsewhere. Read the affinity only after
+   the wait claim and the final check of timer ownership. A sleep has
+   only the arming CPU as its normal waker.
+2. A running process's VM guard serializes join edges and membership.
+   Prepare a worker's private stack and queues before reserving an
+   identity. The mapping owner rolls back uncommitted ranges after
+   releasing scheduling ownership. A failed creation must consume no
+   handle, assignment or published identity.
+3. Detach and reclaim before posting the joiner. A stopping process
+   counts all remaining assignments, including the departing owner.
+   Never reuse a thread slot until its last CPU has dropped the assignment.
+   Test a stop in the reclamation window and a stale ID after reuse.
+4. Compare the writer-owned bitmap with CPU-preferred reservation and
+   independent atomic stripes. One attempt can inspect each original bit
+   at most once. No participant may spin indefinitely on one line.
+   Returns still hold the writer. A second scan with the writer can
+   therefore establish exact exhaustion while concurrent reservations
+   can only remove bits. Preserve exact statistics under full coverage.
+   Check the process limit with a global slot available and the global
+   limit with process capacity left. Exercise a retry on the same
+   failed object after a join.
+5. Compare minimum progress with both the unmodified lifecycle and
+   the fastest historical candidate. A worker completing more joins
+   beside another service changes the interference load. Report work
+   completed on both sides and recheck independent traffic separately.
+
+### Dependency on queue ownership
+
+A fast exit for an already joined worker needs exclusive access to
+the worker's completion state. The C2 implementation uses the process
+endpoint claim for that queue. Any split between an origin queue and
+the target mailbox in C4 must move the exit check to the actual queue
+owner too. Check a concurrent late reply while registering exit. The
+last reference and the final mapping must survive until the check has
+excluded that publisher.

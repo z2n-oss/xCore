@@ -21,6 +21,7 @@
 - [Thread context experiments](plans/thread-context.md) cover live register reuse, hardware costs, the native TCB and thread lifetime.
 - [Native libc roadmap](plans/libc.md) tracks C and POSIX source compatibility.
 - [Architecture stabilization plan](plans/stabilization.md) describes module boundaries, ownership and the verification sequence.
+- [Capacity and ownership](plans/capacity.md) tracks the removal of system-wide storage limits and identity coupling.
 - [Coordination experiments](plans/concurrency.md) track the next changes to CPU ownership and concurrent services.
 - [User coroutine plan](plans/coroutines.md) defines how C++ tasks own frames, tickets and cancellation on one thread.
 
