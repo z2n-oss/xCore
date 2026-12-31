@@ -1145,6 +1145,113 @@ void request_identity() {
     tx.empty();
 }
 
+void withdrawal() {
+    Channel c;
+    ThreadRings tx(c.client, 0), rx(c.server, 1);
+    const auto handles = count_handles();
+    auto post = [&](u32 id) {
+        auto ticket = tx.loop.post(c.port, 7, payload(id), c.memory);
+        require(ticket.has_value(), "submission for cancellation");
+        return *ticket;
+    };
+    auto terminal = [&](Ticket expected, Status status) {
+        const auto event = tx.pop(Kind::response);
+        require(event.ticket() == expected && event.status == status && event.cookie == 7,
+                "wrong terminal outcome");
+    };
+
+    const auto local = post(0);
+    require(tx.loop.cancel(local) == Status::ok && tx.loop.cancel(local) == Status::missing &&
+                tx.loop.pending_submission(local),
+            "local withdrawal");
+    tx.flush();
+    terminal(local, Status::cancelled);
+    require(!c.server.endpoint.mailbox.waiting && !collect_stats().in_flight &&
+                count_handles() == handles,
+            "local cancellation left side effects");
+
+    const auto first = post(1), middle = post(2), last = post(3);
+    route(tx);
+    require(cancel_request(tx.thread, Ticket{middle.sequence, rx.thread.id}) == Status::missing &&
+                cancel_request(tx.thread, middle) == Status::ok &&
+                cancel_request(tx.thread, middle) == Status::missing &&
+                count_handles() == handles + 2 && c.server.endpoint.mailbox.waiting == 2,
+            "withdrawal of a middle grant");
+    terminal(middle, Status::cancelled);
+
+    // Once delivered, even an unread grant belongs to the receiving process.
+    route(rx);
+    require(cancel_request(tx.thread, first) == Status::ok && count_handles() == handles + 2,
+            "cancellation revoked an unread grant");
+    auto a = rx.receive(c, 1), b = rx.receive(c, 3);
+    require(c.server.close(a.memory) == Status::ok && c.server.close(b.memory) == Status::ok &&
+                respond(c.server, a.token(), Status::ok, {}) == Status::denied &&
+                rx.loop.post_reply(a.token()) == Status::ok &&
+                rx.loop.post_reply(b.token()) == Status::ok,
+            "late reply after delivery");
+    rx.flush();
+    rx.rejected(a.token(), Status::denied);
+    rx.empty();
+    require(cancel_request(tx.thread, last) == Status::missing, "overwrote a published reply");
+    terminal(first, Status::cancelled);
+    terminal(last, Status::ok);
+    tx.empty();
+
+    const auto replacement = post(4);
+    tx.flush();
+    require(c.client.close(c.memory) == Status::ok &&
+                cancel_request(tx.thread, first) == Status::missing &&
+                cancel_request(tx.thread, replacement) == Status::ok && !Region::count() &&
+                !allocated,
+            "final reservation drop or stale cancellation");
+    terminal(replacement, Status::cancelled);
+    tx.empty();
+    tx.post(c, 5);
+    tx.flush();
+    const Ticket stranded{tx.cq.submitted, tx.thread.id};
+    disconnect(c.server);
+    require(cancel_request(tx.thread, stranded) == Status::missing,
+            "cancellation after disconnect");
+    tx.response(5, Status::peer_closed);
+    tx.empty();
+}
+
+void cancellation_race() {
+    Channel c;
+    ThreadRings tx(c.client, 0), rx(c.server, 1);
+    constexpr auto rounds = 64u;
+    std::barrier sync(2);
+    std::jthread server([&] {
+        host_cpu = 1;
+        for (unsigned i = 0; i < rounds; ++i) {
+            sync.arrive_and_wait();
+            rx.flush();
+            sync.arrive_and_wait();
+        }
+    });
+    for (unsigned i = 0; i < rounds; ++i) {
+        auto ticket = tx.loop.post(c.port, i, payload(i));
+        require(ticket.has_value(), "post racing request");
+        route(tx);
+        route(rx);
+        const auto token = rx.receive(c, i).token();
+        require(rx.loop.post_reply(token) == Status::ok, "enqueue racing reply");
+        sync.arrive_and_wait();
+        const auto result = cancel_request(tx.thread, *ticket);
+        sync.arrive_and_wait();
+        const auto event = tx.pop(Kind::response);
+        require(event.ticket() == *ticket, "racing reply ticket");
+        if (result == Status::ok) {
+            require(event.status == Status::cancelled, "lost cancellation");
+            rx.rejected(token, Status::denied);
+        } else {
+            require(result == Status::missing && event.status == Status::ok, "lost reply");
+        }
+        tx.empty();
+        rx.empty();
+    }
+}
+
 void rejected_grants() {
     Channel c;
     ThreadRings tx(c.client, 0, ~u32{} - 2), rx(c.server, 1);
@@ -1635,6 +1742,8 @@ int main() {
     saturated_inbox();
     backpressure();
     request_identity();
+    withdrawal();
+    cancellation_race();
     partial_delivery(false);
     partial_delivery(true);
     rejected_grants();

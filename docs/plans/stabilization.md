@@ -223,7 +223,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | U3 | Launch and recovery share a checked public listener table. File and manager clients validate replies. Service contracts and KVM service and volume scenarios passed 3/3. The dependency and link check covered 96 headers and 293 links. |
 | U4 grants | A reserved handle becomes visible at delivery. Ordered and claimed paths passed six fork, sibling and withdrawal cases, including exhausted generations. The IPC host model and four-CPU KVM standalone image passed 2/2. The child of a live anonymous listener could not inspect or map the queued grant. |
 | U4 identity | Native clients use tickets from a noncopyable loop. The IPC model and eight-CPU KVM SMP scenario passed 2/2, including reordered equal cookies across 2³², 64-bit exhaustion, invalid producer distances and independent grants. Event and delivery sizes remain 232 and 256 bytes. |
+| U4 cancellation | The host IPC model covered middle removal, sender retirement, an unread delivered grant, denied late replies, disconnect, reuse and 64 concurrent reply races. The focused four-CPU KVM request scenario passed with 16 reserved credits and another 16 local submissions. |
 
 ## Agent handoff
 
-Withdraw queued and admitted tickets and test terminal outcomes. Then split exclusive synchronous waits from shared event dispatch.
+Add bounded deadline handling and exclusive waits for synchronous calls. Exercise denied reply filtering and unrelated arrivals.

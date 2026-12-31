@@ -112,6 +112,7 @@ enum class Call : u64 {
     fork_process,
     wait_process,
     enter,
+    cancel,
     reply,
     interrupt_ack,
     describe_handle,
@@ -205,7 +206,7 @@ struct Message {
     char text[max_text];
 };
 
-enum class SubmissionKind : u32 { request, reply };
+enum class SubmissionKind : u32 { request, reply, withdrawn };
 
 struct Submission {
     u64 cookie;

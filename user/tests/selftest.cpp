@@ -125,6 +125,61 @@ bool rings() {
            request(service(Slot::echo), message(EchoOp::ping)).status == Status::ok;
 }
 
+bool cancellation() {
+    auto port = create_channel();
+    auto memory = create_memory(1);
+    if (!port || !memory)
+        return false;
+    EventLoop loop;
+    Event event;
+    const auto before = statistics();
+    // Every completion credit belongs to a mailbox entry. Fill the next
+    // submission batch too so withdrawal cannot depend on either cursor.
+    Ticket accepted[abi::depth], queued[abi::depth];
+    for (auto &ticket : accepted) {
+        auto posted = loop.post(port->get(), 9, {}, memory->get());
+        if (!posted)
+            return false;
+        ticket = *posted;
+    }
+    if (loop.flush() != Status::ok || statistics().handles != before.handles + abi::depth)
+        return false;
+    for (auto &ticket : queued) {
+        auto posted = loop.post(port->get(), 9, {}, memory->get());
+        if (!posted || loop.cancel(*posted) != Status::ok)
+            return false;
+        ticket = *posted;
+    }
+    if (loop.flush() != Status::busy || !loop.pending_submission(queued[0]) || loop.try_pop(event))
+        return false;
+    for (const auto ticket : accepted)
+        if (loop.cancel(ticket) != Status::ok || loop.cancel(ticket) != Status::missing)
+            return false;
+    const auto reap = [&](Ticket ticket) {
+        return loop.try_pop(event) && event.ticket() == ticket && event.cookie == 9 &&
+               event.status == Status::cancelled;
+    };
+    for (const auto ticket : accepted)
+        if (!reap(ticket))
+            return false;
+    if (loop.flush() != Status::ok)
+        return false;
+    for (const auto ticket : queued)
+        if (!reap(ticket))
+            return false;
+    if (loop.try_pop(event) || statistics().handles != before.handles)
+        return false;
+
+    auto delivered = loop.post(port->get(), 9, {}, memory->get());
+    if (!delivered || loop.wait(event, 1000) != Status::ok || event.kind != Kind::request)
+        return false;
+    UniqueHandle grant{event.memory};
+    const auto token = event.token();
+    return loop.cancel(*delivered) == Status::ok && reap(*delivered) &&
+           inspect(grant.get()).has_value() && reply(token) == Status::denied &&
+           !loop.try_pop(event);
+}
+
 bool sharing() {
     auto memory = create_memory(2);
     if (!memory)
@@ -209,8 +264,11 @@ int app_main(const abi::Startup &) {
     const struct Check {
         const char *name;
         bool (*run)();
-    } checks[] = {
-        {"authority", rights}, {"rings", rings}, {"sharing", sharing}, {"reclamation", resources}};
+    } checks[] = {{"authority", rights},
+                  {"rings", rings},
+                  {"cancellation", cancellation},
+                  {"sharing", sharing},
+                  {"reclamation", resources}};
 
     for (auto &test : checks) {
         bool ok = test.run();

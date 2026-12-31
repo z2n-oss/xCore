@@ -47,6 +47,24 @@ class EventLoop {
         return Ticket{*position, cq_->thread.id};
     }
 
+    // Cancellation and the original request have a single terminal event.
+    // A local withdrawal still needs submission. Once admitted, cancellation
+    // spends only the original response credit, even if both rings are full.
+    [[nodiscard]] Status cancel(Ticket ticket) {
+        const auto tail = sq_->tail;
+        if (!ticket || ticket.origin != cq_->thread.id || ticket.sequence > tail)
+            return Status::missing;
+        if (ticket.sequence <= submitted())
+            return Status(detail::invoke(abi::Call::cancel, ticket.sequence, ticket.origin));
+        auto &entry = sq_->entries[(ticket.sequence - 1) % abi::depth];
+        if (entry.action != abi::SubmissionKind::request)
+            return Status::missing;
+        // Only this producer can enter the kernel on this ring pair.
+        entry.action = abi::SubmissionKind::withdrawn;
+        __atomic_store_n(&sq_->tail, tail, __ATOMIC_RELEASE);
+        return Status::ok;
+    }
+
     // A successful reply consumes the token without another event for
     // this thread. Failure posts rejected_reply with the token and cause.
     [[nodiscard]] Status post_reply(u64 token, Status status = Status::ok,

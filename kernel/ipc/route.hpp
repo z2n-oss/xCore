@@ -73,6 +73,7 @@ class PendingBatch {
 };
 
 void pump(Process &process);
+[[nodiscard]] Status cancel_request(Thread &caller, abi::Ticket ticket);
 [[nodiscard]] Status respond(Process &server, u64 token, Status status,
                              const abi::Message &message);
 void disconnect(Process &process, vm::RetiredRegions &retired);

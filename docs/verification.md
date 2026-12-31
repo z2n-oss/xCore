@@ -37,6 +37,7 @@ and public header in isolation with its freestanding Clang search paths.
 | `ownership/rollback` | VM rollback, reclamation and shared page publication |
 | `index-bench/indexes`, `scheduler-bench/scheduler` | Compare range, ready and timer indexes with reference models |
 | `pages-bench/pages`, `frames-bench/frames` | Validate page storage and frame allocator candidates |
+| `system/requests` | Four CPUs, ring pressure, local and admitted cancellation, grant ownership and late replies |
 | `system/services` | Cold boot with tmpfs and echo inactive, failed probe, recovery from the same shell, storage retention, jobs, deadlines and repeated failures |
 | `system/volume` | Two CPUs, separate files, shell and tmpfs operations, recovery, preemption, SMP stress, measurement and a second clean boot |
 | `system/efi` | Four CPUs, embedded boot resources, applications, parallel work and reclamation |

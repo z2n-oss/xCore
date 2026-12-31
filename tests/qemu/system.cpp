@@ -349,6 +349,9 @@ void run(const Config &config) {
         invalid_images(guest);
     } else if (config.mode == "services") {
         services(guest);
+    } else if (config.mode == "requests") {
+        contains(guest.expect("selftest", "SELFTEST PASS"), "PASS cancellation");
+        guest.expect("channels cancel", "CHANNELS CANCEL PASS replied=1 cancelled=15");
     } else if (config.mode == "efi" || config.mode == "smp") {
         guest.expect("cat /boot/NOTICE", "Z2N Open Source");
         stress(guest, config);

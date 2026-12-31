@@ -127,6 +127,12 @@ by `post`. Application cookies may repeat. `pending_submission` tells the
 owner whether the entry is still local. A client can also use a
 blocking convenience function when it has no other work in flight.
 
+Use `cancel(ticket)` on the originating thread. Once cancellation succeeds,
+still reap the response. A local withdrawal needs a flush or wait. An
+accepted request already owns the required completion credit. If a reply
+or disconnect won the race, cancellation returns `missing` and leaves the
+original response intact. A delivered grant remains with the recipient.
+
 The kernel validates the handle, copies the request and reserves a completion
 credit. A server receives a single-use reply token. A full queue reports
 backpressure. A timeout ends the wait and leaves admitted work outstanding.

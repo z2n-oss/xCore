@@ -561,7 +561,8 @@ Status PendingBatch::enter(EventWait wait, TaskGuard &state) {
         }
         ++local().submitted;
         const auto position = head + consumed;
-        auto status = submit(thread, sqe, position);
+        const auto status = sqe.action == SubmissionKind::withdrawn ? Status::cancelled
+                                                                    : submit(thread, sqe, position);
         if (status != Status::ok)
             Publication(q).response(position, sqe.cookie, status, {});
     }
@@ -572,6 +573,30 @@ Status PendingBatch::enter(EventWait wait, TaskGuard &state) {
     if (action == EventAction::block)
         thread.block(Phase::event, wait.timeout);
     return status_of(action);
+}
+
+Status cancel_request(Thread &caller, Ticket ticket) {
+    if (!ticket || ticket.origin != caller.id)
+        return Status::missing;
+    // Keep the final grant drop outside admission. The executing thread
+    // pins this queue. A reply and withdrawal consume the same reservation.
+    RetiredRegions retired;
+    TaskGuard state;
+    acquire_tasks(state);
+    if (caller.process->life != Life::running)
+        return Status::cancelled;
+    auto &queue = caller.queue;
+    Request *match = nullptr;
+    queue.available.allocated([&](unsigned slot) {
+        auto &pending = queue.pending[slot];
+        if (pending.position == ticket.sequence)
+            match = &pending;
+    });
+    if (!match)
+        return Status::missing;
+    withdraw(*match, retired);
+    complete(*match, Status::cancelled, {});
+    return Status::ok;
 }
 
 Status respond(Process &server, u64 token, Status status, const Message &message) {

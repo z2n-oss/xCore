@@ -33,6 +33,15 @@ the receiver one reply token bound to the targeted process. A service restart
 rebinds the endpoint, completes old requests with a peer error and invalidates
 old reply tokens. Waiting times out independently of the pending request.
 
+The sole producer may mark an unsubmitted request withdrawn. Submitting
+that entry produces a cancelled response without looking up any grant.
+After acceptance, cancellation enters through registers. It checks the
+origin and scans only allocated credits in that thread's 16 slots. Reply,
+cancellation and disconnect serialize removal of the same reservation.
+The winner publishes one response. A later cancellation returns missing.
+A late server reply returns denied. Drain released objects after dropping
+scheduling ownership. Cancellation cannot undo server side effects.
+
 A submission can also carry a reply. Successful replies publish directly
 to the original caller's reserved completion. A rejected reply produces a
 local event with the token and error. The submitter needs room for that
