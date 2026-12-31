@@ -303,7 +303,9 @@ class Shell {
             .append(" ipc_local=")
             .decimal(s.ipc_local)
             .append(" ipc_remote=")
-            .decimal(s.ipc_remote);
+            .decimal(s.ipc_remote)
+            .append(" ipc_grants=")
+            .decimal(s.ipc_grants);
         line(text.c_str());
         text.clear();
         text.append("idle_polls=")

@@ -129,9 +129,12 @@ void stress(Guest &guest, const Config &config) {
     guest.expect("channels stress", "CHANNELS STRESS PASS cpus=" + config.cpus);
     handle_sample(guest.expect("parallel handles", "HANDLES PASS cpus=" + config.cpus), cpus);
     handle_sample(guest.expect("parallel siblings", "SIBLINGS PASS cpus=" + config.cpus), cpus);
+    const auto previous = field(guest.command("stats"), "ipc_grants=");
     channel_sample(guest.expect("channels grants", "CHANNELS PASS cpus=" + config.cpus), cpus, true,
                    true);
     auto routing = guest.command("stats");
+    require(field(routing, "ipc_grants=") >= previous + cpus * 16,
+            "missing cross-CPU IPC grant batches\n" + routing);
     for (bool cross : {false, true}) {
         const auto command = cross ? "channels cross" : "channels";
         channel_sample(guest.expect(command, "CHANNELS PASS cpus=" + config.cpus), cpus, cross);
@@ -146,6 +149,11 @@ void stress(Guest &guest, const Config &config) {
                     field(after, "idle_polls=") >= field(after, "idle_hits="),
                 "missing IPC fast path or invalid polling counters\n" + routing + after);
         routing = std::move(after);
+    }
+    for (bool grants : {false, true}) {
+        const auto command = grants ? "channels fanin grants" : "channels fanin";
+        channel_sample(guest.expect(command, "FANIN PASS cpus=" + config.cpus), cpus, true, grants,
+                       true);
     }
     unchanged_sample(guest.expect("vmparallel unchanged", "UNCHANGED PASS cpus=" + config.cpus));
     target_sample(guest.expect("targets", "TARGETS PASS cpus=" + config.cpus), cpus);

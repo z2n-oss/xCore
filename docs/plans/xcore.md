@@ -27,8 +27,8 @@ and verify it with C++26, assembly, Clang/LLVM, xmake and headless QEMU.
 - [x] Index memory, task, wait and IPC paths. Narrow lock scope, run independent kernel work in parallel and measure it.
 - [x] Measure nested and contended locks in an instrumented build and collect a multithreaded baseline including tail latency.
 - [x] Separate local scheduling, deadlines and cross-CPU wakeups from shared routing. Revisit VM revocation, page publication and allocation.
-- [ ] Compare candidates in KVM with 2, 4 and 8 CPUs, including rejection and reclamation checks.
-- [ ] Verify the agreed system and document how to reproduce the checks.
+- [x] Compare candidates in KVM with 2, 4 and 8 CPUs, including rejection and reclamation checks.
+- [x] Verify the agreed system and document how to reproduce the checks.
 
 ## Verification
 
@@ -134,10 +134,14 @@ results at each layer.
 | Memory capability trials | Compared per-CPU deltas, arena counters, reference transfer, bank waiting policies, register results, 2/4/8 banks and full hints. Native IPC and ownership tests passed TSan, ASan, UBSan and LeakSanitizer on the host. The IPC test also passed after extra register and cross-bank checks. |
 | Bank selection and ABI | KVM and TCG passed 18/18 in release. Checked 354 pinned timing and lock boots against serial logs. Replayed a 48-slot trace and a new 13,064-record eight-CPU trace. `xmake lint` passed 122 entries. [Results](../benchmarks/README.md#handle-ownership) include the higher grant p99. |
 | Host mapping handshake | A repeat TSan check caught the global libstdc++ barrier allocating its tree on first use. Replaced the one-shot handshake with two latches. The IPC test passed ten TSan runs without suppressions, ASan, UBSan, leak checks, xmake and a further clang-tidy check on the edited test. |
+| Claimed memory grants | Checked generation reuse, mixed and denied grants, each credit split, contention, exit and full tables. Corrected a test that expected the raw sequence instead of its encoded cookie. IPC passed TSan ten times and ownership once. Both passed ASan, UBSan and leak checks. The freestanding register policy rejects the installed standard library's floating-point limits via `<span>`. Keep the frozen pointer and bounded count together on the submission path. |
+| Grant selection | The [comparison](../benchmarks/README.md#grant-transfer) adds 666 pinned KVM timing and lock boots to the preceding 354. Matched the selected kernel byte for byte with the release test build. Both accelerators passed all 18 checks including shared receivers. The final kernel has no unresolved symbols. |
+| Transfer checkpoint | `xmake lint` passed 122 entries. Verified 4,587 files in `transfer-checkpoint.sha256` including build inputs, candidate images, raw samples, test outputs and the standalone EFI application. |
 
 ## Agent handoff
 
-Optimize attached grants under route claims. Validate reduced rights, full tables,
-mixed batches, cancellation, stale generations and resource return. Compare against
-the pinned `local` and `control` images under `artifacts/benchmarks/capability/`.
-Keep raw benchmark artifacts outside the build directory. The normalized CSVs belong in Git.
+The capability and IPC study is complete. Keep the selected `classify` image,
+other candidates, raw profiles, logs and transcripts under
+`artifacts/benchmarks/capability/` outside the build directory. Verified
+measurement rows are in Git. Begin architecture stabilization with a separate
+plan before editing kernel or user code.

@@ -280,6 +280,7 @@ struct Statistics {
     u64 timer_irqs[max_cpus];
     u32 cpus;
     u32 parallel_peak, kernel_parallel_peak;
+    u64 ipc_grants;
 };
 } // namespace abi
 } // namespace xc

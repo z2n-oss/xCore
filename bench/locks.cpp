@@ -17,6 +17,13 @@ int main(int argc, char **argv) try {
     const auto *selected = std::getenv("XCORE_WORKLOAD");
     const std::string workload = selected ? selected : "mixed";
     for (unsigned round = 0; round < 3; ++round) {
+        if (workload == "fanin" || workload == "fanin_grants") {
+            const auto grants = workload == "fanin_grants";
+            const auto command = grants ? "channels fanin grants" : "channels fanin";
+            channel_sample(guest.expect(command, "FANIN PASS cpus=" + config.cpus),
+                           std::stoul(config.cpus), true, grants, true);
+            continue;
+        }
         if (workload == "grants") {
             channel_sample(guest.expect("channels grants", "CHANNELS PASS cpus=" + config.cpus),
                            std::stoul(config.cpus), true, true);

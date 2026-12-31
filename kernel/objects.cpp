@@ -34,7 +34,7 @@ class [[nodiscard]] LocalTable {
     explicit operator bool() const { return bool(admitted_); }
 };
 
-Handle install_locked(HandleTable &table, unsigned b, Capability next) {
+Handle issue(HandleTable &table, unsigned b, Capability next) {
     auto &bank = table.banks[b];
     const auto offset = bank.take();
     if (offset == HandleTable::width)
@@ -43,9 +43,15 @@ Handle install_locked(HandleTable &table, unsigned b, Capability next) {
     auto &cap = bank.entries[offset];
     next.generation = cap.generation + 1;
     cap = next;
-    ++deltas[arch::cpu()].live;
     const auto i = b * HandleTable::width + offset;
     return Handle{(cap.generation << 8) | (i + 1)};
+}
+
+Handle install_locked(HandleTable &table, unsigned b, Capability next) {
+    auto handle = issue(table, b, next);
+    if (handle)
+        ++deltas[arch::cpu()].live;
+    return handle;
 }
 
 // Exclusive ownership stabilizes every vacancy map. Take only the
@@ -69,9 +75,11 @@ Handle install(Process &process, Capability next) {
     if (!handle)
         return {};
     table.next = (table.next + 1) % HandleTable::count;
-    if (next.kind == Object::port)
+    if (next.kind == Object::port) {
+        if (!table.ports.give(HandleTable::index(handle)))
+            panic("duplicate port slot");
         ++next.port->refs;
-    else if (next.kind == Object::region)
+    } else if (next.kind == Object::region)
         next.region->retain();
     else if (next.kind == Object::io_ports || next.kind == Object::interrupt) {
         ++next.device->refs;
@@ -82,6 +90,8 @@ Handle install(Process &process, Capability next) {
 
 void remove_locked(Process &owner, unsigned index) {
     auto &cap = owner.handles[index];
+    if (cap.kind == Object::port && !owner.handles.ports.erase(index))
+        panic("missing port slot");
     cap.kind = Object::none;
     // Exhausted generations never wrap to a previously valid handle.
     if (cap.generation < 0x7fffff) {
@@ -100,6 +110,7 @@ u64 count_handles() {
 
 void Process::inherit_handles(const Process &parent) {
     handles.next = parent.handles.next;
+    handles.ports = parent.handles.ports;
     for (unsigned b = 0; b < HandleTable::count; ++b)
         handles.banks[b].inherit(parent.handles.banks[b]);
     auto &live = deltas[arch::cpu()].live;
@@ -141,16 +152,6 @@ void Capability::clear(Process &owner, u32 index, RetiredRegions &retired) {
     }
 }
 
-Capability *Process::lookup(Handle handle, Object type) {
-    const auto index = HandleTable::index(handle);
-    if (index >= max_handles)
-        return nullptr;
-    auto &cap = handles[index];
-    if (cap.kind == Object::none || cap.generation != handle.value >> 8)
-        return nullptr;
-    return type == Object::none || cap.kind == type ? &cap : nullptr;
-}
-
 Handle Process::grant(Device &device) {
     return install(
         *this,
@@ -176,6 +177,87 @@ Handle Process::grant(Port &port, u32 badge, Rights rights) {
 
 Handle Process::grant(Region &region, Rights rights) {
     return install(*this, {.kind = Object::region, .rights = rights, .region = &region});
+}
+
+Region *Process::export_region(Handle handle, Rights rights) {
+    const auto *cap = lookup(handle, Object::region);
+    if (!cap || !has(cap->rights, Rights::transfer | rights) || !has(rights, Rights::read))
+        return nullptr;
+    return cap->region;
+}
+
+Result<u32> GrantBatch::transfer(Process &sender, Process &server, const Submission *items,
+                                 u32 count) {
+    if (count > depth || &sender == &server)
+        return std::unexpected(Status::unsupported);
+    Guard source[HandleTable::count];
+    auto &target = server.handles;
+
+    struct Run {
+        Region *region;
+        u32 first, end;
+    } runs[depth];
+
+    unsigned used = 0, grants = 0;
+    for (unsigned i = 0; i < count;) {
+        const auto &item = items[i];
+        if (!item.memory) {
+            ++i;
+            continue;
+        }
+        const auto index = HandleTable::index(item.memory);
+        if (index >= max_handles)
+            return std::unexpected(Status::denied);
+        const auto b = index / HandleTable::width;
+        if (!source[b] && !source[b].try_acquire(sender.handles.banks[b].lock))
+            return std::unexpected(Status::busy);
+        auto *region = sender.export_region(item.memory, item.rights);
+        if (!region)
+            return std::unexpected(Status::denied);
+        const auto first = i++;
+        while (i < count && items[i].memory == item.memory && items[i].rights == item.rights)
+            ++i;
+        runs[used++] = {region, first, i};
+        grants += i - first;
+    }
+    // Reserve from any idle banks, starting near the sending CPU.
+    // All claims are nonblocking and protect the plan through publication.
+    const auto cpu = arch::cpu();
+    u8 plan[depth];
+    unsigned planned = 0;
+    bool busy = false;
+    for (unsigned i = 0; planned < grants && i < HandleTable::count; ++i) {
+        const auto b = (cpu + i) % HandleTable::count;
+        auto &bank = target.banks[b];
+        if (bank.full_hint())
+            continue;
+        if (!destination_[b].try_acquire(bank.lock)) {
+            busy = true;
+            continue;
+        }
+        auto free = bank.vacant();
+        while (planned < grants && free.take() != HandleTable::width)
+            plan[planned++] = u8(b);
+    }
+    if (planned < grants)
+        return std::unexpected(busy ? Status::busy : Status::limit);
+
+    // No remaining operation can reject a submission. The caller has
+    // already checked the receiver, mailbox, sequence and reply credits.
+    unsigned next = 0;
+    deltas[cpu].live += planned;
+    for (unsigned r = 0; r < used; ++r) {
+        const auto [region, first, end] = runs[r];
+        region->retain(end - first);
+        for (auto i = first; i < end; ++i) {
+            grants_[i] =
+                issue(target, plan[next++],
+                      {.kind = Object::region, .rights = items[i].rights, .region = region});
+            if (!grants_[i])
+                panic("missing grant slot");
+        }
+    }
+    return grants;
 }
 
 Status Process::try_close_memory(Handle handle) {

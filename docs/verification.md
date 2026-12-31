@@ -23,7 +23,7 @@ You can also run one case, for example `xmake test system/volume`.
 | `runtime-contracts/elf` | ELF layout, dynamic metadata, relocations and TLS |
 | `service-contracts/services` | Manifest validation, dependencies, simulated time, retries, stale events and shutdown order |
 | `serial-contracts/uart` | UART service queue and interrupt behavior |
-| `ipc-contracts/ipc` | Ring credits, cancellation, grants, capability lifetime and reply tokens |
+| `ipc-contracts/ipc` | Ring credits, cancellation, mixed grants, stale slots, partial delivery, concurrent transfers, capability lifetime and reply tokens |
 | `local-contracts/local` | CPU-owned FIFO and concurrent remote posts |
 | `quiescence-contracts/quiescence` | Exclusive control and publication across eight concurrent CPU slots |
 | `shootdown-contracts/shootdown` | Translation invalidation, acknowledgment and departure |
@@ -54,6 +54,10 @@ when you repeat that test with the same accelerator and mode.
 Before the repeated workload, `channels stress` sends batches of one
 through sixteen messages. It forces timeouts, changes affinity, closes
 a listener with unread grants, reopens it and rejects stale tokens.
+The channel checks also send grants to separate endpoints and share
+one server across clients. The host verifies that `ipc_grants` advances,
+that the expected number of RPCs completed and that each latency
+distribution is ordered.
 The second pass compares page counts after the initial demand faults.
 
 The stress test warms the system, then runs two rounds of the application

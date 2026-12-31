@@ -34,7 +34,7 @@ struct Region {
   public:
     [[nodiscard]] static RegionRef create(u64 bytes);
     static usize count();
-    void retain();
+    void retain(usize count = 1);
     void drop();
     u64 frame(u64 offset, bool allow_allocation);
 };

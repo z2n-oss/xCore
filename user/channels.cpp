@@ -122,8 +122,8 @@ struct Channel {
         return m;
     }
 
-    bool submit(u32 batch) {
-        for (u32 slot = 0; slot < width; ++slot) {
+    bool submit(u32 batch, u32 count = width) {
+        for (u32 slot = 0; slot < count; ++slot) {
             const auto cookie = base(batch) + slot;
             if (loop.post(port, cookie, payload(cookie, client), memory.get()) != Status::ok)
                 return team.fail("submission");
@@ -231,7 +231,7 @@ struct Channel {
         return true;
     }
 
-    bool run_client() {
+    bool prepare() {
         if (team.grants) {
             auto object = create_memory(1);
             if (!object)
@@ -242,6 +242,12 @@ struct Channel {
             *view->data<u64>() = (u64(client) << 32) | id;
             memory = static_cast<UniqueHandle &&>(*object);
         }
+        return true;
+    }
+
+    bool run_client() {
+        if (!prepare())
+            return false;
         // Each fork inherits the shared area with demand-mapped translations.
         // Touch this client's entire sample slice before the start barrier.
         auto *samples = team.times + id * batches;
@@ -394,6 +400,117 @@ bool run(Team &team, Mode mode, u64 &elapsed) {
     const auto end = benchmark::timestamp();
     if (end <= begin || !pinned(0))
         return team.fail("elapsed time");
+    elapsed = end - begin;
+    return team.signal(release);
+}
+
+// One service on CPU 0 and one independent client on every other CPU.
+// Four grants per sender keep the peak live set below the server quota.
+constexpr u32 fan_width = 4;
+
+bool fan_client(Channel &c) {
+    auto &team = c.team;
+    const auto bit = 1u << (c.id - 1);
+    auto *samples = team.times + (c.id - 1) * batches;
+    memset(samples, 0, batches * sizeof(*samples));
+    const auto exchange = [&](u32 batch) {
+        if (!c.submit(batch, fan_width))
+            return false;
+        u32 seen = 0;
+        for (u32 i = 0; i < fan_width; ++i) {
+            Event event;
+            if (!c.receive(event) || !c.check<false>(event, batch, seen))
+                return false;
+        }
+        return seen == (1u << fan_width) - 1 || team.fail("fan-in responses");
+    };
+    if (!c.connect() || !c.prepare() || !team.signal(queued, bit) || !team.wait(queued) ||
+        !exchange(0) || !team.signal(answered, bit) || !team.wait(start))
+        return false;
+    for (u32 batch = 0; batch < batches; ++batch) {
+        const auto begin = benchmark::timestamp();
+        if (!exchange(batch + 1))
+            return false;
+        const auto end = benchmark::timestamp();
+        if (end <= begin || !pinned(c.id))
+            return team.fail("fan-in client timer");
+        samples[batch] = end - begin;
+    }
+    return team.signal(done, bit) && team.wait(release);
+}
+
+bool fan_in(Team &team, u64 &elapsed) {
+    auto listener = create_channel();
+    const auto original = affinity();
+    if (!listener || !original || set_affinity(1) != Status::ok)
+        return team.fail("fan-in server");
+    const auto server = environment().pid;
+    u32 children[abi::max_cpus]{};
+    ScopeExit reap{[&] {
+        for (auto pid : children)
+            if (pid)
+                team.reap(pid);
+        if (set_affinity(original) != Status::ok)
+            team.fail("restore affinity");
+    }};
+    for (u32 i = 0; i < team.cpus; ++i) {
+        auto pid = team.spawn();
+        if (!pid)
+            return team.fail("fan-in fork");
+        if (!*pid) {
+            Channel client{team, i + 1, server, environment().pid, listener->get()};
+            exit_process(fan_client(client) ? 0 : 1);
+        }
+        children[i] = *pid;
+    }
+    // The service must see each accepted prefix intact, even when a
+    // single CQ drain contains requests from several independent clients.
+    Channel service{team, 0, server, 0, listener->get()};
+    u32 next[abi::max_cpus]{};
+    const auto serve = [&] {
+        u64 tokens[fan_width];
+        u32 seen = 0, batch = 0;
+        for (u32 i = 0; i < fan_width; ++i) {
+            Event event;
+            if (!service.receive(event))
+                return false;
+            if (!i) {
+                auto id = event.message.args[2];
+                if (!id || id > team.cpus)
+                    return team.fail("fan-in sender");
+                service.id = u32(id);
+                service.client = children[id - 1];
+                batch = next[id - 1]++;
+            }
+            if (!service.check<true>(event, batch, seen))
+                return false;
+            tokens[i] = event.token;
+        }
+        if (seen != (1u << fan_width) - 1)
+            return team.fail("fan-in requests");
+        for (u32 i = fan_width; i; --i)
+            if (service.loop.post_reply(tokens[i - 1], Status::ok,
+                                        service.payload(service.base(batch) + i - 1, server)) !=
+                Status::ok)
+                return team.fail("fan-in reply");
+        return service.loop.flush() == Status::ok || team.fail("fan-in flush");
+    };
+    for (u32 i = 0; i < team.cpus; ++i)
+        if (!serve())
+            return false;
+    if (!team.wait(answered))
+        return false;
+    const auto begin = benchmark::timestamp();
+    if (!team.signal(start))
+        return false;
+    for (u32 i = 0; i < team.cpus * batches; ++i)
+        if (!serve())
+            return false;
+    if (!team.wait(done))
+        return false;
+    const auto end = benchmark::timestamp();
+    if (end <= begin || !pinned(0))
+        return team.fail("fan-in timer");
     elapsed = end - begin;
     return team.signal(release);
 }
@@ -598,8 +715,10 @@ bool stress(Team &team, u32 cpus) {
 
 int app_main(const abi::Startup &startup) {
     const auto cpus = statistics().cpus;
-    const auto grants = equal(startup.args, "grants");
-    const auto cross = grants || equal(startup.args, "cross");
+    const auto shared = equal(startup.args, "fanin grants");
+    const auto fan = shared || equal(startup.args, "fanin");
+    const auto grants = shared || equal(startup.args, "grants");
+    const auto cross = fan || grants || equal(startup.args, "cross");
     const auto cancel = equal(startup.args, "cancel");
     const auto stressing = equal(startup.args, "stress");
     if ((startup.args[0] && !cross && !cancel && !stressing) || cpus < 2 || cpus > abi::max_cpus) {
@@ -617,7 +736,8 @@ int app_main(const abi::Startup &startup) {
         return 1;
     }
     memory->reset();
-    auto &team = *::new (mapping->data()) Team{cancel || stressing ? 1u : cpus, grants};
+    const auto clients = fan ? cpus - 1 : cpus;
+    auto &team = *::new (mapping->data()) Team{cancel || stressing ? 1u : clients, grants};
     u64 elapsed{};
     Text<256> out;
     if (stressing) {
@@ -629,7 +749,7 @@ int app_main(const abi::Startup &startup) {
         return 0;
     }
     const auto mode = cancel ? Mode::cancel : cross ? Mode::cross : Mode::local;
-    if (!run(team, mode, elapsed) || team.stopped()) {
+    if (!(fan ? fan_in(team, elapsed) : run(team, mode, elapsed)) || team.stopped()) {
         line(out.append(cancel ? "CHANNELS CANCEL FAIL stage=" : "CHANNELS FAIL stage=")
                  .append(team.diagnostic())
                  .append(" pid=")
@@ -641,26 +761,26 @@ int app_main(const abi::Startup &startup) {
         line("CHANNELS CANCEL PASS replied=1 cancelled=15");
         return 0;
     }
-    const auto samples = cpus * batches;
-    const auto completed = samples * width;
+    const auto samples = clients * batches;
+    const auto completed = samples * (fan ? fan_width : width);
     const auto rank = benchmark::percentiles(team.times, samples);
-    out.append("CHANNELS PASS cpus=")
+    out.append(fan ? "FANIN PASS cpus=" : "CHANNELS PASS cpus=")
         .decimal(cpus)
         .append(" cross=")
         .decimal(cross)
         .append(" grants=")
         .decimal(grants ? completed : 0)
-        .append(" pairs=")
-        .decimal(cpus)
+        .append(fan ? " clients=" : " pairs=")
+        .decimal(clients)
         .append(" batch=")
-        .decimal(width)
+        .decimal(fan ? fan_width : width)
         .append(" samples=")
         .decimal(samples)
         .append(" completed=")
-        .decimal(completed)
-        .append(" busy=")
-        .decimal(__builtin_popcount(team.flags[queued]))
-        .append(" elapsed_tsc=")
+        .decimal(completed);
+    if (!fan)
+        out.append(" busy=").decimal(__builtin_popcount(team.flags[queued]));
+    out.append(" elapsed_tsc=")
         .decimal(elapsed)
         .append(" rpc_per_gtsc=")
         .decimal(completed * 1000000000ull / elapsed)

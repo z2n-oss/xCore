@@ -59,6 +59,8 @@ int main(int argc, char **argv) try {
             target_columns += "targets" + std::to_string(n) + "_" + key;
         }
     const Scenario scenarios[] = {
+        {"fanin", "channels fanin", "FANIN", "rpc_per_gtsc,p50,p95,p99"},
+        {"fanin_grants", "channels fanin grants", "FANIN", "rpc_per_gtsc,p50,p95,p99"},
         {"grants", "channels grants", "CHANNELS", "rpc_per_gtsc,p50,p95,p99"},
         {"handles", "parallel handles", "HANDLES", handle_fields.c_str()},
         {"siblings", "parallel siblings", "SIBLINGS", handle_fields.c_str()},
@@ -108,6 +110,10 @@ int main(int argc, char **argv) try {
         std::cout << config.accelerator << ',' << cpus << ',' << i + 1 << ',' << samples[i] << ',';
         if (workload == "handles" || workload == "siblings") {
             emit(handle_sample(text, cpus));
+            continue;
+        }
+        if (workload == "fanin" || workload == "fanin_grants") {
+            emit(channel_sample(text, cpus, true, workload == "fanin_grants", true));
             continue;
         }
         if (workload == "channels" || workload == "cross" || workload == "grants") {

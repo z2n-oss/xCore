@@ -32,7 +32,7 @@ struct Destination {
 };
 
 Result<Destination> destination(Process &client, Handle port) {
-    const auto *cap = client.lookup(port, Object::port);
+    const auto *cap = client.handles.port(port);
     if (!cap || !has(cap->rights, Rights::send))
         return std::unexpected(Status::denied);
     auto *server = cap->port->server;
@@ -47,30 +47,33 @@ struct alignas(64) Batch {
     // Read only under exclusive scheduler ownership. An acceptance and
     // its completion may occur on different CPUs.
     u64 submitted, replied, accepted, completed;
-    u64 routed, ordered, queued;
+    u64 routed, ordered, queued, granted;
     Submission items[depth];
 
-    // Only plain requests to one port and replies to distinct slots of
+    // Only requests to one port and replies to distinct slots of
     // one thread can be validated together. Fall back for every other case.
-    bool uniform(u32 count) const {
-        const auto action = items[0].action;
+    BatchKind classify(u32 count) const {
+        if (items[0].action == SubmissionKind::request) {
+            u32 memory = 0;
+            for (unsigned i = 0; i < count; ++i) {
+                const auto &item = items[i];
+                if (item.port != items[0].port || !valid_request(item))
+                    return BatchKind::ordered;
+                memory |= item.memory.value;
+            }
+            return memory ? BatchKind::grants : BatchKind::requests;
+        }
         u32 seen = 0;
         static_assert(depth <= 32);
         for (unsigned i = 0; i < count; ++i) {
             const auto &item = items[i];
-            if (action == SubmissionKind::request) {
-                if (item.port != items[0].port || item.memory || !valid_request(item))
-                    return false;
-            } else {
-                const auto slot = item.token & 255;
-                if (!valid_reply(item) || item.message.length > max_text ||
-                    ((item.token ^ items[0].token) & 0xff00) || slot >= depth ||
-                    (seen & (1u << slot)))
-                    return false;
-                seen |= 1u << slot;
-            }
+            const auto slot = item.token & 255;
+            if (!valid_reply(item) || item.message.length > max_text ||
+                ((item.token ^ items[0].token) & 0xff00) || slot >= depth || (seen & (1u << slot)))
+                return BatchKind::ordered;
+            seen |= 1u << slot;
         }
-        return true;
+        return BatchKind::replies;
     }
 };
 
@@ -261,11 +264,10 @@ Status submit(Thread &thread, const Submission &sqe) {
 
     Handle attachment{};
     if (sqe.memory) {
-        auto *memory = sender.lookup(sqe.memory, Object::region);
-        if (!memory || !has(memory->rights, Rights::transfer) || !has(memory->rights, sqe.rights) ||
-            !has(sqe.rights, Rights::read))
+        auto *memory = sender.export_region(sqe.memory, sqe.rights);
+        if (!memory)
             return Status::denied;
-        attachment = server->grant(*memory->region, sqe.rights);
+        attachment = server->grant(*memory, sqe.rights);
         if (!attachment)
             return Status::limit;
     }
@@ -295,7 +297,8 @@ bool can_send(Thread &thread, Process &server, u32 count) {
            outboxes[&thread - threads].sequence <= last_sequence - count;
 }
 
-Thread *send_all(Thread &thread, const Destination &route, const Submission *items, u32 count) {
+Thread *send_all(Thread &thread, const Destination &route, const Submission *items, u32 count,
+                 auto attachment) {
     const auto [server, badge] = route;
     auto *receiver = server->receivers.first;
     auto &cpu = local();
@@ -304,13 +307,23 @@ Thread *send_all(Thread &thread, const Destination &route, const Submission *ite
     u32 i = 0;
     if (receiver) {
         Publication output(receiver->queue);
-        while (i < count && output.room())
-            deliver(thread, server, badge, items[i++], {}, &output);
+        for (; i < count && output.room(); ++i)
+            deliver(thread, server, badge, items[i], attachment(i), &output);
     }
     cpu.queued += count - i;
     for (; i < count; ++i)
-        deliver(thread, server, badge, items[i], {}, nullptr);
+        deliver(thread, server, badge, items[i], attachment(i), nullptr);
     return receiver;
+}
+
+Result<Thread *> send_grants(Thread &caller, const Destination &route, const Submission *items,
+                             u32 count) {
+    GrantBatch batch;
+    auto granted = batch.transfer(*caller.process, *route.server, items, count);
+    if (!granted)
+        return std::unexpected(granted.error());
+    local().granted += *granted;
+    return send_all(caller, route, items, count, [&](u32 i) { return batch[i]; });
 }
 
 bool can_reply(Process &server, const Queue &queue, const Submission *items, u32 count) {
@@ -339,7 +352,7 @@ void reply_all(Queue &queue, const Submission *items, u32 count) {
 // Both directions claim the server first. A sender and a replier should
 // not each keep the lock that the other needs. The control path already
 // owns the domain. Nothing in the prefix has been published on failure.
-Result<Thread *> route_batch(Thread &caller, const Submission *items, u32 count,
+Result<Thread *> route_batch(Thread &caller, const Submission *items, u32 count, BatchKind kind,
                              RouteClaims *claims) {
     auto &p = *caller.process;
     const auto acquire = [&](Process &server, Process &client) -> Result<> {
@@ -355,15 +368,8 @@ Result<Thread *> route_batch(Thread &caller, const Submission *items, u32 count,
             return std::unexpected(Status::unsupported);
         return {};
     };
-    if (items[0].action == SubmissionKind::request) {
-        // A caller may supply a slot currently changing between a region
-        // and a free slot. Once checked, a port is stable until we leave
-        // admission. Only an exclusive operation can change its binding.
-        Guard table;
-        if (claims && !table.try_acquire(p.handles.lock(items[0].port)))
-            return std::unexpected(Status::busy);
+    if (kind != BatchKind::replies) {
         const auto port = destination(p, items[0].port);
-        table.reset();
         if (!port || port->server == &p)
             return std::unexpected(Status::unsupported);
         auto &server = *port->server;
@@ -371,7 +377,9 @@ Result<Thread *> route_batch(Thread &caller, const Submission *items, u32 count,
             return std::unexpected(rc.error());
         if (!can_send(caller, server, count))
             return std::unexpected(Status::unsupported);
-        return send_all(caller, *port, items, count);
+        if (kind == BatchKind::grants)
+            return send_grants(caller, *port, items, count);
+        return send_all(caller, *port, items, count, [](u32) { return Handle{}; });
     }
     // A slot may still be under construction outside the control lock.
     // Look at its tokens only after checking published membership.
@@ -401,6 +409,7 @@ Statistics collect_stats() {
         result.ipc_routed += cpu.routed;
         result.ipc_ordered += cpu.ordered;
         result.ipc_queued += cpu.queued;
+        result.ipc_grants += cpu.granted;
     }
     return result;
 }
@@ -454,7 +463,6 @@ PendingBatch::PendingBatch(Thread &thread) : caller_(thread) {
     count_ = __atomic_load_n(&q.sq->tail, __ATOMIC_ACQUIRE) - head_;
     auto &batch = local();
     items_ = batch.items;
-    uniform_ = false;
     if (!count_ || count_ > depth)
         return;
     // Freeze the entire prefix before taking shared scheduler state.
@@ -463,7 +471,7 @@ PendingBatch::PendingBatch(Thread &thread) : caller_(thread) {
     memcpy(batch.items, q.sq->entries + start, first * sizeof(Submission));
     if (first < count_)
         memcpy(batch.items + first, q.sq->entries, (count_ - first) * sizeof(Submission));
-    uniform_ = batch.uniform(count_);
+    kind_ = batch.classify(count_);
 }
 
 Result<Exchange> PendingBatch::try_route(RouteClaims &claims, bool wait, u64 timeout) {
@@ -476,7 +484,7 @@ Result<Exchange> PendingBatch::try_route(RouteClaims &claims, bool wait, u64 tim
     auto &q = caller_.queue;
     Exchange transaction;
     if (count_) {
-        auto peer = route_batch(caller_, items_, count_, &claims);
+        auto peer = route_batch(caller_, items_, count_, kind_, &claims);
         if (!peer)
             return std::unexpected(peer.error());
         ++local().routed;
@@ -517,8 +525,8 @@ i64 PendingBatch::enter(bool wait, u64 timeout, TaskGuard &state) {
     // A request reserves a credit for its reply. A queued reply needs a
     // credit only on rejection. Advance the shared cursor once per batch.
     u32 consumed = 0;
-    if (uniform_ && q.room()) {
-        if (auto peer = route_batch(thread, items, count, nullptr)) {
+    if ((kind_ == BatchKind::requests || kind_ == BatchKind::replies) && q.room()) {
+        if (auto peer = route_batch(thread, items, count, kind_, nullptr)) {
             if (*peer)
                 (*peer)->unblock(0);
             consumed = count;

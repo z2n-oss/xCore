@@ -36,9 +36,27 @@ address spaces or polling for new work. Both directions can make progress
 while unrelated endpoints exchange batches. If the server is busy, the
 sender's reserved slots also own the queued records. Receiving a request
 releases its delivery slot but keeps its token active. A fallback reuses
-the same frozen submissions. It covers grants, multiple destinations,
+the same frozen submissions. It covers multiple destinations,
 mixed event classes, rejected entries and contention beyond the limit.
 See the [handoff ordering](0005-smp-transitions.md) for CPU ownership.
+
+Requests to one peer may mix ordinary messages and memory grants. Under
+both route claims, check the mailbox, receiver, token sequence and reply
+credits before attempting a grant. Try only the banks containing source
+handles. Validate generation, object kind, transfer authority, readable
+access and the full requested rights. Group adjacent copies only if the
+handle and rights match. Reserve enough space across idle destination
+banks, starting at the sending CPU's preferred bank. No participant
+blocks on a bank or allocates a page.
+
+Finish all checks before retaining a reference, advancing a generation
+or consuming a credit. A busy attempt drops its claims before retrying.
+Failure falls back to ordered per-entry results, so valid neighbours of a
+denied request can still succeed. After preflight, retain one reference
+per grant and issue distinct handles. Keep destination banks locked
+through mailbox or completion publication. An undelivered grant belongs
+to the mailbox and is released on withdrawal. See the
+[grant trials](../benchmarks/README.md#grant-transfer).
 
 An ordinary process can create one private receive endpoint. The kernel
 allocates its slot from a separate pool. Only fork passes a send-only

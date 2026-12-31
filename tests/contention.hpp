@@ -4,17 +4,23 @@
 #include <vector>
 
 namespace checks {
-inline auto channel_sample(std::string_view text, uint64_t cpus, bool cross, bool grants = false) {
-    if (grants)
-        require(field(text, "grants=") == cpus * 4096, "incomplete grant workload");
+inline auto channel_sample(std::string_view text, uint64_t cpus, bool cross, bool grants = false,
+                           bool fan_in = false) {
+    const auto clients = fan_in ? cpus - 1 : cpus;
+    const auto width = fan_in ? 4u : 16u;
+    const auto samples = clients * 256;
     const auto elapsed = field(text, "elapsed_tsc=");
     const auto rate = field(text, "rpc_per_gtsc=");
     const auto completed = field(text, "completed=");
-    require(field(text, "cross=") == cross && field(text, "pairs=") == cpus &&
-                field(text, "batch=") == 16 && field(text, "samples=") == cpus * 256 &&
-                completed == cpus * 4096 && field(text, "busy=") == cpus && elapsed &&
-                rate == completed * 1000000000ull / elapsed,
-            "incomplete private channels");
+    if (grants || fan_in)
+        require(field(text, "grants=") == (grants ? samples * width : 0),
+                "incomplete grant workload");
+    require(field(text, "cross=") == cross &&
+                field(text, fan_in ? "clients=" : "pairs=") == clients &&
+                field(text, "batch=") == width && field(text, "samples=") == samples &&
+                completed == samples * width && (fan_in || field(text, "busy=") == cpus) &&
+                elapsed && rate == completed * 1000000000ull / elapsed,
+            "incomplete channel exchange");
     std::array sample{rate, field(text, "p50="), field(text, "p95="), field(text, "p99=")};
     require(sample[1] && sample[1] <= sample[2] && sample[2] <= sample[3],
             "unordered channel latencies");

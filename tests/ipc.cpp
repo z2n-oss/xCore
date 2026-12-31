@@ -293,11 +293,12 @@ struct Endpoint {
                 "reply rejection mismatch");
     }
 
-    void response(u32 id, Status status, const Message &expected = {}) {
+    void response(u32 id, Status status, const Message &expected = {},
+                  std::source_location where = std::source_location::current()) {
         const auto event = pop(Kind::response);
         require(event.cookie == cookie(id) && !event.token && !event.memory &&
                     event.status == status && !memcmp(&event.message, &expected, sizeof(expected)),
-                "response mismatch");
+                "response mismatch", where);
     }
 };
 
@@ -836,9 +837,11 @@ void backpressure() {
             "batch counters");
 }
 
+void route(Endpoint &endpoint, bool block = false, Thread *wake = nullptr);
+
 // The receiver may itself be a client. Fill every possible number of
 // credits with requests in the opposite direction, including ring wrap.
-void partial_delivery() {
+void partial_delivery(bool attach) {
     for (u32 held = 0; held <= depth; ++held) {
         Channel c;
         auto listener = make_port(c.client, PortMode::bound);
@@ -856,12 +859,22 @@ void partial_delivery() {
         for (u32 i = 0; i < held; ++i)
             echoes[i] = tx.pop(Kind::request).token;
 
-        for (u32 i = 0; i < depth; ++i)
-            tx.post(c, i);
-        tx.wait();
         const u32 delivered = depth - held;
+        for (u32 i = 0; i < depth; ++i)
+            tx.post(c, i, attach);
+        if (attach)
+            route(tx, true, delivered ? &rx.thread : nullptr);
+        else
+            tx.wait();
+        const auto receive = [&](u32 i) {
+            auto event = rx.receive(c, i);
+            require(bool(event.memory) == attach &&
+                        (!attach || c.server.try_close_memory(event.memory) == Status::ok),
+                    "missing or duplicate attachment");
+            return event.token;
+        };
         for (u32 i = 0; i < delivered; ++i)
-            calls[i] = rx.receive(c, i).token;
+            calls[i] = receive(i);
         rx.empty();
         for (u32 i = 0; i < held; ++i) {
             require(!respond(c.client, echoes[i], Status::ok, {}), "reverse response");
@@ -869,7 +882,7 @@ void partial_delivery() {
         }
         rx.flush();
         for (u32 i = delivered; i < depth; ++i)
-            calls[i] = rx.receive(c, i).token;
+            calls[i] = receive(i);
         rx.empty();
         for (auto token : calls)
             require(rx.loop.post_reply(token) == Status::ok, "reply after partial receive");
@@ -1039,9 +1052,9 @@ void mixed_senders() {
 
 // Keep the frozen SQ prefix on its originating CPU across failed attempts.
 // Both process claims must survive the block and wake, just as in transfer().
-void route(Endpoint &endpoint, bool block = false, Thread *wake = nullptr) {
+void route(Endpoint &endpoint, bool block, Thread *wake) {
     PendingBatch batch(endpoint.thread);
-    for (;; std::this_thread::yield()) {
+    for (unsigned attempt = 0; attempt < 100000; ++attempt, std::this_thread::yield()) {
         TaskLock::Domain::Participant participant(scheduler_lock.domain, arch::cpu());
         if (!participant)
             continue;
@@ -1060,6 +1073,204 @@ void route(Endpoint &endpoint, bool block = false, Thread *wake = nullptr) {
             wake->unblock(0);
         return;
     }
+    require(false, "route never made progress");
+}
+
+void rejected_grants() {
+    Channel c;
+    Endpoint tx(c.client, 0, ~u32{} - 2), rx(c.server, 1);
+    const auto reject = [&](PendingBatch &batch, Status expected) {
+        const auto before = collect_stats();
+        const auto head = tx.cq.submitted;
+        {
+            TaskLock::Domain::Participant participant(scheduler_lock.domain, arch::cpu());
+            RouteClaims claims;
+            require(bool(participant), "admission refused");
+            auto exchange = batch.try_route(claims, false, 0);
+            require(!exchange && exchange.error() == expected, "unexpected preflight result");
+        }
+        const auto after = collect_stats();
+        require(before.handles == after.handles && before.ipc_grants == after.ipc_grants &&
+                    !after.in_flight && !tx.thread.queue.reserved && !c.server.mailbox.waiting &&
+                    tx.cq.submitted == head && !c.server.receivers.first,
+                "partial grant publication");
+        rx.empty();
+    };
+    const auto fallback = [](PendingBatch &batch) {
+        TaskGuard state;
+        require(!batch.enter(false, 0, state), "ordered batch fallback");
+    };
+
+    // A failed nonblocking claim must not consume the frozen prefix.
+    tx.post(c, 0, true);
+    PendingBatch busy(tx.thread);
+    {
+        Guard source(c.client.handles.lock(c.memory));
+        reject(busy, Status::busy);
+    }
+    {
+        Guard held[HandleTable::count];
+        for (unsigned b = 0; b < HandleTable::count; ++b)
+            held[b].acquire(c.server.handles.banks[b].lock);
+        reject(busy, Status::busy);
+    }
+    route(tx);
+    route(rx);
+    auto original = rx.receive(c, 0);
+    require(!respond(c.server, original.token, Status::ok, {}) &&
+                c.server.try_close_memory(original.memory) == Status::ok,
+            "retry after busy bank");
+    tx.response(0, Status::ok);
+
+    // Closing a source after freezing the SQ cannot redirect a grant
+    // to the new occupant of the same slot.
+    tx.post(c, 8, true);
+    PendingBatch stale(tx.thread);
+    const auto old = c.memory;
+    require(c.client.try_close_memory(old) == Status::ok, "retire frozen source");
+    const auto replacement = c.client.memory(1);
+    require(replacement && *replacement != old &&
+                HandleTable::index(*replacement) == HandleTable::index(old),
+            "reuse frozen source");
+    c.memory = *replacement;
+    reject(stale, Status::denied);
+    fallback(stale);
+    tx.response(8, Status::denied);
+
+    // A less privileged record between two valid records must still
+    // yield just its own error. An untrusted edit cannot change the copy.
+    auto *object = c.client.lookup(c.memory)->region;
+    auto limited = c.client.grant(*object, Rights::read | Rights::transfer);
+    require(bool(limited), "limited source");
+    for (u32 i = 1; i <= 3; ++i) {
+        tx.post(c, i, true);
+        auto &item = tx.last_submission();
+        item.memory = limited;
+        if (i == 2)
+            item.rights = Rights::read | Rights::write;
+    }
+    PendingBatch denied(tx.thread);
+    reject(denied, Status::denied);
+    tx.sq.entries[(tx.sq.tail - 2) % depth].rights = Rights::read;
+    fallback(denied);
+    tx.response(2, Status::denied);
+    rx.flush();
+    for (u32 id : {1u, 3u}) {
+        auto event = rx.receive(c, id);
+        auto *cap = c.server.lookup(event.memory, Object::region);
+        require(cap && cap->rights == Rights::read && cap->region == object &&
+                    !c.server.export_region(event.memory, Rights::read) &&
+                    c.server.try_close_memory(event.memory) == Status::ok &&
+                    !respond(c.server, event.token, Status::ok, {}),
+                "fallback granted extra rights");
+        tx.response(id, Status::ok);
+    }
+
+    // Keep only a single free slot. A complete grant batch must fall
+    // back, accepting one call and reporting limit for its neighbour.
+    for (unsigned i = 0; i < max_handles - 2; ++i)
+        require(bool(c.server.memory(1)), "fill grant table");
+    tx.post(c, 4, true);
+    tx.post(c, 5, true);
+    PendingBatch limited_space(tx.thread);
+    reject(limited_space, Status::limit);
+    fallback(limited_space);
+    tx.response(5, Status::limit);
+    rx.flush();
+    const auto one = rx.receive(c, 4);
+    require(one.memory && c.server.try_close_memory(one.memory) == Status::ok &&
+                !respond(c.server, one.token, Status::ok, {}),
+            "partial admission lost the available slot");
+    tx.response(4, Status::ok);
+    tx.empty();
+    rx.empty();
+}
+
+void grant_lifetimes() {
+    for (bool cancel : {false, true}) {
+        Channel c;
+        Endpoint tx(c.client, 0), rx(c.server, 1);
+        Handle sources[depth]{};
+        const auto pages = [](u32 i) { return i < 4 ? 1u : i + 1; };
+        const auto rights = [](u32 i) {
+            return i == 3 ? Rights::read | Rights::write : Rights::read;
+        };
+        for (u32 i = 0; i < depth; ++i) {
+            if (i < 4)
+                sources[i] = c.memory;
+            else {
+                auto memory = c.client.memory(pages(i));
+                require(memory.has_value(), "mixed source regions");
+                sources[i] = *memory;
+            }
+            require(tx.loop.post(c.port, cookie(i), payload(i), sources[i], rights(i)) ==
+                        Status::ok,
+                    "mixed rights submission");
+        }
+        // A busy first bank cannot stall a different bank with free slots.
+        {
+            Guard held(c.server.handles.banks[0].lock);
+            route(tx, true);
+        }
+        require(c.server.mailbox.waiting == depth, "queued batch size");
+        for (u32 i = 3; i < depth; ++i)
+            require(c.client.try_close_memory(sources[i]) == Status::ok, "last source close");
+        require(Region::count() == depth - 3, "mailbox lost a region");
+        if (cancel) {
+            disconnect(c.server);
+        } else {
+            route(rx);
+            for (u32 i = 0; i < depth; ++i) {
+                const auto request = rx.receive(c, i);
+                const auto *cap = c.server.lookup(request.memory, Object::region);
+                require(cap && cap->rights == rights(i) &&
+                            cap->region->length == pages(i) * page_size &&
+                            c.server.try_close_memory(request.memory) == Status::ok &&
+                            rx.loop.post_reply(request.token) == Status::ok,
+                        "mixed grant corrupted or aliased");
+            }
+            route(rx, false, &tx.thread);
+        }
+        for (u32 i = 0; i < depth; ++i)
+            tx.response(i, cancel ? Status::peer_closed : Status::ok);
+        require(!Region::count() && !collect_stats().in_flight && count_handles() == 2,
+                "last grant retained after completion or disconnect");
+    }
+}
+
+void concurrent_port_filter() {
+    Channel c;
+    Endpoint tx(c.client, 0);
+    // The next CPU will repeatedly reuse the first slot in its bank.
+    // A bogus port index must never read a concurrently changing record.
+    const Handle wrong{(1u << 8) | (HandleTable::width + 1)};
+    require(tx.loop.post(wrong, cookie(8), {}) == Status::ok, "submit wrong object");
+    PendingBatch batch(tx.thread);
+    parallel_allocations = true;
+    ScopeExit restore{[] { parallel_allocations = false; }};
+    std::barrier phase(2);
+    constexpr unsigned rounds = 1024;
+    std::jthread churn([&] {
+        host_cpu = 1;
+        for (unsigned round = 0; round < rounds; ++round) {
+            phase.arrive_and_wait();
+            auto region = c.client.memory(1);
+            require(region && HandleTable::index(*region) == HandleTable::index(wrong) &&
+                        c.client.try_close_memory(*region) == Status::ok,
+                    "port filter churn");
+        }
+    });
+    for (unsigned round = 0; round < rounds; ++round) {
+        phase.arrive_and_wait();
+        TaskLock::Domain::Participant participant(scheduler_lock.domain, arch::cpu());
+        RouteClaims claims;
+        require(bool(participant) &&
+                    batch.try_route(claims, false, 0) == std::unexpected(Status::unsupported),
+                "wrong type reached a route");
+    }
+    churn.join();
+    tx.flush();
+    tx.response(8, Status::denied);
 }
 
 void concurrent_routes() {
@@ -1068,11 +1279,12 @@ void concurrent_routes() {
     static_assert(lanes < arch::max_cpus);
     const auto before = collect_stats();
     Process clients[lanes]{}, servers[lanes]{};
-    Handle listeners[lanes]{}, direct[lanes]{}, shared[lanes]{};
+    Handle listeners[lanes]{}, direct[lanes]{}, shared[lanes]{}, memory[lanes]{};
     ScopeExit release{[&] {
         for (unsigned i = 0; i < lanes; ++i) {
             disconnect(servers[i]);
-            require(clients[i].close(direct[i]) == Status::ok &&
+            require(clients[i].try_close_memory(memory[i]) == Status::ok &&
+                        clients[i].close(direct[i]) == Status::ok &&
                         clients[i].close(shared[i]) == Status::ok &&
                         servers[i].close(listeners[i]) == Status::ok,
                     "release concurrent ports");
@@ -1087,6 +1299,9 @@ void concurrent_routes() {
         const auto port = make_port(servers[i], PortMode::bound);
         require(port.has_value(), "create concurrent listener");
         listeners[i] = *port;
+        const auto region = clients[i].memory(i + 1);
+        require(region.has_value(), "create concurrent grant");
+        memory[i] = *region;
         require(clients[i].inherit(servers[i], {*port, Rights::send, badge + i}, direct[i]) ==
                         Status::ok &&
                     clients[i].inherit(servers[0], {listeners[0], Rights::send, badge + i},
@@ -1097,6 +1312,12 @@ void concurrent_routes() {
         workers[i].emplace(servers[0], 2 * lanes + i);
     }
 
+    const auto baseline = count_handles();
+    // Alternate plain, fully attached and mixed batches. Four senders
+    // can each grant half a batch to the shared server without overflow.
+    const auto attached = [](unsigned round, unsigned i) {
+        return (round & 4) && (!(round & 1) || !(i & 1));
+    };
     // The control CPU sees only complete transactions, even when called
     // in the middle of a concurrent send, drain or reply phase.
     u64 previous[lanes][depth]{};
@@ -1151,7 +1372,9 @@ void concurrent_routes() {
                     route(rx, true);
                 for (unsigned i = 0; i < depth; ++i) {
                     const auto n = id(lane, i);
-                    require(tx.loop.post(port, cookie(n), payload(n)) == Status::ok, "submit");
+                    const auto grant = attached(round, i) ? memory[lane] : Handle{};
+                    require(tx.loop.post(port, cookie(n), payload(n), grant) == Status::ok,
+                            "submit");
                 }
                 phase.arrive_and_wait();
                 route(tx, wait, fan_in ? nullptr : &rx.thread);
@@ -1169,10 +1392,25 @@ void concurrent_routes() {
                         origin = event.source - 1;
                     const auto expected = payload(id(origin, i));
                     require(origin < lanes && event.source == origin + 1 &&
-                                event.badge == badge + origin && event.token && !event.memory &&
-                                !event.cookie && event.status == Status::ok &&
+                                event.badge == badge + origin && event.token &&
+                                bool(event.memory) == attached(round, i) && !event.cookie &&
+                                event.status == Status::ok &&
                                 !memcmp(&event.message, &expected, sizeof(expected)),
                             "interleaved batch or wrong sender");
+                    if (event.memory) {
+                        auto &server = *rx.thread.process;
+                        {
+                            Guard bank(server.handles.lock(event.memory));
+                            auto *cap = server.lookup(event.memory, Object::region);
+                            require(cap && cap->rights == Rights::read &&
+                                        cap->region->length == (origin + 1) * page_size,
+                                    "misdirected or overprivileged grant");
+                        }
+                        auto status = server.try_close_memory(event.memory);
+                        if (status == Status::busy)
+                            status = server.close(event.memory);
+                        require(status == Status::ok, "concurrent grant close");
+                    }
                     require(rx.loop.post_reply(event.token, Status::ok, expected) == Status::ok,
                             "post concurrent reply");
                 }
@@ -1194,19 +1432,22 @@ void concurrent_routes() {
         inspect();
         phase.arrive_and_wait();
         const auto [active, queued] = inspect(true);
-        require(active == lanes * depth && queued == (round % 2 ? active : 0),
+        const auto grants = attached(round, 0) ? lanes * depth / (1 + round % 2) : 0;
+        require(active == lanes * depth && queued == (round % 2 ? active : 0) &&
+                    count_handles() == baseline + grants,
                 "incorrect mailbox occupancy");
         phase.arrive_and_wait();
         inspect();
         phase.arrive_and_wait();
         inspect();
         phase.arrive_and_wait();
-        require(!inspect().first, "unreleased concurrent credits");
+        require(!inspect().first && count_handles() == baseline, "unreleased concurrent credits");
     }
     for (auto &cpu : cpus)
         cpu.join();
     const auto after = collect_stats();
-    require(after.submissions == before.submissions + rounds * lanes * depth &&
+    require(after.ipc_grants == before.ipc_grants + rounds * lanes * depth * 3 / 8 &&
+                after.submissions == before.submissions + rounds * lanes * depth &&
                 after.replies == before.replies + rounds * lanes * depth,
             "lost or duplicated concurrent submissions");
 }
@@ -1226,7 +1467,11 @@ int main() {
     timeout();
     saturated_inbox();
     backpressure();
-    partial_delivery();
+    partial_delivery(false);
+    partial_delivery(true);
+    rejected_grants();
+    grant_lifetimes();
+    concurrent_port_filter();
     mixed_replies();
     invalid_submissions();
     mixed_senders();

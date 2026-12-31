@@ -308,7 +308,8 @@ copies a wrapped prefix in at most two pieces and checks its shape before
 taking the scheduler lock. Plain requests to a single destination can
 share one capability check. Replies to one caller must reference distinct
 slots and pass full token checks before the first completion is published.
-Mixed submissions, grants and invalid batches retain per-entry semantics.
+This experiment kept mixed submissions, grants and invalid batches on
+the per-entry path. See [grant transfer](#grant-transfer) for the later change.
 
 The endpoint lock experiment branched from the per-CPU version. Dropping
 and reacquiring scheduling state around a pair of exclusive endpoints
@@ -1053,3 +1054,80 @@ Eight-vCPU grants improved from 750,171 to 984,161 RPCs per billion ticks,
 but their batch p99 rose from 220,113 to 227,484. Closing grants locally
 still left 43,556 queued scheduler locks in the grant profile. This is the
 starting point for measuring transfer inside a route claim.
+
+### Grant transfer
+
+`grants` measures one client per server. The [shared-server runs](capability-fanin.csv)
+also drive a single receiver on CPU 0. Each other CPU runs a client with
+four outstanding calls and waits for all four replies before sending the
+next batch. This bounds live attachments at 28 on eight CPUs. A warmup
+checks rights and identity before 256 measured batches per client. Run
+`channels fanin` and `channels fanin grants` at the prompt, or select
+`fanin` and `fanin_grants` in the same scaling and lock commands above.
+
+The first port test compared `ports` with `local` in the `-d` and `-e`
+rows. The bitmap eliminated most bank lock traffic but did not by itself
+improve single-pair throughput. The next trials validated handle batches
+while holding the routing claims. The eight-CPU rates here use medians
+of 27 observations across three boots for `grants`. The shared server
+uses nine observations and a separate lock boot per variant.
+
+| Transfer strategy | Independent RPCs/Gtick | Batch p99 | Shared server RPCs/Gtick | Shared bank claim misses |
+| --- | ---: | ---: | ---: | ---: |
+| `allbanks` claim both tables | 3,609,657 | 57,422 | 284,358 | 4,042 |
+| `selected` stop at enough space | 3,691,930 | 56,342 | 292,927 | 3,428 |
+| `coalesce` retain consecutive copies together | 3,747,053 | 56,132 | 296,845 | 3,332 |
+
+`plan` starts with the sending CPU's bank, skips busy banks and charges
+all handles to the CPU once. The `-f` and `-g` comparisons with `coalesce`
+were close at eight CPUs on independent endpoints. On the shared server
+the plan reached 320,134 RPCs per billion ticks, a p99 of 96,186 ticks and
+zero bank claim misses. The `fan` prefix identifies these same kernels
+with the new client program and drivers. `fanlocal` uses the kernel at
+4159a41, which processes attached grants under scheduler ownership.
+
+The `-b` and `-c` runs of the new workload compare `fanplan` and
+`inline` with `fanlocal`. Inlining the typed lookup and specializing
+message delivery had mixed results. For the last comparison, `classify`
+also separates request and reply validation. `guarded` replaces its port
+bitmap with a nonblocking bank claim. Both check generations and rights.
+All three use byte-identical boot archives. The older kernel writes the
+common statistics prefix and the new trailing grant count remains zero.
+
+The `-h` and `-i` runs reverse the order of the three kernels on the
+same pinned CPU sets. Five more boots per cell (`-j` through `-n`)
+repeat the independent pairs and [shared echo](capability-contend.csv)
+control. These are medians of run statistics, with 63 observations per
+independent cell and 18 per shared-server cell. Each p99 measures a
+batch in guest TSC ticks. Rates count completed RPCs per billion ticks.
+
+| Workload | CPUs | Rate, fanlocal → classify | Batch p99, fanlocal → classify | Rate, guarded | Batch p99, guarded |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| grants | 2 | 664,459 → 1,196,644 | 54,716 → 32,980 | 1,041,311 | 38,074 |
+| grants | 4 | 997,718 → 1,878,091 | 83,442 → 54,192 | 1,773,525 | 55,220 |
+| grants | 8 | 986,321 → 3,669,774 | 226,462 → 57,582 | 3,746,558 | 49,676 |
+| cross | 2 | 1,817,503 → 2,002,619 | 22,110 → 22,266 | 1,905,660 | 22,432 |
+| cross | 4 | 2,740,424 → 2,926,330 | 27,818 → 27,682 | 2,699,573 | 28,482 |
+| cross | 8 | 6,028,724 → 5,938,745 | 26,712 → 27,150 | 5,998,793 | 26,926 |
+
+| Shared server with grants | Rate, fanlocal → classify | Batch p99, fanlocal → classify |
+| --- | ---: | ---: |
+| 2 CPUs | 248,286 → 395,553 | 17,448 → 11,326 |
+| 4 CPUs | 311,851 → 335,746 | 44,745 → 41,374 |
+| 8 CPUs | 269,205 → 323,714 | 111,406 → 93,699 |
+
+Keep `classify`. At eight CPUs its independent grant rate reached
+3.72 times the control. With one server the gain fell to 20%. The
+eight-CPU lock profiles show queued scheduler acquisitions dropping
+from 47,148 to 265 for pairs and from 5,431 to 69 for a shared server.
+`guarded` had the best eight-CPU grant p99. It also required 21,650 bank
+acquisitions and 469 failed tries for shared echo. The typed port
+bitmap needed 65 acquisitions and no failed tries in the same profile.
+It also gave the higher grant rates on two and four CPUs.
+
+Ordinary traffic has mixed results. On eight CPUs `cross` lost 1.5% in
+rate, ordinary shared-server traffic went from 615,205 to 617,212 and
+[service streams](capability-streams.csv) took 17,312,759 ticks versus
+17,185,546. Shared echo elapsed ticks went from 2,332,144 to 2,679,904
+on two CPUs and from 10,869,492 to 10,842,256 on eight. Keep these
+controls alongside the grant results when changing dispatch or layout.

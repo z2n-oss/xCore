@@ -115,8 +115,13 @@ to the one unqueued token. A revoked token ends that client's operation.
 Discarding such an event preserves the original wait deadline. Readiness,
 shell self-restart, shutdown and input delivery use immediate acknowledgements
 because later actions depend on their ordering or outcome.
-A message can grant fewer rights to a shared memory object. File and driver
-operations live in the [service protocol](../user/protocol.hpp).
+A client can attach a shared memory handle with reduced rights. The
+receiver gets a new handle for each accepted request. Closing the source
+after submission leaves accepted grants alive. If a batch cannot be
+accepted together, each entry gets its usual result. The `ipc_grants`
+counter in `stats` counts handles delivered or queued through the local
+batch path. File and driver operations live in the
+[service protocol](../user/protocol.hpp).
 
 A process can call `create_channel()` and then `fork_process()`. The
 creator receives requests. Its child keeps a send-only handle. Closing the

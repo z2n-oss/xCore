@@ -193,7 +193,10 @@ struct Process {
     bool incoming; // Conservative hint, cleared only after an empty receive.
     Event death;
 
-    Capability *lookup(Handle handle, Object type = Object::none);
+    Capability *lookup(Handle handle, Object type = Object::none) {
+        return handles.lookup(handle, type);
+    }
+
     bool authorized(Handle handle, Rights rights);
     Handle authority();
     Handle grant(Device &device);
@@ -201,6 +204,7 @@ struct Process {
     i64 use_device(Handle handle, Object kind, TaskGuard &state);
     Handle grant(Port &port, u32 badge, Rights rights);
     Handle grant(Region &region, Rights rights);
+    Region *export_region(Handle handle, Rights rights);
     [[nodiscard]] Status try_close_memory(Handle handle);
     Status close(Handle handle);
     Status close(Handle handle, RetiredRegions &retired);
@@ -257,18 +261,20 @@ struct Exchange {
     Status status{Status::ok};
 };
 
+enum class BatchKind : u8 { ordered, requests, grants, replies };
+
 // A frozen prefix of this CPU's submission scratch space. Validation is
 // reused when an opportunistic handoff falls back to ordered admission.
 class PendingBatch {
     Thread &caller_;
     const Submission *items_;
     u32 head_, count_;
-    bool uniform_;
+    BatchKind kind_{BatchKind::ordered};
 
   public:
     explicit PendingBatch(Thread &thread);
 
-    bool transferable() const { return !count_ || uniform_; }
+    bool transferable() const { return !count_ || kind_ != BatchKind::ordered; }
 
     [[nodiscard]] Result<Exchange> try_route(RouteClaims &claims, bool wait, u64 timeout);
     i64 enter(bool wait, u64 timeout, TaskGuard &state);

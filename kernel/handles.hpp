@@ -3,6 +3,7 @@
 #include "slots.hpp"
 #include "sync.hpp"
 #include <xc/abi.hpp>
+#include <xc/result.hpp>
 
 namespace kernel {
 using namespace xc;
@@ -80,6 +81,10 @@ struct HandleTable {
 
     Bank banks[count];
     unsigned next{}; // Spread long-lived grants under exclusive ownership.
+    // Only an exclusive operation can add, remove or rebind a port.
+    // This filter lets a participant reject a changing memory slot
+    // without touching its bank. Generation and rights checks still apply.
+    Slots<max_handles, false> ports;
 
     static constexpr unsigned index(Handle handle) { return (handle.value & 255) - 1; }
 
@@ -90,10 +95,39 @@ struct HandleTable {
 
     Capability &operator[](unsigned i) { return banks[i / width].entries[i % width]; }
 
+    Capability *lookup(Handle handle, Object type) {
+        const auto i = index(handle);
+        if (i >= max_handles)
+            return nullptr;
+        auto &cap = (*this)[i];
+        if (cap.kind == Object::none || cap.generation != handle.value >> 8)
+            return nullptr;
+        return type == Object::none || cap.kind == type ? &cap : nullptr;
+    }
+
+    // A port cannot change under admission. Other slots can change
+    // independently, so filter the supplied index before reading a slot.
+    const Capability *port(Handle handle) {
+        return ports.contains(index(handle)) ? lookup(handle, Object::port) : nullptr;
+    }
+
     template <class F> void allocated(F fn) const {
         for (unsigned b = 0; b < count; ++b)
             banks[b].vacant().allocated([&](unsigned i) { fn(b * width + i); });
     }
 };
 
+// Hold the destination banks through CQ or mailbox publication. The
+// preflight has no side effects on error. On success each populated
+// position owns one distinct handle, even for repeated source objects.
+class [[nodiscard]] GrantBatch {
+    Guard destination_[HandleTable::count];
+    Handle grants_[abi::depth]{};
+
+  public:
+    [[nodiscard]] Result<u32> transfer(Process &sender, Process &server,
+                                       const abi::Submission *items, u32 count);
+
+    Handle operator[](unsigned i) const { return grants_[i]; }
+};
 } // namespace kernel

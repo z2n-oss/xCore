@@ -34,9 +34,9 @@ usize Region::count() {
     return total;
 }
 
-void Region::retain() {
-    const auto before = __atomic_fetch_add(&refs, 1, __ATOMIC_RELAXED);
-    if (!before || before == ~usize{})
+void Region::retain(usize count) {
+    const auto before = __atomic_fetch_add(&refs, count, __ATOMIC_RELAXED);
+    if (!before || before > ~usize{} - count)
         panic("region reference overflow");
 }
 

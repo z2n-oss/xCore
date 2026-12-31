@@ -110,6 +110,7 @@ commands at spaces. It has no pipelines, quoting or redirection.
 | `dynamic` | Loads two shared libraries and checks TLS and C++ initialization and cleanup |
 | `smp stress` or `bench` | Parallel user work or IPC and scheduling measurements |
 | `parallel handles`, `parallel siblings`, `channels grants` | Compare handle churn in separate processes and a shared process, or measure cross-CPU read-only grants. See the [benchmark guide](benchmarks/README.md#memory-handles-and-grants). |
+| `channels fanin`, `channels fanin grants` | Pin one server to CPU 0. Every other CPU runs a client with four requests in flight. |
 | `shutdown` | Powers off the guest and returns to the host terminal |
 
 ## Troubleshooting

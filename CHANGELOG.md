@@ -65,11 +65,13 @@
 - Device lease changes and launch argument copies release scheduler ownership before waiting for other CPUs. `crash serial revoke` tests I/O revocation across CPUs and service recovery.
 - The `parallel handles` and `channels grants` workloads check handle reuse, rights and cross-CPU transfers in the system suite and report latency and throughput in the benchmark drivers.
 - `parallel siblings` measures handle allocation and release by threads sharing one process.
+- `channels fanin` and `channels fanin grants` exercise a service shared by all other CPUs. The new `ipc_grants` statistic counts handles transferred by local IPC batches.
 
 ### Changed
 
 - Memory handles prefer a CPU-local bank within the existing process quota. Creation and close can proceed without taking the VM or scheduler lock.
 - Native `describe_handle` returns its metadata in registers. Rebuild the kernel and boot archive together. The C++ `inspect` interface is unchanged.
+- Asynchronous requests to one peer can transfer memory capabilities in batches without taking the scheduler lock. Each grant keeps its own rights, generation and lifetime. The native statistics record grew by one counter.
 
 ### Fixed
 
