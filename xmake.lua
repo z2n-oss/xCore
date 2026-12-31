@@ -370,6 +370,7 @@ benchmark("index", "indexes")
 benchmark("scheduler", "scheduler")
 benchmark("pages", "pages")
 benchmark("vacancies", "vacancies")
+benchmark("growth", "growth")
 
 host_tool("supervisor-bench", "bench/services.cpp")
     add_includedirs("user")

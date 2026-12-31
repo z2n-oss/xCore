@@ -153,7 +153,36 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.6 width audit** The [width review](../benchmarks/coordination/capacity/widths.md) records measured layouts and reasons for keeping wider counters. VM areas fell from 120 to 112 bytes and the retirement record from 592 to 584. The supervisor initializes each scalar table once. VM rollback, services, EFI, high memory and host service checks passed. The 5 GiB KVM check also rejected high bits on protect and seal, and invalid access bits on map. The project lint run completed 172 translation units.
 
+**P0.6 wake comparison** The [two KVM series](../benchmarks/coordination/capacity/wakes.md) cover 144 boots. The compact and inline layouts did not sustain a general improvement. Keep the existing linked rows. The history check verified the artifacts for all six reference entries. The post-growth host harness and isolated alternatives are preserved for the remaining capacity review.
+
 ## Agent handoff
+
+Paused at the user's request after the width audit. P0.6 remains open.
+The local checkpoint at `artifacts/benchmarks/checkpoints/20261231T130920Z/`
+contains the Git bundle, archived experiments and release build, restore
+instructions and SHA256SUMS. The paths below are relative to
+`artifacts/benchmarks/concurrency/`. Experimental patches are isolated
+from production.
+
+- `cpuids` preserves the clean `e88dc78` control. The directory images
+  `dirbase`, `dirfirst`, `dirlink` and `dircombo` were built with matching
+  inputs. No KVM results for those four images were collected.
+- `work-growth-review/order.patch` gives the direct registry tier priority
+  after a peak. Under `work-growth-review/gate/`, `production.patch` and
+  `contract.patch` reuse a closure link to shrink gates from 32 to 24
+  bytes. At 65,543 slots the host trial cut metadata from 1,029 pages
+  to 516 but mixed operations took 2.5–3.9% longer. Keep the decision open.
+- `work-object-arenas/prefix.patch` and `host.patch` cover dense group
+  release. Check the local notes before replaying any candidate.
+- Keep `work-wake-holdout` sealed until a candidate is selected. The
+  manifest digest is
+  `d18b2a87c43baffa8b379723d82c7e2c1860f3d9c46a990220ba2891fb1294e8`.
+- `work-capacity-user/tmpfs/NOTES.md` describes paged tmpfs growth and
+  service manifest experiments. The proposed `xc::populate(void *, usize)`
+  returning `Status` in `xc/syscall.hpp` is still missing. It must be
+  possible to report `no_memory` before writing and handle a committed
+  prefix. Preserve the VM emergency reserve for new shared pages even
+  for a system service. Existing pages must remain remappable.
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
 are evidence for ordering and costs. Their fixed-size slot pool and
@@ -161,4 +190,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes recording the wake alternatives and the post-growth review at the requested pause.
+Next work includes finishing the post-growth experiments and regression analysis in P0.6 before resuming C3. The earlier IPC, mixed workload and lifetime regressions remain open.

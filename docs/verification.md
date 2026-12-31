@@ -42,6 +42,7 @@ and public header in isolation with its freestanding Clang search paths.
 | `quiescence-contracts/quiescence` | Eight CPU slots, overlapping and disjoint process sets, extension refusal, reopening and release ordering |
 | `admission-bench/admission` | Concurrent publication, conflicting and disjoint writers, extension, reuse and fallback for three admission layouts |
 | `shootdown-contracts/shootdown` | Translation invalidation, acknowledgment and departure |
+| `growth-bench/growth` | Task directory growth, rollback and page return |
 | `ownership/rollback` | VM rollback, reclamation and shared page publication |
 | `index-bench/indexes`, `scheduler-bench/scheduler` | Compare range, ready and timer indexes with reference models |
 | `pages-bench/pages`, `frames-bench/frames` | Validate page storage and frame allocator candidates |

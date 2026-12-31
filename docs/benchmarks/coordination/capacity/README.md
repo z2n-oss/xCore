@@ -1,5 +1,24 @@
 # Growing the task directory
 
+The [wake comparison](wakes.md) covers destination storage and the
+repeatability of the KVM results.
+
+## After a peak
+
+Run `xmake test growth-bench/growth` for the short rollback, generation
+and page return checks. After `xmake build growth-bench`, use
+`build/release/growth-bench --measure` for lookup, resolution and
+replacement at fixed live populations after different peaks. Use
+`--validation` for a skewed mix of live lookups, stale IDs and replacement
+across dispersed slots.
+
+The [host harness](../../../../bench/growth.cpp) exercises production
+task storage with one ordered writer and a synthetic page provider.
+It reports retained directory pages separately from live object pages.
+For repeated operations p99 describes the distribution of mean nanoseconds
+per operation in batches of 128. Admission and guest scheduling costs
+require separate KVM measurements.
+
 The [supervisor comparison](services.md) covers child registration,
 service decisions and the trade-offs in small and large populations.
 
