@@ -1,5 +1,5 @@
 #pragma once
-#include <xc/syscall.hpp>
+#include <xc/deadline.hpp>
 
 namespace xc {
 using abi::Event;
@@ -85,17 +85,50 @@ class EventLoop {
     }
 
     [[nodiscard]] Status flush() {
-        auto status = Status(detail::invoke(abi::Call::enter, 0));
+        auto status = Status(detail::invoke(abi::Call::enter, u64(abi::EnterMode::flush)));
         return status == Status::ok && submitted() != sq_->tail ? Status::busy : status;
     }
 
     [[nodiscard]] Status wait(Event &event, u64 timeout_ms = forever) {
         if (try_pop(event))
             return Status::ok;
-        auto status = Status(detail::invoke(abi::Call::enter, 1, timeout_ms));
+        auto status =
+            Status(detail::invoke(abi::Call::enter, u64(abi::EnterMode::wait), timeout_ms));
         if (status != Status::ok)
             return status;
         return try_pop(event) ? Status::ok : Status::invalid;
+    }
+
+    [[nodiscard]] Status wait_until(Event &event, Deadline deadline) {
+        return wait(event, deadline.remaining());
+    }
+
+    // An exclusive call never drains independent events. Refuse work in
+    // either ring before posting. The kernel also checks reserved credits.
+    [[nodiscard]] Event call(Handle port, const Message &message, Handle memory = {},
+                             Rights rights = Rights::read) {
+        Event event{};
+        event.kind = Kind::response;
+        if (sq_->tail != submitted() ||
+            sq_->consumed != __atomic_load_n(&cq_->tail, __ATOMIC_ACQUIRE)) {
+            event.status = Status::busy;
+            return event;
+        }
+        auto ticket = post(port, 0, message, memory, rights);
+        if (!ticket) {
+            event.status = ticket.error();
+            return event;
+        }
+        auto status = Status(detail::invoke(abi::Call::enter, u64(abi::EnterMode::call), forever));
+        if (status != Status::ok) {
+            // No ticket has escaped. Roll back only a refused prefix.
+            if (pending_submission(*ticket))
+                __atomic_store_n(&sq_->tail, ticket->sequence - 1, __ATOMIC_RELEASE);
+            event.status = status;
+        } else if (!try_pop(event) || event.ticket() != *ticket) {
+            event.status = Status::conflict;
+        }
+        return event;
     }
 };
 
@@ -107,14 +140,6 @@ inline Status reply(u64 token, Status status = Status::ok, const Message &messag
 // EventLoop directly so independent arrivals never get mistaken for replies.
 inline Event request(Handle port, const Message &message, Handle memory = {},
                      Rights rights = Rights::read) {
-    EventLoop loop;
-    Event event{};
-    auto ticket = loop.post(port, 1, message, memory, rights);
-    const auto status = ticket ? loop.wait(event) : ticket.error();
-    if (status != Status::ok)
-        event.status = status;
-    else if (event.ticket() != *ticket)
-        event.status = Status::conflict;
-    return event;
+    return EventLoop{}.call(port, message, memory, rights);
 }
 } // namespace xc

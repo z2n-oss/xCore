@@ -44,9 +44,6 @@ void Thread::block(Phase reason, u64 timeout, unsigned bucket) {
         if (!process->word_waits.post(slot))
             panic("duplicate word wait");
     }
-    // With every credit already reserved, only a response can wake us.
-    if (reason == Phase::event && queue.room())
-        wait_queue = &process->endpoint.receivers;
     if (wait_queue)
         wait_queue->push(*this);
     const auto deadline = timeout == forever ? forever : expires_at(now(), timeout);

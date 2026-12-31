@@ -256,7 +256,7 @@ void deliver(Thread &thread, const Destination &route, const Submission &sqe, u6
     }
 }
 
-Status submit(Thread &thread, const Submission &sqe, u64 position) {
+Status submit(Thread &thread, const Submission &sqe, u64 position, EventWait wait) {
     if (!valid_request(sqe))
         return Status::invalid;
     auto &sender = *thread.process;
@@ -266,6 +266,8 @@ Status submit(Thread &thread, const Submission &sqe, u64 position) {
     auto *server = route->server;
     auto *receiver = server->endpoint.receivers.first;
     auto &box = server->endpoint.mailbox;
+    if (wait.exclusive() && server == &sender && !receiver)
+        return Status::conflict;
     if (!receiver && box.waiting == inbox_size)
         return Status::busy;
     auto &queue = thread.queue;
@@ -368,7 +370,7 @@ void reply_all(Queue &queue, const Submission *items, u32 count) {
 // not each keep the lock that the other needs. The control path already
 // owns the domain. Nothing in the prefix has been published on failure.
 Result<Thread *> route_batch(Thread &caller, const Submission *items, u32 count, BatchKind kind,
-                             RouteClaims *claims) {
+                             RouteClaims *claims, EventWait wait) {
     auto &p = *caller.process;
     const auto acquire = [&](Process &server, Process &client) -> Result<> {
         if (!claims)
@@ -379,7 +381,7 @@ Result<Thread *> route_batch(Thread &caller, const Submission *items, u32 count,
         if (!caller.queue.refresh())
             return std::unexpected(Status::invalid);
         // Even a reply needs one credit in case it must be rejected.
-        if (!caller.queue.room())
+        if ((wait.exclusive() && !caller.queue.idle()) || !caller.queue.room())
             return std::unexpected(Status::unsupported);
         return {};
     };
@@ -472,6 +474,20 @@ void pump(Process &process) {
     }
 }
 
+void EventWait::block(Thread &caller) const {
+    // Exclusive calls wake only on their own terminal response. With all
+    // credits reserved, ordinary waits also have no space for the inbox.
+    if (!exclusive() && caller.queue.room())
+        caller.wait_queue = &caller.process->endpoint.receivers;
+    caller.block(Phase::event, timeout);
+}
+
+bool PendingBatch::accepts(EventWait wait) const {
+    if (!wait.exclusive())
+        return count_ <= depth;
+    return wait.timeout == forever && count_ == 1 && items_[0].action == SubmissionKind::request;
+}
+
 PendingBatch::PendingBatch(Thread &thread) : caller_(thread) {
     auto &q = thread.queue;
     head_ = q.cq->submitted;
@@ -494,13 +510,13 @@ Result<Exchange> PendingBatch::try_route(RouteClaims &claims, EventWait wait) {
     auto &p = *caller_.process;
     // The coordinator owns device and lifecycle delivery. Other mailboxes
     // can accept and drain queued requests under their process claims.
-    if (!transferable() || p.life != Life::running || p.supervisor || p.devices.handles ||
-        p.devices.interrupts || p.endpoint.notifications)
+    if (!accepts(wait) || !transferable() || p.life != Life::running || p.supervisor ||
+        p.devices.handles || p.devices.interrupts || p.endpoint.notifications)
         return std::unexpected(Status::unsupported);
     auto &q = caller_.queue;
     Thread *wake = nullptr;
     if (count_) {
-        auto peer = route_batch(caller_, items_, count_, kind_, &claims);
+        auto peer = route_batch(caller_, items_, count_, kind_, &claims, wait);
         if (!peer)
             return std::unexpected(peer.error());
         ++local().routed;
@@ -512,7 +528,7 @@ Result<Exchange> PendingBatch::try_route(RouteClaims &claims, EventWait wait) {
         if (!q.refresh())
             return std::unexpected(Status::invalid);
     }
-    if (p.endpoint.pending())
+    if (!wait.exclusive() && p.endpoint.pending())
         fill(caller_);
     return Exchange{wake, wait.decide(q.cq->tail != q.consumed)};
 }
@@ -523,7 +539,7 @@ Status PendingBatch::enter(EventWait wait, TaskGuard &state) {
     const auto *items = items_;
     const auto head = head_;
     const auto count = count_;
-    if (count > depth)
+    if (!accepts(wait))
         return Status::invalid;
     acquire_tasks(state);
     if (thread.process->life != Life::running)
@@ -532,12 +548,14 @@ Status PendingBatch::enter(EventWait wait, TaskGuard &state) {
         ++local().ordered;
     if (!q.refresh())
         return Status::invalid;
+    if (wait.exclusive() && !q.idle())
+        return Status::busy;
 
     // A request reserves a credit for its reply. A queued reply needs a
     // credit only on rejection. Advance the shared cursor once per batch.
     u32 consumed = 0;
     if ((kind_ == BatchKind::requests || kind_ == BatchKind::replies) && q.room()) {
-        if (auto peer = route_batch(thread, items, count, kind_, nullptr)) {
+        if (auto peer = route_batch(thread, items, count, kind_, nullptr, wait)) {
             if (*peer)
                 (*peer)->unblock(0);
             consumed = count;
@@ -561,17 +579,19 @@ Status PendingBatch::enter(EventWait wait, TaskGuard &state) {
         }
         ++local().submitted;
         const auto position = head + consumed;
-        const auto status = sqe.action == SubmissionKind::withdrawn ? Status::cancelled
-                                                                    : submit(thread, sqe, position);
+        const auto status = sqe.action == SubmissionKind::withdrawn
+                                ? Status::cancelled
+                                : submit(thread, sqe, position, wait);
         if (status != Status::ok)
             Publication(q).response(position, sqe.cookie, status, {});
     }
     if (consumed)
         __atomic_store_n(&q.cq->submitted, head + consumed, __ATOMIC_RELEASE);
-    fill(thread);
+    if (!wait.exclusive())
+        fill(thread);
     const auto action = wait.decide(q.cq->tail != q.consumed, consumed != count);
     if (action == EventAction::block)
-        thread.block(Phase::event, wait.timeout);
+        wait.block(thread);
     return status_of(action);
 }
 

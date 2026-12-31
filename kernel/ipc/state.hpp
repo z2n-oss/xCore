@@ -48,5 +48,7 @@ struct Queue {
     Request pending[abi::depth];
     bool refresh();
     bool room() const;
+
+    bool idle() const { return !reserved && consumed == cq->tail; }
 };
 } // namespace kernel

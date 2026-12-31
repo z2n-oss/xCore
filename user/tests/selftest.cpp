@@ -125,6 +125,33 @@ bool rings() {
            request(service(Slot::echo), message(EchoOp::ping)).status == Status::ok;
 }
 
+bool exclusive() {
+    auto channel = create_channel();
+    if (!channel)
+        return false;
+    EventLoop loop;
+    const auto ping = message(EchoOp::ping);
+    const auto echo = service(Slot::echo);
+    const auto busy = [&] {
+        auto *sq = current_rings().submissions;
+        const auto tail = sq->tail;
+        return loop.call(echo, ping).status == Status::busy && sq->tail == tail;
+    };
+    if (loop.call(channel->get(), {}).status != Status::conflict)
+        return false;
+    auto ticket = loop.post(channel->get(), 1, {});
+    if (!ticket || !busy() || loop.flush() != Status::ok || !busy())
+        return false;
+    Event request;
+    if (!loop.try_pop(request) || !request.token() || !busy() ||
+        reply(request.token()) != Status::ok || !busy())
+        return false;
+    Event response;
+    return loop.wait_until(response, Deadline::after(0)) == Status::ok &&
+           response.ticket() == *ticket && response.status == Status::ok &&
+           loop.call(echo, ping).status == Status::ok && !loop.try_pop(response);
+}
+
 bool cancellation() {
     auto port = create_channel();
     auto memory = create_memory(1);
@@ -264,11 +291,8 @@ int app_main(const abi::Startup &) {
     const struct Check {
         const char *name;
         bool (*run)();
-    } checks[] = {{"authority", rights},
-                  {"rings", rings},
-                  {"cancellation", cancellation},
-                  {"sharing", sharing},
-                  {"reclamation", resources}};
+    } checks[] = {{"authority", rights},          {"rings", rings},     {"exclusive", exclusive},
+                  {"cancellation", cancellation}, {"sharing", sharing}, {"reclamation", resources}};
 
     for (auto &test : checks) {
         bool ok = test.run();

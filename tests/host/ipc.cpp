@@ -26,11 +26,11 @@ namespace {
 using namespace kernel;
 using namespace xc::abi;
 
-static_assert(EventWait{true, 0}.decide(true, true) == EventAction::complete);
-static_assert(EventWait{true, forever}.decide(false, true) == EventAction::busy);
-static_assert(EventWait{true, 0}.decide(false) == EventAction::timeout);
-static_assert(EventWait{false, 1}.decide(false) == EventAction::complete);
-static_assert(EventWait{true, 1}.decide(false) == EventAction::block);
+static_assert(EventWait{EnterMode::wait, 0}.decide(true, true) == EventAction::complete);
+static_assert(EventWait{EnterMode::wait, forever}.decide(false, true) == EventAction::busy);
+static_assert(EventWait{EnterMode::wait, 0}.decide(false) == EventAction::timeout);
+static_assert(EventWait{EnterMode::flush, 1}.decide(false) == EventAction::complete);
+static_assert(EventWait{EnterMode::wait, 1}.decide(false) == EventAction::block);
 
 static_assert([] {
     constexpr HandleInfo sample{
@@ -154,10 +154,8 @@ void Thread::block(Phase reason, u64 timeout, unsigned) {
     require(reason == Phase::event && phase == Phase::scheduled && timeout, "invalid event wait");
     phase = reason;
     waits[this - threads] = timeout;
-    if (queue.room()) {
-        wait_queue = &process->endpoint.receivers;
+    if (wait_queue)
         wait_queue->push(*this);
-    }
 }
 
 void Thread::detach() {
@@ -179,7 +177,7 @@ void Thread::unblock(i64 value) {
 namespace {
 Status enter(Thread &thread, bool wait, u64 timeout) {
     TaskGuard state;
-    return PendingBatch(thread).enter({wait, timeout}, state);
+    return PendingBatch(thread).enter({wait ? EnterMode::wait : EnterMode::flush, timeout}, state);
 }
 
 void abandon(Thread &thread) {
@@ -1087,7 +1085,8 @@ void route(ThreadRings &endpoint, bool block, Thread *wake) {
         if (!participant)
             continue;
         RouteClaims claims;
-        auto exchange = batch.try_route(claims, {block, 7});
+        const EventWait wait{block ? EnterMode::wait : EnterMode::flush, 7};
+        auto exchange = batch.try_route(claims, wait);
         if (!exchange) {
             require(exchange.error() == Status::busy, "uniform batch required ordered admission");
             continue;
@@ -1096,12 +1095,78 @@ void route(ThreadRings &endpoint, bool block, Thread *wake) {
                     exchange->wake == wake && endpoint.cq.submitted == endpoint.sq.tail,
                 "incorrect exchange or partial admission");
         if (block)
-            endpoint.thread.block(Phase::event, 7);
+            wait.block(endpoint.thread);
         if (wake)
             wake->unblock(0);
         return;
     }
     require(false, "route never made progress");
+}
+
+static_assert(Deadline{}.remaining(234) == forever);
+static_assert(Deadline::after(forever - 1, 6).remaining(1) == 3);
+static_assert(Deadline::after(forever - 1, 6).remaining(4) == 0);
+
+void exclusive_call(bool claimed) {
+    Channel c;
+    ThreadRings tx(c.client, 0), rx(c.server, 1);
+    constexpr EventWait call{EnterMode::call, forever};
+    const auto invoke = [&] {
+        TaskGuard state;
+        return PendingBatch(tx.thread).enter(call, state);
+    };
+    const auto refuse = [&] {
+        const auto before = tx.cq.submitted;
+        {
+            TaskLock::Domain::Participant local(scheduler_lock.domain, arch::cpu());
+            RouteClaims claims;
+            require(!PendingBatch(tx.thread).try_route(claims, call), "claim took a busy ring");
+        }
+        require(invoke() == Status::busy && tx.cq.submitted == before, "accepted a busy call");
+    };
+    require(invoke() == Status::invalid, "empty call admitted");
+    tx.post(c, 0);
+    tx.flush();
+    tx.post(c, 1);
+    refuse(); // An older request is pending.
+    rx.flush();
+    require(respond(c.server, rx.receive(c, 0).token(), Status::ok, {}) == Status::ok,
+            "older reply");
+    refuse(); // Its response remains unread.
+    tx.response(0, Status::ok);
+
+    // A pending inbox hint must survive both routes. A later notification
+    // cannot select this waiter even when it has spare completion space.
+    c.client.endpoint.signal();
+    if (claimed) {
+        TaskLock::Domain::Participant local(scheduler_lock.domain, arch::cpu());
+        RouteClaims claims;
+        auto delivery = PendingBatch(tx.thread).try_route(claims, call);
+        require(delivery && delivery->action == EventAction::block && !delivery->wake,
+                "claimed synchronous route");
+        call.block(tx.thread);
+    } else {
+        c.client.endpoint.notifications = 2;
+        require(invoke() == Status::ok, "ordered synchronous route");
+    }
+    c.client.endpoint.notifications |= 1;
+    pump(c.client);
+    require(tx.thread.phase == Phase::event && !tx.thread.wait_queue, "unrelated wake");
+    tx.empty();
+    route(rx);
+    const auto token = rx.receive(c, 1).token();
+    require(rx.loop.post_reply(token, Status::ok, payload(1)) == Status::ok, "reply");
+    route(rx, false, &tx.thread);
+    tx.response(1, Status::ok, payload(1));
+    tx.empty();
+    tx.flush();
+    const auto pending = tx.pop(Kind::notification);
+    require(pending.message.args[0] == (claimed ? 1u : 3u), "lost notification");
+
+    tx.post(c, 2);
+    tx.post(c, 3);
+    require(invoke() == Status::invalid && tx.cq.submitted + 2 == tx.sq.tail,
+            "multi-entry call admitted");
 }
 
 void request_identity() {
@@ -1262,7 +1327,7 @@ void rejected_grants() {
             TaskLock::Domain::Participant participant(scheduler_lock.domain, arch::cpu());
             RouteClaims claims;
             require(bool(participant), "admission refused");
-            auto exchange = batch.try_route(claims, {false, 0});
+            auto exchange = batch.try_route(claims, {EnterMode::flush, 0});
             require(!exchange && exchange.error() == expected, "unexpected preflight result");
         }
         const auto after = collect_stats();
@@ -1275,7 +1340,7 @@ void rejected_grants() {
     };
     const auto fallback = [](PendingBatch &batch) {
         TaskGuard state;
-        require(batch.enter({false, 0}, state) == Status::ok, "ordered batch fallback");
+        require(batch.enter({EnterMode::flush, 0}, state) == Status::ok, "ordered batch fallback");
     };
 
     // A failed nonblocking claim must not consume the frozen prefix.
@@ -1539,8 +1604,8 @@ void concurrent_port_filter() {
         phase.arrive_and_wait();
         TaskLock::Domain::Participant participant(scheduler_lock.domain, arch::cpu());
         RouteClaims claims;
-        require(bool(participant) &&
-                    batch.try_route(claims, {false, 0}) == std::unexpected(Status::unsupported),
+        require(bool(participant) && batch.try_route(claims, {EnterMode::flush, 0}) ==
+                                         std::unexpected(Status::unsupported),
                 "wrong type reached a route");
     }
     churn.join();
@@ -1741,6 +1806,8 @@ int main() {
     timeout();
     saturated_inbox();
     backpressure();
+    exclusive_call(false);
+    exclusive_call(true);
     request_identity();
     withdrawal();
     cancellation_race();

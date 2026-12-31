@@ -32,7 +32,7 @@ template <class Transport = NativeEvents> class ServiceLoop {
   public:
     ServiceLoop() = default;
 
-    explicit ServiceLoop(Transport events) : events_(events) {}
+    explicit ServiceLoop(Transport events) : events_(static_cast<Transport &&>(events)) {}
 
     ServiceLoop(const ServiceLoop &) = delete;
     ServiceLoop &operator=(const ServiceLoop &) = delete;
@@ -52,7 +52,8 @@ template <class Transport = NativeEvents> class ServiceLoop {
     [[nodiscard]] Status wait(Event &event, u64 timeout = forever) {
         if (error_ != Status::ok)
             return error_;
-        const auto start = timeout == forever ? 0 : events_.now();
+        const auto deadline =
+            timeout == forever ? Deadline{} : Deadline::after(events_.now(), timeout);
         auto remaining = timeout;
         for (;;) {
             const auto rc = events_.wait(event, remaining);
@@ -60,11 +61,10 @@ template <class Transport = NativeEvents> class ServiceLoop {
                 return rc;
             if (event.status != Status::denied)
                 return Status::invalid;
-            if (timeout != forever) {
-                const auto elapsed = events_.now() - start;
-                if (elapsed >= timeout)
+            if (deadline.finite()) {
+                remaining = deadline.remaining(events_.now());
+                if (!remaining)
                     return Status::timeout;
-                remaining = timeout - elapsed;
             }
         }
     }

@@ -86,7 +86,7 @@ local and preserve raw control images independently of the working tree.
   discovery one source for startup slots, roles and readiness. Verify that
   clients need no service internals and that disconnected services can
   rebind without replacing client handles.
-- [ ] **U4.** Give requests an explicit identity and terminal outcome.
+- [x] **U4.** Give requests an explicit identity and terminal outcome.
   Distinguish local queuing, kernel acceptance, delivery, response,
   cancellation and disconnect. Bound deadlines across retries. Verify
   duplicate cookies, late replies, a full ring, grant ownership, timeout
@@ -224,7 +224,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | U4 grants | A reserved handle becomes visible at delivery. Ordered and claimed paths passed six fork, sibling and withdrawal cases, including exhausted generations. The IPC host model and four-CPU KVM standalone image passed 2/2. The child of a live anonymous listener could not inspect or map the queued grant. |
 | U4 identity | Native clients use tickets from a noncopyable loop. The IPC model and eight-CPU KVM SMP scenario passed 2/2, including reordered equal cookies across 2³², 64-bit exhaustion, invalid producer distances and independent grants. Event and delivery sizes remain 232 and 256 bytes. |
 | U4 cancellation | The host IPC model covered middle removal, sender retirement, an unread delivered grant, denied late replies, disconnect, reuse and 64 concurrent reply races. The focused four-CPU KVM request scenario passed with 16 reserved credits and another 16 local submissions. |
+| U4 | Exclusive synchronous waits leave unrelated events in the inbox. Timed retries share an elapsed budget. The IPC model passed normal, TSan, ASan, UBSan and leak checks. Four-CPU KVM requests and two-CPU service recovery passed 2/2, including a busy ring, same-process call, zero deadline and earlier reply. |
 
 ## Agent handoff
 
-Add bounded deadline handling and exclusive waits for synchronous calls. Exercise denied reply filtering and unrelated arrivals.
+Integrate control-only terminal watches and exact foreground job ownership. Check shell and serial replacement, pending commands, natural completion and background survival, then isolate the other supervisor responsibilities.

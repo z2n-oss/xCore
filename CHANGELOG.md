@@ -86,6 +86,8 @@
 
 ### Fixed
 
+- Synchronous clients refuse busy rings and preserve incoming notifications and unrelated events for the dispatcher. Timed retries share one monotonic deadline.
+
 - Mailbox grants remain private until delivery. A fork of the receiver cannot inherit an undelivered grant.
 
 - CPU-local handoffs check for the required runnable slot. The scheduler retires its saved thread pointer when releasing the assignment.

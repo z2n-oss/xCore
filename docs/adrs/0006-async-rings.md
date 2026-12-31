@@ -42,6 +42,15 @@ The winner publishes one response. A later cancellation returns missing.
 A late server reply returns denied. Drain released objects after dropping
 scheduling ownership. Cancellation cannot undo server side effects.
 
+A synchronous call is one request submitted on an idle pair. The producer
+checks the ring cursors. Under both claims or ordered ownership the kernel
+also checks for reserved credits and rechecks unread completions. Refusal
+leaves the prefix untouched, so the producer can retract its private entry.
+An accepted call waits outside the inbox receiver list. The terminal
+response wakes the thread. This avoids copying unrelated arrivals into a
+second queue and losing attachments when a client changes modes. A call to
+the same process needs a waiting receiver to avoid a self-deadlock.
+
 A submission can also carry a reply. Successful replies publish directly
 to the original caller's reserved completion. A rejected reply produces a
 local event with the token and error. The submitter needs room for that

@@ -23,12 +23,13 @@ bool immediate(arch::Frame &frame, const Thread &caller, EventWait wait) {
     return true;
 }
 
-Resume transfer(const Exchange &transaction, RouteClaims &claims, arch::Frame &frame, Cpu &local) {
+Resume transfer(const Exchange &transaction, RouteClaims &claims, EventWait wait,
+                arch::Frame &frame, Cpu &local) {
     auto &current = *local.current;
     const bool block = transaction.action == EventAction::block;
     if (block) {
         save(current, frame);
-        current.block(Phase::event, frame.rsi);
+        wait.block(current);
         current.assigned = false;
     }
     auto assignment = Assignment::additional;
@@ -55,7 +56,7 @@ Result<Resume> try_handoff(PendingBatch &batch, EventWait wait, arch::Frame &fra
         auto transaction = batch.try_route(claims, wait);
         if (!transaction)
             return std::unexpected(transaction.error());
-        return transfer(*transaction, claims, frame, local);
+        return transfer(*transaction, claims, wait, frame, local);
     });
 }
 
@@ -63,8 +64,12 @@ Result<Resume> try_handoff(PendingBatch &batch, EventWait wait, arch::Frame &fra
 
 Resume enter_ipc(arch::Frame &frame, Cpu &local) {
     auto &caller = *local.current;
-    const EventWait wait{frame.rdi != 0, frame.rsi};
-    if (immediate(frame, caller, wait))
+    if (frame.rdi > u64(abi::EnterMode::call)) {
+        frame.rax = result(Status::invalid);
+        return Resume::ready(frame);
+    }
+    const EventWait wait{abi::EnterMode(frame.rdi), frame.rsi};
+    if (!wait.exclusive() && immediate(frame, caller, wait))
         return Resume::ready(frame);
     // Freeze user input once. A failed preflight releases every claim
     // before handing the very same prefix to ordered delivery.

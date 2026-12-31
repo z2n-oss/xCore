@@ -207,6 +207,7 @@ struct Message {
 };
 
 enum class SubmissionKind : u32 { request, reply, withdrawn };
+enum class EnterMode : u64 { flush, wait, call };
 
 struct Submission {
     u64 cookie;

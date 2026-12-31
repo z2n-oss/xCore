@@ -126,6 +126,11 @@ batch, do other work and match `event.ticket()` to the `Ticket` returned
 by `post`. Application cookies may repeat. `pending_submission` tells the
 owner whether the entry is still local. A client can also use a
 blocking convenience function when it has no other work in flight.
+`request` waits only for that reply. It returns `busy` if an earlier
+request, submission or unread completion is still outstanding. Other
+arrivals stay in the inbox. For multiple operations, create one
+`Deadline::after(milliseconds)` and pass it to `wait_until` on each
+iteration. An expired deadline still permits a ready event.
 
 Use `cancel(ticket)` on the originating thread. Once cancellation succeeds,
 still reap the response. A local withdrawal needs a flush or wait. An
