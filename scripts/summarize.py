@@ -147,6 +147,18 @@ def verify(path, lane_records=None):
     return round_id, workload, driver, cpus, columns, rows, drains
 
 
+def align_lock_groups(header, data, columns, rows):
+    """Keep absent nesting counters empty across an append-only group change."""
+    if len(header) < len(columns):
+        header, data, columns, rows = columns, rows, header, data
+    extra = header[len(columns):]
+    require(header[:len(columns)] == columns and all(k.startswith("under_") for k in extra),
+            "incompatible lock columns")
+    columns.extend(extra)
+    for row in rows:
+        row.extend([""] * len(extra))
+
+
 def summarize(variants, destination):
     outputs = {}
     lane_records = []
@@ -172,6 +184,9 @@ def summarize(variants, destination):
             if table == "targets":
                 table += "-" + cpus
             header, data = outputs.setdefault(table, (columns, []))
+            if driver == "locks" and header != columns:
+                # Verification uses the exact native width before joining versions.
+                align_lock_groups(header, data, columns, rows)
             require(header == columns, f"{path} changed schema")
             data.extend([[work, variant.name, tag, *row] for row in rows])
             if drains:

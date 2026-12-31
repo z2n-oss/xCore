@@ -1,13 +1,34 @@
 import struct
 import unittest
 
-from scripts.summarize import DRAIN_FIELDS, drain_rows, lifegroup_runs
+from scripts.summarize import DRAIN_FIELDS, align_lock_groups, drain_rows, lifegroup_runs
 
 
 def report(*rows, signature=b"XCDRAIN"):
     record = struct.Struct(f"<{len(rows[0])}Q")
     return (struct.pack("<8sII", signature, record.size, len(rows)) +
             b"".join(record.pack(*row) for row in rows))
+
+
+class LockColumns(unittest.TestCase):
+    def test_new_group_in_either_order(self):
+        for reverse in (False, True):
+            before = ["group", "under_scheduler"]
+            after = [*before, "under_timer"]
+            old = [["scheduler", "2"]]
+            new = [["scheduler", "3", "0"], ["timer", "1", "4"]]
+            if reverse:
+                align_lock_groups(after, new, before, old)
+            else:
+                align_lock_groups(before, old, after, new)
+            self.assertEqual(before, after)
+            self.assertEqual(old, [["scheduler", "2", ""]])
+            self.assertEqual(new, [["scheduler", "3", "0"], ["timer", "1", "4"]])
+
+    def test_unrelated_changes(self):
+        for new in (["group", "under_vm", "under_scheduler"], ["group", "under_scheduler", "us"]):
+            with self.assertRaises(ValueError):
+                align_lock_groups(["group", "under_scheduler"], [], new, [])
 
 
 class ClosureReport(unittest.TestCase):

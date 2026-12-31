@@ -1,5 +1,8 @@
 # Growing the task directory
 
+The [supervisor comparison](services.md) covers child registration,
+service decisions and the trade-offs in small and large populations.
+
 ## Free space
 
 A task needs any free slot. Allocation can consume its last free bit,
@@ -123,3 +126,61 @@ with the original timer and the gate change alone. The timer checkpoint
 also loses 28% on four-CPU grants. That loss disappears after the queue
 change. Recheck the complete system with independent work before drawing
 a causal conclusion or accepting the residual costs.
+
+## Full task population
+
+Run `xmake test system/population` with `XCORE_ACCEL=kvm`. A parent
+holds 40 children, 80 client threads and 24 additional workers live at
+once. Each child has two simultaneous clients. Across three waves this
+checks 240 transfers, deadlines, stale process and thread identities,
+and accounting after reuse. `system/smp` also runs 138 threads in one
+process and keeps 67 direct children live while replacing one. The
+first wave warms pages, including the permanent generation directory.
+Require equal free page counts after successive waves. This measures
+recovery at a fixed peak. The metadata of a higher peak is retained.
+
+## Separating the identity changes
+
+The same scaling driver ran five complete images in both orders on
+2, 4 and 8 vCPUs. Each observation uses nine post-warmup samples per
+boot. One separate profile per topology and image measures locks on
+the grant workload. All 135 boots passed verification. The
+[history ledger](../../history/stages.csv) includes the originals,
+the gate checkpoints and these reruns. The local manifest
+`artifacts/benchmarks/concurrency/names.sha256` indexes 593 files and has SHA-256
+`44c390ea9b23ffc95b20cf8a09f8eea13e83e28443c6671157c342d8d63be14f`.
+
+| Capture | Revision | Cumulative boundary |
+| --- | --- | --- |
+| ciinitial | a75eed8 | C2 |
+| cipid | 4334208 | Full PID and TID |
+| citoken | 4c4a441 | Full reply identity |
+| cihandles | 10ba26b | Dynamic handles and ports |
+| citasks | 9f3ddf5 | Stable gates, active scheduling structures and dynamic tasks |
+
+| Median change from ciinitial to citasks | 2 CPUs | 4 CPUs | 8 CPUs |
+| --- | ---: | ---: | ---: |
+| [Grant throughput](../names/channels.csv) | −6.4% | −8.0% | −4.4% |
+| Grant p99 | +3.0% | +4.5% | −10.6% |
+| Cross-CPU throughput | −9.5% | −20.8% | −7.6% |
+| Cross-CPU p99 | +51.9% | +39.7% | +12.0% |
+| [Echo and tmpfs elapsed](../names/streams.csv) | +1.5% | −3.1% | +0.8% |
+| [Thread lifetime rate](../names/lifegroup.csv) | −8.3% | −7.8% | −11.0% |
+| Thread lifetime p99 | +2.2% | +11.2% | +9.7% |
+
+The cross-CPU rate falls in both orders on all three machines. At four
+CPUs it already falls 15% at cipid. At two CPUs the first clear loss
+comes later. Four-CPU grant rate dips 21.5% at citoken and recovers
+partly with the wider handles. [Lock measurements](../names/locks.csv)
+show zero failed handle claims at four CPUs for all five images.
+The number of scheduler acquisitions on grants changes from 483 to
+486 and the mean time held rises from 2,516 to 3,672 TSC ticks.
+The new timer column is empty where the original report omitted it.
+These counters alone cannot assign the change to the wire width.
+
+Keep the losses open. Four-CPU cross-CPU throughput remains 27.6% below
+the best earlier trial. The eight-CPU thread lifetime rate
+is 61.1% below the earlier reclamation trial. Isolate the new payload
+allocations, queue representation and frame placement before considering
+routing changes. Check independent mixes and queue occupancy alongside
+the original workloads.

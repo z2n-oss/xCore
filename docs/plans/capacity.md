@@ -127,6 +127,8 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.4 Capabilities and services** The supervisor owns attached AVL records, a private RAII owner holds a detached record, and unchanged subtree height or deadline minimum stops propagation. The service contract passed normally, with TSan, ASan, UBSan and leak checking. KVM services, population and foreground requests passed after the ownership change. Separate capability tests cover large handle and port counts, grant rollback, exhaustion and duplicate replies.
 
+**P0.6 early measurement** The [135-boot decomposition](../benchmarks/coordination/capacity/README.md#separating-the-identity-changes) verified five revisions and made the grant, cross-CPU and thread lifetime costs visible. The raw archive is sealed. The ledger now includes all three P0 comparisons. Verified the complete history against artifacts and passed 19 host script tests including mixed lock-report widths. Keep the losses open until architectural isolation and confirmation on other workloads.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -135,4 +137,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes the service algorithm study, then the remaining machine and boot resources.
+Next work includes the supervisor data review and P0.5 machine resources. Resolve the reproducible P0 cost before resuming micro-optimization.
