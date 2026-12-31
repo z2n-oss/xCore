@@ -243,23 +243,41 @@ void measurements(Guest &guest) {
 }
 
 void services(Guest &guest) {
-    const auto list = guest.expect("svc list", "boot-check  oneshot  complete");
+    const auto list = guest.expect("svc list", "boot-check  oneshot  failed");
     contains(list, "serial  service  running");
+    contains(list, "shell  service  running");
+    contains(list, "tmpfs  service  inactive");
+    contains(list, "echo  service  inactive");
     contains(list, "sample  periodic  inactive");
+    const auto cold = guest.command("stats");
+    require(field(cold, "processes=") == 3 && field(cold, "regions=") == 0,
+            "unexpected service or backing store on cold boot\n" + cold);
+    guest.expect("cat /boot/welcome.txt", "error: service disconnected");
+    guest.expect("run /boot/tmpfs", "error: permission denied");
+    guest.expect("svc start tmpfs", "tmpfs  service  running");
+    guest.expect("cat /boot/welcome.txt", "Welcome to xCore");
+    guest.expect("svc start boot-check", "failed  last=exit code=2");
+    guest.expect("svc start echo", "echo  service  running");
+    guest.expect("svc start boot-check", "complete  last=success");
+    guest.expect("svc status shell", "runs=1 restarts=0 failures=0 kills=0");
     guest.expect("svc status missing", "error: not found");
     guest.expect("svc stop shell", "error: permission denied");
     guest.expect("svc stop serial", "error: permission denied");
     guest.expect("run /boot/serial", "error: permission denied");
     guest.quiet("write /tmp/note durable-for-one-boot");
+    const auto handles = field(guest.command("stats"), "handles=");
     const auto before = guest.command("svc status tmpfs");
     const auto stopped = guest.expect("svc stop tmpfs", "inactive  last=stopped");
     contains(stopped, "kills=0");
+    guest.expect("stats", "regions=1 ");
     guest.expect("cat /tmp/note", "error: service disconnected");
     guest.expect("hello independent", "Hello, independent!");
     auto resumed = guest.expect("svc start tmpfs", "tmpfs  service  running");
     require(field(resumed, "pid=") != field(before, "pid="), "same instance after stop and start");
     guest.expect("cat /tmp/note", "durable-for-one-boot");
     guest.expect("svc restart tmpfs", "restarts=2 failures=0 kills=0");
+    const auto warm = guest.expect("stats", "regions=1 ");
+    require(field(warm, "handles=") == handles, "tmpfs replacement leaked handles");
     guest.expect("svc restart serial", "running  last=stopped");
     for (unsigned i = 0; i < 3; ++i) {
         const auto restart = guest.expect("svc restart shell", "Type 'help' for commands.");
@@ -319,7 +337,10 @@ void run(const Config &config) {
     if (config.mode == "loader" || config.mode == "services")
         Fixtures{}.build(config);
     Guest guest(config);
-    guest.boot(config.cpus);
+    if (config.mode == "services")
+        guest.boot(config.cpus, "failed  last=exit code=1");
+    else
+        guest.boot(config.cpus);
     guest.expect("help", "shutdown");
     guest.expect("hello Alice", "Hello, Alice!");
     if (config.mode == "loader") {

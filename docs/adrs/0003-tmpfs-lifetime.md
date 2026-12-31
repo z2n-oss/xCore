@@ -11,9 +11,9 @@ replacing that process during the same boot.
 
 ## Decision
 
-The user supervisor retains a capability to the RAM backing store for the
-duration of the boot. Pass a mapping capability to each instance of the file
-service. Only that service interprets the directory and file layout. Publish
+On first launch, the user supervisor allocates the RAM backing store and
+retains its capability until reboot. Each new instance gets a mapping
+capability. Only the file service interprets the directory and file layout. Publish
 complete updates before replying to clients and use the image as the source
 of read-only boot contents.
 

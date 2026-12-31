@@ -280,10 +280,22 @@ class Guest {
     Guest(const Guest &) = delete;
     Guest &operator=(const Guest &) = delete;
 
-    void boot(const std::string &cpus) {
+    void boot(const std::string &cpus, std::string_view outcome = "complete  last=success") {
         const auto welcome = until(prompt, 45s);
         contains(welcome, "xCore  |  x86_64  |  " + cpus + " CPUs");
         child_.pin_cpus(std::stoul(cpus));
+        // The prompt guarantees a console. Wait for the independent probe
+        // before taking resource counts or running service workloads.
+        const auto deadline = Clock::now() + 10s;
+        for (;;) {
+            const auto status = expect("svc status boot-check", "boot-check  oneshot  ");
+            if (status.contains("complete") || status.contains("failed")) {
+                contains(status, outcome);
+                return;
+            }
+            require(Clock::now() < deadline, "boot probe did not finish\n" + status);
+            poll(nullptr, 0, 10);
+        }
     }
 
     std::string receive(const std::string &line) {

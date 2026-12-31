@@ -67,6 +67,13 @@ The artifacts move to `build/release/`. Return to the default with
 
 ### Files and recovery
 
+The prompt is available as soon as the serial driver and shell are ready.
+If a file command reports `service disconnected`, use `svc status tmpfs`
+and `svc start tmpfs`. To check both services after recovery, start echo
+with `svc start echo`, then run `svc start boot-check`. A successful probe
+reports `complete  last=success`. See the [recovery console](specs/services.md#recovery-console)
+for manual startup options.
+
 ```text
 xcore> cat /boot/welcome.txt
 xcore> mkdir /tmp/demo

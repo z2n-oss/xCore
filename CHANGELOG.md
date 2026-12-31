@@ -70,6 +70,7 @@
 
 ### Changed
 
+- The recovery shell needs only serial. Operators can start tmpfs and echo from a working console after a failed probe. Init allocates volatile storage on the first tmpfs launch and keeps it across service replacements.
 - A cached private address wait checks for the peer's store up to 16 times when the local run queue is empty. The pinned KVM trials include actual block counts.
 - Kernel sources are grouped by subsystem. xmake keeps the same link order across source directory layouts.
 - Process, thread, endpoint, capability and device state have distinct internal interfaces. Process teardown checks for outstanding device leases, requests and waiters before slot reuse.

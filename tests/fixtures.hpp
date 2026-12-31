@@ -48,6 +48,18 @@ class Fixtures {
         Manifest manifest;
         xc::u32 order[capacity]{};
         require(manifest.decode({bytes_.data() + old.offset, old.size}, order), "bad manifest");
+        // Force the real probe to fail once on a cold boot. The operator
+        // must be able to bring up both services from the same shell.
+        for (const auto *name : {"tmpfs", "echo"}) {
+            const auto i = manifest.find(name);
+            require(i >= 0, "missing optional test service");
+            manifest.units[i].autostart = 0;
+        }
+        const auto probe = manifest.find("boot-check");
+        require(probe >= 0, "missing boot probe");
+        manifest.units[probe].after = 0;
+        manifest.units[probe].restart = Restart::never;
+
         auto extra = units_compiler::compile(R"(
 [not-ready]
 image=spin

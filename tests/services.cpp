@@ -24,7 +24,7 @@ void invalid(const std::string &text) {
 constexpr char source[] = R"(
 [shell]
 image=shell
-after=serial once
+after=serial
 restart=always
 [once]
 image=probe
@@ -46,6 +46,7 @@ window_ms=1000
 [echo]
 image=echo
 restart=on-failure
+after=once
 [recurring]
 image=probe
 type=periodic
@@ -117,6 +118,28 @@ void parsing() {
     bad = clean;
     copy_string(bad.units[1].image, sizeof(Unit::image), "missing");
     check(!load(manager, bad), "missing executable");
+
+    for (const auto *name : {"serial", "shell"}) {
+        bad = clean;
+        bad.units[bad.find(name)].autostart = 0;
+        check(!load(manager, bad), "disabled console service");
+        bad = clean;
+        bad.units[bad.find(name)].after |= 1u << bad.find("once");
+        check(!load(manager, bad), "extra console dependency");
+    }
+    bad = clean;
+    bad.units[bad.find("shell")].after = 0;
+    check(!load(manager, bad), "shell without serial dependency");
+    bad = clean;
+    auto &tmp = bad.units[bad.find("tmpfs")];
+    tmp.autostart = 0;
+    copy_string(tmp.image, sizeof(tmp.image), "probe");
+    check(!load(manager, bad), "substitution of a manual service image");
+    check(!load(manager, compile("[serial]\nimage=serial")), "missing shell");
+    check(!load(manager, compile("[shell]\nimage=shell")), "missing serial");
+    const auto minimal = compile("[serial]\nimage=serial\n[shell]\nimage=shell\nafter=serial");
+    Lifecycle console;
+    check(load(console, minimal), "console-only service graph rejected");
 }
 
 struct Simulation {
@@ -149,20 +172,25 @@ struct Simulation {
     Simulation() {
         check(load(manager, compile(source)), "cannot load fixture");
         serial = launch("serial", 1);
-        tmp = launch("tmpfs", 2);
-        echo = launch("echo", 3);
+        tmp = action(Action::launch, "tmpfs");
+        manager.launched(tmp, i32(Status::no_memory), now);
+        action(Action::idle);
+        ready(serial, 1);
+        shell = launch("shell", 5);
+        ready(shell, 5);
+        check(manager.instance(tmp).last == Cause::launch && manager.delay(now) == 10,
+              "allocation failure stalled the console or lost its retry");
+        now += 10;
+        launch("tmpfs", 2);
         action(Action::idle);
         check(manager.ready(tmp, 42, now) == Status::conflict, "stale ready accepted");
-        ready(echo, 3);
         ready(tmp, 2);
         once = launch("once", 4);
         check(manager.ready(once, 4, now) == Status::conflict, "oneshot claimed readiness");
         action(Action::idle);
-        ready(serial, 1);
-        action(Action::idle);
         manager.exited(once, 4, false, 0, now);
-        shell = launch("shell", 5);
-        ready(shell, 5);
+        echo = launch("echo", 3);
+        ready(echo, 3);
         action(Action::idle);
         check(manager.delay(now) == forever, "unnecessary wakeup");
         periodic = manager.find("recurring");
@@ -241,10 +269,10 @@ void stop() {
     s.action(Action::kill, "echo");
     m.exited(s.echo, 3, false, 137, s.now);
     check(m.instance(s.echo).kills == 1, "missing forced stop");
-    s.action(Action::notify, "shell");
-    m.exited(s.shell, 5, false, 0, s.now);
     s.action(Action::notify, "tmpfs");
     m.exited(s.tmp, 2, false, 0, s.now);
+    s.action(Action::notify, "shell");
+    m.exited(s.shell, 5, false, 0, s.now);
     s.action(Action::notify, "serial");
     m.exited(s.serial, 7, false, 0, s.now);
     s.action(Action::power);

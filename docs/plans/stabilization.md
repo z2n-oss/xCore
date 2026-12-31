@@ -73,7 +73,7 @@ local and preserve raw control images independently of the working tree.
 
 ### User services and runtime
 
-- [ ] **U1.** Make serial the only service prerequisite for the recovery
+- [x] **U1.** Make serial the only service prerequisite for the recovery
   shell. Allocate tmpfs backing on demand and retain it across replacements.
   Boot with optional units unavailable. Inspect and start them from the
   console, check replacement, file access and orderly shutdown on both
@@ -196,7 +196,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | K5 | Trap dispatch no longer inspects placement. Rebuilt all three kernels. KVM and TCG each passed 18/18. TSan (eight IPC runs), ASan, UBSan and leak checks passed for IPC, ownership, CPU scheduling, quiescence and shootdown. Lint passed 143 files. Release text changed from 104,022 to 102,982 bytes with unchanged data and BSS. |
 | K6 measurements | Verified 390 paired KVM boots, then 168 with two compilation alternatives. Counter and timing corruption of disposable inputs were both rejected by the host verifier. See the [comparison and controls](../benchmarks/stabilization/README.md). |
 | K6 | Across 1,092 pinned KVM boots, retained 16 cached private checks. [Results and trade-offs](../benchmarks/stabilization/README.md#private-wait-probes) include rejected compilation and polling variants. Both kernel binaries, volume and archive reproduced the selected build. KVM and TCG passed 18/18 each. The five host models passed ASan, UBSan, leak and TSan checks with IPC repeated five times. The 4,511 files in artifacts/benchmarks/stabilization/k6.sha256 verified. |
+| U1 | Serial and shell form the recovery console. A cold boot with no optional daemons retained three processes and zero memory regions. The same shell observed probe exit codes 1 and 2, started both services and completed the probe. Backing survived replacement with no handle growth. KVM and TCG passed 18/18 each. Both serial and supervision models passed TSan and ASan, UBSan and leak checks. |
 
 ## Agent handoff
 
-Finish U1 cold boot and recovery checks. Continue with U2 paths before changing the service interfaces. Keep K6 raw archives immutable.
+Group the source and data trees in U2. Compare the release archive and both firmware transports against artifacts/benchmarks/stabilization/u1 before editing protocols.

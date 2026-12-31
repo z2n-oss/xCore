@@ -18,6 +18,11 @@ image policy both at packaging and in the first user process. Bind hardware,
 privileged handles and control badges through a separate trusted
 [policy](../../user/supervisor/policy.hpp).
 
+Reserve a recovery path in the validated graph. Start serial independently
+and allow the shell to depend only on serial. Keep the file service and echo
+probe outside that path. Allocate the [tmpfs backing store](0003-tmpfs-lifetime.md)
+on the first tmpfs launch so an allocation failure leaves init in control.
+
 One event loop drives a [state machine](../../user/supervisor/lifecycle.hpp)
 using the next deadline, IPC and process exit events. Require explicit
 readiness before publishing an endpoint. A one-shot job satisfies a dependency

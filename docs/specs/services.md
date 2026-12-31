@@ -19,6 +19,19 @@ recent outcome, the number of launches, restarts, failures and forced stops.
 A crash records the exception vector. A pending timer reports the remaining
 guest milliseconds.
 
+## Recovery console
+
+Every valid service graph starts `serial` independently and starts `shell`
+after `serial` alone. Both must have `autostart = yes`. The prompt can appear
+while other services are starting. The default `boot-check` job probes tmpfs
+and echo once both report ready. Its result is visible through `svc`.
+
+A console-only manifest can omit tmpfs and echo. To keep them available for
+manual start, set `autostart = no` on both services and on `boot-check`.
+An active job would otherwise activate its inactive prerequisites. Every
+declared unit still needs a valid image in the archive. Init reserves stable
+ports so the running shell can use a service as soon as it becomes ready.
+
 ## Writing a manifest
 
 Edit [boot/services.conf](../../boot/services.conf) and run `xmake`. A
@@ -117,9 +130,11 @@ failure. Invalid boot records or loss of that process stop the system.
 
 Only the active shell has a management badge. An ordinary service can report
 its own readiness. Applications cannot request management operations.
-The [trusted user policy](../../user/supervisor/policy.hpp) assigns device
-ranges and interrupts, retains tmpfs backing storage and grants endpoint
-rights. Each bootstrap role is bound to its matching image. General services
-can use the standard client endpoints. Adding a new hardware role requires
-changing the trusted policy. See [device authority](../adrs/0009-device-authority.md)
+The [trusted user policy](../../user/supervisor/policy.hpp) grants access
+to device ranges, interrupts and endpoints. It allocates tmpfs backing on
+the first launch and retains it for the rest of the boot. Allocation errors
+follow the unit's launch failure policy. Each bootstrap role is bound to its
+matching image. General services can use the standard client endpoints.
+Adding a new hardware role requires changing the trusted policy.
+See [device authority](../adrs/0009-device-authority.md)
 and [the supervision decision](../adrs/0010-supervision.md).

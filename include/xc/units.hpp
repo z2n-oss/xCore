@@ -137,17 +137,20 @@ constexpr bool reserved(const char *image) {
 }
 
 inline const char *check_policy(const Manifest &manifest, const boot::Archive &archive) {
-    constexpr const char *core[] = {"serial", "tmpfs", "echo", "shell"};
-    for (const char *name : core)
-        if (manifest.find(name) < 0)
-            return "missing bootstrap service";
+    const auto serial = manifest.find("serial");
+    const auto shell = manifest.find("shell");
+    if (serial < 0 || shell < 0)
+        return "missing console service";
+    const auto &driver = manifest.units[serial];
+    const auto &console = manifest.units[shell];
+    if (!driver.autostart || driver.after || !console.autostart || console.after != (1u << serial))
+        return "serial must start independently and shell must depend on serial alone";
     for (u32 i = 0; i < manifest.header.count; ++i) {
         const auto &unit = manifest.units[i];
         if (archive.find(unit.image) < 0)
             return "service image missing from boot archive";
         if (profile(unit.name) != Profile::regular) {
-            if (!equal(unit.image, unit.name) || unit.type != Type::daemon || !unit.autostart ||
-                unit.args[0])
+            if (!equal(unit.image, unit.name) || unit.type != Type::daemon || unit.args[0])
                 return "incompatible bootstrap service";
         } else if (reserved(unit.image))
             return "privileged service image cannot be reused";

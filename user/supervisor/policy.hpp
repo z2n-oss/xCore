@@ -36,10 +36,9 @@ class Policy {
   public:
     bool initialize() {
         // Board assignments are part of this trusted user-space policy.
-        auto store = create_memory(tmpfs_pages);
         auto io = claim({Object::io_ports, 0x3f8, 8});
         auto line = claim({Object::interrupt, 4, 1});
-        if (!store || !io || !line)
+        if (!io || !line)
             return false;
         // Build a complete policy before committing any ownership. The bound
         // manager port is acquired last, once every other operation succeeded.
@@ -50,7 +49,6 @@ class Policy {
                 return false;
             created[i] = std::move(*result);
         }
-        storage_ = std::move(*store);
         io_ = std::move(*io);
         irq_ = std::move(*line);
         for (u32 i = manager; i <= echo; ++i)
@@ -58,7 +56,7 @@ class Policy {
         return true;
     }
 
-    i64 start(u32 image, const char *args, const Unit *unit) const {
+    i64 start(u32 image, const char *args, const Unit *unit) {
         Launch spec{};
         spec.image = image;
         if (!copy_string(spec.args, max_args, args))
@@ -73,6 +71,14 @@ class Policy {
             spec.grants[irq] = {irq_.get(), Rights::use, 0};
             break;
         case Profile::filesystem:
+            // Allocation failure belongs to this launch. Once allocated,
+            // init keeps the backing even when an instance exits.
+            if (!storage_) {
+                auto store = create_memory(tmpfs_pages);
+                if (!store)
+                    return i32(store.error());
+                storage_ = std::move(*store);
+            }
             spec.archive = environment().authority;
             spec.grants[storage] = {storage_.get(), Rights::read | Rights::write, 0};
             break;
