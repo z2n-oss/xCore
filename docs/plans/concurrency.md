@@ -39,7 +39,10 @@ to every remaining step, including the thread context and coroutine
 plans. Identify a simpler control and freeze the acceptance workloads
 before adopting a new mechanism. Finish each step with an explicit
 review of the production call graph, ownership boundaries and code
-that can be removed. Carry verified gains and open losses forward.
+that can be removed. Keep a generally effective optimization when
+removing it causes measurable harm. Trace repeatable losses to data
+ownership, movement or algorithmic work and verify the explanation
+before changing policy. Carry verified gains and open losses forward.
 
 Keep a [baseline ledger](../benchmarks/baselines.md) across stages. Record
 the source, binaries, test inputs and host placement before changing the
@@ -228,6 +231,25 @@ and reacquiring assignment. Keep full register capture on the source
 before posting the slot. Release admission before polling and keep
 the ordinary final drain on every idle path.
 
+### C4 experiments on endpoint ownership
+
+1. Start from the selected C2 and C3 builds. Preserve the complete binary
+   message, including bytes beyond the text length. Isolate time spent
+   holding a remote claim after publishing to a peer with no waiter.
+   A pending wake still pins the peer until the assignment transfers.
+2. Compare the current active list with an index in the target mailbox.
+   Keep queued requests FIFO. A disconnection must still complete each
+   origin's unread requests in submission order even after credit reuse.
+   Account for object layout, writes to unrelated origins and teardown.
+3. Measure multiple receivers and clients independently. Compare sharing
+   delivery logic between ordered and local routes with owner-driven
+   drains. A committed prefix cannot be replayed. Each rejected reply
+   consumes a local credit, each accepted reply publishes exactly once
+   and cancellation races must leave no outstanding grants.
+4. Retest both busy and quiet service traffic. Separate the cost of
+   polling from the work it saves. Prioritize releasing claims, avoiding
+   redundant accesses and eliminating shared writes over prediction.
+
 ### Kernel follow-through
 
 - [ ] **C4. Endpoint and IPC.** Establish explicit ownership of listener
@@ -303,7 +325,8 @@ the ordinary final drain on every idle path.
 | Architectural review rule | [ADR-0011](../adrs/0011-simplicity.md) applies to all remaining stages. The local copy, full-ring and backlog branches have been removed from the working implementation. Their measurements remain available. The only callers of the scheduler's conditional acquisition are two host allocation assertions. |
 | C2 deletion review | [288 KVM boots](../benchmarks/coordination/scopes.md#writer-queue-decision) compared three queue layouts after removing two test-only methods. The new blocking writer saves 1,072 text bytes in this build. Host allocation assertions now use the wait callback. IPC, local, quiescence, SMP and request checks passed. IPC and quiescence passed TSan and ASan with UBSan and leak checks. Ten script tests passed. Archived 240 ring-pressure and 165 reclamation boots. Keep the four-CPU interference tail open. |
 | C2 IPC review | [540 KVM boots](../benchmarks/coordination/simplification.md) isolated speculative destination state, conflicting retry budgets, idle polling, credit checks and fixed-size copies. Immediate parking cut independent throughput by 45% at eight CPUs. Fixed message moves slowed Echo with tmpfs in every pair. Keep both rejected variants out of production. |
+| C2 verification and C4 preparation | [702 KVM boots](../benchmarks/coordination/simplification.md#rejecting-invalid-input-once) isolated the freeze boundary and copy implementation. Four-CPU pair throughput and service tails need follow-up. An [injected supervisor delay](../verification.md#fork-and-supervisor-progress) reproduced transient process slot pressure on both kernels. The revised guest passed both delayed runs, the normal volume test and six runs alongside four spinners. A prior 64-run spinner job hit the outer 180-second deadline after 38 complete runs. |
 
 ## Agent handoff
 
-Check validation at the freeze boundary, a single bounded retry policy and generic message copying. Freeze a candidate before independent validation. The C3 slot scan remains experimental until capacity and retirement are exact. T3 and T4 follow C3.
+Keep proven general improvements during the deletion review. Compare explicit reply identity with a second participant publication. Check held-out traffic only after selection. C3 task creation, self migration and retirement precede T3, T4 and C4.

@@ -5,8 +5,8 @@
 - Run `xmake lint` for [clang-format](.clang-format) and [clang-tidy](.clang-tidy). Keep pointers right-aligned (`Type *name`).
 - Use KVM for guest development tests. Run the relevant checks and reuse results for byte-identical artifacts with unchanged test inputs. TCG is a fallback.
 - Preserve [performance baselines](docs/benchmarks/baselines.md). Compare with the previous stage and earlier best results. Investigate, optimize and retest repeatable losses before accepting a change.
-- Follow [ADR-0011](docs/adrs/0011-simplicity.md). Remove work and shared state first. Never specialize production code for a benchmark, CPU count, test topology or fixed traffic pattern. Share semantics across paths.
-- Isolate the value of each cache, predictor, synchronization primitive and special path. Prefer the simpler design for comparable results. Validate on held-out workloads and finish each stage with a deletion and coupling review.
+- Follow [ADR-0011](docs/adrs/0011-simplicity.md). Improve algorithms, data layout and ownership first. Never specialize code or tune constants to a benchmark, CPU count, topology or traffic pattern. Share semantics across paths.
+- Isolate each cache, predictor, synchronization primitive and special path. Preserve proven general gains. Require evidence for removals too. Prefer simpler designs at comparable performance. Validate independently and review coupling and redundant work at each stage.
 - Prefer RAII for ownership and rollback. Keep explicit transfers at resource boundaries.
 - Start with the [documentation map](docs/README.md). Save decisions, progress, and check results as you work so others can resume without the chat.
 - Keep reader guides separate from agent instructions. Label agent-only sections and handoff notes explicitly.

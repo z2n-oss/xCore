@@ -79,3 +79,58 @@ with both message variants. This repeats the
 [earlier result](scopes.md#message-delivery-under-the-endpoint-claims).
 Keep the assignment independent of thread locality and queue occupancy.
 Check a single general copy loop before closing this comparison.
+
+## Rejecting invalid input once
+
+[450 boots](validation/channels.csv) cover four alternating orders of
+the seven workloads plus separate IPC and interference lock profiles.
+`hintguard`, `minimalguard` and `creditcheck` repeat fullhint, onebudget
+and shorter. Two candidates on creditcheck bind the wait policy to
+the frozen prefix. `frozenop` represents an invalid operation with an
+out-of-range count. `validop` returns a C++ result and gives both
+routes a valid prefix. Invalid individual entries still follow ordered
+delivery. Both remove duplicate call checks on retries.
+
+| Four CPUs | hintguard | minimalguard | creditcheck | frozenop | validop |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Independent rate in millions | 5.57 | 4.43 | 5.49 | 5.04 | 4.32 |
+| [Mixed IPC p99](validation/contend.csv) | 35,285 | 36,863 | 38,730 | 45,760 | 42,192 |
+| [RPC p99 during churn](validation/interference.csv) | 9,718 | 10,154 | 9,909 | 9,823 | 10,502 |
+| Kernel text, bytes | 109,494 | 108,998 | 108,982 | 108,838 | 109,174 |
+
+The C++ result avoids keeping an invalid state after construction.
+It also lost four-CPU independent throughput and mixed IPC time in all
+four pairs against hintguard. The same drop in independent throughput
+appeared in minimalguard, which still validates at each attempt.
+The four-CPU grant result ran in the opposite direction for minimalguard
+and creditcheck. At two and eight CPUs validop's independent rate was
+within 3% of the control. At eight CPUs the
+[Echo and tmpfs interval](validation/streams.csv) rose 2.1% across all
+four pairs. Recheck the extra out-of-line call for the caller's domain
+and the cost of copying the fixed payload. The carrier type by itself
+does not explain the change.
+
+## General copying with frozen input
+
+[252 KVM boots](generalcopy/channels.csv) repeat two orders on two, four
+and eight CPUs. Add the RPC test without the unrelated creator (`solo`)
+and omit the shared word relay. `copyctrl`, `copylimit` and `copyfreeze`
+repeat hintguard, minimalguard and validop. `onedirect` uses the shared
+short-copy loop for every message on copylimit. `valinline` and `valboth`
+apply it to messages, then also to queued events on copyfreeze.
+
+| Four CPUs | copyctrl | copyfreeze | valinline | valboth |
+| --- | ---: | ---: | ---: | ---: |
+| Independent rate in millions | 5.39 | 4.13 | 6.18 | 5.16 |
+| [RPC rate without churn](generalcopy/solo.csv) in millions | 2.08 | 2.09 | 1.87 | 1.65 |
+| [Mixed p99](generalcopy/contend.csv) | 45,865 | 44,543 | 36,811 | 51,684 |
+| [Echo and tmpfs](generalcopy/streams.csv) in millions of ticks | 12.57 | 12.41 | 12.68 | 12.33 |
+| Kernel text, bytes | 109,494 | 109,174 | 109,974 | 110,070 |
+
+The new controller repeated the independent drop for copyfreeze at four
+CPUs. Using the short loop for the fixed message beat that control in
+both pairs and improved the mixed tail. However, four-CPU solo traffic
+lost both pairs with all three explicit loop variants. The additional
+change to the queued event further widened the loss. There is no
+justification for a special queued copy here. Compare ordinary assignment
+and the shared loop again with the redundant owner call removed.

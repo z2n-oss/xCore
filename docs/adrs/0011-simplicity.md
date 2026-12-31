@@ -23,20 +23,27 @@ authority, publication, cancellation and cleanup common to fast and
 fallback paths. Check immutable input once. Recheck state that can
 actually change across a failed claim or a dropped guard.
 
-Production code must never branch on a benchmark, the number of CPUs
-in a test, a test topology or a presumed traffic pattern. The actual
+Use benchmarks to locate bottlenecks and test an explanation. Choose
+algorithms and representations that remove the underlying cost across
+workloads. Never specialize production logic or fit constants to a
+benchmark, CPU count, topology or traffic pattern. The actual
 hardware capabilities, resource limits and current ownership still
 govern correctness. Use the [measurement policy](../benchmarks/baselines.md)
 before adding a cache, prediction, synchronization primitive or special
 path. Remove one mechanism at a time. Show a repeatable benefit over
-the simpler control and establish its cost elsewhere. Comparable
-results favor deletion. A spin, retry or poll budget needs a progress
+the simpler control and establish its cost elsewhere. Apply the same
+standard to removing a working optimization. Keep a generally useful
+mechanism when independent measurements show a material benefit. Favor
+the simpler design when outcomes are comparable. Code size alone cannot
+justify a regression. A spin, retry or poll budget needs a progress
 argument, an exit path and evidence about useful work and wasted CPU.
 
 Freeze the design before evaluating independent workloads. Preserve
 the previous and historical best baselines. Compare throughput, latency
 distributions, per-client progress, memory and CPU use, and the code and
-states that need maintaining. Diagnose and retest repeatable losses.
+states that need maintaining. Trace repeatable losses to work done,
+data movement or synchronization. Test the proposed cause in isolation,
+then verify a general fix under independent load.
 Report any necessary compromise with the measured benefit, cost,
 alternatives and affected workloads.
 

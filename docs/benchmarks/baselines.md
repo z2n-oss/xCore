@@ -48,6 +48,15 @@ Include a zero or immediate-fallback control for optional spinning.
 Count retries, useful wakeups and waiting time. A lower hit count can
 be preferable if it leaves CPU time for the producer.
 
+Review removal with the same care as addition. Keep the working version
+as a paired control. Identify which data structure, computation, copy
+or ownership transfer explains a repeatable loss. Check the mechanism
+against counters or an independent implementation. Keep a justified
+optimization when removing it has a material general cost. A useful
+example is [bounded retry and polling](coordination/simplification.md).
+Selecting a constant from the fastest point of a sweep gives no
+evidence that it will generalize.
+
 Separate discovery workloads from acceptance. Freeze independent
 inputs and expected checks before selecting a design. Reserve different
 batch sizes, concurrency, contention, placement and traffic distributions
