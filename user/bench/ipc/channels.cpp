@@ -718,7 +718,7 @@ bool stress(Team &team, u32 cpus) {
 } // namespace
 
 int app_main(const abi::Startup &startup) {
-    const auto cpus = statistics().cpus;
+    const auto cpus = cpu_count();
     const auto shared = equal(startup.args, "fanin grants");
     const auto fan = shared || equal(startup.args, "fanin");
     const auto grants = shared || equal(startup.args, "grants");

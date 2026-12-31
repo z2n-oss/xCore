@@ -75,7 +75,7 @@ inline int run() {
     }
     Text<320> row;
     row.append("BASE PASS cpus=")
-        .decimal(statistics().cpus)
+        .decimal(cpu_count())
         .append(" samples=")
         .decimal(samples)
         .append(" loops=")

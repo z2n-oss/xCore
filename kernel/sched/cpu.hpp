@@ -38,6 +38,13 @@ struct alignas(64) Cpu {
     static unsigned active_count();
     static void sample(abi::Statistics &out);
 
+    [[nodiscard]] static Result<abi::CpuStatistics> sample_one(u64 index) {
+        if (index >= arch::cpu_count())
+            return std::unexpected(Status::invalid);
+        const auto &cpu = owners_[index];
+        return abi::CpuStatistics{cpu.switches.read(), cpu.ticks.read()};
+    }
+
     static u64 load_hint(unsigned cpu) {
         const auto &owner = owners_[cpu];
         return owner.pressure_.hint(owner.posted);

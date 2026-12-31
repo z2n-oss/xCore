@@ -613,6 +613,21 @@ void replacement() {
     require(!Cpu::load_hint(0), "stale replacement credit");
 }
 
+void cpu_samples() {
+    using namespace kernel;
+    using sched::Cpu;
+    const auto before = Cpu::sample_one(0);
+    Cpu::local().switches.add(1ull << 35);
+    Cpu::local().ticks.add(1ull << 44);
+    const auto after = Cpu::sample_one(0);
+    require(before && after && after->switches - before->switches == 1ull << 35 &&
+                after->timer_irqs - before->timer_irqs == 1ull << 44,
+            "truncated CPU sample");
+    require(Cpu::sample_one(arch::cpu_count()) == std::unexpected(Status::invalid) &&
+                Cpu::sample_one(1ull << 32) == std::unexpected(Status::invalid),
+            "sampled an offline CPU or truncated its index");
+}
+
 void bounded_admission() {
     using namespace kernel;
     auto &domain = scheduler_lock.domain;
@@ -804,6 +819,7 @@ int main() {
     bounded_admission();
     ordered_bucket();
     replacement();
+    cpu_samples();
     publication();
     reuse();
     parking();

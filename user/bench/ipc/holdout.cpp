@@ -371,7 +371,7 @@ bool exercise(Trace trace, Text<448> &summary) {
 } // namespace
 
 int app_main(const abi::Startup &startup) {
-    const auto cpus = statistics().cpus;
+    const auto cpus = cpu_count();
     const auto mask = affinity();
     const auto name = startup.args[0];
     if (cpus < 2 || cpus > capacity || name < 'a' || name > 'f' || startup.args[1] || !mask ||

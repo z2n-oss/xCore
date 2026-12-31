@@ -154,6 +154,7 @@ bool peers() {
     Lane lanes[2]{{0, progress}, {1, progress}};
     Thread threads[2];
     const auto before = statistics();
+    const auto first = cpu_statistics(0);
     if (threads[0].start(worker, &lanes[0], 1) != Status::ok)
         return false;
     if (threads[1].start(worker, &lanes[1], 1) != Status::ok) {
@@ -171,10 +172,11 @@ bool peers() {
             return false;
         }
     }
+    const auto last = cpu_statistics(0);
     const auto after = statistics();
     return lanes[0].tp && lanes[1].tp && lanes[0].tp != lanes[1].tp && progress[0] == rounds &&
-           progress[1] == rounds && after.preemptions > before.preemptions &&
-           after.timer_irqs[0] > before.timer_irqs[0];
+           progress[1] == rounds && after.preemptions > before.preemptions && first && last &&
+           last->timer_irqs > first->timer_irqs;
 }
 
 // Each normal wait has to block. A changed word means a peer failed.
@@ -264,7 +266,7 @@ bool fork_state() {
 }
 
 bool exercise(u64 mask) {
-    if (statistics().cpus < 2 || !mask || mask >> abi::max_cpus || set_affinity(2) != Status::ok)
+    if (cpu_count() < 2 || !mask || mask >> abi::max_cpus || set_affinity(2) != Status::ok)
         return false;
     ScopeExit restore{[&] { (void)set_affinity(mask); }};
     if (!peers() || marker) {

@@ -386,7 +386,7 @@ void report_handles(Handles &team, u32 cpus, u64 elapsed, bool siblings) {
 }
 
 int siblings() {
-    const auto cpus = statistics().cpus;
+    const auto cpus = cpu_count();
     auto storage = Mapping::allocate(align_up(sizeof(Handles)) / page_size);
     if (!storage || cpus < 2 || cpus > abi::max_cpus) {
         line("SIBLINGS FAIL stage=setup");
@@ -435,7 +435,7 @@ int siblings() {
 }
 
 template <class Group, class Work, class Report> int run(Work work, Report summary) {
-    const auto cpus = statistics().cpus;
+    const auto cpus = cpu_count();
     auto object = create_memory(align_up(sizeof(Group)) / page_size);
     if (cpus < 2 || cpus > abi::max_cpus || !object) {
         line("PARALLEL FAIL stage=setup");

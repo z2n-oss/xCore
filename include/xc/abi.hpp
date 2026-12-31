@@ -121,6 +121,7 @@ enum class Call : u64 {
     publish_port,
     notify,
     task_limits,
+    cpu_stats,
 };
 
 inline constexpr usize grant_count = 8;
@@ -191,10 +192,11 @@ struct TlsImage {
     u64 address, initialized, size, alignment;
 };
 
-// The kernel writes only this value in a page shared read-only by every
-// process. It advances at the same granularity as native wait deadlines.
+// Shared read-only by every process. Uptime advances at native wait
+// granularity. The online set is fixed before the first user entry.
 struct Clock {
     u64 uptime_ms;
+    u32 cpus;
 };
 
 struct Startup {
@@ -327,11 +329,14 @@ struct Statistics {
     u64 demand_faults, cow_copies, forks;
     u64 tlb_batches, tlb_targets, tlb_acknowledged, tlb_departures, tlb_ipis, tlb_full;
     u64 tlb_drains, tlb_drain_targets;
-    u64 switches[max_cpus];
-    u64 timer_irqs[max_cpus];
     u32 cpus;
     u32 parallel_peak, kernel_parallel_peak;
     u64 ipc_grants;
+};
+
+// A sample of one CPU at query time, independent of the aggregate cut.
+struct CpuStatistics {
+    u64 switches, timer_irqs;
 };
 } // namespace abi
 } // namespace xc

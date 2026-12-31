@@ -106,24 +106,26 @@ bool switching() {
         return false;
     while (!__atomic_load_n(&ready, __ATOMIC_ACQUIRE))
         yield();
-    const auto before = statistics();
+    const auto before = cpu_statistics(0);
+    const auto start_ms = clock_ms();
     const auto start = benchmark::timestamp();
     __atomic_store_n(&ready, 2, __ATOMIC_RELEASE);
     for (unsigned i = 0; i < yields; ++i)
         yield();
     const auto elapsed = benchmark::timestamp() - start;
-    const auto after = statistics();
-    const auto switches = after.switches[0] - before.switches[0];
+    const auto interval_ms = clock_ms() - start_ms;
+    const auto after = cpu_statistics(0);
     auto result = other.join();
-    if (!switches || !result || *result)
+    if (!before || !after || after->switches <= before->switches || !result || *result)
         return false;
+    const auto switches = after->switches - before->switches;
     Text<152> output;
     output.append("scheduler cpu=0 yields_per_thread=")
         .decimal(yields)
         .append(" switches=")
         .decimal(switches)
         .append(" guest_ms=")
-        .decimal(after.uptime_ms - before.uptime_ms)
+        .decimal(interval_ms)
         .append(" tsc_per_switch=")
         .decimal(elapsed / switches);
     line(output.c_str());

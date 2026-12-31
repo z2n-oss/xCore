@@ -137,7 +137,7 @@ struct Trial {
 };
 
 inline int measure(bool remote) {
-    const auto cpus = statistics().cpus;
+    const auto cpus = cpu_count();
     if (cpus < 2 || cpus > abi::max_cpus || set_affinity(1) != Status::ok || cpu() ||
         !Trial{}.run(cpus, remote ? cpus - 1 : 0)) {
         line("THREADLIFE FAIL");

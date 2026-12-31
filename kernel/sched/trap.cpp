@@ -25,6 +25,17 @@ Resume system_call(Cpu &local, arch::Frame &frame) {
     case Call::clock:
         frame.rax = now();
         return Resume::ready(frame);
+    case Call::cpu_stats: {
+        const auto sample = Cpu::sample_one(frame.rdi);
+        if (!sample) {
+            frame.rax = result(sample.error());
+            return Resume::ready(frame);
+        }
+        frame.rax = 0;
+        frame.rsi = sample->switches;
+        frame.rdx = sample->timer_irqs;
+        return Resume::ready(frame);
+    }
     case Call::get_thread_pointer:
         frame.rax = thread.bases.pointer();
         return Resume::ready(frame);

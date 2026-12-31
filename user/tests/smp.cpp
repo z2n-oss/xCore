@@ -177,6 +177,10 @@ bool preemption() {
     if (cpu() != 0)
         return false;
     const auto before = statistics();
+    const auto start0 = cpu_statistics(0), start1 = cpu_statistics(1);
+    if (before.cpus != cpu_count() || !start0 || !start1 ||
+        cpu_statistics(before.cpus) != std::unexpected(Status::invalid))
+        return false;
     Spinner spinners[3]{};
     Thread threads[3];
     unsigned started = 0;
@@ -191,14 +195,15 @@ bool preemption() {
     for (unsigned i = 0; i < started; ++i)
         if (!threads[i].join() || !spinners[i].count)
             ok = false;
+    const auto end0 = cpu_statistics(0), end1 = cpu_statistics(1);
     const auto after = statistics();
-    return ok && after.preemptions > before.preemptions && after.parallel_peak >= 2 &&
-           after.timer_irqs[0] > before.timer_irqs[0] && after.timer_irqs[1] > before.timer_irqs[1];
+    return ok && after.preemptions > before.preemptions && after.parallel_peak >= 2 && end0 &&
+           end1 && end0->timer_irqs > start0->timer_irqs && end1->timer_irqs > start1->timer_irqs;
 }
 } // namespace
 
 int app_main(const abi::Startup &info) {
-    const auto cpus = statistics().cpus;
+    const auto cpus = cpu_count();
     if (cpus < 2 || cpus > abi::max_cpus || !preemption()) {
         line("FAIL preemption");
         return 1;

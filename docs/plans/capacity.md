@@ -139,6 +139,8 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.5 boot directory** XCA2 validates one sorted directory. A host repack added 4,097 names. A host model using real ELF data covered 260 loaded modules, cyclic dependencies and allocation and seal rollback. Placing the scratch file index first touched one page instead of two for three modules at 42, 305 and 4,139 entries. Dense chains through 260 modules touched the same page counts. The model measures host residency only. The loader-only KVM archive placed 257 extra entries before the programs. Boot, runtime, service and tmpfs contracts passed, as did KVM loader, EFI, volume, RAM and service recovery. The supervisor driver preserved all 50 seed-one checksums. Analyzer diagnostics prompted an explicit nonzero benchmark precondition and element construction in service storage. Targeted clang-tidy passed. Repeat the full project check after the CPU migration.
 
+**P0.5 statistics** Separated full-width per-CPU samples from the exact aggregate result. The shared clock supplies the online count. The host test covered counters past bit 32 and rejected out-of-range IDs before narrowing. The local contract, 8-CPU SMP and volume passed. The Shell still prints one line per CPU.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -147,4 +149,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes variable CPU statistics, userspace storage and explicit multiword affinity. The writable tmpfs and shared-page policy still need their own capacity work.
+Next work includes sizing private and shared user workloads from the actual participants, then CPU mask and scheduler storage migration.

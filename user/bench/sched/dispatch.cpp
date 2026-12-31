@@ -340,7 +340,7 @@ bool exercise(Team &team) {
 } // namespace
 
 int app_main(const abi::Startup &startup) {
-    const auto cpus = statistics().cpus;
+    const auto cpus = cpu_count();
     const auto original = affinity();
     const auto scenario = equal(startup.args, "move")       ? Scenario::move
                           : equal(startup.args, "transfer") ? Scenario::transfer

@@ -40,6 +40,10 @@ inline i64 invoke(abi::Call operation, u64 a, u64 b, u64 c, u64 d) {
 template <class T> u64 address(T *ptr) {
     return reinterpret_cast<u64>(ptr);
 }
+
+inline const abi::Clock &clock_page() {
+    return *reinterpret_cast<const abi::Clock *>(environment().clock_address);
+}
 } // namespace detail
 
 inline Status as_status(i64 value) {
@@ -47,8 +51,11 @@ inline Status as_status(i64 value) {
 }
 
 inline u64 clock_ms() {
-    const auto *clock = reinterpret_cast<const abi::Clock *>(environment().clock_address);
-    return __atomic_load_n(&clock->uptime_ms, __ATOMIC_ACQUIRE);
+    return __atomic_load_n(&detail::clock_page().uptime_ms, __ATOMIC_ACQUIRE);
+}
+
+inline unsigned cpu_count() {
+    return detail::clock_page().cpus;
 }
 
 inline unsigned cpu() {
@@ -107,6 +114,15 @@ inline abi::Statistics statistics() {
     abi::Statistics value{};
     detail::invoke(abi::Call::stats, detail::address(&value));
     return value;
+}
+
+[[nodiscard]] inline Result<abi::CpuStatistics> cpu_statistics(u32 index) {
+    abi::CpuStatistics sample{};
+    const auto rc =
+        detail::invoke_registers(abi::Call::cpu_stats, index, sample.switches, sample.timer_irqs);
+    if (rc < 0)
+        return std::unexpected(Status(rc));
+    return sample;
 }
 
 [[noreturn]] inline void exit_process(i32 code) {

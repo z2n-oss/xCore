@@ -166,6 +166,7 @@ bool run() {
     const auto port = service(Slot::echo);
     u64 attributes{}, range{};
     abi::Statistics stats{};
+    const auto cpus = cpu_count();
     if (!series.measure(
             "describe",
             [&] {
@@ -177,9 +178,7 @@ bool run() {
             }) ||
         !series.measure(
             "stats", [&] { return invoke(Call::stats, detail::address(&stats)); },
-            [&](i64 v) {
-                return !v && stats.cpus && stats.cpus <= abi::max_cpus && stats.threads;
-            }))
+            [&](i64 v) { return !v && stats.cpus && stats.cpus == cpus && stats.threads; }))
         return false;
 
     u32 word = 0;

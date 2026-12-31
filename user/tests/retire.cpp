@@ -239,7 +239,7 @@ const char *run(UniqueHandle &listener, u32 cpus, u32 &round) {
 
 int app_main(const abi::Startup &) {
     const auto mask = affinity();
-    const auto cpus = statistics().cpus;
+    const auto cpus = cpu_count();
     auto listener = create_channel();
     u32 finished{};
     Thread watchdog;

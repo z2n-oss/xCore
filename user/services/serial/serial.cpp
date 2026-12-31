@@ -71,7 +71,7 @@ class Console {
     // successful second read fails the test with UD2. Revocation requires #GP.
     [[noreturn]] void revoke_io(abi::ReplyToken token) {
         const auto owner = cpu();
-        const auto cpus = statistics().cpus;
+        const auto cpus = cpu_count();
         if (cpus < 2 || set_affinity(1ull << owner) != Status::ok)
             __builtin_trap();
         uart_.interrupts(false, false);

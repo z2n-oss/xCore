@@ -13,6 +13,7 @@ void Cpu::initialize() {
 }
 
 void configure_scheduler(abi::Clock &clock) {
+    clock.cpus = arch::cpu_count();
     sched::clock_page = &clock;
     Cpu::initialize();
 }
@@ -30,9 +31,7 @@ void Cpu::sample(abi::Statistics &out) {
     out.uptime_ms = now();
     for (unsigned i = 0; i < out.cpus; ++i) {
         auto &cpu = owners_[i];
-        out.timer_irqs[i] = cpu.ticks.read();
-        out.switches[i] = cpu.switches.read();
-        out.context_switches += out.switches[i];
+        out.context_switches += cpu.switches.read();
         out.preemptions += cpu.preemptions.read();
         out.ipc_local += cpu.local_wakes.read();
         out.ipc_remote += cpu.remote_wakes.read();

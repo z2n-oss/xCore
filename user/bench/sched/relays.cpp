@@ -224,7 +224,7 @@ bool report(Team &team, Team &alias, u64 elapsed) {
 } // namespace
 
 int app_main(const abi::Startup &) {
-    const auto cpus = statistics().cpus;
+    const auto cpus = cpu_count();
     auto object = create_memory(align_up(sizeof(Team)) / page_size);
     if (cpus < 2 || cpus > abi::max_cpus || !object) {
         line("RELAYS FAIL stage=setup");

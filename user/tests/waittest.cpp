@@ -67,9 +67,12 @@ class Waiters {
         // FIFO turn without preemption before inspecting those phases.
         const auto start = clock_ms();
         do {
-            const auto before = statistics().timer_irqs[0];
+            const auto before = cpu_statistics(0);
             yield();
-            if (statistics().timer_irqs[0] != before)
+            const auto after = cpu_statistics(0);
+            if (!before || !after)
+                return false;
+            if (after->timer_irqs != before->timer_irqs)
                 continue;
             bool started = true;
             for (unsigned i = 0; i < used_; ++i) {

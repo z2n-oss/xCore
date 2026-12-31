@@ -378,13 +378,18 @@ class Shell {
             .decimal(s.tlb_drain_targets);
         line(text.c_str());
         for (unsigned i = 0; i < s.cpus; ++i) {
+            const auto sample = cpu_statistics(i);
+            if (!sample) {
+                report(sample.error());
+                return;
+            }
             text.clear();
             text.append("cpu")
                 .decimal(i)
                 .append(" switches=")
-                .decimal(s.switches[i])
+                .decimal(sample->switches)
                 .append(" ticks=")
-                .decimal(s.timer_irqs[i]);
+                .decimal(sample->timer_irqs);
             line(text.c_str());
         }
     }
@@ -494,7 +499,7 @@ class Shell {
     void interact() {
         Text<100> text;
         text.append("\nxCore  |  x86_64  |  ")
-            .decimal(statistics().cpus)
+            .decimal(cpu_count())
             .append(" CPUs\n"
                     "Type 'help' for commands.\n");
         print(text.c_str());

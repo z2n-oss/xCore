@@ -146,7 +146,7 @@ i32 run(void *argument) {
 } // namespace
 
 int app_main(const abi::Startup &) {
-    const auto cpus = statistics().cpus;
+    const auto cpus = cpu_count();
     const auto original = affinity();
     if (!original || cpus < 2 || cpus > abi::max_cpus || set_affinity(1) != Status::ok) {
         line("DEADLINES FAIL stage=setup");

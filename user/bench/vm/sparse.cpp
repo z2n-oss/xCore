@@ -266,7 +266,7 @@ int app_main(const abi::Startup &startup) {
         line("usage: sparse [stride]");
         return 1;
     }
-    const auto cpus = statistics().cpus;
+    const auto cpus = cpu_count();
     auto object = create_memory(pages);
     auto control = create_memory(align_up(sizeof(Team)) / page_size);
     if (cpus < 2 || cpus > abi::max_cpus || !object || !control) {

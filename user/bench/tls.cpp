@@ -84,7 +84,7 @@ bool exercise() {
     const auto rings = current_rings();
     if (tp <= 0 || id <= 0 || !rings.submissions || !rings.completions || cpu())
         return false;
-    Series series{statistics().cpus};
+    Series series{cpu_count()};
     return series.run(
                "empty", [tp] { return control(tp); }, tp) &&
            series.run("get", pointer, tp) &&

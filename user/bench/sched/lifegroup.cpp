@@ -190,7 +190,7 @@ bool run(Group &group, const Population &initial, u64 &elapsed) {
 }
 
 bool exercise() {
-    const auto cpus = statistics().cpus;
+    const auto cpus = cpu_count();
     if (cpus < 2 || cpus > abi::max_cpus || set_affinity(1) != Status::ok || !pinned(0))
         return false;
     const auto initial = population(false);

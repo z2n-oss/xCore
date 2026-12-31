@@ -276,7 +276,7 @@ bool run(Trial &trial, u64 &elapsed) {
 } // namespace
 
 int app_main(const abi::Startup &startup) {
-    const auto cpus = statistics().cpus;
+    const auto cpus = cpu_count();
     const auto mask = affinity();
     const auto solo = equal(startup.args, "solo");
     if (!mask || cpus < 2 || cpus > abi::max_cpus || (!solo && *startup.args) || !pin(0)) {
