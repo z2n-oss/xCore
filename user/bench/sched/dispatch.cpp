@@ -1,3 +1,4 @@
+#include "bench/affinity.hpp"
 #include "bench/array.hpp"
 #include "bench/measure.hpp"
 #include "client/console.hpp"
@@ -27,6 +28,7 @@ struct Team {
     static constexpr u32 stop = 1u << 31;
     u32 cpus;
     Scenario scenario;
+    benchmark::Affinity allowed{benchmark::Affinity::all()};
 
     bool moving() const { return scenario == Scenario::move; }
 
@@ -143,11 +145,9 @@ bool migrate(Worker &worker, u64 tid) {
     u32 idle{};
     for (u32 i = 0; i < moves; ++i) {
         const auto target = (worker.index / 2 + i + 1) % team.cpus;
-        const auto mask = 1ull << target;
         const auto tag = (u64(tid) << 32) | i;
         marker = tag;
-        if (team.stopped() || set_affinity(mask) != Status::ok || cpu() != target ||
-            affinity() != mask)
+        if (team.stopped() || pin_cpu(target) != Status::ok || !benchmark::pinned(target))
             return team.fail("migration");
         if (i % 4 == 0) {
             if (wait_word(idle, 0, 1) != Status::timeout || wake_word(idle) != 0)
@@ -160,8 +160,7 @@ bool migrate(Worker &worker, u64 tid) {
         ++worker.completed;
     }
 
-    const auto all = (1ull << team.cpus) - 1;
-    if (set_affinity(all) != Status::ok)
+    if (team.allowed.apply() != Status::ok)
         return team.fail("unpin");
     if (!team.meet(worker.index, 2))
         return false;
@@ -169,7 +168,7 @@ bool migrate(Worker &worker, u64 tid) {
         const auto tag = (u64(tid) << 32) | (moves + i);
         marker = tag;
         yield();
-        if (marker != tag || thread_id() != tid || cpu() >= team.cpus || affinity() != all)
+        if (marker != tag || thread_id() != tid || cpu() >= team.cpus || !team.allowed.current())
             return team.fail("unbound state");
         ++worker.yields;
     }
@@ -184,8 +183,7 @@ bool transfer(Worker &worker, u64 tid) {
     const auto home = worker.index / 2, next = (home + 1) % team.cpus;
     auto *times = team.samples.data() + worker.index * trips;
     const auto move_to = [](u32 target) {
-        const auto mask = 1ull << target;
-        return set_affinity(mask) == Status::ok && cpu() == target && affinity() == mask &&
+        return pin_cpu(target) == Status::ok && benchmark::pinned(target) &&
                xc::detail::invoke(abi::Call::core) == target;
     };
     for (u32 i = 0; i < trips; ++i) {
@@ -209,7 +207,7 @@ i32 run(void *argument) {
     const auto tid = thread_id();
     const auto core = worker.index / 2;
     marker = tid;
-    if (!tid || cpu() != core || affinity() != (1ull << core)) {
+    if (!tid || !benchmark::pinned(core)) {
         team.fail("initial affinity");
         return 1;
     }
@@ -248,12 +246,11 @@ bool spread(Team &team) {
     if (!peers || !seen)
         return team.fail("spread storage");
     ScopeExit stop{[&] { __atomic_store_n(&load.done, 1, __ATOMIC_RELEASE); }};
-    const auto all = (1u << team.cpus) - 1;
     for (unsigned i = 1; i < team.cpus; ++i)
         if (peers[i].start(work, &load, 1) != Status::ok)
             return team.fail("spread start");
     for (unsigned i = 1; i < team.cpus; ++i)
-        if (set_affinity(all, peers[i].id()) != Status::ok)
+        if (team.allowed.apply(peers[i].id()) != Status::ok)
             return team.fail("spread affinity");
     const auto until = clock_ms() + watchdog_ms;
     for (u32 i = 1; i < team.cpus; ++i)
@@ -280,7 +277,7 @@ bool exercise(Team &team) {
     workers[0] = {&team, 0};
     for (u32 i = 1; i < count; ++i) {
         workers[i] = {&team, i};
-        if (helpers[i].start(run, &workers[i], 1ull << (i / 2)) != Status::ok) {
+        if (helpers[i].start_on(run, &workers[i], i / 2) != Status::ok) {
             team.fail("create");
             break;
         }
@@ -350,17 +347,17 @@ bool exercise(Team &team) {
 
 int app_main(const abi::Startup &startup) {
     const auto cpus = cpu_count();
-    const auto original = affinity();
+    const benchmark::Affinity original;
     const auto scenario = equal(startup.args, "move")       ? Scenario::move
                           : equal(startup.args, "transfer") ? Scenario::transfer
                                                             : Scenario::alternate;
     Team team{cpus, scenario};
-    if (!original || cpus < 2 || cpus > abi::max_cpus || set_affinity(1) != Status::ok) {
+    if (!original || cpus < 2 || set_affinity(1) != Status::ok) {
         line("DISPATCH FAIL stage=setup");
         return 1;
     }
-    ScopeExit restore{[&] { (void)set_affinity(original); }};
-    if (!team.samples || !team.pairs) {
+    ScopeExit restore{[&] { (void)original.apply(); }};
+    if (!team.samples || !team.pairs || !team.allowed) {
         line("DISPATCH FAIL stage=storage");
         return 1;
     }

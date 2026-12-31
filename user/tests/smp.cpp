@@ -1,3 +1,5 @@
+#include "affinity.hpp"
+#include "bench/affinity.hpp"
 #include "bench/array.hpp"
 #include "client/console.hpp"
 #include "protocol/echo.hpp"
@@ -66,7 +68,7 @@ i32 worker(void *argument) {
     const auto id = lane.cpu;
     lane.tp = thread_pointer();
     lane.ring = detail::address(current_rings().submissions);
-    const auto valid = cpu() == id && affinity() == (1ull << id) &&
+    const auto valid = benchmark::pinned(id) &&
                        detail::address(__builtin_thread_pointer()) == lane.tp &&
                        detail::address(payload) % (2 * page_size) == 0 &&
                        !payload[page_size + 72] && marker == 0x11223344 && !trace.value;
@@ -108,9 +110,9 @@ i32 worker(void *argument) {
             return 4;
     }
     const auto other = (id + 1) % g.cpus;
-    if (set_affinity(1ull << other) != Status::ok || cpu() != other ||
-        thread_pointer() != lane.tp || detail::address(current_rings().submissions) != lane.ring ||
-        marker != 4000 + id || trace.value != 5000 + id || payload[page_size + 72] != id + 1)
+    if (pin_cpu(other) != Status::ok || cpu() != other || thread_pointer() != lane.tp ||
+        detail::address(current_rings().submissions) != lane.ring || marker != 4000 + id ||
+        trace.value != 5000 + id || payload[page_size + 72] != id + 1)
         return 5;
     return communicate(id) ? 0 : 6;
 }
@@ -126,7 +128,7 @@ bool run_group(unsigned cpus) {
         auto &lane = group.lanes[started];
         lane.group = &group;
         lane.cpu = started;
-        if (workers[started].start(worker, &lane, 1ull << started) != Status::ok)
+        if (workers[started].start_on(worker, &lane, started) != Status::ok)
             break;
     }
     {
@@ -173,10 +175,10 @@ i32 spin(void *ptr) {
 }
 
 bool preemption() {
-    const auto original = affinity();
-    if (set_affinity(1) != Status::ok)
+    const benchmark::Affinity original;
+    if (!original || set_affinity(1) != Status::ok)
         return false;
-    ScopeExit restore{[&] { (void)set_affinity(original); }};
+    ScopeExit restore{[&] { (void)original.apply(); }};
     if (cpu() != 0)
         return false;
     const auto before = statistics();
@@ -188,7 +190,7 @@ bool preemption() {
     Thread threads[3];
     unsigned started = 0;
     for (; started < 3; ++started)
-        if (threads[started].start(spin, &spinners[started], 1ull << (started % 2)) != Status::ok)
+        if (threads[started].start_on(spin, &spinners[started], started % 2) != Status::ok)
             break;
     // CPU 0 must preempt two non-yielding threads to run this caller again.
     sleep_ms(50);
@@ -206,8 +208,10 @@ bool preemption() {
 } // namespace
 
 int app_main(const abi::Startup &info) {
+    if (equal(info.args, "affinity"))
+        return affinity_test::run();
     const auto cpus = cpu_count();
-    if (cpus < 2 || cpus > abi::max_cpus || !preemption()) {
+    if (cpus < 2 || !preemption()) {
         line("FAIL preemption");
         return 1;
     }

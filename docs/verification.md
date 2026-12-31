@@ -50,6 +50,10 @@ and public header in isolation with its freestanding Clang search paths.
 | `system/volume` | Two CPUs, separate files, shell and tmpfs operations, recovery, preemption, SMP stress, measurement and a second clean boot |
 | `system/efi` | Four CPUs, embedded boot resources, heap page recovery, fork during finalization, callback exit, late TLS, parallel work and reclamation |
 | `system/smp` | Eight CPUs, cross-CPU posting, translation revocation, migration and parallel stress |
+| `system/topology` | Nine CPUs, physical IPI delivery, affinity inheritance and concurrent migration |
+| `system/wide` | 65 CPUs and 512 MiB, word boundaries, invalid sets, fork, remote changes and last-CPU scheduling |
+| `topology-contracts/xapic` | Enabled MADT records, physical ID limits and destination masks |
+| `system/ram` | High physical memory, page-table root above 4 GiB and COW in a 5 GiB guest |
 | `system/loader` | Truncated and incompatible ELF files, missing interpreter or library, a missing symbol and an invalid relocation, followed by valid launches |
 
 The test and benchmark drivers run one guest at a time in each build

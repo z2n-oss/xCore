@@ -10,33 +10,30 @@ using namespace sched;
 alignas(64) constinit TaskLock scheduler_lock;
 
 namespace {
-u32 idle_target(u32 eligible) {
-    for (; eligible; eligible &= eligible - 1)
-        if (Cpu::parked(__builtin_ctz(eligible)))
-            return eligible & -eligible;
-    return 0;
+unsigned idle_target(const Affinity &eligible) {
+    return eligible.first_if([](unsigned cpu) { return Cpu::parked(cpu); });
 }
 
 unsigned choose(const Thread &thread, Cpu &local) {
-    const auto mask = u32(thread.affinity);
-    if (!(mask & (mask - 1)))
-        return __builtin_ctz(mask);
+    const auto &eligible = thread.affinity;
+    if (const auto single = eligible.only(); single != Affinity::none)
+        return single;
     // A client and its service usually alternate. Leave them on the
     // CPU that just sent the request unless it has a backlog.
-    if (thread.phase == Phase::event && (mask & (1u << local.id())) &&
+    if (thread.phase == Phase::event && eligible.contains(local.id()) &&
         Cpu::load_hint(local.id()) <= 1)
         return local.id();
-    if (auto idle = idle_target(mask))
-        return __builtin_ctz(idle);
-    auto best = unsigned(__builtin_ctz(mask));
-    auto load = Cpu::load_hint(best);
-    for (auto bits = mask & (mask - 1); load && bits; bits &= bits - 1) {
-        const auto i = unsigned(__builtin_ctz(bits));
-        if (const auto other = Cpu::load_hint(i); other < load) {
+    if (const auto idle = idle_target(eligible); idle != Affinity::none)
+        return idle;
+    auto best = Affinity::none;
+    u64 load = ~u64{};
+    eligible.first_if([&](unsigned cpu) {
+        if (const auto other = Cpu::load_hint(cpu); other < load) {
             load = other;
-            best = i;
+            best = cpu;
         }
-    }
+        return load == 0;
+    });
     return best;
 }
 
@@ -109,7 +106,7 @@ void reconsider_ready(Cpu &local, TaskGuard &state) {
         // A ready thread pins its process. Control of other CPUs does
         // not freeze posters, so protect this owner before moving it.
         state.cover(Owner{p});
-        if (p.life == Life::running && (thread->affinity & (1ull << local.id())))
+        if (p.life == Life::running && thread->affinity.contains(local.id()))
             continue;
         if (!local.ready.erase(*thread))
             panic("control request without an assignment");
@@ -161,10 +158,10 @@ Assignment sched::resume_peer(Thread &peer, Cpu &local, Assignment requested) {
     peer.detach();
     unsigned target = peer.cpu;
     if (requested == Assignment::replace_local && !local.ready.count() &&
-        (peer.affinity & (1ull << local.id())))
+        peer.affinity.contains(local.id()))
         target = local.id();
-    else if (!(peer.affinity & (1ull << target)))
-        target = __builtin_ctzll(peer.affinity);
+    else if (!peer.affinity.contains(target))
+        target = peer.affinity.first();
     if (ipc)
         (target == local.id() ? local.local_wakes : local.remote_wakes).add();
     const auto actual = target == local.id() ? requested : Assignment::additional;
@@ -205,7 +202,7 @@ enum class Rotation : u8 { keep, rotate, donate };
 
 bool runnable(const Thread &thread, const Process &process, const Cpu &local) {
     return process.life == Life::running && thread.phase == Phase::scheduled &&
-           (thread.affinity & (1ull << local.id()));
+           thread.affinity.contains(local.id());
 }
 
 Resume keep_current(Cpu &local, arch::Frame &frame, SwitchLocks &locks) {
@@ -227,8 +224,9 @@ Resume reschedule(Cpu &local, arch::Frame *frame, Process *p, SwitchLocks &locks
     // Complete migration only after saving the live register file. Reap
     // can drop scheduler state, so recheck the caller after each batch.
     for (;;) {
-        if (current && (!runnable(*current, *p, local) ||
-                        (rotation == Rotation::donate && idle_target(current->affinity)))) {
+        if (current &&
+            (!runnable(*current, *p, local) ||
+             (rotation == Rotation::donate && idle_target(current->affinity) != Affinity::none))) {
             local.current = nullptr;
             unassign(*current, *p, local);
             const bool retiring = current->phase == Phase::retiring;
@@ -339,8 +337,8 @@ Resume sched::end_slice(Cpu &local, arch::Frame &frame, SliceEnd cause) {
     local.admit();
     const bool expired = !timer || expire_local(local);
     // Donate at most one task per quantum. Only the owner sees its FIFO.
-    const bool balance = timer && current && local.ready.count() &&
-                         idle_target(__atomic_load_n(&current->affinity, __ATOMIC_ACQUIRE));
+    const bool balance =
+        timer && current && local.ready.count() && idle_target(current->affinity) != Affinity::none;
     if (!current && expired && !local.ready.count() && park_empty(local))
         return parked(local);
     if (!balance && expired && !local.changes.pending()) {

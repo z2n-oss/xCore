@@ -10,7 +10,7 @@ inline constexpr auto threadlife_fields =
 inline auto threadlife_sample(std::string_view text, uint64_t cpus, bool remote) {
     constexpr uint64_t samples = 256;
     const auto elapsed = field(text, " elapsed_tsc=");
-    require(cpus >= 2 && cpus <= 8 && field(text, " cpus=") == cpus &&
+    require(cpus >= 2 && field(text, " cpus=") == cpus &&
                 field(text, " target=") == (remote ? cpus - 1 : 0) &&
                 field(text, " samples=") == samples && field(text, " probes=") == samples &&
                 elapsed,
@@ -47,7 +47,7 @@ inline auto lifegroup_sample(std::string_view text, uint64_t cpus) {
     const auto elapsed = field(text, " elapsed_tsc=");
     const auto slowest = field(text, " slowest_tsc=");
     const auto rate = field(text, " lifetimes_per_gtsc=");
-    require(cpus >= 2 && cpus <= 8 && field(text, " cpus=") == cpus && rounds == 256 &&
+    require(cpus >= 2 && field(text, " cpus=") == cpus && rounds == 256 &&
                 completed == cpus * rounds && least && least <= rounds && elapsed &&
                 rate == completed * 1000000000ull / elapsed,
             "incomplete concurrent thread lifetimes");

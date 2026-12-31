@@ -1,3 +1,4 @@
+#include "bench/affinity.hpp"
 #include "bench/array.hpp"
 #include "bench/layout.hpp"
 #include "bench/measure.hpp"
@@ -92,15 +93,14 @@ u64 tag(u64 source_pid, u32 destination, u32 round) {
 }
 
 bool relay(Team &team, Team &alias, u32 id, u64 &elapsed) {
-    const auto original = affinity();
-    const auto mask = 1ull << id;
-    if (!original || set_affinity(mask) != Status::ok)
+    const benchmark::Affinity original;
+    if (!original || pin_cpu(id) != Status::ok)
         return team.fail(id, "pin");
     ScopeExit restore{[&] {
-        if (set_affinity(original) != Status::ok)
+        if (original.apply() != Status::ok)
             team.fail(id, "restore");
     }};
-    if (cpu() != id || affinity() != mask)
+    if (!benchmark::pinned(id))
         return team.fail(id, "affinity");
 
     // Adjacent pairs pass one token. With an odd CPU count the last
@@ -174,7 +174,7 @@ bool relay(Team &team, Team &alias, u32 id, u64 &elapsed) {
         } else if (!send(round)) {
             return false;
         }
-        if (cpu() != id || affinity() != mask)
+        if (!benchmark::pinned(id))
             return team.fail(id, "migration", round);
     }
     return team.meet(id, 2, elapsed);
@@ -232,7 +232,7 @@ int app_main(const abi::Startup &) {
     const auto counts = layout.reserve<Counts>(cpus);
     const auto samples = layout.reserve<u64>(cpus / 2 * rounds);
     auto object = create_memory(layout.pages());
-    if (cpus < 2 || cpus > abi::max_cpus || !object) {
+    if (cpus < 2 || !object) {
         line("RELAYS FAIL stage=setup");
         return 1;
     }

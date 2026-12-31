@@ -323,13 +323,22 @@ void residency_storage() {
     budget = 1;
     require(table.create() && free_count() + 1 == before, "inline residency allocation");
     table.destroy();
-    for (unsigned count : {65u, 128u, 255u, 257u}) {
+
+    // One root, one tail slab and up to four directly indexed pages.
+    struct Case {
+        unsigned cpus, frames;
+    };
+
+    constexpr Case cases[]{{65, 2}, {128, 2}, {255, 2}, {256, 2}, {257, 3}, {65536, 6}};
+    for (const auto [count, frames] : cases) {
         online = count;
-        budget = 1;
-        require(!table.create() && !table.root() && free_count() == before,
-                "failed residency growth kept its root");
-        budget = 2;
-        require(table.create() && free_count() + 2 == before, "residency segment allocation");
+        for (unsigned i = 0; i < frames; ++i) {
+            budget = i;
+            require(!table.create() && !table.root() && free_count() == before,
+                    "failed residency growth kept its root");
+        }
+        budget = frames;
+        require(table.create() && free_count() + frames == before, "residency segment allocation");
         table.residents.enter(count - 1);
         require(table.residents.readers(), "lost high CPU residency");
         table.residents.leave(count - 1);

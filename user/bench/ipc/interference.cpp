@@ -1,3 +1,4 @@
+#include "bench/affinity.hpp"
 #include "bench/array.hpp"
 #include "bench/layout.hpp"
 #include "bench/measure.hpp"
@@ -16,12 +17,10 @@ u32 observe(const u32 &word) {
     return __atomic_load_n(&word, __ATOMIC_ACQUIRE);
 }
 
-bool pinned(u32 core) {
-    return cpu() == core && affinity() == (1ull << core);
-}
+using benchmark::pinned;
 
 bool pin(u32 core) {
-    return set_affinity(1ull << core) == Status::ok && pinned(core);
+    return pin_cpu(core) == Status::ok && pinned(core);
 }
 
 struct alignas(64) Lane {
@@ -94,7 +93,7 @@ struct Trial {
         };
         u32 target = cpus < 4 ? 0 : 1;
         Thread thread;
-        if (thread.start(worker, &target, 1ull << target) != Status::ok)
+        if (thread.start_on(worker, &target, target) != Status::ok)
             return fail("worker start");
         const auto tid = thread.id();
         const auto status = thread.join();
@@ -279,13 +278,13 @@ bool run(Trial &trial, u64 &elapsed) {
 
 int app_main(const abi::Startup &startup) {
     const auto cpus = cpu_count();
-    const auto mask = affinity();
+    const benchmark::Affinity mask;
     const auto solo = equal(startup.args, "solo");
-    if (!mask || cpus < 2 || cpus > abi::max_cpus || (!solo && *startup.args) || !pin(0)) {
+    if (!mask || cpus < 2 || (!solo && *startup.args) || !pin(0)) {
         line("INTERFERENCE FAIL stage=configuration");
         return 1;
     }
-    ScopeExit restore{[&] { (void)set_affinity(mask); }};
+    ScopeExit restore{[&] { (void)mask.apply(); }};
     const auto pairs = cpus < 4 ? 1u : (cpus - 2) / 2;
     benchmark::Layout layout{sizeof(Trial)};
     const auto lanes = layout.reserve<Lane>(pairs);

@@ -52,7 +52,10 @@ file uses xCore's own section names. Use `xmake build image` or
 The default accelerator is `auto`. The launcher checks whether it can open
 `/dev/kvm` for reading and writing, and selects KVM with the host CPU model
 when available. Otherwise it uses multi-threaded TCG with the max CPU model.
-You can choose explicitly and run with 2–8 CPUs.
+Use `XCORE_CPUS` to set the count. The xAPIC adapter accepts 2 through
+255 CPUs when all physical APIC IDs are below 255. Firmware, available
+memory and the host can further constrain a particular configuration.
+KVM tests exercise the first two CPU words with 65 virtual CPUs.
 
 ```sh
 XCORE_ACCEL=kvm XCORE_CPUS=4 xmake run image

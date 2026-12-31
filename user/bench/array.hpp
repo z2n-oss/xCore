@@ -33,6 +33,8 @@ template <class T, xc::usize Alignment = alignof(T)> class Array {
 
     T *data() { return data_; }
 
+    const T *data() const { return data_; }
+
     T *begin() { return data_; }
 
     T *end() { return data_ ? data_ + count_ : nullptr; }

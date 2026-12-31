@@ -18,20 +18,19 @@ enum class Phase : u8 { unused, scheduled, event, word, sleep, join, child, exit
 // so a stale deadline cannot observe parts of different waits.
 class WaitState {
   public:
-    static constexpr unsigned no_timer = ~0u;
+    struct alignas(u32) Snapshot {
+        CpuId owner{};
+        u16 bucket : 11 {};
+        bool armed : 1 {};
+        Phase reason : 4 {};
 
-    struct alignas(u64) Snapshot {
-        unsigned owner{no_timer};
-        u16 bucket{};
-        Phase reason{};
-
-        bool armed_on(unsigned cpu) const { return owner == cpu; }
+        bool armed_on(unsigned cpu) const { return armed && owner == cpu; }
 
         Status expiration() const { return reason == Phase::sleep ? Status::ok : Status::timeout; }
     };
 
   private:
-    static_assert(WordWaits::hash_bits <= 16);
+    static_assert(WordWaits::hash_bits <= 11 && u8(Phase::retiring) < 16);
     static_assert(__atomic_always_lock_free(sizeof(Snapshot), nullptr));
     Snapshot state_{};
 
@@ -42,18 +41,15 @@ class WaitState {
         return value;
     }
 
-    void publish(Phase reason, unsigned cpu = no_timer, unsigned bucket = 0) {
-        Snapshot next{cpu, u16(bucket), reason};
-        __atomic_store(&state_, &next, __ATOMIC_RELEASE);
-    }
+    void publish(Snapshot next) { __atomic_store(&state_, &next, __ATOMIC_RELEASE); }
 
     operator Phase() const { return read().reason; }
 
     WaitState &operator=(Phase reason) {
-        publish(reason);
+        publish({.reason = reason});
         return *this;
     }
 };
 
-static_assert(sizeof(WaitState) == sizeof(u64));
+static_assert(sizeof(WaitState) == sizeof(u32));
 } // namespace kernel

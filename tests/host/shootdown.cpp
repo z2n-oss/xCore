@@ -1,4 +1,5 @@
 #include "../../kernel/vm/tlb.hpp"
+#include "task/affinity.hpp"
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -41,6 +42,66 @@ void growth() {
     require(batch.prepare(255) && slabs == 1, "full xAPIC address domain");
     batch.reset();
     require(!slabs, "mask release");
+}
+
+void full_domain() {
+    using kernel::Affinity;
+    static_assert(cpu_id_count == 65536 && Affinity::count(cpu_id_count) == 1024);
+    static_assert(Affinity::valid(cpu_id_count, 1023, 1ull << 63));
+    static_assert(!Affinity::valid(cpu_id_count, 1024, 1));
+    static_assert(!Affinity::valid(65, 1ull << 32, 1));
+    static_assert(!Affinity::valid(65, 1, 2));
+
+    for (const auto cpus : {1u, 64u, 65u, 256u, 257u, 512u, 513u, 65535u, cpu_id_count}) {
+        Affinity a, b;
+        require(a.prepare(cpus) && b.prepare(cpus), "affinity storage");
+        a.allow_all(cpus);
+        unsigned checked = 0;
+        require(a.first_if([&](unsigned cpu) {
+            require(cpu == checked++ && a.contains(cpu), "affinity scan");
+            return false;
+        }) == Affinity::none &&
+                    checked == cpus,
+                "offline CPUs in full affinity");
+        const auto high = cpus - 1;
+        a.select(high / 64, 1ull << (high % 64));
+        b.inherit(a);
+        a.select(0, 1);
+        require(b.first() == high && b.contains(high) && a.first() == 0, "mask alias");
+    }
+
+    for (unsigned available = 0; available < 3; ++available) {
+        budget = available;
+        Affinity set;
+        require(!set.prepare(cpu_id_count) && !slabs, "failed affinity leaked frames");
+    }
+    budget = ~0u;
+    {
+        Affinity draft;
+        require(draft.stage(cpu_id_count, 1024,
+                            [](unsigned i, u64 &word) {
+                                word = 1;
+                                return i != 1023;
+                            }) == Status::fault,
+                "incomplete input accepted");
+    }
+    require(!slabs, "failed affinity copy leaked frames");
+
+    Shootdown batch;
+    require(!batch.prepare(cpu_id_count + 1) && batch.prepare(cpu_id_count), "CPU ID range");
+    batch.enter(0);
+    batch.enter(65535);
+    const auto issue = batch.publish(0, first, 1, [](u64 targets, unsigned base) {
+        require(base == 65472 && targets == (1ull << 63), "last CPU target lost");
+        return 1;
+    });
+    require(issue.local && issue.targets == 1, "last CPU not targeted");
+    deliver(batch, 65535, first, 1, true);
+    require(!batch.finish([] { require(false, "missing high acknowledgement"); }),
+            "spurious high departure");
+    batch.leave(0);
+    batch.leave(65535);
+    batch.reset();
 }
 
 void ranges() {
@@ -220,7 +281,9 @@ void release(u64 pa) {
 
 int main() {
     Shootdown::initialize(513);
+    kernel::Affinity::initialize(513);
     growth();
+    full_domain();
     ranges();
     late_interrupt();
     concurrent();

@@ -1,3 +1,4 @@
+#include "bench/affinity.hpp"
 #include "bench/measure.hpp"
 #include "client/console.hpp"
 #include <xc/heap.hpp>
@@ -281,10 +282,10 @@ bool leaf_tables(bool sparse, Timing &time) {
 }
 
 bool tables() {
-    const auto mask = affinity();
+    const benchmark::Affinity mask;
     if (!mask || set_affinity(1) != Status::ok)
         return false;
-    ScopeExit restore{[&] { (void)set_affinity(mask); }};
+    ScopeExit restore{[&] { (void)mask.apply(); }};
     Timing dense, sparse;
     if (!leaf_tables(false, dense) || !leaf_tables(true, sparse))
         return false;

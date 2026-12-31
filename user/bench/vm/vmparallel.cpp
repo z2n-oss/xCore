@@ -1,3 +1,4 @@
+#include "bench/affinity.hpp"
 #include "bench/array.hpp"
 #include "client/console.hpp"
 #include "bench/measure.hpp"
@@ -79,7 +80,7 @@ template <class Task> bool together(u32 count, Task task) {
     auto enter = [](void *argument) -> i32 {
         auto &p = *static_cast<Participant *>(argument);
         auto &lane = p.lane;
-        if (cpu() != lane.id || affinity() != (1ull << lane.id)) {
+        if (!benchmark::pinned(lane.id)) {
             lane.fail("affinity");
             return 1;
         }
@@ -89,7 +90,7 @@ template <class Task> bool together(u32 count, Task task) {
     auto &main = participants[0].lane;
     for (u32 i = 1; i < count; ++i) {
         participants[i] = {{&team, i}, &task};
-        if (helpers[i].start(enter, &participants[i], 1ull << i) != Status::ok) {
+        if (helpers[i].start_on(enter, &participants[i], i) != Status::ok) {
             main.fail("start");
             break;
         }
@@ -133,7 +134,7 @@ bool churn(u32 id) {
         return *page->data<volatile u64>() == tid && *copy->data<volatile u64>() == ~tid ? i32(tid)
                                                                                          : 0;
     };
-    if (thread.start(job, nullptr, 1ull << id) != Status::ok)
+    if (thread.start_on(job, nullptr, id) != Status::ok)
         return false;
     const auto tid = thread.id();
     auto result = thread.join();
@@ -775,13 +776,12 @@ int run(u32 cpus) {
 
 int app_main(const abi::Startup &startup) {
     const auto cpus = cpu_count();
-    const auto mask = affinity();
-    if (cpus < 2 || cpus > abi::max_cpus || !benchmark::page_stride(cpus) || !mask ||
-        set_affinity(1) != Status::ok) {
+    const benchmark::Affinity mask;
+    if (cpus < 2 || !benchmark::page_stride(cpus) || !mask || set_affinity(1) != Status::ok) {
         line("VMPARALLEL FAIL stage=setup");
         return 1;
     }
-    ScopeExit restore{[&] { (void)set_affinity(mask); }};
+    ScopeExit restore{[&] { (void)mask.apply(); }};
     if (equal(startup.args, "unchanged")) {
         if (shoot::unchanged(cpus))
             return 0;

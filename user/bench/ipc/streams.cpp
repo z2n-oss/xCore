@@ -1,3 +1,4 @@
+#include "bench/affinity.hpp"
 #include "bench/measure.hpp"
 #include "client/console.hpp"
 #include "protocol/echo.hpp"
@@ -126,7 +127,7 @@ template <Slot target> bool batch(Shared &shared, EventLoop &loop, Handle port, 
 template <Slot target> bool client(Shared &shared) {
     constexpr u32 id = target == Slot::echo ? 0 : 1;
     constexpr u32 mask = 1u << id;
-    if (set_affinity(mask) != Status::ok || cpu() != id || affinity() != mask)
+    if (pin_cpu(id) != Status::ok || !benchmark::pinned(id))
         return shared.fail("client affinity");
     EventLoop loop;
     const auto port = service(target);
@@ -145,18 +146,18 @@ template <Slot target> bool client(Shared &shared) {
         return shared.fail("extra reply");
     if (!shared.progress[1 - id].load())
         return shared.fail("no overlap");
-    if (cpu() != id || affinity() != mask)
+    if (!benchmark::pinned(id))
         return shared.fail("migration");
     // Keep exit and address-space reclamation outside the measured interval.
     return shared.signal(mask << 3) && shared.wait(Shared::release);
 }
 
 bool measure(Shared &shared, u64 &elapsed) {
-    const auto original = affinity();
+    const benchmark::Affinity original;
     if (!original || set_affinity(1) != Status::ok)
         return shared.fail("timer affinity");
     ScopeExit restore{[&] {
-        if (set_affinity(original) != Status::ok)
+        if (original.apply() != Status::ok)
             shared.fail("restore affinity");
     }};
     if (!shared.wait(Shared::ready))
@@ -179,7 +180,7 @@ bool measure(Shared &shared, u64 &elapsed) {
 int app_main(const abi::Startup &) {
     const auto cpus = cpu_count();
     auto object = create_memory(1);
-    if (cpus < 2 || cpus > abi::max_cpus || !object) {
+    if (cpus < 2 || !object) {
         line("STREAMS FAIL stage=setup");
         return 1;
     }

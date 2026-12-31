@@ -1,3 +1,4 @@
+#include "bench/affinity.hpp"
 #include "bench/array.hpp"
 #include "bench/layout.hpp"
 #include "bench/measure.hpp"
@@ -106,12 +107,11 @@ u64 tag(u32 id, u32 generation, u32 page) {
 }
 
 bool worker(Team &team, u32 id, u32 cpus, u64 &elapsed) {
-    const auto original = affinity();
-    const auto mask = 1ull << id;
-    if (!original || original >> abi::max_cpus || set_affinity(mask) != Status::ok)
+    const benchmark::Affinity original;
+    if (!original || pin_cpu(id) != Status::ok)
         return team.fail(id, "pin");
-    ScopeExit restore{[&] { (void)set_affinity(original); }};
-    if (cpu() != id || affinity() != mask)
+    ScopeExit restore{[&] { (void)original.apply(); }};
+    if (!benchmark::pinned(id))
         return team.fail(id, "migration");
     auto memory = Mapping::allocate(pages);
     if (!memory)
@@ -224,11 +224,11 @@ Result<Mapping> reserve(u32 pass, u32 count) {
 }
 
 bool reclaim(Returns &team, u32 id, u32 cpus, u64 &elapsed) {
-    const auto original = affinity();
-    if (!original || set_affinity(1ull << id) != Status::ok)
+    const benchmark::Affinity original;
+    if (!original || pin_cpu(id) != Status::ok)
         return team.fail(id, "pin");
     ScopeExit restore{[&] {
-        if (set_affinity(original) != Status::ok)
+        if (original.apply() != Status::ok)
             team.fail(id, "restore");
     }};
     u32 current = id;
@@ -250,7 +250,7 @@ bool reclaim(Returns &team, u32 id, u32 cpus, u64 &elapsed) {
             for (u32 parity = 0; parity < 2; ++parity) {
                 if (pass == mixed && parity) {
                     current = (current + 1) % cpus;
-                    if (set_affinity(1ull << current) != Status::ok)
+                    if (pin_cpu(current) != Status::ok)
                         return team.fail(id, "move");
                 }
                 if (cpu() != current)
@@ -325,11 +325,11 @@ struct Handles : TeamState<1> {
 
 template <unsigned width> bool handles(Handles &team, u32 id, u32 cpus, u64 &elapsed) {
     static_assert(operations % width == 0);
-    const auto original = affinity();
-    if (!original || set_affinity(1ull << id) != Status::ok)
+    const benchmark::Affinity original;
+    if (!original || pin_cpu(id) != Status::ok)
         return team.fail(id, "pin");
     ScopeExit restore{[&] {
-        if (set_affinity(original) != Status::ok)
+        if (original.apply() != Status::ok)
             team.fail(id, "restore");
     }};
     const auto base = id * operations;
@@ -406,7 +406,7 @@ int siblings() {
     benchmark::Layout layout{sizeof(Handles)};
     const auto bind = Handles::columns(layout, cpus);
     auto storage = Mapping::allocate(layout.pages());
-    if (!storage || cpus < 2 || cpus > abi::max_cpus) {
+    if (!storage || cpus < 2) {
         line("SIBLINGS FAIL stage=setup");
         return 1;
     }
@@ -433,7 +433,7 @@ int siblings() {
     u32 next = 1;
     for (; next < cpus; ++next) {
         lanes[next] = {&team, next, cpus};
-        if (workers[next].start(work, &lanes[next], 1ull << next) != Status::ok) {
+        if (workers[next].start_on(work, &lanes[next], next) != Status::ok) {
             team.fail(next, "thread");
             break;
         }
@@ -462,7 +462,7 @@ template <class Group, class Work, class Report> int run(Work work, Report summa
     benchmark::Layout layout{sizeof(Group)};
     const auto bind = Group::columns(layout, cpus);
     auto object = create_memory(layout.pages());
-    if (cpus < 2 || cpus > abi::max_cpus || !object) {
+    if (cpus < 2 || !object) {
         line("PARALLEL FAIL stage=setup");
         return 1;
     }
@@ -500,8 +500,10 @@ template <class Group, class Work, class Report> int run(Work work, Report summa
             }
             children[id] = *pid;
         }
-        const auto mask = affinity();
-        if (!team.aborted() && work(team, 0, cpus, elapsed) && affinity() != mask)
+        const benchmark::Affinity mask;
+        if (!mask)
+            team.fail(0, "affinity");
+        if (!team.aborted() && work(team, 0, cpus, elapsed) && !mask.current())
             team.fail(0, "restore");
     }
     if (team.aborted()) {

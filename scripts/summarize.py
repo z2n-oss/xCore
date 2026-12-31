@@ -79,7 +79,7 @@ def drain_rows(prefix, cpus, acquired):
 def lifegroup_runs(serial, cpus, runs):
     # Timing CSVs omit the warmup. Lock profiles contain no guest measurements.
     lines = [line for line in serial.splitlines() if line.startswith("LIFEGROUP PASS ")]
-    require(2 <= cpus <= 8 and len(lines) == runs, "missing concurrent lifetime run")
+    require(cpus >= 2 and len(lines) == runs, "missing concurrent lifetime run")
     for line in lines:
         row = {key: int(value) for key, value in re.findall(r"\b(\w+)=(\d+)\b", line)}
         require(row["cpus"] == cpus and row["rounds"] == 256 and

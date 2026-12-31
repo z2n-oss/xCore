@@ -1,3 +1,4 @@
+#include "bench/affinity.hpp"
 #include "bench/array.hpp"
 #include "bench/measure.hpp"
 #include "client/console.hpp"
@@ -89,7 +90,7 @@ struct Team {
     // Each secondary worker announces exactly once per phase and then
     // sleeps. CPU 0 measures the interval from release to the last arrival.
     bool meet(u32 id, u32 step) {
-        if (cpu() != id || affinity() != (1ull << id))
+        if (!benchmark::pinned(id))
             return fail("affinity");
         const auto target = step * (count - 1);
         if (id) {
@@ -251,12 +252,12 @@ i32 failure(void *argument) {
 
 int app_main(const abi::Startup &) {
     const auto cpus = cpu_count();
-    const auto original = affinity();
-    if (cpus < 2 || cpus > abi::max_cpus || !original || set_affinity(1) != Status::ok) {
+    const benchmark::Affinity original;
+    if (cpus < 2 || !original || set_affinity(1) != Status::ok) {
         line("CONTEND FAIL stage=setup");
         return 1;
     }
-    ScopeExit restore{[&] { (void)set_affinity(original); }};
+    ScopeExit restore{[&] { (void)original.apply(); }};
     Team team{cpus};
     benchmark::Array<Thread> threads(cpus);
     if (!team.workers || !team.ipc || !team.yielding || !team.waking || !threads) {
@@ -267,7 +268,7 @@ int app_main(const abi::Startup &) {
         auto &worker = team.workers[i];
         worker.team = &team;
         worker.id = i;
-        if (i && threads[i].start(run, &worker, 1ull << i) != Status::ok) {
+        if (i && threads[i].start_on(run, &worker, i) != Status::ok) {
             team.fail("start");
             break;
         }

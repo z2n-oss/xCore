@@ -1,5 +1,5 @@
 #pragma once
-#include "frames.hpp"
+#include "cpu_words.hpp"
 
 namespace kernel::vm {
 // The VM lock serializes writers and entry. Exit follows the CR3 switch
@@ -16,84 +16,32 @@ class Shootdown {
         u64 pending() const { return __atomic_load_n(&targets, __ATOMIC_ACQUIRE); }
     };
 
-    // One inline word covers small machines. A larger topology
-    // borrows cache-line-sized groups from the frame-backed slab pool.
-    // No growth, reclamation or locking on enter, service or leave.
-    struct Segment {
-        static constexpr unsigned capacity = (64 - sizeof(Segment *)) / sizeof(Word);
-        Segment *next{};
-        Word words[capacity]{};
-    };
-
-    using Segments = Pool<Segment>;
-
-    static void release(Segment *head) {
-        while (head) {
-            auto *old = head;
-            head = head->next;
-            Segments::put(old);
-        }
-    }
-
-    Word first_;
+    CpuWords<Word> words_;
     u64 range_{};
-    using Chain = UniqueResource<Segment *, release>;
-    Chain extra_;
 
     static u64 bit(unsigned cpu) { return u64{1} << (cpu % width); }
 
     static u64 local_bit(unsigned cpu, unsigned base) { return cpu - base < width ? bit(cpu) : 0; }
 
-    Word &word(unsigned cpu) {
-        if (cpu < width)
-            return first_;
-        auto index = cpu / width - 1;
-        auto *group = extra_.get();
-        while (index >= Segment::capacity) {
-            index -= Segment::capacity;
-            group = group->next;
-        }
-        return group->words[index];
-    }
+    Word &word(unsigned cpu) { return words_[cpu / width]; }
 
     template <class Visit> void each(this auto &self, Visit visit) {
-        visit(self.first_, 0);
-        unsigned base = width;
-        for (auto *group = self.extra_.get(); group; group = group->next)
-            for (auto &word : group->words) {
-                visit(word, base);
-                base += width;
-            }
+        const auto n = self.words_.size();
+        for (unsigned i = 0; i < n; ++i)
+            visit(self.words_[i], i * width);
     }
 
   public:
-    static void initialize(unsigned cpus) {
-        if (cpus > width)
-            Segments::initialize(cpus);
-    }
+    static void initialize(unsigned cpus) { CpuWords<Word>::initialize(cpus); }
 
-    // Prepare the entire immutable chain before publishing the root.
-    bool prepare(unsigned cpus) {
-        if (!cpus || extra_)
-            return false;
-        Chain groups;
-        for (unsigned i = 0; i < (cpus - 1) / width; i += Segment::capacity) {
-            auto group = Segments::take();
-            if (!group)
-                return false;
-            group->next = groups.release();
-            groups.reset(group.release());
-        }
-        extra_.reset(groups.release());
-        return true;
-    }
+    bool prepare(unsigned cpus) { return words_.prepare(cpus); }
 
     void reset() {
         each([](const Word &word, unsigned) {
             if (word.readers() || word.pending())
                 panic("busy page table destroyed");
         });
-        extra_.reset();
+        words_.reset();
     }
 
     void enter(unsigned cpu) { __atomic_fetch_or(&word(cpu).active, bit(cpu), __ATOMIC_RELEASE); }

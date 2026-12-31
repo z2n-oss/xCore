@@ -1,4 +1,5 @@
 #pragma once
+#include "bench/affinity.hpp"
 #include "bench/measure.hpp"
 #include "client/console.hpp"
 #include <xc/thread.hpp>
@@ -38,8 +39,7 @@ struct Trial {
             if (!state.await(state.release))
                 return 0;
         }
-        if (cpu() != state.target || affinity() != (1ull << state.target) ||
-            !__builtin_thread_pointer())
+        if (!benchmark::pinned(state.target) || !__builtin_thread_pointer())
             return 0;
         return i32(thread_id());
     }
@@ -48,7 +48,7 @@ struct Trial {
         Handshake state{.target = target};
         Thread child;
         const auto start = timestamp();
-        if (child.start(worker<probe>, &state, 1ull << target) != Status::ok)
+        if (child.start_on(worker<probe>, &state, target) != Status::ok)
             return false;
         const auto created = timestamp();
         const auto id = child.id();
@@ -138,7 +138,7 @@ struct Trial {
 
 inline int measure(bool remote) {
     const auto cpus = cpu_count();
-    if (cpus < 2 || cpus > abi::max_cpus || set_affinity(1) != Status::ok || cpu() ||
+    if (cpus < 2 || set_affinity(1) != Status::ok || cpu() ||
         !Trial{}.run(cpus, remote ? cpus - 1 : 0)) {
         line("THREADLIFE FAIL");
         return 1;

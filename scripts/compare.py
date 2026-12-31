@@ -32,7 +32,7 @@ def boot(directory, tag, cpus, pins, workload, driver, firmware, cpu):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("variants", nargs="+", type=Path, help="trusted local capture directories")
-    parser.add_argument("--cpus", nargs="+", type=int, choices=range(2, 9), default=[2, 4, 8])
+    parser.add_argument("--cpus", nargs="+", type=int, default=[2, 4, 8])
     parser.add_argument("--pin", nargs="+", type=int, required=True, help="ordered host CPU IDs")
     parser.add_argument("--tags", nargs="+", default=["a", "b"], help="one tag per boot series")
     parser.add_argument("--mask-fsgsbase", nargs="+", type=Path, default=[], metavar="DIR",
@@ -40,6 +40,8 @@ def main():
     parser.add_argument("--timings", nargs="+", default=[])
     parser.add_argument("--locks", nargs="+", default=[], help="profile once in the first series")
     args = parser.parse_args()
+    if min(args.cpus) < 2:
+        parser.error("each comparison requires at least two guest CPUs")
     firmware = Path(os.getenv("XCORE_OVMF", "/usr/share/edk2/x64/OVMF.4m.fd"))
     if not firmware.is_file():
         parser.error("set XCORE_OVMF to an x86-64 OVMF image")

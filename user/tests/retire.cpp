@@ -1,3 +1,4 @@
+#include "bench/affinity.hpp"
 #include "client/console.hpp"
 #include "protocol/echo.hpp"
 #include <xc/objects.hpp>
@@ -9,7 +10,7 @@ constexpr u32 rounds = 12, turns = 3, per_worker = 2 * turns;
 constexpr u64 timeout_ms = 5000;
 
 bool pin(u32 core) {
-    return set_affinity(1ull << core) == Status::ok && cpu() == core;
+    return pin_cpu(core) == Status::ok && cpu() == core;
 }
 
 Message ping(u64 pid, u64 tid, u32 sequence) {
@@ -106,9 +107,8 @@ struct Session {
     static i32 worker(void *arg) {
         auto &s = *static_cast<Session *>(arg);
         const auto id = thread_id();
-        if (s.previous &&
-            (s.previous == id || set_affinity(1ull << s.home, s.previous) != Status::invalid ||
-             detail::invoke(abi::Call::join, s.previous) != i32(Status::invalid)))
+        if (s.previous && (s.previous == id || pin_cpu(s.home, s.previous) != Status::invalid ||
+                           detail::invoke(abi::Call::join, s.previous) != i32(Status::invalid)))
             exit_process(16);
         if (!s.exchange(s.previous != 0))
             exit_process(17);
@@ -130,7 +130,7 @@ struct Session {
         if (!pin(home))
             exit_process(19);
         Thread sibling, task;
-        if (sibling.start(stop, this, 1ull << peer) != Status::ok ||
+        if (sibling.start_on(stop, this, peer) != Status::ok ||
             task.start(worker, this) != Status::ok)
             exit_process(20);
         const auto id = task.id();
@@ -238,7 +238,7 @@ const char *run(UniqueHandle &listener, u32 cpus, u32 &round) {
 } // namespace
 
 int app_main(const abi::Startup &) {
-    const auto mask = affinity();
+    const benchmark::Affinity mask;
     const auto cpus = cpu_count();
     auto listener = create_channel();
     u32 finished{};
@@ -250,15 +250,14 @@ int app_main(const abi::Startup &) {
             exit_process(125);
         return 0;
     };
-    if (!mask || cpus < 2 || cpus > abi::max_cpus || !listener ||
-        watchdog.start(expire, &finished) != Status::ok) {
+    if (!mask || cpus < 2 || !listener || watchdog.start(expire, &finished) != Status::ok) {
         line("RETIRE FAIL stage=configuration");
         return 1;
     }
     ScopeExit restore{[&] {
         __atomic_store_n(&finished, 1, __ATOMIC_RELEASE);
         wake_word(finished);
-        (void)set_affinity(mask);
+        (void)mask.apply();
     }};
     u32 round{};
     Text<160> text;

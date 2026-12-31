@@ -81,10 +81,22 @@ class ConditionVariable {
     }
 };
 
-inline u64 affinity(u64 id = 0) {
-    if (!id)
+inline u64 affinity_word(u32 index, u64 id = 0) {
+    if (!id && !index)
         return __atomic_load_n(&current_rings().completions->thread.affinity, __ATOMIC_ACQUIRE);
-    return detail::invoke(abi::Call::affinity, id, 0);
+    return detail::invoke(abi::Call::affinity, id, 0, index);
+}
+
+inline u64 affinity(u64 id = 0) {
+    return affinity_word(0, id);
+}
+
+inline Status set_affinity_words(const u64 *words, u32 count, u64 id = 0) {
+    return as_status(detail::invoke(abi::Call::affinity_set, id, detail::address(words), count));
+}
+
+inline Status pin_cpu(u32 target, u64 id = 0) {
+    return as_status(detail::invoke(abi::Call::affinity, id, u64{1} << (target % 64), target / 64));
 }
 
 inline Status set_affinity(u64 mask, u64 id = 0) {
@@ -102,6 +114,18 @@ class Thread {
     void *argument_{};
     u64 id_{};
 
+    [[nodiscard]] Status create(Entry entry, void *argument, u64 mask, u32 index) {
+        if (!entry || id_)
+            return Status::invalid;
+        entry_ = entry;
+        argument_ = argument;
+        auto id = detail::invoke(abi::Call::thread_create, detail::address(trampoline),
+                                 detail::address(this), mask, index);
+        if (id > 0)
+            id_ = id;
+        return as_status(id);
+    }
+
     [[noreturn]] static void trampoline(Thread *self, abi::Submissions *sq,
                                         const abi::Completions *cq) {
         detail::run_thread(self->entry_, self->argument_, {sq, cq});
@@ -118,15 +142,11 @@ class Thread {
     }
 
     [[nodiscard]] Status start(Entry entry, void *argument = nullptr, u64 mask = 0) {
-        if (!entry || id_)
-            return Status::invalid;
-        entry_ = entry;
-        argument_ = argument;
-        auto id = detail::invoke(abi::Call::thread_create, detail::address(trampoline),
-                                 detail::address(this), mask ? mask : affinity());
-        if (id > 0)
-            id_ = id;
-        return as_status(id);
+        return create(entry, argument, mask, 0);
+    }
+
+    [[nodiscard]] Status start_on(Entry entry, void *argument, u32 target) {
+        return create(entry, argument, u64{1} << (target % 64), target / 64);
     }
 
     [[nodiscard]] Result<i32> join() {

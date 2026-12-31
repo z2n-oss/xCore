@@ -413,6 +413,17 @@ void run(const Config &config) {
         invalid_images(guest);
     } else if (config.mode == "services") {
         services(guest);
+    } else if (config.mode == "topology" || config.mode == "wide") {
+        const auto count = std::stoul(config.cpus);
+        const auto output = guest.expect("smp affinity", "AFFINITY PASS cpus=" + config.cpus);
+        require(field(output, " words=") == (count + 63) / 64 &&
+                    field(output, " bit63=") == (count >= 64) &&
+                    field(output, " cross_word=") == (count > 64),
+                "missing affinity coverage");
+        if (config.mode == "topology")
+            guest.expect("dispatch move", "DISPATCH MOVE PASS cpus=" + config.cpus);
+        require(field(guest.command("stats"), "cpu" + std::to_string(count - 1) + " switches="),
+                "last CPU was never scheduled");
     } else if (config.mode == "population") {
         const auto before = guest.command("stats");
         const auto output = guest.expect("population", "POPULATION PASS");

@@ -94,6 +94,7 @@ enum class Call : u64 {
     get_thread_pointer,
     join,
     affinity,
+    affinity_set,
     self,
     core,
     yield,
@@ -128,7 +129,6 @@ inline constexpr usize grant_count = 8;
 inline constexpr usize depth = 16;
 inline constexpr usize max_text = 152;
 inline constexpr usize max_args = 160;
-inline constexpr usize max_cpus = 8;
 
 struct Resource {
     Object kind;
@@ -202,6 +202,7 @@ struct Clock {
 struct Startup {
     u64 pid;
     u32 image;
+    bool fsgsbase;
     u64 archive;
     u64 archive_bytes;
     u64 clock_address;
@@ -212,7 +213,6 @@ struct Startup {
     Handle authority;
     Handle handles[grant_count];
     char args[max_args];
-    bool fsgsbase;
 };
 
 struct Message {
@@ -303,7 +303,7 @@ struct alignas(64) Submissions {
 // The current thread can read each field independently without a trap.
 struct alignas(64) ThreadInfo {
     u64 id;
-    u32 cpu;
+    CpuId cpu;
     u64 affinity;
 };
 

@@ -66,7 +66,8 @@ for individual checks and performance measurements.
 ## Project status
 
 xCore is in early development. The native ABI can change. The current target
-is QEMU q35 with UEFI and 2–8 virtual CPUs. Persistent storage, networking,
+is QEMU q35 with UEFI. KVM checks cover 2 through 8 virtual CPUs and
+[boundary cases at 9 and 65](docs/verification.md). Persistent storage, networking,
 graphics, POSIX compatibility and physical hardware support are future work.
 The [libc plan](docs/plans/libc.md) describes the next runtime milestones.
 

@@ -12,6 +12,10 @@ using i32 = int32_t;
 using i64 = int64_t;
 using usize = size_t;
 
+// Logical IDs include zero. The population needs one more value than an ID.
+using CpuId = u16;
+inline constexpr unsigned cpu_id_count = 1u << (sizeof(CpuId) * 8);
+
 inline constexpr usize page_size = 4096;
 
 constexpr usize align_down(usize n, usize a = page_size) {

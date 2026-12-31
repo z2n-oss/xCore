@@ -1,3 +1,4 @@
+#include "bench/affinity.hpp"
 #include "bench/array.hpp"
 #include "bench/layout.hpp"
 #include "bench/measure.hpp"
@@ -103,9 +104,7 @@ struct Team {
     }
 };
 
-bool pinned(u32 core) {
-    return cpu() == core && affinity() == (1ull << core);
-}
+using benchmark::pinned;
 
 struct Channel {
     Team &team;
@@ -230,7 +229,7 @@ struct Channel {
         if (!info || info->resource.kind != Object::port || info->rights != Rights::send ||
             info->badge || client == server)
             return team.fail("inherited endpoint");
-        if (set_affinity(1ull << id) != Status::ok || !pinned(id))
+        if (pin_cpu(id) != Status::ok || !pinned(id))
             return team.fail("client affinity");
         return true;
     }
@@ -338,7 +337,7 @@ struct Channel {
             return 0;
         };
         Thread worker;
-        if (worker.start(consume, &accepted, 1ull << 1) != Status::ok)
+        if (worker.start_on(consume, &accepted, 1) != Status::ok)
             return team.fail("receiver start");
         const auto joined = worker.join();
         if (!joined || *joined)
@@ -354,7 +353,7 @@ struct Channel {
 
 bool pair(Team &team, u32 id, Mode mode) {
     const auto core = mode == Mode::cross ? (id + 1) % team.cpus : id;
-    if (set_affinity(1ull << core) != Status::ok || !pinned(core))
+    if (pin_cpu(core) != Status::ok || !pinned(core))
         return team.fail("server affinity");
     auto listener = create_channel();
     if (!listener)
@@ -392,11 +391,11 @@ bool run(Team &team, Mode mode, u64 &elapsed) {
     }
     if (mode == Mode::cancel)
         return true;
-    const auto original = affinity();
+    const benchmark::Affinity original;
     if (!original || set_affinity(1) != Status::ok)
         return team.fail("timer affinity");
     ScopeExit restore{[&] {
-        if (set_affinity(original) != Status::ok)
+        if (original.apply() != Status::ok)
             team.fail("restore affinity");
     }};
     if (!team.wait(ready) || !pinned(0))
@@ -451,7 +450,7 @@ bool fan_in(Team &team, u64 &elapsed) {
     if (!children || !next)
         return team.fail("fan-in storage");
     auto listener = create_channel();
-    const auto original = affinity();
+    const benchmark::Affinity original;
     if (!listener || !original || set_affinity(1) != Status::ok)
         return team.fail("fan-in server");
     const auto server = environment().pid;
@@ -459,7 +458,7 @@ bool fan_in(Team &team, u64 &elapsed) {
         for (auto pid : children)
             if (pid)
                 team.reap(pid);
-        if (set_affinity(original) != Status::ok)
+        if (original.apply() != Status::ok)
             team.fail("restore affinity");
     }};
     for (u32 i = 0; i < team.cpus; ++i) {
@@ -545,7 +544,7 @@ template <bool server> bool exchange(Channel &c, u32 cpus) {
         // and the following cross-CPU requests share a single enter call.
         const bool remote = !server && (!turn || (turn & 1));
         const auto core = (turn / 2 + unsigned(remote)) % cpus;
-        if (set_affinity(1ull << core) != Status::ok || !pinned(core))
+        if (pin_cpu(core) != Status::ok || !pinned(core))
             return team.fail("migration");
         if constexpr (!server) {
             if (turn % 8 == 5)
@@ -729,7 +728,7 @@ int app_main(const abi::Startup &startup) {
     const auto cross = fan || grants || equal(startup.args, "cross");
     const auto cancel = equal(startup.args, "cancel");
     const auto stressing = equal(startup.args, "stress");
-    if ((startup.args[0] && !cross && !cancel && !stressing) || cpus < 2 || cpus > abi::max_cpus) {
+    if ((startup.args[0] && !cross && !cancel && !stressing) || cpus < 2) {
         line("CHANNELS FAIL stage=configuration");
         return 1;
     }

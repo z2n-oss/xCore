@@ -22,7 +22,8 @@ function main(target, opt)
     local benchmark = profiling or target:name() == "scaling"
     local mode = testing and opt.runargs[1] or target:name()
     local cpus = testing and opt.runargs[2] or os.getenv("XCORE_CPUS") or (profiling and "4" or "2")
-    assert(cpus:match("^[2-8]$"), "use between 2 and 8 CPUs")
+    assert(cpus:match("^[1-9][0-9]*$") and tonumber(cpus) >= 2 and tonumber(cpus) <= 255,
+           "use between 2 and 255 xAPIC CPUs")
     local accel = accelerator()
     local firmware = os.getenv("XCORE_OVMF") or "/usr/share/edk2/x64/OVMF.4m.fd"
     assert(os.isfile(firmware), "set XCORE_OVMF to an x86-64 OVMF firmware file")

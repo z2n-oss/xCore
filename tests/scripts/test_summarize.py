@@ -93,6 +93,16 @@ class ConcurrentLifetimes(unittest.TestCase):
             with self.assertRaises(ValueError):
                 lifegroup_runs(self.sample * (runs - 1), 2, runs)
 
+    def test_large_concurrent_groups(self):
+        for cpus in (9, 64, 65, 255):
+            count = cpus * 256
+            row = (self.sample.replace("cpus=2", f"cpus={cpus}")
+                   .replace("completed=512", f"completed={count}")
+                   .replace("gtsc=512000", f"gtsc={count * 1000}"))
+            lifegroup_runs(row, cpus, 1)
+            with self.assertRaises(ValueError):
+                lifegroup_runs(row, cpus - 1, 1)
+
     def test_bad_warmup(self):
         for old, new in [("completed=512", "completed=511"), ("min_progress=231", "min_progress=0"),
                          ("p95=4100", "p95=7400"), ("gtsc=512000", "gtsc=512001")]:

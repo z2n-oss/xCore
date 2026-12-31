@@ -1,3 +1,4 @@
+#include "bench/affinity.hpp"
 #include "bench/array.hpp"
 #include "bench/layout.hpp"
 #include "bench/measure.hpp"
@@ -69,8 +70,7 @@ struct Team {
 // additions and retain the largest gap per downgrade. Do not include the
 // subsequent permission restoration or a wait for another participant.
 bool observe(Team &team, u32 id) {
-    const auto mask = 1ull << id;
-    if (set_affinity(mask) != Status::ok || cpu() != id || affinity() != mask)
+    if (pin_cpu(id) != Status::ok || !benchmark::pinned(id))
         return team.fail(id, "observer affinity");
     auto *gaps = team.gaps.data() + (id - team.targets - 1) * samples;
     memset(gaps, 0, samples * sizeof(u64));
@@ -114,7 +114,7 @@ struct Resident {
     u32 id;
 
     bool run() {
-        if (cpu() != id || affinity() != (1ull << id))
+        if (!benchmark::pinned(id))
             return team->fail(id, "resident affinity");
         const auto stride = team->stride;
         const auto other = (id + 1) % (team->targets + 1);
@@ -184,7 +184,7 @@ bool exercise(Team &team) {
     auto entry = [](void *arg) -> i32 { return static_cast<Resident *>(arg)->run() ? 0 : 1; };
     for (u32 id = 1; id <= team.targets; ++id) {
         residents[id] = {&team, words, id};
-        if (helpers[id].start(entry, &residents[id], 1ull << id) != Status::ok)
+        if (helpers[id].start_on(entry, &residents[id], id) != Status::ok)
             return team.fail(id, "create");
     }
     if (!measure(team, *page))
@@ -254,17 +254,17 @@ bool report(Team &team, u64 &elapsed) {
 
 int app_main(const abi::Startup &) {
     const auto cpus = cpu_count();
-    const auto original = affinity();
+    const benchmark::Affinity original;
     benchmark::Layout layout{sizeof(Team)};
     const auto peers = layout.reserve<Peer>(cpus);
     const auto gaps = layout.reserve<u64>(cpus > 2 ? (cpus - 2) * samples : 0);
     auto object = create_memory(layout.pages());
-    if (!object || cpus < 2 || cpus > abi::max_cpus || !benchmark::page_stride(cpus) || !original ||
+    if (!object || cpus < 2 || !benchmark::page_stride(cpus) || !original ||
         set_affinity(1) != Status::ok) {
         line("TARGETS FAIL stage=setup");
         return 1;
     }
-    ScopeExit restore{[&] { (void)set_affinity(original); }};
+    ScopeExit restore{[&] { (void)original.apply(); }};
     auto shared = Mapping::map(object->get(), true);
     if (!shared) {
         line("TARGETS FAIL stage=share");

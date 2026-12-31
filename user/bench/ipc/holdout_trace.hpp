@@ -4,7 +4,7 @@
 namespace holdout {
 using namespace xc;
 
-inline constexpr u32 capacity = 8, longest = 257;
+inline constexpr u32 longest = 257;
 
 struct Batch {
     u32 width, shared;
@@ -37,7 +37,9 @@ struct Trace {
             return profile == 4 ? (3 * cpus + 3) / 4 : profile == 5 ? cpus / 2 + 1 : cpus;
         if (profile == 1)
             return max(2, (cpus + 1) / 2);
-        return profile == 2 ? cpus - 1 : min(cpus + 1, capacity);
+        // Profile C freezes its offered load at eight lanes. Other
+        // profiles keep growing with the machine.
+        return profile == 2 ? cpus - 1 : min(cpus + 1, 8);
     }
 
     constexpr u32 client(u32 lane) const {

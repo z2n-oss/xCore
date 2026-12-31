@@ -3,29 +3,28 @@
 #include "ipc/state.hpp"
 #include "index/deadlines.hpp"
 #include "lock.hpp"
+#include "affinity.hpp"
 #include "wait.hpp"
 #include <xc/abi.hpp>
 #include <xc/result.hpp>
 
 namespace kernel {
 struct alignas(64) Thread {
-    static_assert(arch::max_cpus <= 16);
     // A peer needs only this first line to detach and post a waiter.
     WaitState phase;
-    u32 cpu;
+    CpuId cpu;
     bool assigned; // Live registers, a FIFO entry or a pending CPU post.
-    u16 affinity;
     Process *process;
     Waiters *wait_queue;
     Process *waiting_for;
     index::Links<Thread> links; // A waiter, a pending CPU post or a ready entry.
-    u64 word_pa;
+    Affinity affinity;
 
     u64 id;
-    u32 saved_on;
+    CpuId saved_on;
     i32 exit_status;
-    u64 word_va; // Needed for range cancellation, off the wake path.
-    u64 stack_base;
+    u64 word_pa;
+    u64 word_va;
     u64 queue_base;
     arch::ThreadBases bases;
     Thread *joiner;
@@ -50,7 +49,7 @@ static_assert(offsetof(Thread, id) == 64);
 static_assert(sizeof(Thread) <= page_size);
 
 Thread *find_thread(Thread &self, u64 id);
-[[nodiscard]] Result<u64> new_thread(Process &process, u64 entry, u64 argument, u64 affinity,
+[[nodiscard]] Result<u64> new_thread(Thread &caller, u64 entry, u64 argument, u64 mask, u64 word,
                                      TaskGuard &state);
 void end_thread(Thread &thread, i32 status, TaskGuard &state);
 } // namespace kernel

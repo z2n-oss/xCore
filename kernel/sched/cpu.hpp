@@ -22,7 +22,7 @@ struct alignas(64) Cpu {
     LocalCount word_cached{}, word_resolved{}, word_ordered{}, word_early{};
 
   private:
-    unsigned index_{};
+    CpuId index_{};
     WakeTargets wakes_;
     index::Pressure pressure_;
     friend class arch::PerCpu<Cpu>;
@@ -43,7 +43,7 @@ struct alignas(64) Cpu {
 
     static Cpu &local() { return owners_[arch::cpu()]; }
 
-    unsigned id() const { return index_; }
+    CpuId id() const { return index_; }
 
     static unsigned active_count();
     static void sample(abi::Statistics &out);

@@ -4,7 +4,6 @@
 
 namespace kernel::arch {
 using namespace xc;
-inline constexpr unsigned max_cpus = 8;
 inline constexpr unsigned timer_vector = 48, tlb_vector = 49, wake_vector = 50;
 inline constexpr unsigned irq_base = 64, irq_count = 16;
 inline constexpr unsigned syscall_vector = 256;

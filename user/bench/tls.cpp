@@ -1,3 +1,4 @@
+#include "bench/affinity.hpp"
 #include "measure.hpp"
 #include "client/console.hpp"
 #include <xc/thread.hpp>
@@ -75,10 +76,10 @@ class Series {
 };
 
 bool exercise() {
-    const auto mask = affinity();
+    const benchmark::Affinity mask;
     if (!mask || set_affinity(1) != Status::ok)
         return false;
-    ScopeExit restore{[&] { (void)set_affinity(mask); }};
+    ScopeExit restore{[&] { (void)mask.apply(); }};
     const auto tp = detail::invoke(abi::Call::get_thread_pointer);
     const auto id = detail::invoke(abi::Call::self);
     const auto rings = current_rings();

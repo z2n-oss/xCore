@@ -75,7 +75,7 @@ Separate five decisions.
   and supervisor limits. Test grant rollback, duplicate delivery,
   service restart, foreground cancellation, process listing and
   orderly shutdown with many children.
-- [ ] **P0.5 Machine resources.** Check sparse and high memory,
+- [x] **P0.5 Machine resources.** Check sparse and high memory,
   range handoff, CPU discovery, shootdown targets and affinity beyond
   the old limits. Test small and larger machines, allocation failure
   and reclamation after peak pressure.
@@ -149,6 +149,8 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.5 wakes** Parked state belongs to the individual CPU. Wake requests coalesce at the issuer and visit only the linked nonempty words after the final guard. The first attempt shortened the bucket field and the existing migration test caught truncation of bucket 256. The final aligned 64-bit snapshot has a full 32-bit timer owner and the original 16-bit bucket. The cold virtual address moved off the first line. The thread object remains 2,368 bytes. The host now covers 513 wake rows and 32-bit timer owners. KVM SMP, population and a four-CPU lock-profile contention run passed.
 
+**P0.5 Machine resources** The platform guard is gone. A 16-bit logical ID covers all 65,536 values. A separate armed bit lets a 32-bit wait snapshot retain the full ID. Affinity and TLB words share an inline word and directly indexed spill storage. The thread layout stays at 2,368 bytes. Host fixtures now check the full range and every allocation failure for a 65,536-CPU root. The first host model assumed the old allocation count at 257 CPUs. The new check covers both sides of that spill. The affinity fixture also needed to initialize wide storage before simulating a wide machine. On one KVM image nine CPUs completed 576 migrations. A 65-CPU boot scheduled CPU 64 and verified bit 63, multiword inheritance, fork and rollback. The 2, 4 and 8 CPU system, request, population and SMP cases passed. The nine-CPU lock profile passed. TSan, ASan, UBSan and leak detection passed for ownership, shootdown, IPC, local scheduling and admission. Twenty comparison tool tests and all standalone headers passed.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -157,4 +159,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes moving thread affinity and workloads to runtime CPU sets, then lifting the temporary boot guard.
+Next work includes the field width and post-growth cost review, sparse tmpfs storage and paired validation before resuming C3.

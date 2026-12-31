@@ -1,3 +1,6 @@
+#include "bench/affinity.hpp"
+#include "bench/array.hpp"
+#include "bench/layout.hpp"
 #include "holdout_trace.hpp"
 #include "bench/measure.hpp"
 #include "client/console.hpp"
@@ -14,12 +17,10 @@ static_assert(abi::depth >= 16);
 constexpr u64 timeout_ms = 8000;
 constexpr u32 cancelled = 1u << 31;
 
-bool pinned(u32 core) {
-    return cpu() == core && affinity() == (1ull << core);
-}
+using benchmark::pinned;
 
 bool pin(u32 core) {
-    return set_affinity(1ull << core) == Status::ok && pinned(core);
+    return pin_cpu(core) == Status::ok && pinned(core);
 }
 
 u32 load(const u32 &word) {
@@ -50,8 +51,8 @@ struct Trial {
     u32 failed{};
     char reason[40]{};
     alignas(64) u32 finished{};
-    Lane lanes[capacity]{};
-    u64 samples[capacity * longest]{};
+    benchmark::Column<Lane> lanes{};
+    benchmark::Column<u64> samples{};
 
     bool fail(const char *stage) {
         if (__atomic_exchange_n(&failed, 1, __ATOMIC_RELAXED))
@@ -159,7 +160,7 @@ struct Client {
     bool run(Trial &team) {
         const auto core = team.trace.client(lane);
         const auto turns = team.trace.turns();
-        auto *times = team.samples + lane * turns;
+        auto *times = team.samples.data() + lane * turns;
         auto &out = team.lanes[lane];
         Batch work[longest];
         if (!pin(core))
@@ -245,9 +246,10 @@ bool pair(Trial &team, Handle common, u32 lane) {
 
 bool run(Trial &team, u64 &elapsed) {
     const auto count = team.trace.lanes();
-    u64 children[capacity]{}, shared{};
+    benchmark::Array<u64> children(count);
+    u64 shared{};
     auto common = create_channel();
-    if (!common)
+    if (!children || !common)
         return false;
     ScopeExit collect{[&] {
         common->reset();
@@ -301,7 +303,7 @@ bool report(Trial &team, u64 elapsed, Text<448> &summary) {
         const auto &lane = team.lanes[i];
         if (lane.replies != trace.offered(i) || !lane.ticks || lane.ticks > elapsed)
             return false;
-        auto *times = team.samples + i * trace.turns();
+        auto *times = team.samples.data() + i * trace.turns();
         const auto rank = benchmark::percentiles(times, trace.turns());
         const auto rate = lane.replies.completed * billion / lane.ticks;
         if (!rate)
@@ -331,7 +333,7 @@ bool report(Trial &team, u64 elapsed, Text<448> &summary) {
     if (!fast || !elapsed)
         return false;
     const auto samples = trace.lanes() * trace.turns();
-    const auto rank = benchmark::percentiles(team.samples, samples);
+    const auto rank = benchmark::percentiles(team.samples.data(), samples);
     return format(summary, "HOLDOUT PASS",
                   {{"cpus", trace.cpus},
                    {"profile", trace.profile},
@@ -352,7 +354,10 @@ bool report(Trial &team, u64 elapsed, Text<448> &summary) {
 }
 
 bool exercise(Trace trace, Text<448> &summary) {
-    auto region = create_memory(align_up(sizeof(Trial)) / page_size);
+    benchmark::Layout layout{sizeof(Trial)};
+    const auto lanes = layout.reserve<Lane>(trace.lanes());
+    const auto samples = layout.reserve<u64>(trace.lanes() * trace.turns());
+    auto region = create_memory(layout.pages());
     if (!region)
         return false;
     auto mapping = Mapping::map(region->get(), true);
@@ -360,6 +365,8 @@ bool exercise(Trace trace, Text<448> &summary) {
         return false;
     region->reset();
     auto &team = *::new (mapping->data()) Trial{trace};
+    lanes.bind(&team, team.lanes);
+    samples.bind(&team, team.samples);
     u64 elapsed{};
     if (!run(team, elapsed) || (load(team.ready) & cancelled)) {
         if (load(team.ready) & cancelled)
@@ -372,12 +379,11 @@ bool exercise(Trace trace, Text<448> &summary) {
 
 int app_main(const abi::Startup &startup) {
     const auto cpus = cpu_count();
-    const auto mask = affinity();
+    const benchmark::Affinity mask;
     const auto name = startup.args[0];
-    if (cpus < 2 || cpus > capacity || name < 'a' || name > 'f' || startup.args[1] || !mask ||
-        !pin(0))
+    if (cpus < 2 || name < 'a' || name > 'f' || startup.args[1] || !mask || !pin(0))
         return 1;
-    ScopeExit restore{[&] { (void)set_affinity(mask); }};
+    ScopeExit restore{[&] { (void)mask.apply(); }};
     Text<448> summary;
     const auto initial = population(false);
     if (!exercise({u32(name - 'a' + 1), cpus}, summary) || population(false) != initial) {

@@ -89,6 +89,8 @@
 
 ### Changed
 
+- Logical CPU IDs occupy 16 bits. The scheduler accepts runtime-sized affinity sets. User code can bind to any online CPU, read each word and inherit the full set across creation and fork. KVM checks exercise 9 and 65 CPUs.
+
 - The xAPIC backend discovers enabled physical IDs, validates ISA routes and sizes boot storage per machine. Active page tables support multiple CPU words. Frame references and profiling keys preserve high bits.
 
 - `cpu_count()` reads the boot-time topology on the clock page. `cpu_statistics(i)` samples one processor through registers without requesting an aggregate scheduler snapshot.

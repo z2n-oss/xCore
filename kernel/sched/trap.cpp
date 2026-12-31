@@ -50,7 +50,9 @@ Resume system_call(Cpu &local, arch::Frame &frame) {
     case Call::affinity:
         if (frame.rsi || (frame.rdi && frame.rdi != thread.id))
             break;
-        frame.rax = __atomic_load_n(&thread.affinity, __ATOMIC_ACQUIRE);
+        frame.rax = frame.rdx < Affinity::count(arch::cpu_count())
+                        ? thread.affinity.word(unsigned(frame.rdx))
+                        : 0;
         return Resume::ready(frame);
     case Call::enter:
         return enter_ipc(frame, local);

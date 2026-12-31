@@ -1,3 +1,4 @@
+#include "bench/affinity.hpp"
 #include "client/console.hpp"
 #include "protocol/echo.hpp"
 #include "forkstress.hpp"
@@ -300,10 +301,10 @@ int runtime_fork() {
     auto report = Mapping::map(memory->get(), true);
     if (!report)
         return 6;
-    const auto saved_mask = affinity();
-    if (set_affinity(1) != Status::ok)
+    const benchmark::Affinity saved_mask;
+    if (!saved_mask || set_affinity(1) != Status::ok)
         return 6;
-    ScopeExit restore{[=] { (void)set_affinity(saved_mask); }};
+    ScopeExit restore{[&] { (void)saved_mask.apply(); }};
     bool stop{};
     Thread sibling;
     if (sibling.start(register_callbacks, &stop, 2) != Status::ok)

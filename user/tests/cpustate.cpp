@@ -1,3 +1,4 @@
+#include "bench/affinity.hpp"
 #include "client/console.hpp"
 #include <xc/ownership.hpp>
 #include <xc/thread.hpp>
@@ -265,10 +266,10 @@ bool fork_state() {
            state.current() && state.observe(Call::self).matches(tid);
 }
 
-bool exercise(u64 mask) {
-    if (cpu_count() < 2 || !mask || mask >> abi::max_cpus || set_affinity(2) != Status::ok)
+bool exercise(const benchmark::Affinity &mask) {
+    if (cpu_count() < 2 || !mask || set_affinity(2) != Status::ok)
         return false;
-    ScopeExit restore{[&] { (void)set_affinity(mask); }};
+    ScopeExit restore{[&] { (void)mask.apply(); }};
     if (!peers() || marker) {
         line("FAIL cpustate peers");
         return false;
@@ -286,8 +287,8 @@ bool exercise(u64 mask) {
 } // namespace
 
 int app_main(const abi::Startup &) {
-    const auto original = affinity();
-    if (!exercise(original) || affinity() != original) {
+    const benchmark::Affinity original;
+    if (!exercise(original) || !original.current()) {
         line("CPUSTATE FAIL");
         return 1;
     }

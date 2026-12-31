@@ -183,13 +183,12 @@ struct Churn {
 
     static i32 run(void *argument) {
         auto &self = *static_cast<Churn *>(argument);
-        const auto mask = affinity();
         const auto deadline = clock_ms() + timeout_ms;
         for (unsigned i = 0; clock_ms() < deadline; ++i) {
             Thread thread;
             if (i)
                 __atomic_fetch_or(&self.entered, 1, __ATOMIC_RELEASE);
-            if (thread.start(temporary, nullptr, mask) != Status::ok)
+            if (thread.start(temporary) != Status::ok)
                 break;
             if (i)
                 __atomic_fetch_or(&self.entered, 2, __ATOMIC_RELEASE);
@@ -207,8 +206,7 @@ struct Churn {
 [[noreturn]] void stop_busy(u32 id, u32 cpus, bool fault) {
     Churn churn;
     Thread sibling;
-    if (sibling.start(Churn::run, &churn, 1ull << ((id + 1) % cpus)) != Status::ok ||
-        !churn.warm.wait())
+    if (sibling.start_on(Churn::run, &churn, (id + 1) % cpus) != Status::ok || !churn.warm.wait())
         exit_process(0);
     const u32 target = id % 2 ? 2 : 1;
     const auto deadline = clock_ms() + timeout_ms;
@@ -227,7 +225,7 @@ struct Churn {
         shared.cancel();
         exit_process(0);
     };
-    if (set_affinity(1ull << id) != Status::ok || cpu() != id)
+    if (pin_cpu(id) != Status::ok || cpu() != id)
         fail();
     auto memory = Mapping::allocate(64);
     if (!memory)
@@ -375,7 +373,7 @@ int run() {
     ScopeExit finish{[&] { (void)finished.arrive(); }};
     auto baseline = statistics();
     const auto cpus = baseline.cpus;
-    if (cpus < 2 || cpus > abi::max_cpus)
+    if (cpus < 2)
         return 1;
     const u32 slots = cpus > 67 ? cpus : 67;
     if (!restrict_tasks({.children = slots}))

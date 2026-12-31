@@ -1,3 +1,4 @@
+#include "bench/affinity.hpp"
 #include "client/console.hpp"
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
@@ -276,22 +277,22 @@ bool rearm() {
     // same slot must survive the old deadline, both locally and after
     // migrating to a different timer tree.
     struct Case {
-        u64 mask;
+        u32 target;
         u32 first{}, next{}, entered{};
     };
 
     auto test = [](void *arg) -> i32 {
         auto &state = *static_cast<Case *>(arg);
         __atomic_store_n(&state.entered, 1, __ATOMIC_RELEASE);
-        if (wait_word(state.first, 0, 60) != Status::ok || set_affinity(state.mask) != Status::ok ||
-            (1ull << cpu()) != state.mask)
+        if (wait_word(state.first, 0, 60) != Status::ok || pin_cpu(state.target) != Status::ok ||
+            !benchmark::pinned(state.target))
             return 1;
         const auto start = clock_ms();
         return wait_word(state.next, 0, 120) == Status::timeout && clock_ms() - start >= 120 ? 0
                                                                                              : 1;
     };
-    for (auto mask : {1u, 2u}) {
-        Case state{mask};
+    for (auto target : {0u, 1u}) {
+        Case state{target};
         Thread worker;
         if (worker.start(test, &state, 2) != Status::ok)
             return false;
@@ -398,12 +399,12 @@ bool processes() {
 } // namespace
 
 int app_main(const abi::Startup &) {
-    const auto mask = affinity();
+    const benchmark::Affinity mask;
     if (!mask || set_affinity(1) != Status::ok) {
         line("WAITTEST FAIL stage=affinity");
         return 1;
     }
-    ScopeExit restore{[&] { (void)set_affinity(mask); }};
+    ScopeExit restore{[&] { (void)mask.apply(); }};
     if (cpu() != 0) {
         line("WAITTEST FAIL stage=migration");
         return 1;

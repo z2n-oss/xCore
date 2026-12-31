@@ -13,11 +13,10 @@ inline auto interference_sample(std::string_view text, uint64_t cpus, bool churn
     const auto completed = samples * width;
     const auto elapsed = field(text, " elapsed_tsc=");
     const auto rate = field(text, " rpc_per_gtsc=");
-    require(cpus >= 2 && cpus <= 8 && field(text, " cpus=") == cpus &&
-                field(text, " churn=") == churn && field(text, " pairs=") == pairs &&
-                field(text, " batch=") == width && field(text, " samples=") == samples &&
-                field(text, " completed=") == completed && elapsed &&
-                rate == completed * 1000000000ull / elapsed,
+    require(cpus >= 2 && field(text, " cpus=") == cpus && field(text, " churn=") == churn &&
+                field(text, " pairs=") == pairs && field(text, " batch=") == width &&
+                field(text, " samples=") == samples && field(text, " completed=") == completed &&
+                elapsed && rate == completed * 1000000000ull / elapsed,
             "incomplete interference workload");
 
     const auto joins = field(text, " joins=");

@@ -29,7 +29,7 @@ ap_long:
     movw %ax, %es
     movq ap_params+16(%rip), %rsp
     movq ap_params+32(%rip), %rax
-    movl ap_params+40(%rip), %edi
+    movzwl ap_params+40(%rip), %edi
     xorq %rbp, %rbp
     # The high entry is present in both roots. Do not touch the
     # per-CPU stack until its permanent mapping becomes visible.
@@ -48,7 +48,8 @@ ap_params:
     .quad 0    # stack top
     .quad 0    # high-half entry
     .quad 0    # supervisor PML4
-    .long 0    # logical CPU index
+    .word 0    # logical CPU index
+    .word 0
     .long 0
 ap_end:
 

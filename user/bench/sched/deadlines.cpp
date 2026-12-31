@@ -1,3 +1,4 @@
+#include "bench/affinity.hpp"
 #include "bench/array.hpp"
 #include "bench/measure.hpp"
 #include "client/console.hpp"
@@ -73,8 +74,7 @@ struct alignas(64) Worker {
     u32 id{}, sleeps{}, timeouts{}, migrations{};
 
     bool move(u32 target) {
-        const auto mask = 1ull << target;
-        if (set_affinity(mask) != Status::ok || cpu() != target || affinity() != mask)
+        if (pin_cpu(target) != Status::ok || !benchmark::pinned(target))
             return team->fail("migration");
         ++migrations;
         return true;
@@ -98,7 +98,7 @@ bool exercise(Worker &worker) {
     auto &team = *worker.team;
     const auto id = worker.id;
     const auto core = id % team.cpus;
-    if (cpu() != core || affinity() != (1ull << core))
+    if (!benchmark::pinned(core))
         return team.fail("initial affinity");
     if (!team.meet(id, 1))
         return false;
@@ -148,12 +148,12 @@ i32 run(void *argument) {
 
 int app_main(const abi::Startup &) {
     const auto cpus = cpu_count();
-    const auto original = affinity();
-    if (!original || cpus < 2 || cpus > abi::max_cpus || set_affinity(1) != Status::ok) {
+    const benchmark::Affinity original;
+    if (!original || cpus < 2 || set_affinity(1) != Status::ok) {
         line("DEADLINES FAIL stage=setup");
         return 1;
     }
-    ScopeExit restore{[&] { (void)set_affinity(original); }};
+    ScopeExit restore{[&] { (void)original.apply(); }};
     Team team{cpus};
     benchmark::Array<Worker> workers(2 * cpus);
     benchmark::Array<Thread> helpers(2 * cpus);
@@ -164,7 +164,7 @@ int app_main(const abi::Startup &) {
     workers[0] = {&team, 0};
     for (u32 i = 1; i < 2 * cpus; ++i) {
         workers[i] = {&team, i};
-        if (helpers[i].start(run, &workers[i], 1ull << (i % cpus)) != Status::ok) {
+        if (helpers[i].start_on(run, &workers[i], i % cpus) != Status::ok) {
             team.fail("create");
             break;
         }

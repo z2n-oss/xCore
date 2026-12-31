@@ -87,7 +87,7 @@ bool expire_local(Cpu &local) {
                 } else if (wait.reason != Phase::sleep) {
                     return std::unexpected(Status::unsupported);
                 }
-                if (!(thread->affinity & (1ull << local.id())))
+                if (!thread->affinity.contains(local.id()))
                     return std::unexpected(Status::unsupported);
                 thread->detach();
                 thread->frame.rax = result(wait.expiration());

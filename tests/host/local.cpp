@@ -30,6 +30,10 @@ constinit TaskLock scheduler_lock;
 
 void sched::cooperate(sched::Cpu &) {}
 
+void vm::release(u64) {
+    panic("unexpected frame in scheduler fixture");
+}
+
 void vm::release_metadata(u64) {
     panic("unexpected IPC metadata in scheduler fixture");
 }
@@ -317,7 +321,8 @@ void remote_timers() {
                 state[i] = Phase::scheduled;
                 if (i % 3) {
                     next.arm(nodes[i], moved(i), round + i % 3);
-                    state[i].publish(i % 3 == 1 ? Phase::word : Phase::sleep, 1, i);
+                    state[i].publish(
+                        {1, xc::u16(i), true, i % 3 == 1 ? Phase::word : Phase::sleep});
                 }
             }
             step.arrive_and_wait();
@@ -326,7 +331,7 @@ void remote_timers() {
     for (unsigned round = 0; round < rounds; ++round) {
         for (unsigned i = 0; i < count; ++i) {
             old.arm(nodes[i], original(i), round);
-            state[i].publish(Phase::event, 0);
+            state[i].publish({.armed = true, .reason = Phase::event});
         }
         const auto stale = old.expired(round);
         step.arrive_and_wait();
@@ -376,8 +381,8 @@ void wake_targets() {
     WakeTargets targets[count]{};
     WakeTargets::initialize(count, [&](unsigned i) -> WakeTargets & { return targets[i]; });
     kernel::WaitState state;
-    for (const auto cpu : {8u, 31u, 63u, 64u, 65u, 254u, 255u, 512u, 65536u, 0xfffffffeu}) {
-        state.publish(kernel::Phase::word, cpu, 127);
+    for (const auto cpu : {8u, 31u, 63u, 64u, 65u, 254u, 255u, 512u, 65535u}) {
+        state.publish({xc::CpuId(cpu), 127, true, kernel::Phase::word});
         const auto wait = state.read();
         require(wait.armed_on(cpu) && wait.bucket == 127, "overlapping timer owner");
         state = kernel::Phase::scheduled;

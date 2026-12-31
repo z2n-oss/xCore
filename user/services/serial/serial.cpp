@@ -72,7 +72,7 @@ class Console {
     [[noreturn]] void revoke_io(abi::ReplyToken token) {
         const auto owner = cpu();
         const auto cpus = cpu_count();
-        if (cpus < 2 || set_affinity(1ull << owner) != Status::ok)
+        if (cpus < 2 || pin_cpu(owner) != Status::ok)
             __builtin_trap();
         uart_.interrupts(false, false);
 
@@ -99,7 +99,7 @@ class Console {
             __builtin_trap();
         };
         Thread peer;
-        if (peer.start(probe, &check, 1ull << check.peer) != Status::ok)
+        if (peer.start_on(probe, &check, check.peer) != Status::ok)
             __builtin_trap();
         while (!__atomic_load_n(&check.phase, __ATOMIC_ACQUIRE)) {
             if (clock_ms() >= check.deadline)

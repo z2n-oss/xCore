@@ -1,3 +1,4 @@
+#include "bench/affinity.hpp"
 #include "bench/array.hpp"
 #include "bench/layout.hpp"
 #include "bench/measure.hpp"
@@ -203,15 +204,14 @@ struct Lane {
     }
 
     bool run(u64 &elapsed) const {
-        const auto original = affinity();
-        const auto mask = 1ull << id;
-        if (!original || set_affinity(mask) != Status::ok)
+        const benchmark::Affinity original;
+        if (!original || pin_cpu(id) != Status::ok)
             return team.fail(id, "pin");
         ScopeExit restore{[&] {
-            if (set_affinity(original) != Status::ok)
+            if (original.apply() != Status::ok)
                 team.fail(id, "restore");
         }};
-        if (cpu() != id || affinity() != mask)
+        if (!benchmark::pinned(id))
             return team.fail(id, "affinity");
         team.pid[id] = environment().pid;
         const Order publish{2 * id + 1}, revisit{2 * id + 2};
@@ -231,7 +231,7 @@ struct Lane {
                 if (!visit(pass, i, key))
                     return false;
             }
-            if (cpu() != id || affinity() != mask)
+            if (!benchmark::pinned(id))
                 return team.fail(id, "migration", pass);
             if (!team.meet(id, pass + 2, elapsed))
                 return false;
@@ -268,7 +268,7 @@ int app_main(const abi::Startup &startup) {
         return 1;
     }
     const auto cpus = cpu_count();
-    if (cpus < 2 || cpus > abi::max_cpus || cpus > rounds || cpus * rounds * 512ull > pages) {
+    if (cpus < 2 || cpus > rounds || cpus * rounds * 512ull > pages) {
         line("SPARSE FAIL stage=cpus");
         return 1;
     }

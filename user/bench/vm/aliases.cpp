@@ -1,3 +1,4 @@
+#include "bench/affinity.hpp"
 #include "bench/array.hpp"
 #include "bench/layout.hpp"
 #include "bench/measure.hpp"
@@ -225,15 +226,14 @@ struct Lane {
     }
 
     bool run(const Objects &objects, u64 &elapsed) const {
-        const auto original = affinity();
-        const auto mask = 1ull << id;
-        if (!original || set_affinity(mask) != Status::ok)
+        const benchmark::Affinity original;
+        if (!original || pin_cpu(id) != Status::ok)
             return team.fail(id, "pin");
         ScopeExit restore{[&] {
-            if (set_affinity(original) != Status::ok)
+            if (original.apply() != Status::ok)
                 team.fail(id, "restore");
         }};
-        if (cpu() != id || affinity() != mask)
+        if (!benchmark::pinned(id))
             return team.fail(id, "affinity");
         team.prefault(id);
         if (!team.meet(0, id))
@@ -253,7 +253,7 @@ struct Lane {
         if (!team.meet(1 + 2 * mappings, id))
             return false;
         const auto end = benchmark::timestamp();
-        if (end <= start || cpu() != id || affinity() != mask)
+        if (end <= start || !benchmark::pinned(id))
             return team.fail(id, "migration");
         elapsed = end - start;
         return true;
@@ -302,8 +302,7 @@ int app_main(const abi::Startup &) {
     const auto first = layout.reserve<u64>(cpus * offsets);
     const auto hot = layout.reserve<u64>(cpus * offsets);
     auto object = create_memory(layout.pages());
-    if (!cpus || cpus > abi::max_cpus || !benchmark::page_stride(cpus) || !object ||
-        !objects.prepare()) {
+    if (!cpus || !benchmark::page_stride(cpus) || !object || !objects.prepare()) {
         line("ALIASES FAIL stage=objects");
         return 1;
     }

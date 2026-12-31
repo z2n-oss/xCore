@@ -35,7 +35,7 @@ static_assert(offsetof(TaskState, bitmap) == 104);
 struct alignas(64) Local {
     u64 stack_top;
     u64 user_stack;
-    u32 id;
+    CpuId id;
     bool online;
     bool supports_bases;
     u64 gdt[7];
@@ -193,7 +193,7 @@ void bring_up(const boot::Info &info, unsigned index) {
         u16 selector, limit;
         u32 gdt;
         u64 stack, entry, root;
-        u32 cpu;
+        CpuId cpu;
     };
 
     static_assert(offsetof(Params, stack) == 16 && offsetof(Params, entry) == 24 &&
@@ -238,7 +238,7 @@ void bring_up(const boot::Info &info, unsigned index) {
 
 unsigned cpu() {
     u32 index;
-    asm volatile("movl %%gs:16, %0" : "=r"(index));
+    asm volatile("movzwl %%gs:16, %0" : "=r"(index));
     return index;
 }
 

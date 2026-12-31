@@ -54,6 +54,18 @@ i64 controlled(Process &p, TaskGuard &state, u64 handle, Rights required, u64 ad
     return encode(commit(request));
 }
 
+// The owner gate covers both the published low word and placement.
+// A remote assignment is reconsidered by the CPU that owns its links.
+void publish_affinity(Thread &caller, Thread &target) {
+    const auto low = target.affinity.word(0);
+    auto &published = target.queue.cq->thread.affinity;
+    if (published != low)
+        __atomic_store_n(&published, low, __ATOMIC_RELEASE);
+    if (target.phase == Phase::scheduled && &target != &caller &&
+        !target.affinity.contains(target.cpu))
+        reconsider(target);
+}
+
 i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
     auto &p = *t.process;
     const auto call = Call(frame.rax);
@@ -92,6 +104,23 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
             p.cancel_waits(a, b);
         }
         return result(status);
+    }
+    case Call::affinity_set: {
+        Affinity draft;
+        auto status = draft.stage(arch::cpu_count(), c, [&](unsigned index, u64 &word) {
+            return p.space.fetch(b + index * sizeof(u64), word);
+        });
+        if (status != Status::ok)
+            return result(status);
+        state.acquire(scheduler_lock, Owner{p});
+        if (p.life != Life::running)
+            return result(Status::cancelled);
+        auto *other = find_thread(t, a);
+        if (!other || other->phase == Phase::exited)
+            return result(Status::invalid);
+        other->affinity.inherit(draft);
+        publish_affinity(t, *other);
+        return 0;
     }
     case Call::snapshot:
         return encode(p.space.snapshot(a, b));
@@ -170,7 +199,7 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
         arch::shutdown();
         return result(Status::unsupported);
     case Call::thread_create:
-        return encode(new_thread(p, a, b, c, state));
+        return encode(new_thread(t, a, b, c, frame.r10, state));
     case Call::thread_exit:
         end_thread(t, i32(a), state);
         return 0;
@@ -248,16 +277,16 @@ bool handle_control(Thread &t, arch::Frame &frame, TaskGuard &state) {
     case Call::affinity:
         return route([&]() -> i64 {
             auto *other = find_thread(t, a);
-            if (!other || other->phase == Phase::exited || b >> arch::cpu_count())
+            if (!other || other->phase == Phase::exited)
                 return result(Status::invalid);
+            const auto cpus = arch::cpu_count();
+            const auto word = frame.rdx;
             if (!b)
-                return other->affinity;
-            if (b == other->affinity)
-                return 0;
-            __atomic_store_n(&other->affinity, b, __ATOMIC_RELEASE);
-            __atomic_store_n(&other->queue.cq->thread.affinity, b, __ATOMIC_RELEASE);
-            if (other->phase == Phase::scheduled && other != &t && !(b & (1ull << other->cpu)))
-                reconsider(*other);
+                return word < Affinity::count(cpus) ? other->affinity.word(unsigned(word)) : 0;
+            if (!Affinity::valid(cpus, word, b))
+                return result(Status::invalid);
+            other->affinity.select(unsigned(word), b);
+            publish_affinity(t, *other);
             return 0;
         });
     case Call::wait_process:

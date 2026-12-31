@@ -1,4 +1,5 @@
 #pragma once
+#include "bench/affinity.hpp"
 #include "bench/measure.hpp"
 #include "client/console.hpp"
 #include <xc/thread.hpp>
@@ -61,10 +62,10 @@ struct Trial {
 };
 
 inline int run() {
-    const auto previous = affinity();
+    const benchmark::Affinity previous;
     if (!previous || set_affinity(1) != Status::ok)
         return 1;
-    ScopeExit restore{[&] { (void)set_affinity(previous); }};
+    ScopeExit restore{[&] { (void)previous.apply(); }};
     const auto home = detail::address(__builtin_thread_pointer());
     u64 probe = detail::address(&probe);
     Trial same{}, changed{};

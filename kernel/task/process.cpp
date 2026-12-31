@@ -111,12 +111,15 @@ Result<NewThread> reserve_thread(Process &p) {
         return std::unexpected(reserved.error());
     auto *thread = *reserved;
     thread->process = &p;
-    return NewThread{thread};
+    NewThread draft{thread};
+    if (!thread->affinity.prepare(arch::cpu_count()))
+        return std::unexpected(Status::no_memory);
+    return draft;
 }
 
 void start_thread(Thread *thread) {
     auto &p = *thread->process;
-    thread->queue.cq->thread = {thread->id, 0, thread->affinity};
+    thread->queue.cq->thread = {thread->id, 0, thread->affinity.word(0)};
     p.members.push(*thread);
     thread_cell(TaskId{thread->id}.index())->owner.set(p.gate);
     ++p.thread_count;
@@ -125,11 +128,9 @@ void start_thread(Thread *thread) {
     make_ready(*thread);
 }
 
-Result<NewThread> build_thread(Process &p, u64 entry, u64 arg, u64 mask, TaskGuard &state) {
+Result<NewThread> build_thread(Process &p, u64 entry, u64 arg, TaskGuard &state) {
     if (p.thread_count >= p.limits.threads)
         return std::unexpected(Status::limit);
-    if (!mask || mask >> arch::cpu_count())
-        return std::unexpected(Status::invalid);
     auto reserved = reserve_thread(p);
     if (!reserved)
         return std::unexpected(reserved.error());
@@ -139,7 +140,6 @@ Result<NewThread> build_thread(Process &p, u64 entry, u64 arg, u64 mask, TaskGua
     const auto status = state.unlocked(Owner{p}, [&] {
         if (!p.space.physical(entry, Access::execute))
             return Status::invalid;
-        thread->affinity = mask;
         return thread->install(entry, arg) ? Status::ok : Status::no_memory;
     });
     if (status != Status::ok)
@@ -196,10 +196,11 @@ Result<u64> prepare(Process &p, Process *parent, const Launch &spec, TaskGuard &
     });
     if (!entry)
         return std::unexpected(entry.error());
-    auto thread = build_thread(p, *entry, p.startup, (1ull << arch::cpu_count()) - 1, state);
+    auto thread = build_thread(p, *entry, p.startup, state);
     if (!thread)
         return std::unexpected(thread.error());
     state.cover(Owner{p});
+    (*thread)->affinity.allow_all(arch::cpu_count());
     p.life = Life::running;
     if (p.supervisor)
         supervisor = &p;
@@ -278,6 +279,7 @@ void bootstrap(const boot::Info &info) {
         panic("cannot allocate clock page");
     const auto cpus = arch::cpu_count();
     scheduler_lock.domain.initialize(cpus);
+    Affinity::initialize(cpus);
     initialize_handles(cpus);
     initialize_ipc(cpus);
     configure_scheduler(*vm::direct<abi::Clock>(clock_page.get()));
@@ -331,7 +333,7 @@ bool Thread::install_rings(u64 address) {
 
 bool Thread::install(u64 entry, u64 arg) {
     auto &space = process->space;
-    stack_base = space.find(process->stack_size + 4 * page_size);
+    const auto stack_base = space.find(process->stack_size + 4 * page_size);
     if (!stack_base)
         return false;
     vm::Reservation stack(space, stack_base);
@@ -353,10 +355,16 @@ bool Thread::install(u64 entry, u64 arg) {
     return true;
 }
 
-Result<u64> new_thread(Process &p, u64 entry, u64 arg, u64 mask, TaskGuard &state) {
-    auto thread = build_thread(p, entry, arg, mask, state);
+Result<u64> new_thread(Thread &caller, u64 entry, u64 arg, u64 mask, u64 word, TaskGuard &state) {
+    if (mask ? !Affinity::valid(arch::cpu_count(), word, mask) : word != 0)
+        return std::unexpected(Status::invalid);
+    auto thread = build_thread(*caller.process, entry, arg, state);
     if (!thread)
         return std::unexpected(thread.error());
+    if (mask)
+        (*thread)->affinity.select(unsigned(word), mask);
+    else
+        (*thread)->affinity.inherit(caller.affinity);
     const auto id = (*thread)->id;
     start_thread(thread->release());
     return id;
@@ -405,8 +413,7 @@ Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
         return std::unexpected(Status::cancelled);
     if (auto status = child.inherit_handles(parent); status != Status::ok)
         return std::unexpected(status);
-    t->affinity = caller.affinity;
-    t->stack_base = caller.stack_base;
+    t->affinity.inherit(caller.affinity);
     caller.bases.save();
     t->bases = caller.bases;
     // The live parent still owns the hardware registers.
@@ -452,7 +459,7 @@ void Process::cancel_waits(u64 base, u64 bytes) {
 }
 
 void Thread::retire() {
-    if (assigned || queue.reserved || phase.read().owner != WaitState::no_timer)
+    if (assigned || queue.reserved || phase.read().armed)
         panic("retiring a live thread");
     thread_cell(TaskId{id}.index())->owner.set(nullptr);
     process->members.erase(*this);
@@ -466,7 +473,10 @@ void Thread::discard(TaskGuard &state) {
     // still pins the object across VM work and a concurrent stop.
     thread_cell(TaskId{id}.index())->owner.set(nullptr);
     phase = Phase::retiring;
+    // The two ring pages immediately follow the guarded stack. Fork
+    // preserves this layout and the process stack size is immutable.
     const auto size = process->stack_size + 4 * page_size;
+    const auto stack_base = queue_base + 2 * page_size - size;
     if (state.unlocked(Owner{*process},
                        [&] { return process->space.unmap(stack_base, size, true); }) != Status::ok)
         panic("incomplete thread mapping");

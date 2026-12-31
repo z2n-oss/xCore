@@ -58,11 +58,12 @@ struct Instance {
     Cause last{}, stopping{};
     bool notify{}, restart{}, forced{};
     i32 code{};
+    u32 retries{};
     u64 pid{};
     u32 runs{}, restarts{}, failures{}, kills{};
     u64 deadline{forever};
     u64 recent[max_burst]{};
-    u32 retries{}, missing{}, next{};
+    u32 missing{}, next{};
 };
 
 // A single event loop owns the state machine. The host tests use a simulated

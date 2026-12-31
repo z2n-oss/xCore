@@ -140,9 +140,26 @@ calls. The aggregate `statistics()` takes a system snapshot and has a
 fixed result size regardless of the number of processors.
 
 The read-only completion page also holds a separate cache line with the
-thread ID, current CPU and affinity mask. The kernel publishes changes on
+thread ID, current CPU and low affinity word. The kernel publishes changes on
 migration and affinity updates. Each field is an independent observation.
 A later migration can make a CPU observation stale immediately.
+
+A logical CPU ID occupies 16 bits. Counts include the possibility of
+65,536 CPUs. The current xAPIC adapter has a smaller physical address
+space. CPU membership is fixed during a boot.
+
+- `affinity_word(i, tid)` samples CPUs 64i through 64i + 63. A zero thread
+  ID denotes the caller. `affinity()` reads word zero. A zero low word is
+  valid when all eligible CPUs are higher. A sequence of samples can span
+  a concurrent update.
+- `set_affinity(mask, tid)` selects a nonempty low word and clears the
+  others. `pin_cpu(cpu, tid)` selects one CPU anywhere in the set.
+- `set_affinity_words(data, count, tid)` requires exactly
+  `ceil(cpu_count() / 64)` words. The kernel stages the input before
+  acquiring scheduling ownership. Empty masks, offline bits, bad input
+  addresses and stale thread identities leave placement unchanged.
+- `Thread::start` with the default mask and `fork_process` inherit the
+  complete set at publication. `Thread::start_on` pins a new worker.
 
 After TLS setup, the C++ library reads these values without a system call.
 The ring pointers live in ordinary thread-local storage. FS.base stays

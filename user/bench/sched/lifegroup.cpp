@@ -1,3 +1,4 @@
+#include "bench/affinity.hpp"
 #include "bench/array.hpp"
 #include "bench/layout.hpp"
 #include "bench/measure.hpp"
@@ -11,9 +12,7 @@ using namespace services;
 constexpr u32 rounds = 256;
 constexpr u32 cancelled = 1u << 31;
 
-bool pinned(u32 core) {
-    return cpu() == core && affinity() == (1ull << core);
-}
+using benchmark::pinned;
 
 struct Worker {
     u32 core;
@@ -97,7 +96,7 @@ struct Group {
         for (u32 i = 0; i < count; ++i) {
             Thread child;
             const auto start = benchmark::timestamp();
-            if (child.start(Worker::run, &worker, 1ull << core) != Status::ok)
+            if (child.start_on(Worker::run, &worker, core) != Status::ok)
                 return false;
             const auto id = child.id();
             const auto result = child.join();
@@ -120,9 +119,8 @@ struct Group {
 
     bool participate(u32 core) {
         Worker worker{core};
-        return set_affinity(1ull << core) == Status::ok && pinned(core) && arrive(1) &&
-               churn(worker, 8) && arrive(2) && churn(worker, rounds) && arrive(3) &&
-               worker.reclaimed();
+        return pin_cpu(core) == Status::ok && pinned(core) && arrive(1) && churn(worker, 8) &&
+               arrive(2) && churn(worker, rounds) && arrive(3) && worker.reclaimed();
     }
 
     bool measure(u32 step, u64 &elapsed) {
@@ -195,7 +193,7 @@ bool run(Group &group, const Population &initial, u64 &elapsed) {
 
 bool exercise() {
     const auto cpus = cpu_count();
-    if (cpus < 2 || cpus > abi::max_cpus || set_affinity(1) != Status::ok || !pinned(0))
+    if (cpus < 2 || set_affinity(1) != Status::ok || !pinned(0))
         return false;
     const auto initial = population(false);
     benchmark::Layout layout{sizeof(Group)};

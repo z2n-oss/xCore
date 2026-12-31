@@ -1,3 +1,4 @@
+#include "bench/affinity.hpp"
 #include "measure.hpp"
 #include "sched/thread_base.hpp"
 #include "sched/threadlife.hpp"
@@ -207,11 +208,11 @@ bool run() {
     return *byte == 7 && series.measure("yield", [] { return invoke(Call::yield); });
 }
 
-bool pinned(u64 previous) {
-    if (!previous || previous >> abi::max_cpus || set_affinity(1) != Status::ok)
+bool pinned(const benchmark::Affinity &previous) {
+    if (!previous || set_affinity(1) != Status::ok)
         return false;
 
-    ScopeExit restore{[&] { (void)set_affinity(previous); }};
+    ScopeExit restore{[&] { (void)previous.apply(); }};
 
     return cpu() == 0 && affinity() == 1 && run();
 }
@@ -222,8 +223,8 @@ int app_main(const abi::Startup &startup) {
         return benchmark::threadlife::measure(equal(startup.args, "thread_remote"));
     if (equal(startup.args, "base"))
         return benchmark::bases::run();
-    const auto original = affinity();
-    if (!pinned(original) || affinity() != original) {
+    const benchmark::Affinity original;
+    if (!pinned(original) || !original.current()) {
         line("SYSBENCH FAIL");
         return 1;
     }

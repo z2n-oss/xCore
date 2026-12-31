@@ -29,7 +29,7 @@ void Thread::detach() {
         waiting_for->waiter = nullptr;
         waiting_for = nullptr;
     }
-    if (wait.owner != WaitState::no_timer) {
+    if (wait.armed) {
         Cpu::cancel_timer(wait.owner, timer);
         phase = wait.reason;
     }
@@ -51,13 +51,14 @@ void Thread::block(Phase reason, u64 timeout, unsigned bucket) {
     if (wait_queue)
         wait_queue->push(*this);
     const auto deadline = timeout == forever ? forever : expires_at(now(), timeout);
-    unsigned owner = WaitState::no_timer;
+    WaitState::Snapshot wait{.bucket = u16(bucket), .reason = reason};
     if (deadline != forever) {
         auto &local = Cpu::local();
-        owner = local.id();
+        wait.armed = true;
+        wait.owner = local.id();
         local.timers.arm(timer, id, deadline);
     }
-    phase.publish(reason, owner, bucket);
+    phase.publish(wait);
 }
 
 } // namespace kernel
