@@ -1,5 +1,6 @@
 #include "../../kernel/vm/vm.hpp"
 #include "../../kernel/index/frames.hpp"
+#include "../../kernel/index/frame_bands.hpp"
 #include <barrier>
 #include <thread>
 #include <mutex>
@@ -80,6 +81,61 @@ void reference_drops() {
                         winners += last;
                     require(winners == 1 && !count.unique(), "lost or repeated last reference");
                 }
+            }
+        });
+    }
+}
+
+// Two disjoint, unaligned RAM extents. The second has page numbers
+// outside 32 bits. The test store has no entries for the intervening gap.
+struct SparseMetadata {
+    static constexpr unsigned extent = 64, width = kernel::index::FrameBand::width;
+    static constexpr u64 high = u64{1} << 33;
+    static inline kernel::index::FrameBand nodes[2][extent]{};
+
+    static auto &band(u64 group) {
+        const bool upper = group >= high / width;
+        if (upper)
+            group -= high / width;
+        require(group < extent, "frame metadata touched a gap");
+        return nodes[upper][group];
+    }
+};
+
+void frame_bands() {
+    constexpr auto high = SparseMetadata::high;
+    constexpr unsigned workers = 5;
+    constexpr unsigned frames = 4000;
+    kernel::index::FrameBands<SparseMetadata, 3> map;
+    map.seed(1, 13);
+    map.seed(16, 2004);
+    map.seed(high + 1, high + 2001);
+    require(map.size() == frames && !map.under_pressure(4, frames - 1), "sparse frame seed");
+    u64 held[workers][frames / workers];
+    std::barrier phase(workers);
+    std::jthread group[workers];
+    for (unsigned cpu = 0; cpu < workers; ++cpu) {
+        group[cpu] = std::jthread([&, cpu] {
+            for (unsigned round = 0; round < 12; ++round) {
+                for (auto &frame : held[cpu]) {
+                    frame = map.take(round % 2 ? cpu : 0);
+                    require((frame && frame < 13) || (frame >= 16 && frame < 2004) ||
+                                (frame > high && frame <= high + 2000),
+                            "frame allocation in a hole");
+                }
+                phase.arrive_and_wait();
+                require(!map.take(cpu) && !map.size(), "sparse exhaustion");
+                phase.arrive_and_wait();
+                auto &remote = held[(cpu + 1) % workers];
+                if (round % 3)
+                    map.give_many(remote, frames / workers);
+                else
+                    for (auto frame : remote)
+                        map.give(frame);
+                phase.arrive_and_wait();
+                require(map.size() == frames && map.under_pressure(cpu, frames),
+                        "sparse ownership restored");
+                phase.arrive_and_wait();
             }
         });
     }
@@ -249,6 +305,30 @@ void split() {
     require(space.protect(start, 5 * page_size, Access::read_write) == Status::ok &&
                 backing->refs == 2,
             "merged reference");
+}
+
+void many_areas() {
+    Space space;
+    require(space.create(false), "large space creation");
+    constexpr usize count = 1025;
+    const Area *original{};
+    for (usize i = 0; i < count; ++i) {
+        const auto base = (1 + 2 * i) * page_size;
+        auto object = Region::create(page_size);
+        require(object && space.map({.address = base}, object, Access::read_write) == base,
+                "grow VMA and region pools");
+        if (!i)
+            original = space.lookup(base);
+    }
+    require(Region::count() == count && space.lookup(user_min) == original,
+            "stable addresses across VMA promotion");
+    budget = 0;
+    for (usize i = 0; i < count; ++i) {
+        const auto base = (1 + 2 * ((i * 127) % count)) * page_size;
+        require(space.unmap(base, page_size) == Status::ok && Region::count() == count - i - 1 &&
+                    !space.lookup(base),
+                "release sparse VMA and last region reference");
+    }
 }
 
 void independent() {
@@ -745,9 +825,12 @@ bool unique(u64 pa) {
 int main() {
     reference_drops();
     frame_map();
+    frame_bands();
     owners();
     empty();
     split();
+    empty();
+    many_areas();
     empty();
     independent();
     empty();

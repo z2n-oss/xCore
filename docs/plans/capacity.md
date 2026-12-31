@@ -133,6 +133,8 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.4 shutdown review** Merged the reverse shutdown cursor into the dispatch loop. Every path to a state lookup now selects a rank explicitly. The host service state machine and KVM service recovery with ordered shutdown passed after this cleanup.
 
+**P0.5 frame availability** The allocator seeds 64-page bands for actual usable PFNs. An arena links only bands that can satisfy a request and zeroes the acquired frame after dropping its lock. The supervisor root maps reference counts and availability metadata only where the firmware supplied usable RAM. Ownership contracts passed sparse allocation, mixed return and 1,025 live regions. KVM EFI and population passed under the existing boot handoff. This checkpoint keeps the legacy arena count pending CPU discovery.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -141,4 +143,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes P0.5 sparse physical frames, firmware inventory and CPU discovery.
+Next work includes a paired allocator measurement, extended physical ranges and CPU-local storage.

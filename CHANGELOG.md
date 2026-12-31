@@ -89,6 +89,8 @@
 
 ### Changed
 
+- Physical memory uses sparse reference metadata and a list of nonempty 64-page bands in each allocation arena. Large gaps between RAM ranges need no page of counters for the missing frames.
+
 - The supervisor sizes its instances, pending controls and dependency index from the [compiled service graph](docs/specs/services.md#compiled-service-graph). An optional application quota keeps service restarts independent of the number of ordinary jobs.
 
 - Process records now grow on demand. A parent tracks its own children and the supervisor receives a FIFO of fork and exit events. `population` checks simultaneous families, shared wakeups, stale identities and memory transfers.

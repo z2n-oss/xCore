@@ -1,7 +1,8 @@
 #include "frames.hpp"
 #include "metadata.hpp"
 #include "log.hpp"
-#include "index/frames.hpp"
+#include "index/frame_bands.hpp"
+#include "arch/x86_64/instructions.hpp"
 #include "arch/x86_64/platform.hpp"
 #include <xc/memory.hpp>
 
@@ -9,40 +10,91 @@ namespace kernel::vm {
 namespace {
 constexpr u64 present = 1, writable = 2, large = 128, nx = 1ull << 63;
 constexpr u64 address_bits = 0x000ffffffffff000ull;
-constexpr usize frame_capacity = boot::physical_limit / page_size;
-constexpr usize counts_per_page = page_size / sizeof(FrameReferences);
+// PML4 slot 510 is private to the physical allocator. Back only those
+// pages touched by a usable range. Sparse holes cost no leaf storage and
+// a frame number selects its metadata in constant time on every CPU.
+constexpr u64 refs_base = 0xffffff0000000000ull;
+constexpr u64 bands_base = refs_base + (1ull << 37);
+constexpr usize upper_frame = boot::physical_limit / page_size;
+static_assert(boot::direct_base + boot::physical_limit <= refs_base);
+static_assert(refs_base + upper_frame * sizeof(FrameReferences) <= bands_base);
+static_assert(sizeof(index::FrameBand) == index::FrameBand::width);
+static_assert(bands_base + upper_frame <= refs_base + (1ull << 39));
 
-constinit index::FrameMap<frame_capacity, arch::max_cpus, 64> available;
-FrameReferences *counts[frame_capacity / counts_per_page];
+struct Metadata {
+    static index::FrameBand &band(u64 number) {
+        return *reinterpret_cast<index::FrameBand *>(bands_base +
+                                                     number * sizeof(index::FrameBand));
+    }
+};
+
+constexpr unsigned shards = min(64, arch::max_cpus);
+constinit index::FrameBands<Metadata, shards> available;
 usize reserve;
 u64 supervisor;
+
+// Consume only the ends of the final ranges. A prefix of the original
+// inventory then accounts for all free pages, even across large holes.
+// Permanent metadata and its page tables never enter the free lists.
+class Bootstrap {
+    const boot::Range *ranges_;
+    u32 count_;
+    u64 cursor_;
+
+    void reset() {
+        const auto &tail = ranges_[count_ - 1];
+        cursor_ = tail.start + tail.size;
+    }
+
+  public:
+    Bootstrap(const boot::Range *ranges, u32 count) : ranges_(ranges), count_(count) { reset(); }
+
+    u64 page() {
+        if (cursor_ == ranges_[count_ - 1].start) {
+            if (!--count_)
+                panic("no memory for frame metadata");
+            reset();
+        }
+        cursor_ -= page_size;
+        memset(direct(cursor_), 0, page_size);
+        return cursor_;
+    }
+
+    void map(u64 start, u64 end) {
+        for (u64 va = align_down(start); va < end; va += page_size) {
+            auto *table = direct<u64>(supervisor);
+            for (unsigned shift = 39; shift > 12; shift -= 9) {
+                auto &entry = table[(va >> shift) & 511];
+                if (!entry)
+                    entry = page() | present | writable | nx;
+                table = direct<u64>(entry & address_bits);
+            }
+            auto &entry = table[(va >> 12) & 511];
+            if (!entry)
+                entry = page() | present | writable | nx;
+        }
+    }
+
+    void publish() const {
+        for (u32 i = 0; i < count_; ++i) {
+            const auto &r = ranges_[i];
+            const auto end = i + 1 == count_ ? cursor_ : r.start + r.size;
+            available.seed(r.start / page_size, end / page_size);
+        }
+    }
+};
 
 FrameReferences &references(u64 pa) {
     if (!pa || pa % page_size || pa >= boot::physical_limit)
         panic("bad frame");
-    const auto index = pa / page_size;
-    if (!counts[index / counts_per_page])
-        panic("unmanaged frame");
-    return counts[index / counts_per_page][index % counts_per_page];
+    return *reinterpret_cast<FrameReferences *>(refs_base +
+                                                pa / page_size * sizeof(FrameReferences));
 }
 
-void make_free(u64 pa) {
-    if (!available.give(pa / page_size))
-        panic("double frame release");
-}
-
-// Keep clearing and copying a page out of the allocator critical section.
-// The caller owns the frame exclusively once it leaves the bitmap.
-u64 take_frame() {
-    // During early frame setup GS has no per-CPU base yet.
-    const auto index = available.take(arch::cpu_count() ? arch::cpu() : 0);
-    if (index == frame_capacity)
-        return 0;
-    return u64(index) * page_size;
-}
-
+// During early frame setup GS has no per-CPU base yet. Clear or copy
+// only after taking exclusive ownership outside the allocator lock.
 u64 obtain() {
-    const auto pa = take_frame();
+    const auto pa = available.take(arch::cpu_count() ? arch::cpu() : 0) * page_size;
     if (pa)
         references(pa).open();
     return pa;
@@ -71,34 +123,30 @@ void protect_alias(const boot::Range range) {
 } // namespace
 
 void initialize(const boot::Info &info) {
+    const auto *ranges = info.usable;
+    Bootstrap memory(ranges, info.count);
+    supervisor = memory.page();
+    auto *root = direct<u64>(supervisor);
+    memcpy(root + 256, direct<u64>(info.page_table) + 256, 2048);
+    if (root[510])
+        panic("occupied frame metadata window");
     for (u32 i = 0; i < info.count; ++i) {
-        const auto &r = info.usable[i];
-        for (u64 pa = r.start; pa < r.start + r.size; pa += page_size)
-            make_free(pa);
+        const auto &r = ranges[i];
+        const auto first = r.start / page_size, end = (r.start + r.size) / page_size;
+        memory.map(refs_base + first * sizeof(FrameReferences),
+                   refs_base + end * sizeof(FrameReferences));
+        memory.map(bands_base + first, bands_base + end);
     }
-    // Allocate count pages only for populated stretches of physical RAM.
-    for (u32 i = 0; i < info.count; ++i) {
-        const auto &r = info.usable[i];
-        const auto last = (r.start + r.size - 1) / page_size / counts_per_page;
-        for (usize j = r.start / page_size / counts_per_page; j <= last; ++j) {
-            if (counts[j])
-                continue;
-            const auto pa = take_frame();
-            if (!pa)
-                panic("no memory for frame reference counts");
-            memset(direct(pa), 0, page_size);
-            counts[j] = direct<FrameReferences>(pa);
-        }
-    }
+    arch::switch_root(supervisor);
+    memory.publish();
     reserve = min(free_count() / 32, 1024);
-    supervisor = allocate();
-    if (!supervisor)
-        panic("no memory for kernel root");
-    memcpy(direct<u64>(supervisor) + 256, direct<u64>(info.page_table) + 256, 2048);
     protect_alias(info.kernel);
     protect_alias(info.archive);
+    arch::flush_root();
     log("xCore: free frames=");
     hex(free_count());
+    log(" kernel root=");
+    hex(supervisor);
     log("\n");
 }
 
@@ -146,7 +194,7 @@ bool unique(u64 pa) {
 
 void release(u64 pa) {
     if (references(pa).drop())
-        make_free(pa);
+        available.give(pa / page_size);
 }
 
 void FrameBatch::flush() {
@@ -157,8 +205,7 @@ void FrameBatch::flush() {
         for (unsigned i = 0; i < count_; ++i)
             if (references(frames_[i]).drop())
                 frames_[returned++] = frames_[i] / page_size;
-        if (!available.give_many(frames_, returned))
-            panic("duplicate frame in batch");
+        available.give_many(frames_, returned);
     }
     count_ = 0;
 }
