@@ -402,6 +402,10 @@ struct Simulation {
     }
 };
 
+constexpr abi::ReplyToken caller(u64 sequence) {
+    return {(1ull << 40) | 9, sequence};
+}
+
 void foreground() {
     static_assert(u32(ManagerOp::interrupt) == 29);
     Simulation s;
@@ -419,37 +423,38 @@ void foreground() {
         stopped = pid;
         return Status::ok;
     };
-    check(jobs.run(shell, {0}, 1, launch) == Status::invalid, "accepted zero job number");
-    check(jobs.run(shell, {1}, 1,
+    check(jobs.run(shell, {0}, caller(1), launch) == Status::invalid, "accepted zero job number");
+    check(jobs.run(shell, {1}, caller(1),
                    []() -> Result<u64> { return std::unexpected(Status::no_memory); }) ==
                   Status::no_memory &&
-              jobs.run(shell, {1}, 2, launch) == Status::conflict,
+              jobs.run(shell, {1}, caller(2), launch) == Status::conflict,
           "reused failed job number");
-    check(jobs.run(shell, {2}, 3, launch) == Status::ok &&
-              jobs.run(shell, {3}, 4, launch) == Status::busy && launches == 1,
+    check(jobs.run(shell, {2}, caller(3), launch) == Status::ok &&
+              jobs.run(shell, {3}, caller(4), launch) == Status::busy && launches == 1,
           "multiple foreground children");
     check(jobs.interrupt(successor, {2}, stop) == Status::denied &&
               jobs.interrupt(shell, {3}, stop) == Status::missing &&
               jobs.interrupt(shell, {background}, stop) == Status::missing && !stopped &&
               !jobs.exited(background),
           "stale interrupt or background exit affected the foreground");
-    check(jobs.exited(101) == 3 && jobs.interrupt(shell, {2}, stop) == Status::missing &&
+    check(jobs.exited(101) == caller(3) && jobs.interrupt(shell, {2}, stop) == Status::missing &&
               !jobs.exited(101) && !stopped,
           "natural exit lost or duplicated the run reply");
 
     constexpr JobId large{(1ull << 40) + 2};
-    check(jobs.run(shell, large, 5, launch) == Status::ok &&
+    check(jobs.run(shell, large, caller(5), launch) == Status::ok &&
               jobs.interrupt(shell, {2}, stop) == Status::missing &&
               jobs.interrupt(shell, large, stop) == Status::ok && stopped == 102 &&
-              jobs.interrupt(shell, large, stop) == Status::missing && jobs.exited(102) == 5,
+              jobs.interrupt(shell, large, stop) == Status::missing &&
+              jobs.exited(102) == caller(5),
           "interrupt selected the wrong job or completed run early");
-    check(jobs.run(shell, {large.value + 1}, 6, launch) == Status::ok &&
+    check(jobs.run(shell, {large.value + 1}, caller(6), launch) == Status::ok &&
               jobs.interrupt(shell, {large.value + 1}, [](u32) { return Status::missing; }) ==
                   Status::missing &&
-              jobs.exited(103) == 6,
+              jobs.exited(103) == caller(6),
           "child exited before stop but its exit event was still pending");
-    check(jobs.run(shell, {forever}, 7, launch) == Status::ok && jobs.detach(successor) == 0 &&
-              jobs.detach(shell) == 104,
+    check(jobs.run(shell, {forever}, caller(7), launch) == Status::ok &&
+              jobs.detach(successor) == 0 && jobs.detach(shell) == 104,
           "shell loss failed to detach its foreground application");
     s.manager.exited(s.shell, shell, true, 6, s.now);
     check(!can_control(s.manager, shell, control), "old shell controls recovery");
@@ -458,9 +463,9 @@ void foreground() {
     check(!can_control(s.manager, successor, control), "unready shell admitted");
     s.ready(s.shell, successor);
     check(can_control(s.manager, successor, control) &&
-              jobs.run(successor, {1}, 8, launch) == Status::ok &&
+              jobs.run(successor, {1}, caller(8), launch) == Status::ok &&
               jobs.interrupt(shell, {1}, stop) == Status::denied && !jobs.exited(104) &&
-              jobs.exited(105) == 8,
+              jobs.exited(105) == caller(8),
           "stale foreground result reached the replacement shell");
     s.manager.shutdown();
     check(!can_control(s.manager, successor, control), "control after shutdown");
@@ -473,16 +478,18 @@ void controls() {
     auto submit = [&](u32 i, ManagerOp op, u64 token, u64 previous = 0) {
         abi::Event event{};
         event.kind = abi::Kind::request;
-        event.correlation = token;
+        event.origin = caller(token).origin;
+        event.correlation = caller(token).value;
         event.message.op = u32(op);
         event.message.args[0] = previous;
         return pending.submit(m, i, event, s.now);
     };
-    auto none = [](u64, Status, u32) { throw std::runtime_error("unexpected reply"); };
+    auto none = [](abi::ReplyToken, Status, u32) { throw std::runtime_error("unexpected reply"); };
     auto expect = [&](u64 token, Status result, u32 unit) {
         bool replied = false;
-        auto finish = [&](u64 t, Status rc, u32 i) {
-            check(!replied && t == token && rc == result && i == unit, "wrong control result");
+        auto finish = [&](abi::ReplyToken t, Status rc, u32 i) {
+            check(!replied && t == caller(token) && rc == result && i == unit,
+                  "wrong control result");
             replied = true;
         };
         check(pending.poll(m, s.now, finish) == forever && replied &&
@@ -535,7 +542,10 @@ void controls() {
               submit(s.echo, ManagerOp::wait_ready, 9, 3) == Status::ok,
           "independent waits");
     u32 cancelled = 0;
-    pending.clear([&](u64 token) { cancelled |= 1u << token; });
+    pending.clear([&](abi::ReplyToken token) {
+        check(token == caller(token.value), "cancelled another thread's request");
+        cancelled |= 1u << token.value;
+    });
     check(cancelled == ((1u << 8) | (1u << 9)) && pending.poll(m, s.now, none) == forever,
           "leaked shell control replies");
     check(submit(s.tmp, ManagerOp::wait_ready, 10, 7) == Status::ok,

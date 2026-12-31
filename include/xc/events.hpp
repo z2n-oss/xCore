@@ -5,6 +5,7 @@ namespace xc {
 using abi::Event;
 using abi::Kind;
 using abi::Message;
+using abi::ReplyToken;
 using abi::Ticket;
 
 class EventLoop {
@@ -49,7 +50,7 @@ class EventLoop {
             item.message = message;
             item.action = abi::SubmissionKind::request;
             item.status = Status::ok;
-            item.token = 0;
+            item.token = {};
         });
         if (!position)
             return std::unexpected(position.error());
@@ -76,7 +77,7 @@ class EventLoop {
 
     // A successful reply consumes the token without another event for
     // this thread. Failure posts rejected_reply with the token and cause.
-    [[nodiscard]] Status post_reply(u64 token, Status status = Status::ok,
+    [[nodiscard]] Status post_reply(ReplyToken token, Status status = Status::ok,
                                     const Message &message = {}) {
         auto position = enqueue([&](abi::Submission &item) {
             item.cookie = 0;
@@ -149,8 +150,9 @@ class EventLoop {
     }
 };
 
-inline Status reply(u64 token, Status status = Status::ok, const Message &message = {}) {
-    return Status(detail::invoke(abi::Call::reply, token, u64(status), detail::address(&message)));
+inline Status reply(ReplyToken token, Status status = Status::ok, const Message &message = {}) {
+    return Status(detail::invoke(abi::Call::reply, token.origin, token.value,
+                                 detail::address(&message), u64(status)));
 }
 
 // For a client thread with no outstanding asynchronous work. Servers use

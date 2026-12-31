@@ -119,8 +119,8 @@ original CPU discards the stale entry when it reaches the front.
 
 [IPC entry](adrs/0006-async-rings.md) freezes the submitted prefix and
 wait policy once. Requests extend admission to the current port owner.
-Uniform replies use the process slot in the token to cover both parties
-in one publication. For several peers, the caller can claim each
+Uniform replies use the origin thread in the token to resolve and cover
+both parties in one publication. For several peers, the caller can claim each
 involved mailbox once. Both local and ordered delivery use the same
 frozen data and recheck authority before committing. A waiting peer
 receives the completed batch directly. A busy server drains accepted

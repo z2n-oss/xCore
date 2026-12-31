@@ -102,7 +102,7 @@ i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
         state.acquire(scheduler_lock, Owners{p});
         if (p.life != Life::running)
             return result(Status::cancelled);
-        return result(respond(p, a, Status(b), message, state));
+        return result(respond(p, {a, b}, Status(frame.r10), message, state));
     }
     default:
         break;

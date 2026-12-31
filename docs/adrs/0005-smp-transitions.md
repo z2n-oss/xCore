@@ -136,8 +136,9 @@ translation requests while waiting for tickets or draining participants.
 
 Begin request admission with the caller. Resolve the port, extend to
 its destination and recheck the binding before accessing peer state.
-A uniform reply has a [token naming the origin slot](0006-async-rings.md).
-Publish both process bits at once, then check directory membership.
+A uniform reply has a [token naming the origin thread](0006-async-rings.md).
+Read the published origin owner and admit both processes at once.
+Recheck that the directory still selects a covered process.
 Neither direction needs a record of the previous client.
 Claim the two processes without blocking under their joint coverage.
 A mixed prefix can extend this set once per distinct peer. Every

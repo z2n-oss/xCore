@@ -9,7 +9,7 @@ using namespace xc;
 // and control requests can run while a full transmitter blocks progress.
 class Transmitter {
     struct Write {
-        u64 token;
+        abi::ReplyToken token;
         u32 length;
         char text[2 * abi::max_text];
     };
@@ -31,7 +31,7 @@ class Transmitter {
         return elapsed < stall_ms ? stall_ms - elapsed : 0;
     }
 
-    [[nodiscard]] Status submit(u64 token, const abi::Message &message, u64 now) {
+    [[nodiscard]] Status submit(abi::ReplyToken token, const abi::Message &message, u64 now) {
         if (!token || message.length > abi::max_text)
             return Status::invalid;
         if (tail_ - head_ == abi::depth)
@@ -85,7 +85,7 @@ class Transmitter {
 class Receiver {
     static constexpr char etx = 3;
     char data_[1024];
-    u64 pending_{};
+    abi::ReplyToken pending_{};
     u32 head_{}, tail_{}, inspected_{};
     bool watching_{}, overflow_{}, discard_{};
 
@@ -104,7 +104,7 @@ class Receiver {
 
     template <class Deliver> void input(Deliver &deliver) {
         if (head_ == tail_) {
-            if (overflow_ && deliver(replace(0), Status::too_large, {}) == Status::ok)
+            if (overflow_ && deliver(replace({}), Status::too_large, {}) == Status::ok)
                 overflow_ = false;
             return;
         }
@@ -119,7 +119,7 @@ class Receiver {
             if (line_end(c))
                 break;
         }
-        if (deliver(replace(0), Status::ok, message) == Status::ok) {
+        if (deliver(replace({}), Status::ok, message) == Status::ok) {
             head_ += count;
             inspected_ -= min(inspected_, count);
             skip_interrupts();
@@ -134,7 +134,7 @@ class Receiver {
     // even with a full FIFO and no ordinary reader to make space.
     bool receiving() const { return watching_ || (!overflow_ && tail_ - head_ < sizeof(data_)); }
 
-    u64 replace(u64 token, Mode mode = Mode::input) {
+    abi::ReplyToken replace(abi::ReplyToken token, Mode mode = Mode::input) {
         const auto old = pending_;
         pending_ = token;
         watching_ = token && mode == Mode::interrupt;
@@ -147,14 +147,14 @@ class Receiver {
                 // A denied watch belongs to a cancelled job. Its control
                 // edge must never be replayed against the next job.
                 skip_interrupts();
-                (void)deliver(replace(0), Status::ok, {});
+                (void)deliver(replace({}), Status::ok, {});
             }
         }
         for (unsigned i = 0; i < quantum && receiving() && port.readable(); ++i) {
             const auto c = port.read();
             if (watching_ && c == etx) {
                 discard_ = false;
-                (void)deliver(replace(0), Status::ok, {});
+                (void)deliver(replace({}), Status::ok, {});
             } else if (overflow_ || tail_ - head_ == sizeof(data_)) {
                 // Retain the queued prefix and report the gap in order.
                 overflow_ = true;

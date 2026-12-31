@@ -17,7 +17,8 @@ struct Delivery;
 struct Request {
     Thread *origin;
     Process *target;
-    u64 token, cookie, position;
+    abi::ReplyToken token;
+    u64 cookie, position;
     Delivery *delivery;
     index::Links<Request> links;
 };
@@ -28,7 +29,7 @@ struct Delivery {
     index::Links<Delivery> links;
 };
 
-static_assert(sizeof(Request) == 64 && sizeof(Delivery) == sizeof(abi::Event) + 3 * sizeof(void *));
+static_assert(sizeof(Request) == 72 && sizeof(Delivery) == sizeof(abi::Event) + 3 * sizeof(void *));
 
 struct Mailbox {
     usize waiting{};

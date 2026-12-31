@@ -28,9 +28,9 @@ The one-based submission position and original thread ID form a ticket.
 The position never wraps. An exhausted ring rejects further submissions.
 Validate the 64-bit distance before narrowing it. The completion cursor
 uses 32-bit modular distance because it only tracks up to 16 entries.
-One word carries either a server token or a response sequence according
-to the event kind. An origin ID uses the former spare word. Neither a
-cookie nor a recycled ring slot identifies a request. A failed validation
+The origin and correlation fields carry a server token on requests
+and rejected replies. On responses the same two fields carry the
+original ticket. Cookies and recycled slots can repeat. A failed validation
 returns the same ticket as a successful reply. A partial flush reports
 backpressure even if an older completion is ready.
 
@@ -65,11 +65,12 @@ second queue and losing attachments when a client changes modes. A call to
 the same process needs a waiting receiver to avoid a self-deadlock.
 
 A reply token is opaque to user space. The [kernel](../../kernel/ipc/ipc.cpp)
-packs the process slot, thread slot and reply credit below a sequence
-private to the permanent thread slot. The current limits need 5, 7
-and 4 bits, leaving 48 bits for the sequence. Refuse exhaustion before
-wrap. The low fields identify what to protect. After admission, match
-the published owner before touching thread state. Under the claims,
+pairs the full origin thread ID with a sequence and a local credit.
+At depth 16 the credit takes four bits and the sequence has 60 bits.
+Refuse exhaustion before wrap. Changing the number of processes or
+threads has no effect on either word. Resolve the current thread owner
+before admission and check coverage before reading a credit. Under
+the claims,
 match the entire token and the target and require that delivery has
 completed. These checks handle a late reply across thread or process
 reuse and preserve the original request if any field is wrong.

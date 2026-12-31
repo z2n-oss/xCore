@@ -38,7 +38,7 @@ class Supervisor {
             return;
         }
         if (child.unit == services_.catalog.shell()) {
-            controls_.clear([](u64) {});
+            controls_.clear([](abi::ReplyToken) {});
             if (const auto pid = foreground_.detach(child.pid))
                 Policy::stop(pid, true);
         }
@@ -206,7 +206,8 @@ class Supervisor {
             if (reply(event.token()) != Status::ok)
                 return;
             services_.shutdown();
-            controls_.clear([&](u64 token) { loop_.respond(token, Status::cancelled); });
+            controls_.clear(
+                [&](abi::ReplyToken token) { loop_.respond(token, Status::cancelled); });
             u64 cursor = 0;
             while (const auto *child = children_.next(cursor))
                 if (child->ordinary())
@@ -228,12 +229,13 @@ class Supervisor {
         for (;;) {
             drive();
             const auto now = clock_ms();
-            const auto pending = controls_.poll(services_, now, [&](u64 token, Status rc, u32 i) {
-                if (rc == Status::ok)
-                    loop_.respond(token, rc, unit_row(services_, i, now));
-                else
-                    loop_.respond(token, rc);
-            });
+            const auto pending =
+                controls_.poll(services_, now, [&](abi::ReplyToken token, Status rc, u32 i) {
+                    if (rc == Status::ok)
+                        loop_.respond(token, rc, unit_row(services_, i, now));
+                    else
+                        loop_.respond(token, rc);
+                });
             Event event;
             const auto status = loop_.wait(event, min(pending, services_.delay(now)));
             if (status == Status::timeout)

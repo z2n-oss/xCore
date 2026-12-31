@@ -102,13 +102,13 @@ bool rings() {
     // Rejections need exactly one completion each. None of these tokens
     // has been issued to this process.
     for (u64 i = 0; i < abi::depth; ++i)
-        if (loop.post_reply(i) != Status::ok)
+        if (loop.post_reply({~u64{}, i}) != Status::ok)
             return false;
-    if (loop.post_reply(42) != Status::busy || loop.flush() != Status::ok)
+    if (loop.post_reply({~u64{}, 42}) != Status::busy || loop.flush() != Status::ok)
         return false;
     for (u64 i = 0; i < abi::depth; ++i)
         if (!loop.try_pop(e) || e.kind != Kind::rejected_reply || e.status != Status::denied ||
-            e.token() != i)
+            e.token() != ReplyToken{~u64{}, i})
             return false;
     if (loop.try_pop(e))
         return false;

@@ -84,7 +84,7 @@
 ### Changed
 
 - Task IDs carry an independent generation in the high word. The supervisor tracks active children by full PID in a growing ordered index. Shell control, fork, join, cancellation and event sources use the complete 64-bit identity.
-- IPC uses the current port binding for requests and a process slot in the reply token for replies. Both delivery paths use the same frozen submission prefix and wait policy. Contended operations have one bounded retry loop.
+- IPC uses the current port binding for requests and a full thread identity plus a local sequence and credit for replies. Both delivery paths use the same frozen submission prefix and wait policy. Contended operations have one bounded retry loop.
 
 - Multi-destination IPC can claim each mailbox once and share the ordered delivery loop. A conflict releases the claims before retrying.
 - Ordered scheduling uses the existing blocking ticket queue. The lock profiler emits `XCSCOPE` records. The archive reader retains both earlier layouts and tracks the slowest worker's progress beside aggregate throughput.

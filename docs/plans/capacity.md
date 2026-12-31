@@ -97,6 +97,8 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.1 task identity** The first generation already sets the high word. The initial KVM run caught a 32-bit payload builder in the channels check. Corrected it and reran all three affected cases. The service, foreground, IPC and local host contracts and KVM services, requests, SMP and volume checks passed. The child index test includes 4,096 PIDs sharing low bits and randomized removal and reinsertion against an ordered reference.
 
+**P0.1 reply tokens** Both words survive submission, rejection and delivery. The tests alter each of 128 bits and check that the original request still completes. The seven relevant host and KVM cases passed. The IPC contract passed TSan, ASan, UBSan and leak checks. The 16-entry rings still occupy one page each.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -105,4 +107,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes the IPC reply identity, handle transport, and moving generation storage from permanent payloads to the growing directory.
+Next work includes handle growth and generation transport, then the stable directory and admission changes.

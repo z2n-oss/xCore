@@ -61,7 +61,7 @@ inline abi::Message unit_row(const Lifecycle &services, u32 i, u64 now) {
 // without undoing the requested change to the service.
 class Controls {
     struct Pending {
-        u64 token{};
+        abi::ReplyToken token{};
         Deadline deadline{};
         u64 previous{};
         bool require_ready{};
@@ -71,7 +71,7 @@ class Controls {
     Pending pending_[capacity]{};
     u32 active_{};
 
-    u64 release(u32 i) {
+    abi::ReplyToken release(u32 i) {
         active_ &= ~(1u << i);
         return std::exchange(pending_[i], {}).token;
     }

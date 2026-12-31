@@ -152,7 +152,7 @@ struct Channel {
     bool check(const Event &event, u32 batch, u32 &seen, Status status = Status::ok) const {
         UniqueHandle grant{event.memory};
         if (event.status != status || bool(grant) != (requests && team.grants) || event.badge ||
-            (requests ? event.origin != 0 : event.origin != thread_id()))
+            (requests ? !event.origin : event.origin != thread_id()))
             return team.fail("event metadata");
         if constexpr (requests) {
             if (event.kind != Kind::request || !event.token() || event.cookie ||
@@ -188,7 +188,7 @@ struct Channel {
     }
 
     template <bool requests> bool drain(u32 batch) {
-        u64 tokens[width];
+        ReplyToken tokens[width];
         u32 seen = 0;
         Event event;
         for (u32 i = 0; i < width; ++i) {
@@ -278,7 +278,7 @@ struct Channel {
     }
 
     bool run_server(u32 core) {
-        if (!team.wait(queued) || !drain<true>(0) || loop.post_reply(0) != Status::busy ||
+        if (!team.wait(queued) || !drain<true>(0) || loop.post_reply({}) != Status::busy ||
             !flush_replies() || !team.signal(answered, 1u << id))
             return team.fail("server warmup");
         if (!drain<true>(1) || !flush_replies() ||
@@ -314,7 +314,8 @@ struct Channel {
 
         struct Accepted {
             const Channel *channel;
-            u64 cookie{}, token{};
+            u64 cookie{};
+            ReplyToken token{};
         } accepted{this};
 
         auto consume = [](void *arg) -> i32 {
@@ -332,7 +333,7 @@ struct Channel {
             if (tail - rings.submissions->consumed != width - 1)
                 return 1;
             item.cookie = event.message.args[0];
-            __atomic_store_n(&item.token, event.token(), __ATOMIC_RELEASE);
+            item.token = event.token();
             return 0;
         };
         Thread worker;
@@ -341,7 +342,7 @@ struct Channel {
         const auto joined = worker.join();
         if (!joined || *joined)
             return team.fail("receiver exit");
-        const auto token = __atomic_load_n(&accepted.token, __ATOMIC_ACQUIRE);
+        const auto token = accepted.token;
         if (!token || !team.wait(answered))
             return team.fail("unread cancellation");
         return (reply(token, Status::ok, payload(accepted.cookie, server)) == Status::ok &&
@@ -471,7 +472,7 @@ bool fan_in(Team &team, u64 &elapsed) {
     Channel service{team, 0, server, 0, listener->get()};
     u32 next[abi::max_cpus]{};
     const auto serve = [&] {
-        u64 tokens[fan_width];
+        ReplyToken tokens[fan_width];
         u32 seen = 0, batch = 0;
         for (u32 i = 0; i < fan_width; ++i) {
             Event event;
@@ -533,7 +534,7 @@ template <bool server> bool exchange(Channel &c, u32 cpus) {
     } else if (!team.wait(start)) {
         return false;
     }
-    u64 stale{};
+    ReplyToken stale{};
     for (u32 turn = 0; turn < turns; ++turn) {
         const auto count = 1 + (turn / 2 * 5) % width;
         // Hold the server on this CPU for both turns. The local replies
@@ -554,7 +555,7 @@ template <bool server> bool exchange(Channel &c, u32 cpus) {
                           set_affinity(1) != Status::ok || !pinned(0) || !team.signal(queued)))
                 return team.fail("reply timeout");
         }
-        u64 tokens[width];
+        ReplyToken tokens[width];
         u32 seen = 0;
         for (u32 i = 0; i < count; ++i) {
             // Either side may win the race with the deadline. A timeout

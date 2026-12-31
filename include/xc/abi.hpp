@@ -210,6 +210,17 @@ struct Message {
 enum class SubmissionKind : u32 { request, reply, withdrawn };
 enum class EnterMode : u64 { flush, wait, call };
 
+// A server returns both words unmodified. Only the issuing queue knows
+// the credit and sequence encoded in value.
+struct ReplyToken {
+    u64 origin{};
+    u64 value{};
+
+    constexpr explicit operator bool() const { return origin && value; }
+
+    constexpr bool operator==(const ReplyToken &) const = default;
+};
+
 struct Submission {
     u64 cookie;
     Handle port;
@@ -219,7 +230,7 @@ struct Submission {
     Message message;
     SubmissionKind action{SubmissionKind::request};
     Status status{};
-    u64 token{};
+    ReplyToken token{};
 };
 
 enum class Kind : u32 {
@@ -254,8 +265,10 @@ struct Event {
 
     // Requests and rejected replies name a server token. Responses name
     // the original submission, even on validation failure or cancellation.
-    constexpr u64 token() const {
-        return kind == Kind::request || kind == Kind::rejected_reply ? correlation : 0;
+    constexpr ReplyToken token() const {
+        return kind == Kind::request || kind == Kind::rejected_reply
+                   ? ReplyToken{origin, correlation}
+                   : ReplyToken{};
     }
 
     constexpr Ticket ticket() const {
@@ -286,7 +299,7 @@ struct alignas(64) Completions {
     ThreadInfo thread;
 };
 
-static_assert(sizeof(Message) == 192 && sizeof(Submission) == 232 && sizeof(Event) == 240);
+static_assert(sizeof(Message) == 192 && sizeof(Submission) == 240 && sizeof(Event) == 240);
 static_assert(sizeof(Submissions) <= page_size && sizeof(Completions) <= page_size);
 static_assert((depth & (depth - 1)) == 0);
 

@@ -201,7 +201,7 @@ struct Client {
     for (u32 i = 0; i < count; ++i) {
         if (loop.wait_until(event, deadline) != Status::ok || !event.token() ||
             event.kind != Kind::request || event.status != Status::ok || event.badge ||
-            event.origin || event.cookie || event.memory || !event.source ||
+            !event.origin || event.cookie || event.memory || !event.source ||
             (route && event.source != child))
             return false;
         auto &msg = event.message;

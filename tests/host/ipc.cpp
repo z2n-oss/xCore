@@ -208,7 +208,7 @@ TaskLock::Domain::Participant admit(const PendingBatch &batch) {
     return {scheduler_lock.domain, arch::cpu(), batch.owners};
 }
 
-Status respond(Process &server, u64 token, Status status, const Message &message) {
+Status respond(Process &server, ReplyToken token, Status status, const Message &message) {
     TaskGuard state(scheduler_lock, Owners{});
     return kernel::respond(server, token, status, message, state);
 }
@@ -291,10 +291,18 @@ void reuse_submissions() {
         for (u32 i = 0; i < depth; ++i) {
             const auto message = payload(i + turn);
             if (turn == 1) {
-                require(loop.post_reply(cookie(i), Status::missing, message) == Status::ok,
+                require(loop.post_reply({cq.thread.id, cookie(i)}, Status::missing, message) ==
+                            Status::ok,
                         "reuse request as reply");
-                const Submission expected{
-                    0, {}, {}, {}, 0, message, SubmissionKind::reply, Status::missing, cookie(i)};
+                const Submission expected{0,
+                                          {},
+                                          {},
+                                          {},
+                                          0,
+                                          message,
+                                          SubmissionKind::reply,
+                                          Status::missing,
+                                          {cq.thread.id, cookie(i)}};
                 require(!memcmp(&sq.entries[i], &expected, sizeof(expected)),
                         "stale request fields");
             } else {
@@ -375,7 +383,7 @@ struct ThreadRings {
         return event;
     }
 
-    void rejected(u64 token, Status status) {
+    void rejected(ReplyToken token, Status status) {
         const auto event = pop(Kind::rejected_reply);
         require(event.token() == token && event.status == status && !event.memory && !event.cookie,
                 "reply rejection mismatch");
@@ -400,13 +408,13 @@ void service_pressure() {
         u64 &time, &remaining;
         unsigned &direct;
 
-        Status post_reply(u64 token, Status status, const Message &message) {
+        Status post_reply(ReplyToken token, Status status, const Message &message) {
             return rx.loop.post_reply(token, status, message);
         }
 
         Status flush() { return enter(rx.thread, false, 0); }
 
-        Status immediate(u64 token, Status status, const Message &message) {
+        Status immediate(ReplyToken token, Status status, const Message &message) {
             ++direct;
             return respond(*rx.thread.process, token, status, message);
         }
@@ -425,7 +433,7 @@ void service_pressure() {
     u64 time = forever - 1, remaining = 0;
     unsigned direct = 0;
     services::ServiceLoop loop{Simulated{rx, time, remaining, direct}};
-    u64 tokens[depth]{};
+    ReplyToken tokens[depth]{};
     for (unsigned i = 0; i < depth; ++i)
         first.post(c, i);
     first.flush();
@@ -777,7 +785,7 @@ void worker_exit() {
     Channel channel;
     ThreadRings tx(channel.client, 1);
     const auto baseline = count_handles();
-    u64 live;
+    ReplyToken live;
     Handle grant;
     {
         ThreadRings worker(channel.server, 2, ~u32{} - 2);
@@ -937,12 +945,12 @@ void backpressure() {
     require(enter(tx.thread, false, 0) == Status::busy, "reserved credits overwritten");
 
     rx.flush();
-    std::array<u64, depth> tokens{};
+    std::array<ReplyToken, depth> tokens{};
     for (u32 i = 0; i < depth; ++i)
         tokens[i] = rx.receive(c, i).token();
     for (u32 i = depth; i; --i)
         require(rx.loop.post_reply(tokens[i - 1]) == Status::ok, "enqueue out-of-order reply");
-    require(rx.loop.post_reply(0) == Status::busy, "full reply batch");
+    require(rx.loop.post_reply({}) == Status::busy, "full reply batch");
     // One entry publishes every reply and waits for the next request.
     rx.wait(7);
     tx.flush();
@@ -974,7 +982,7 @@ void partial_delivery(bool attach) {
                 "reverse route");
         ScopeExit close{[&] { disconnect(c.client); }};
         ThreadRings tx(c.client, 1, ~u32{} - 8), rx(c.server, 0, ~u32{} - 4);
-        std::array<u64, depth> echoes{}, calls{};
+        std::array<ReplyToken, depth> echoes{}, calls{};
         for (u32 i = 0; i < held; ++i)
             require(rx.loop.post(reverse, cookie(i), payload(i)).has_value(), "reverse submit");
         rx.wait();
@@ -1029,7 +1037,7 @@ void mixed_replies() {
     const auto second = rx.receive(c, 2).token();
     require(rx.loop.post_reply(second, Status::missing, payload(9)) == Status::ok &&
                 rx.loop.post_reply(second) == Status::ok &&
-                rx.loop.post_reply(~u64{}) == Status::ok &&
+                rx.loop.post_reply({~u64{}, ~u64{}}) == Status::ok &&
                 rx.loop.post_reply(first, Status::ok, oversized) == Status::ok &&
                 rx.loop.post_reply(first) == Status::ok,
             "submit mixed reply batch");
@@ -1038,7 +1046,7 @@ void mixed_replies() {
     tx.response(2, Status::missing, payload(9));
     tx.empty();
     rx.rejected(second, Status::denied);
-    rx.rejected(~u64{}, Status::denied);
+    rx.rejected({~u64{}, ~u64{}}, Status::denied);
     rx.rejected(first, Status::invalid);
     rx.rejected(first, Status::invalid);
     rx.empty();
@@ -1046,14 +1054,14 @@ void mixed_replies() {
     // Failed replies need a completion credit. Drain the saturated CQ
     // before retrying the unconsumed reply submission.
     for (u32 i = 0; i < depth; ++i)
-        require(rx.loop.post_reply(0) == Status::ok, "queue invalid reply");
+        require(rx.loop.post_reply({}) == Status::ok, "queue invalid reply");
     rx.flush();
     require(rx.loop.post_reply(second) == Status::ok && rx.loop.post_reply(first) == Status::ok,
             "retry reply after rejection");
     rx.flush();
     require(collect_stats().in_flight == 1, "reply passed a blocked submission");
     for (u32 i = 0; i < depth; ++i)
-        rx.rejected(0, Status::denied);
+        rx.rejected({}, Status::denied);
     rx.flush();
     rx.rejected(second, Status::denied);
     rx.empty();
@@ -1081,7 +1089,7 @@ void invalid_submissions() {
             tx.loop.post(c.port, cookie(4), {}, c.memory, Rights::read | Rights::send).has_value(),
         "post malformed requests");
     tx.post(c, 5);
-    tx.last_submission().token = 1;
+    tx.last_submission().token = {1, 1};
     tx.flush();
     tx.response(1, Status::invalid);
     for (u32 i = 2; i <= 4; ++i)
@@ -1108,7 +1116,7 @@ void mixed_senders() {
         u32 sender, id;
         bool attach;
         Handle grant{};
-        u64 token{};
+        ReplyToken token{};
     };
 
     std::minstd_rand random(0x5843);
@@ -1602,8 +1610,9 @@ void reply_identity() {
     route(tx);
     route(rx);
     const auto token = rx.receive(c, 1).token();
-    for (unsigned i = 0; i < 64; ++i) {
-        const auto altered = token ^ (u64{1} << i);
+    for (unsigned i = 0; i < 128; ++i) {
+        auto altered = token;
+        (i < 64 ? altered.origin : altered.value) ^= u64{1} << (i % 64);
         require(rx.loop.post_reply(altered) == Status::ok, "post altered token");
         auto batch = prepare(rx.thread);
         require(!attempt(batch), "accepted altered token");
@@ -2292,7 +2301,7 @@ void concurrent_routes() {
     };
     // The control CPU sees only complete transactions, even when called
     // in the middle of a concurrent send, drain or reply phase.
-    u64 previous[lanes][depth]{};
+    ReplyToken previous[lanes][depth]{};
     const auto inspect = [&](bool all_sent = false) {
         TaskGuard control(scheduler_lock, Owners::all());
         const auto sample = collect_stats();

@@ -171,7 +171,7 @@ struct Pair {
                 return trial.fail("payload");
             seen |= 1u << slot;
             if constexpr (serving) {
-                if (event.kind != Kind::request || event.source != client || event.origin ||
+                if (event.kind != Kind::request || event.source != client || !event.origin ||
                     !event.token() || event.cookie ||
                     loop.post_reply(event.token(), Status::ok, msg) != Status::ok)
                     return trial.fail("reply");

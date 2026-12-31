@@ -24,47 +24,38 @@ struct alignas(64) Outbox {
 // takes the message or the sender cancels it. Idle servers need no storage.
 constinit Outbox outboxes[max_threads]{};
 
-// A token describes a protection domain, a thread slot and one reply
-// credit. The slot stays private until its published owner matches.
-// The full sequence and target still decide whether a reply is valid.
+// The thread identity selects a directory entry. It never authorizes a
+// reply. A binding observed before admission must still be covered when
+// we read a credit. The full token is matched under both endpoint claims.
 struct ReplyKey {
-    u64 value;
+    ReplyToken token;
 
-    static constexpr u32 stride = [] consteval {
-        u32 n = 1;
-        while (n < max_threads)
-            n *= 2;
-        return n;
-    }();
-    static constexpr u64 period = u64(max_processes) * stride * depth;
-    static_assert(!(period & (period - 1)));
-    static constexpr u64 last_sequence = ~u64{} / period;
+    static constexpr u64 last_sequence = ~u64{} / depth;
 
-    static constexpr u64 issue(u64 sequence, u32 process, u32 thread, u32 credit) {
-        return ((sequence * max_processes + process) * stride + thread) * depth + credit;
+    static constexpr ReplyToken issue(u64 sequence, u64 origin, u32 credit) {
+        return {origin, sequence * depth + credit};
     }
 
-    constexpr u32 credit() const { return value % depth; }
+    constexpr u32 credit() const { return token.value % depth; }
 
-    constexpr u32 sender() const { return value % period / depth; }
+    constexpr u32 thread() const { return TaskId{token.origin}.index(); }
 
-    constexpr u32 thread() const { return sender() % stride; }
-
-    constexpr u32 process() const { return sender() / stride; }
-
-    constexpr Owners owners() const { return Owners::slot(process()); }
-
-    Process *owner() const {
-        if (thread() >= max_threads)
+    Process *owner(RouteClaims *claims = nullptr) const {
+        if (!token || thread() >= max_threads)
             return nullptr;
         auto *p = thread_owners[thread()].get();
-        return p && p->slot == process() ? p : nullptr;
+        return p && (!claims || claims->scope.contains(Owners{*p})) ? p : nullptr;
+    }
+
+    Owners owners() const {
+        auto *p = owner();
+        return p ? Owners{*p} : Owners{};
     }
 };
 
 bool valid_request(const Submission &item) {
-    return item.action == SubmissionKind::request && !item.token && item.status == Status::ok &&
-           item.message.length <= max_text && !item.reserved;
+    return item.action == SubmissionKind::request && item.token == ReplyToken{} &&
+           item.status == Status::ok && item.message.length <= max_text && !item.reserved;
 }
 
 bool valid_reply(const Submission &item) {
@@ -126,7 +117,7 @@ struct alignas(64) Batch {
             const ReplyKey key{item.token};
             const auto slot = key.credit();
             if (!valid_reply(item) || item.message.length > max_text ||
-                key.sender() != ReplyKey{items[0].token}.sender() || (seen & (1u << slot)))
+                item.token.origin != items[0].token.origin || (seen & (1u << slot)))
                 return BatchKind::individual;
             seen |= 1u << slot;
         }
@@ -190,7 +181,7 @@ class [[nodiscard]] Publication {
     }
 };
 
-// A token directly names the process slot to cover. The ticket keeps
+// Resolve the thread identity under the writer. The ticket keeps
 // port bindings stable. Filter out handles being edited by memory operations.
 Owners ordered_owners(Process &caller, const Submission *items, unsigned count) {
     Owners owners{caller};
@@ -211,11 +202,11 @@ Owners ordered_owners(Process &caller, const Submission *items, unsigned count) 
 
 // Only the real target protects the delivery link. A stale token or
 // a wrong recipient must stop before inspecting it.
-bool delivered(const Request &pending, Process &server, u64 token) {
+bool delivered(const Request &pending, Process &server, ReplyToken token) {
     return token && pending.token == token && pending.target == &server && !pending.delivery;
 }
 
-Request *request(Process &server, u64 token) {
+Request *request(Process &server, ReplyToken token) {
     const ReplyKey key{token};
     if (!key.owner())
         return nullptr;
@@ -228,7 +219,7 @@ void unlink(Request &r) {
     auto &q = r.origin->queue;
     q.available.give(&r - q.pending);
     --q.reserved;
-    r.token = 0;
+    r.token = {};
 }
 
 void withdraw(Request &r, RetiredRegions &retired) {
@@ -261,7 +252,7 @@ void complete(Request &r, Status status, const Message &message) {
 }
 
 // The caller holds both the target and the origin.
-Status reply(Process &server, u64 token, Status status, const Message &message) {
+Status reply(Process &server, ReplyToken token, Status status, const Message &message) {
     auto *r = request(server, token);
     if (!r)
         return Status::denied;
@@ -316,7 +307,7 @@ void deliver(Thread &thread, const Destination &route, const Submission &sqe, u6
     const auto slot = queue.available.take();
     if (slot == depth)
         panic("missing request slot");
-    const auto token = ReplyKey::issue(++sequence, thread.process->slot, origin, slot);
+    const auto token = ReplyKey::issue(++sequence, thread.id, slot);
     auto &pending = queue.pending[slot];
 
     pending = {&thread, server, token, sqe.cookie, position, nullptr, {}};
@@ -324,13 +315,13 @@ void deliver(Thread &thread, const Destination &route, const Submission &sqe, u6
     ++queue.reserved;
     const auto write = [&](Event &event) {
         event.cookie = 0;
-        event.correlation = token;
+        event.correlation = token.value;
         event.source = thread.process->id;
         event.badge = badge;
         event.memory = attachment;
         event.status = Status::ok;
         event.kind = Kind::request;
-        event.origin = 0;
+        event.origin = token.origin;
         xc::detail::copy_forward(&event.message, &sqe.message, sizeof(Message));
         return true;
     };
@@ -485,7 +476,7 @@ Result<Thread *> route_batch(Thread &caller, const Submission *items, u32 count,
         return send_all(caller, *port, items, count, [](u32) { return Handle{}; });
     }
     const ReplyKey key{items[0].token};
-    auto *client = key.owner();
+    auto *client = key.owner(claims);
     if (!client || client == &p || client->life != Life::running)
         return std::unexpected(Status::unsupported);
     if (auto rc = acquire(p, *client); !rc)
@@ -610,7 +601,8 @@ EventAction PendingBatch::apply(u32 consumed) {
                 Publication(q).publish([&](Event &event) {
                     event = {};
                     event.kind = Kind::rejected_reply;
-                    event.correlation = sqe.token;
+                    event.correlation = sqe.token.value;
+                    event.origin = sqe.token.origin;
                     event.status = status;
                     return true;
                 });
@@ -655,7 +647,7 @@ Result<Exchange> PendingBatch::try_group(RouteClaims &claims) {
             const ReplyKey key{item.token};
             if (!claims.scope.extend(key.owners()))
                 return std::unexpected(Status::busy);
-            other = key.owner();
+            other = key.owner(&claims);
             if (!other || other->life != Life::running)
                 return std::unexpected(Status::unsupported);
         } else {
@@ -758,7 +750,7 @@ Status cancel_request(Thread &caller, Ticket ticket) {
     return Status::ok;
 }
 
-Status respond(Process &server, u64 token, Status status, const Message &message,
+Status respond(Process &server, ReplyToken token, Status status, const Message &message,
                TaskGuard &state) {
     state.cover(Owners{server} | ReplyKey{token}.owners());
     return reply(server, token, status, message);

@@ -69,7 +69,7 @@ class Console {
     // Fault injection is restricted to the same control badge as crash.
     // Prove that an active peer can use the lease before closing it. A
     // successful second read fails the test with UD2. Revocation requires #GP.
-    [[noreturn]] void revoke_io(u64 token) {
+    [[noreturn]] void revoke_io(abi::ReplyToken token) {
         const auto owner = cpu();
         const auto cpus = statistics().cpus;
         if (cpus < 2 || set_affinity(1ull << owner) != Status::ok)
@@ -148,7 +148,9 @@ class Console {
         if (!announce_ready() || acknowledge(irq_) != Status::ok)
             return 1;
         input_.rearm(uart_, false, reply);
-        const auto done = [this](u64 token, Status status) { loop_.respond(token, status); };
+        const auto done = [this](abi::ReplyToken token, Status status) {
+            loop_.respond(token, status);
+        };
         for (;;) {
             Event event{};
             const auto status = loop_.wait(event, output_.delay(clock_ms()));
@@ -156,7 +158,7 @@ class Console {
             if (status == Status::ok) {
                 if (stopping(event)) {
                     output_.cancel(Status::cancelled, done);
-                    if (const auto token = input_.replace(0))
+                    if (const auto token = input_.replace({}))
                         loop_.respond(token, Status::cancelled);
                     return loop_.flush() == Status::ok ? 0 : 1;
                 }

@@ -14,7 +14,7 @@ using services::JobId;
 class Foreground {
     struct Job {
         JobId id{};
-        u64 waiter{};
+        abi::ReplyToken waiter{};
         u64 pid{};
         bool interrupted{};
     } job_;
@@ -27,7 +27,8 @@ class Foreground {
     Foreground(const Foreground &) = delete;
     Foreground &operator=(const Foreground &) = delete;
 
-    template <class Start> [[nodiscard]] Status run(u64 shell, JobId id, u64 token, Start start) {
+    template <class Start>
+    [[nodiscard]] Status run(u64 shell, JobId id, abi::ReplyToken token, Start start) {
         if (!shell || !id.value || !token)
             return Status::invalid;
         if (owner_ && owner_ != shell)
@@ -57,9 +58,9 @@ class Foreground {
         return rc;
     }
 
-    [[nodiscard]] u64 exited(u64 pid) {
+    [[nodiscard]] abi::ReplyToken exited(u64 pid) {
         if (!pid || pid != job_.pid)
-            return 0;
+            return {};
         return std::exchange(job_, {}).waiter;
     }
 

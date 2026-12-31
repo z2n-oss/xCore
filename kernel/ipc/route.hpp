@@ -88,8 +88,8 @@ class PendingBatch {
 
 void pump(Process &process, TaskGuard &state);
 [[nodiscard]] Status cancel_request(Thread &caller, abi::Ticket ticket);
-[[nodiscard]] Status respond(Process &server, u64 token, Status status, const abi::Message &message,
-                             TaskGuard &state);
+[[nodiscard]] Status respond(Process &server, abi::ReplyToken token, Status status,
+                             const abi::Message &message, TaskGuard &state);
 void disconnect(Process &process, vm::RetiredRegions &retired, TaskGuard &state);
 void abandon(Thread &thread, vm::RetiredRegions &retired, TaskGuard &state);
 } // namespace kernel

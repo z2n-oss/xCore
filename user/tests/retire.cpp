@@ -149,12 +149,12 @@ struct Session {
         exit_process(24);
     }
 
-    bool serve(u64 pid, u64 &stale) const {
+    bool serve(u64 pid, ReplyToken &stale) const {
         EventLoop loop;
         u64 old{};
         for (unsigned pass = 0; pass < 2; ++pass) {
             u64 tid{};
-            u64 held{};
+            ReplyToken held{};
             for (unsigned i = 0; i < per_worker; ++i) {
                 Event event{};
                 if (loop.wait(event, timeout_ms) != Status::ok || event.kind != Kind::request ||
@@ -196,7 +196,7 @@ const char *run(UniqueHandle &listener, u32 cpus, u32 &round) {
         return "mapping";
     memory->reset();
     auto &gate = *share->data<u32>();
-    u64 stale{};
+    ReplyToken stale{};
     abi::Statistics baseline{};
     for (; round < rounds; ++round) {
         __atomic_store_n(&gate, 0, __ATOMIC_RELEASE);

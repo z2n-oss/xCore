@@ -44,18 +44,24 @@ struct Port {
     }
 };
 
-using Results = std::vector<std::pair<u64, Status>>;
+constexpr abi::ReplyToken caller(u64 value) {
+    return value ? abi::ReplyToken{(1ull << 32) + 1, value} : abi::ReplyToken{};
+}
+
+using Results = std::vector<std::pair<abi::ReplyToken, Status>>;
 
 void transmit() {
     Port port;
     Transmitter tx;
     Results results;
-    auto complete = [&](u64 token, Status status) { results.emplace_back(token, status); };
+    auto complete = [&](abi::ReplyToken token, Status status) {
+        results.emplace_back(token, status);
+    };
     abi::Message msg{};
     require(!tx.pending() && tx.delay(0) == forever, "idle transmitter");
-    require(tx.submit(0, msg, 0) == Status::invalid, "zero token");
+    require(tx.submit(caller(0), msg, 0) == Status::invalid, "zero token");
     msg.length = abi::max_text + 1;
-    require(tx.submit(1, msg, 0) == Status::invalid, "oversized message");
+    require(tx.submit(caller(1), msg, 0) == Status::invalid, "oversized message");
     std::string expected;
     Results wanted;
     for (unsigned round = 0; round < 5; ++round) {
@@ -69,10 +75,10 @@ void transmit() {
                 expected += c;
             }
             const auto token = round * abi::depth + i + 1;
-            require(tx.submit(token, msg, 0) == Status::ok, "admission");
-            wanted.emplace_back(token, Status::ok);
+            require(tx.submit(caller(token), msg, 0) == Status::ok, "admission");
+            wanted.emplace_back(caller(token), Status::ok);
         }
-        require(tx.submit(100, msg, 0) == Status::busy, "unbounded admission");
+        require(tx.submit(caller(100), msg, 0) == Status::busy, "unbounded admission");
         port.capacity = 0;
         port.probes = 0;
         tx.pump(port, 0, complete);
@@ -93,28 +99,31 @@ void stall() {
     Port port;
     Transmitter tx;
     Results results;
-    auto complete = [&](u64 token, Status status) { results.emplace_back(token, status); };
+    auto complete = [&](abi::ReplyToken token, Status status) {
+        results.emplace_back(token, status);
+    };
     const abi::Message msg{0, 2, {}, {'a', 'b'}};
     constexpr u64 start = forever - 12;
-    require(tx.submit(1, msg, start) == Status::ok, "start timed write");
+    require(tx.submit(caller(1), msg, start) == Status::ok, "start timed write");
     port.capacity = 1;
     tx.pump(port, start + 20, complete);
-    require(tx.submit(2, msg, start + 25) == Status::ok &&
+    require(tx.submit(caller(2), msg, start + 25) == Status::ok &&
                 tx.delay(start + 25) == Transmitter::stall_ms - 5,
             "another writer changed the stall deadline");
     tx.pump(port, start + 19 + Transmitter::stall_ms, complete);
     require(results.empty() && port.output == "a", "early timeout");
     tx.pump(port, start + 20 + Transmitter::stall_ms, complete);
-    require(results == Results{{1, Status::timeout}, {2, Status::timeout}} && !tx.pending(),
+    require(results == Results{{caller(1), Status::timeout}, {caller(2), Status::timeout}} &&
+                !tx.pending(),
             "timeout did not return every token");
-    require(tx.submit(3, msg, 4) == Status::ok, "queue after timeout");
+    require(tx.submit(caller(3), msg, 4) == Status::ok, "queue after timeout");
     tx.cancel(Status::cancelled, complete);
-    require(tx.submit(4, msg, 5) == Status::ok, "queue after cancellation");
+    require(tx.submit(caller(4), msg, 5) == Status::ok, "queue after cancellation");
     port.capacity = 2;
     tx.pump(port, 5, complete);
     require(port.output == "aab" && results.size() == 4 &&
-                results[2] == Results::value_type{3, Status::cancelled} &&
-                results[3] == Results::value_type{4, Status::ok},
+                results[2] == Results::value_type{caller(3), Status::cancelled} &&
+                results[3] == Results::value_type{caller(4), Status::ok},
             "incomplete write survived restart");
 }
 
@@ -124,11 +133,12 @@ void receive() {
         port.input += char('a' + i % 23);
     Receiver rx;
     std::string observed;
-    auto deliver = [&](u64 token, Status status, const abi::Message &msg) {
+    auto deliver = [&](abi::ReplyToken token, Status status, const abi::Message &msg) {
         require(status == Status::ok, "unexpected read error");
-        if (token == 2)
+        if (token == caller(2))
             return Status::denied;
-        require(token == 3 && msg.length && msg.length <= abi::max_text, "wrong read request");
+        require(token == caller(3) && msg.length && msg.length <= abi::max_text,
+                "wrong read request");
         observed.append(msg.text, msg.length);
         return Status::ok;
     };
@@ -139,13 +149,13 @@ void receive() {
                 "input pump made no progress or exceeded budget");
     }
     require(!rx.receiving() && port.offset == 1024, "read beyond available storage");
-    require(!rx.replace(1) && rx.replace(2) == 1, "replaced reader");
+    require(!rx.replace(caller(1)) && rx.replace(caller(2)) == caller(1), "replaced reader");
     rx.pump(port, deliver);
-    require(!rx.receiving() && !rx.replace(3), "failed delivery consumed input");
+    require(!rx.receiving() && !rx.replace(caller(3)), "failed delivery consumed input");
     for (unsigned i = 0; observed.size() < port.input.size(); ++i) {
         require(i < 64, "stalled receiver");
         rx.pump(port, deliver);
-        require(!rx.replace(3), "read did not complete");
+        require(!rx.replace(caller(3)), "read did not complete");
     }
     require(observed == port.input && rx.receiving() && !port.readable(), "lost input on wrap");
 }
@@ -158,12 +168,12 @@ struct Input {
     std::string bytes;
 
     auto deliver() {
-        return [this](u64 token, Status result, const abi::Message &msg) {
+        return [this](abi::ReplyToken token, Status result, const abi::Message &msg) {
             require(token && !completed && msg.length <= abi::max_text, "invalid read reply");
-            completed = token;
+            completed = token.value;
             status = result;
             bytes.assign(msg.text, msg.length);
-            return token == denied ? Status::denied : Status::ok;
+            return token == caller(denied) ? Status::denied : Status::ok;
         };
     }
 
@@ -175,13 +185,13 @@ struct Input {
     }
 
     void read(u64 token, std::string_view text, Status result = Status::ok) {
-        require(!rx.replace(token), "unexpected pending reader");
+        require(!rx.replace(caller(token)), "unexpected pending reader");
         pump();
         expect(token, text, result);
     }
 
     void watch(u64 token) {
-        require(!rx.replace(token, Receiver::Mode::interrupt), "unexpected existing watch");
+        require(!rx.replace(caller(token), Receiver::Mode::interrupt), "unexpected existing watch");
         pump();
     }
 };
@@ -206,7 +216,7 @@ void foreground() {
 
     in.port.input += "retained";
     in.watch(8);
-    require(in.rx.replace(9) == 8, "restarted shell lost the displaced token");
+    require(in.rx.replace(caller(9)) == caller(8), "restarted shell lost the displaced token");
     in.port.input += "\003\r";
     in.pump();
     in.expect(9, "retained\003\r");
@@ -244,7 +254,8 @@ void wrapped_watch() {
     in.read(20, "0123456789suffixnext\r");
     in.read(21, "0123456789suffixnext\r");
     in.watch(22);
-    require(!in.completed && in.rx.replace(0) == 22, "stale interrupt reached a later job");
+    require(!in.completed && in.rx.replace(caller(0)) == caller(22),
+            "stale interrupt reached a later job");
 }
 
 void saturation() {
@@ -292,7 +303,8 @@ void cancelled_overflow() {
     in.pump();
     in.port.input += "truncated";
     in.watch(1);
-    require(!in.completed && in.rx.replace(0) == 1, "watch cancellation at saturation");
+    require(!in.completed && in.rx.replace(caller(0)) == caller(1),
+            "watch cancellation at saturation");
     in.port.input += "suffix\rintact\n";
     for (unsigned i = 0; i < 15; ++i)
         in.read(i + 2, line);
