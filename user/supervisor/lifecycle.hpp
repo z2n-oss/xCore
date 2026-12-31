@@ -1,5 +1,5 @@
 #pragma once
-#include <xc/units.hpp>
+#include "catalog.hpp"
 
 namespace supervision {
 using namespace xc;
@@ -73,8 +73,6 @@ struct Instance {
 // clock and the guest uses the monotonic kernel clock. Only the adapter can
 // start a process, send a notification or issue a forced stop.
 class Lifecycle {
-    Manifest manifest_{};
-    u32 order_[capacity]{};
     Instance instances_[capacity]{};
     bool shutdown_{};
 
@@ -150,22 +148,21 @@ class Lifecycle {
     }
 
   public:
-    bool load(Bytes bytes, const boot::Archive &archive) {
-        if (!manifest_.decode(bytes, order_) || check_policy(manifest_, archive))
-            return false;
-        for (u32 i = 0; i < count(); ++i)
+    const Catalog &catalog;
+
+    explicit Lifecycle(const Catalog &config) : catalog(config) {
+        for (u32 i = 0; i < catalog.count(); ++i)
             if (unit(i).autostart)
                 activate(i);
-        return true;
     }
 
-    u32 count() const { return manifest_.header.count; }
+    Lifecycle(const Lifecycle &) = delete;
+    Lifecycle &operator=(const Lifecycle &) = delete;
+    Lifecycle(Catalog &&) = delete;
 
-    const Unit &unit(u32 i) const { return manifest_.units[i]; }
+    const Unit &unit(u32 i) const { return catalog.unit(i); }
 
     const Instance &instance(u32 i) const { return instances_[i]; }
-
-    i32 find(const char *name) const { return manifest_.find(name); }
 
     bool shutting_down() const { return shutdown_; }
 
@@ -200,8 +197,8 @@ class Lifecycle {
     // Run until idle after each event. Progress which depends on a process
     // exit always waits for that exact PID's notification.
     Work next(u64 now) {
-        for (u32 slot = 0; slot < count(); ++slot) {
-            const u32 i = order_[shutdown_ ? count() - 1 - slot : slot];
+        for (u32 slot = 0; slot < catalog.count(); ++slot) {
+            const u32 i = catalog.ordered(slot, shutdown_);
             auto &s = instances_[i];
             if (shutdown_ && s.state != State::stopping) {
                 if (!s.pid) {
@@ -242,8 +239,8 @@ class Lifecycle {
 
     u64 delay(u64 now) const {
         u64 deadline = forever;
-        for (u32 slot = 0; slot < count(); ++slot) {
-            const auto &s = instances_[order_[shutdown_ ? count() - 1 - slot : slot]];
+        for (u32 slot = 0; slot < catalog.count(); ++slot) {
+            const auto &s = instances_[catalog.ordered(slot, shutdown_)];
             deadline = min(deadline, s.deadline);
             if (shutdown_ && s.pid)
                 break;
@@ -251,25 +248,34 @@ class Lifecycle {
         return deadline == forever ? forever : (deadline > now ? deadline - now : 0);
     }
 
-    void launched(u32 i, i64 pid, u64 now) {
+    void launched(u32 i, Result<u32> pid, u64 now) {
         auto &s = instances_[i];
-        if (pid <= 0) {
-            finish(i, Cause::launch, i32(pid), now);
+        if (!pid) {
+            finish(i, Cause::launch, i32(pid.error()), now);
             return;
         }
         if (s.runs && (unit(i).type == Type::daemon || s.last != Cause::success))
             ++s.restarts;
         ++s.runs;
-        s.pid = pid;
+        s.pid = *pid;
         if (unit(i).type != Type::daemon)
             s.state = State::running;
     }
 
-    Status ready(u32 i, u32 pid, u64 now) {
+    // No event dispatch between validation and commit. Clients can enter a
+    // newly published endpoint immediately, so the ready reply must go first.
+    // A failed acknowledgement or publication preserves the startup deadline.
+    template <class Ack, class Publish>
+    Status ready(u32 i, u32 pid, u64 now, Ack acknowledge, Publish publish) {
         auto &s = instances_[i];
-        if (!pid || s.pid != pid || s.state != State::starting || unit(i).type != Type::daemon ||
-            now >= s.deadline || shutdown_)
+        const bool valid = pid && s.pid == pid && s.state == State::starting &&
+                           unit(i).type == Type::daemon && now < s.deadline && !shutdown_;
+        if (const auto rc = acknowledge(valid ? Status::ok : Status::conflict); rc != Status::ok)
+            return rc;
+        if (!valid)
             return Status::conflict;
+        if (const auto rc = publish(); rc != Status::ok)
+            return rc;
         s.transition(State::running);
         return Status::ok;
     }

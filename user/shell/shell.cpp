@@ -15,6 +15,7 @@ class Shell {
     bool previous_cr_{};
     bool overflow_{};
     bool quitting_{};
+    JobId last_job_{};
 
     bool absolute(const char *path, char *out) const {
         if (!copy_string(out, fs::path_size, path[0] == '/' ? "/" : cwd_))
@@ -151,7 +152,7 @@ class Shell {
         }
     }
 
-    static void run(const char *command, bool background) {
+    void run(const char *command, bool background) {
         auto m = message(ManagerOp::run);
         if (!*command || !copy_string(m.text, sizeof(m.text), command)) {
             report(Status::invalid);
@@ -159,6 +160,13 @@ class Shell {
         }
         m.length = length(command);
         m.args[0] = background;
+        if (!background) {
+            if (last_job_.value == ~u64{}) {
+                report(Status::limit);
+                return;
+            }
+            m.args[1] = ++last_job_.value;
+        }
         auto response = request(service(Slot::manager), m);
         const auto &r = response.message;
         Text<140> text;

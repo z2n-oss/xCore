@@ -1,5 +1,8 @@
 #include "../../tools/manifest.hpp"
-#include "../../user/supervisor/lifecycle.hpp"
+#include "supervisor/children.hpp"
+#include "supervisor/controls.hpp"
+#include "supervisor/foreground.hpp"
+#include "supervisor/policy.hpp"
 #include "client/files.hpp"
 #include <cstring>
 #include <iostream>
@@ -90,8 +93,8 @@ boot::Archive archive() {
     return files;
 }
 
-bool load(Lifecycle &manager, const Manifest &manifest) {
-    return manager.load({reinterpret_cast<const u8 *>(&manifest), manifest.size()}, archive());
+Result<Catalog> load(const Manifest &manifest) {
+    return Catalog::decode({reinterpret_cast<const u8 *>(&manifest), manifest.size()}, archive());
 }
 
 void parsing() {
@@ -113,8 +116,7 @@ void parsing() {
     invalid("[a]\nimage=a\nburst=256");
 
     auto clean = compile(source);
-    Lifecycle manager;
-    check(load(manager, clean), "valid input rejected");
+    check(load(clean).has_value(), "valid input rejected");
     Manifest decoded;
     u32 order[capacity]{};
     const auto *data = reinterpret_cast<const u8 *>(&clean);
@@ -123,51 +125,155 @@ void parsing() {
     check(!decoded.decode({data, clean.size() + 1}, order), "trailing data");
     auto bad = clean;
     bad.header.version++;
-    check(!load(manager, bad), "unsupported version");
+    check(!load(bad), "unsupported version");
     bad = clean;
     bad.units[0].after |= 1;
-    check(!load(manager, bad), "cycle in binary");
+    check(!load(bad), "cycle in binary");
     bad = clean;
     bad.units[1].after |= 1u << 31;
-    check(!load(manager, bad), "invalid edge");
+    check(!load(bad), "invalid edge");
     bad = clean;
     std::memset(bad.units[1].args, 'a', sizeof(Unit::args));
-    check(!load(manager, bad), "unterminated arguments");
+    check(!load(bad), "unterminated arguments");
     bad = clean;
     copy_string(bad.units[2].image, sizeof(Unit::image), "probe");
-    check(!load(manager, bad), "bootstrap role substitution");
+    check(!load(bad), "bootstrap role substitution");
     bad = clean;
     copy_string(bad.units[1].image, sizeof(Unit::image), "shell");
-    check(!load(manager, bad), "privileged program alias");
+    check(!load(bad), "privileged program alias");
     bad = clean;
     copy_string(bad.units[1].image, sizeof(Unit::image), "missing");
-    check(!load(manager, bad), "missing executable");
+    check(!load(bad), "missing executable");
 
     for (const auto *name : {"serial", "shell"}) {
         bad = clean;
         bad.units[bad.find(name)].autostart = 0;
-        check(!load(manager, bad), "disabled console service");
+        check(!load(bad), "disabled console service");
         bad = clean;
         bad.units[bad.find(name)].after |= 1u << bad.find("once");
-        check(!load(manager, bad), "extra console dependency");
+        check(!load(bad), "extra console dependency");
     }
     bad = clean;
     bad.units[bad.find("shell")].after = 0;
-    check(!load(manager, bad), "shell without serial dependency");
+    check(!load(bad), "shell without serial dependency");
     bad = clean;
     auto &tmp = bad.units[bad.find("tmpfs")];
     tmp.autostart = 0;
     copy_string(tmp.image, sizeof(tmp.image), "probe");
-    check(!load(manager, bad), "substitution of a manual service image");
-    check(!load(manager, compile("[serial]\nimage=serial")), "missing shell");
-    check(!load(manager, compile("[shell]\nimage=shell")), "missing serial");
+    check(!load(bad), "substitution of a manual service image");
+    check(!load(compile("[serial]\nimage=serial")), "missing shell");
+    check(!load(compile("[shell]\nimage=shell")), "missing serial");
     const auto minimal = compile("[serial]\nimage=serial\n[shell]\nimage=shell\nafter=serial");
-    Lifecycle console;
-    check(load(console, minimal), "console-only service graph rejected");
+    check(load(minimal).has_value(), "console-only service graph rejected");
+}
+
+Catalog fixture() {
+    auto model = load(compile(source));
+    check(model.has_value(), "cannot load fixture");
+    return *model;
+}
+
+void readiness() {
+    static_assert(Policy::manager_badge(Profile::shell) == Badge::control);
+    static_assert(Policy::manager_badge(Profile::terminal) == Badge::lifecycle);
+    static_assert(Policy::manager_badge(Profile::regular) == Badge::lifecycle);
+    const auto catalog = fixture();
+    Lifecycle manager(catalog);
+    const auto [action, serial] = manager.next(100);
+    check(action == Action::launch && serial == *catalog.find("serial"), "first launch");
+    check(catalog.image(serial) == u32(archive().find("serial")) &&
+              catalog.find("absent") == std::unexpected(Status::missing),
+          "service catalog mismatch");
+    manager.launched(serial, 22, 100);
+    const auto &s = manager.instance(serial);
+    const auto deadline = s.deadline;
+    auto attempt = [&](u32 pid, Status validation, Status ack, Status publish, Status expected) {
+        unsigned phase = 0;
+        auto acknowledge = [&](Status rc) {
+            check(!phase && rc == validation && s.state == State::starting, "bad ready reply");
+            phase = 1;
+            return ack;
+        };
+        auto expose = [&] {
+            check(phase == 1 && ack == Status::ok && validation == Status::ok &&
+                      s.state == State::starting && manager.blocked(catalog.shell()),
+                  "premature publication or readiness");
+            phase = 2;
+            return publish;
+        };
+        check(manager.ready(serial, pid, 110, acknowledge, expose) == expected,
+              "wrong ready result");
+        check(phase == (validation == Status::ok && ack == Status::ok ? 2u : 1u),
+              "missing acknowledgement or publication");
+        if (expected != Status::ok)
+            check(s.state == State::starting && s.deadline == deadline &&
+                      manager.blocked(catalog.shell()),
+                  "failed ready lost startup timeout or admitted shell");
+    };
+    attempt(21, Status::conflict, Status::ok, Status::ok, Status::conflict);
+    attempt(22, Status::ok, Status::denied, Status::ok, Status::denied);
+    attempt(22, Status::ok, Status::ok, Status::missing, Status::missing);
+    attempt(22, Status::ok, Status::ok, Status::ok, Status::ok);
+    check(s.state == State::running && s.deadline == forever && !manager.blocked(catalog.shell()),
+          "successful publication did not commit");
+    for (const auto failure : {Status::denied, Status::missing}) {
+        Lifecycle stalled(catalog);
+        const auto first = stalled.next(100);
+        stalled.launched(first.index, 22, 100);
+        const auto rc = stalled.ready(
+            serial, 22, 110,
+            [&](Status) { return failure == Status::denied ? failure : Status::ok; },
+            [&] { return failure; });
+        const auto timeout = stalled.next(deadline);
+        check(rc == failure && timeout.action == Action::notify && timeout.index == serial &&
+                  stalled.instance(serial).stopping == Cause::start_timeout,
+              "failed ready evaded the startup timeout");
+    }
+}
+
+void children() {
+    const auto files = archive();
+    check(Policy::application(files, "probe") == u32(files.find("probe")) &&
+              Policy::application(files, "/boot/serial") == std::unexpected(Status::denied) &&
+              Policy::application(files, "shell") == std::unexpected(Status::denied) &&
+              Policy::application(files, "absent") == std::unexpected(Status::missing),
+          "application launch policy");
+
+    Children table;
+    auto fail = []() -> Result<u32> { return std::unexpected(Status::limit); };
+    check(table.launch(3, 4, fail) == std::unexpected(Status::limit) && table.empty(),
+          "failed launch occupied a slot");
+    auto start = []() -> Result<u32> { return 7; };
+    check(table.launch(3, 4, start) == 7 && !table.find(7)->ordinary(), "service registration");
+    check(table.forked(71, 2) == Status::ok && table.forked(71, 3) == Status::conflict &&
+              table.find(71)->ordinary() && table.find(71)->image == 2,
+          "fork registration or duplicate birth");
+    check(table.remove(7).unit == 4 && !table.remove(7).pid && table.find(71) && !table.find(0) &&
+              !table.find(0x100000047ull),
+          "stale or truncated PID changed a colliding entry");
+    check(table.forked(135, 0) == Status::ok && table.remove(71).pid == 71 && table.find(135) &&
+              !table.find(7),
+          "reused ID bucket");
+    for (u32 i = 1; i < 64; ++i)
+        check(table.forked(135 + 64 * i, i) == Status::ok, "registry collision");
+    const auto full = table.launch(3, 4, []() -> Result<u32> {
+        throw std::runtime_error("launched without room to register the child");
+    });
+    check(full == std::unexpected(Status::limit) && table.forked(9, 3) == Status::limit,
+          "unbounded child admission");
+    u64 cursor = 0, seen = 0;
+    while (const auto *child = table.next(cursor)) {
+        const auto bit = 1ull << child->image;
+        check(!(seen & bit) && child->pid == 135 + 64 * child->image, "bad task enumeration");
+        seen |= bit;
+        check(table.remove(child->pid).ordinary(), "lost fork identity");
+    }
+    check(seen == ~u64{} && table.empty(), "incomplete task enumeration");
 }
 
 struct Simulation {
-    Lifecycle manager;
+    const Catalog catalog = fixture();
+    Lifecycle manager{catalog};
     u64 now{100};
     u32 serial{}, tmp{}, echo{}, once{}, shell{}, periodic{};
 
@@ -188,16 +294,20 @@ struct Simulation {
         return i;
     }
 
+    Status announce(u32 i, u32 pid) {
+        return manager.ready(
+            i, pid, now, [](Status) { return Status::ok; }, [] { return Status::ok; });
+    }
+
     void ready(u32 i, u32 pid) {
-        check(manager.ready(i, pid, now) == Status::ok, "ready rejected");
-        check(manager.ready(i, pid, now) == Status::conflict, "duplicate ready");
+        check(announce(i, pid) == Status::ok, "ready rejected");
+        check(announce(i, pid) == Status::conflict, "duplicate ready");
     }
 
     Simulation() {
-        check(load(manager, compile(source)), "cannot load fixture");
         serial = launch("serial", 1);
         tmp = action(Action::launch, "tmpfs");
-        manager.launched(tmp, i32(Status::no_memory), now);
+        manager.launched(tmp, std::unexpected(Status::no_memory), now);
         action(Action::idle);
         ready(serial, 1);
         shell = launch("shell", 5);
@@ -207,19 +317,161 @@ struct Simulation {
         now += 10;
         launch("tmpfs", 2);
         action(Action::idle);
-        check(manager.ready(tmp, 42, now) == Status::conflict, "stale ready accepted");
+        check(announce(tmp, 42) == Status::conflict, "stale ready accepted");
         ready(tmp, 2);
         once = launch("once", 4);
-        check(manager.ready(once, 4, now) == Status::conflict, "oneshot claimed readiness");
+        check(announce(once, 4) == Status::conflict, "oneshot claimed readiness");
         action(Action::idle);
         manager.exited(once, 4, false, 0, now);
         echo = launch("echo", 3);
         ready(echo, 3);
         action(Action::idle);
         check(manager.delay(now) == forever, "unnecessary wakeup");
-        periodic = manager.find("recurring");
+        periodic = *catalog.find("recurring");
     }
 };
+
+void foreground() {
+    static_assert(u32(ManagerOp::interrupt) == 29);
+    Simulation s;
+    constexpr u32 shell = 5, successor = 69, background = 17;
+    constexpr auto control = u32(Badge::control);
+    check(can_control(s.manager, shell, control) && !can_control(s.manager, successor, control) &&
+              !can_control(s.manager, shell, u32(Badge::lifecycle)),
+          "control grant or shell generation");
+
+    Foreground jobs;
+    u32 launches = 0, stopped = 0;
+    auto launch = [&]() -> Result<u32> { return 100 + ++launches; };
+    auto stop = [&](u32 pid) {
+        stopped = pid;
+        return Status::ok;
+    };
+    check(jobs.run(shell, {0}, 1, launch) == Status::invalid, "accepted zero job number");
+    check(jobs.run(shell, {1}, 1,
+                   []() -> Result<u32> { return std::unexpected(Status::no_memory); }) ==
+                  Status::no_memory &&
+              jobs.run(shell, {1}, 2, launch) == Status::conflict,
+          "reused failed job number");
+    check(jobs.run(shell, {2}, 3, launch) == Status::ok &&
+              jobs.run(shell, {3}, 4, launch) == Status::busy && launches == 1,
+          "multiple foreground children");
+    check(jobs.interrupt(successor, {2}, stop) == Status::denied &&
+              jobs.interrupt(shell, {3}, stop) == Status::missing &&
+              jobs.interrupt(shell, {background}, stop) == Status::missing && !stopped &&
+              !jobs.exited(background),
+          "stale interrupt or background exit affected the foreground");
+    check(jobs.exited(101) == 3 && jobs.interrupt(shell, {2}, stop) == Status::missing &&
+              !jobs.exited(101) && !stopped,
+          "natural exit lost or duplicated the run reply");
+
+    constexpr JobId large{(1ull << 40) + 2};
+    check(jobs.run(shell, large, 5, launch) == Status::ok &&
+              jobs.interrupt(shell, {2}, stop) == Status::missing &&
+              jobs.interrupt(shell, large, stop) == Status::ok && stopped == 102 &&
+              jobs.interrupt(shell, large, stop) == Status::missing && jobs.exited(102) == 5,
+          "interrupt selected the wrong job or completed run early");
+    check(jobs.run(shell, {large.value + 1}, 6, launch) == Status::ok &&
+              jobs.interrupt(shell, {large.value + 1}, [](u32) { return Status::missing; }) ==
+                  Status::missing &&
+              jobs.exited(103) == 6,
+          "child exited before stop but its exit event was still pending");
+    check(jobs.run(shell, {forever}, 7, launch) == Status::ok && jobs.detach(successor) == 0 &&
+              jobs.detach(shell) == 104,
+          "shell loss failed to detach its foreground application");
+    s.manager.exited(s.shell, shell, true, 6, s.now);
+    check(!can_control(s.manager, shell, control), "old shell controls recovery");
+    s.now += 25;
+    s.launch("shell", successor);
+    check(!can_control(s.manager, successor, control), "unready shell admitted");
+    s.ready(s.shell, successor);
+    check(can_control(s.manager, successor, control) &&
+              jobs.run(successor, {1}, 8, launch) == Status::ok &&
+              jobs.interrupt(shell, {1}, stop) == Status::denied && !jobs.exited(104) &&
+              jobs.exited(105) == 8,
+          "stale foreground result reached the replacement shell");
+    s.manager.shutdown();
+    check(!can_control(s.manager, successor, control), "control after shutdown");
+}
+
+void controls() {
+    Simulation s;
+    Controls pending;
+    auto &m = s.manager;
+    auto submit = [&](u32 i, ManagerOp op, u64 token, u64 previous = 0) {
+        abi::Event event{};
+        event.kind = abi::Kind::request;
+        event.correlation = token;
+        event.message.op = u32(op);
+        event.message.args[0] = previous;
+        return pending.submit(m, i, event, s.now);
+    };
+    auto none = [](u64, Status, u32) { throw std::runtime_error("unexpected reply"); };
+    auto expect = [&](u64 token, Status result, u32 unit) {
+        bool replied = false;
+        auto finish = [&](u64 t, Status rc, u32 i) {
+            check(!replied && t == token && rc == result && i == unit, "wrong control result");
+            replied = true;
+        };
+        check(pending.poll(m, s.now, finish) == forever && replied &&
+                  pending.poll(m, s.now, none) == forever,
+              "unterminated or duplicate control");
+    };
+    check(submit(s.tmp, ManagerOp::wait_replacement, 1) == Status::invalid &&
+              submit(s.tmp, ManagerOp::wait_replacement, 1, 1ull << 32) == Status::invalid &&
+              submit(s.serial, ManagerOp::unit_stop, 2) == Status::denied &&
+              pending.poll(m, s.now, none) == forever,
+          "invalid request retained a waiter");
+
+    check(submit(s.tmp, ManagerOp::wait_replacement, 3, 2) == Status::ok &&
+              submit(s.tmp, ManagerOp::unit_stop, 4) == Status::busy &&
+              pending.poll(m, s.now, none) == 15000,
+          "replacement admitted a second request");
+    m.exited(s.tmp, 2, true, 6, s.now);
+    check(m.delay(s.now) == 20, "readiness erased the previous launch failure");
+    s.now += 20;
+    s.launch("tmpfs", 7);
+    check(pending.poll(m, s.now, none) == 14980, "replacement released before readiness");
+    s.ready(s.tmp, 7);
+    expect(3, Status::ok, s.tmp);
+    const auto row = unit_row(m, s.tmp, s.now);
+    check(row.args[0] == 7 && row.op == s.tmp + 1 &&
+              equal(row.text, "tmpfs  service  running  last=fault vector=6"),
+          "wrong replacement status");
+
+    check(submit(s.periodic, ManagerOp::unit_start, 5) == Status::ok, "start periodic control");
+    s.launch("recurring", 8);
+    check(pending.poll(m, s.now, none) == 15000, "job replied before completion");
+    m.exited(s.periodic, 8, false, 0, s.now);
+    expect(5, Status::ok, s.periodic);
+    check(submit(s.periodic, ManagerOp::unit_stop, 6) == Status::ok, "stop periodic control");
+    expect(6, Status::ok, s.periodic);
+
+    s.now = forever - 20;
+    check(submit(s.tmp, ManagerOp::wait_replacement, 7, 7) == Status::ok, "wrap test start");
+    s.now += 14999;
+    check(pending.poll(m, s.now, none) == 1, "premature control timeout across wrap");
+    ++s.now;
+    expect(7, Status::timeout, s.tmp);
+    check(m.satisfied(s.tmp), "timed out wait changed service state");
+
+    check(submit(s.tmp, ManagerOp::wait_replacement, 8, 7) == Status::ok &&
+              submit(s.echo, ManagerOp::wait_replacement, 9, 3) == Status::ok,
+          "independent waits");
+    u32 cancelled = 0;
+    pending.clear([&](u64 token) { cancelled |= 1u << token; });
+    check(cancelled == ((1u << 8) | (1u << 9)) && pending.poll(m, s.now, none) == forever,
+          "leaked shell control replies");
+    check(submit(s.tmp, ManagerOp::wait_replacement, 10, 7) == Status::ok,
+          "new shell blocked by stale waiter");
+    m.command(s.tmp, Command::stop, s.now);
+    s.action(Action::notify, "tmpfs");
+    m.exited(s.tmp, 7, false, 0, s.now);
+    expect(10, Status::peer_closed, s.tmp);
+    m.shutdown();
+    check(submit(s.tmp, ManagerOp::unit_start, 11) == Status::conflict,
+          "queued control during shutdown");
+}
 
 void timing() {
     Simulation s;
@@ -248,14 +500,14 @@ void timing() {
     m.exited(s.tmp, 2, false, 0, s.now);
     check(m.instance(s.tmp).pid == 8, "old exit changed new instance");
     s.now += 100;
-    check(m.ready(s.tmp, 8, s.now) == Status::conflict, "late readiness");
+    check(s.announce(s.tmp, 8) == Status::conflict, "late readiness");
     s.action(Action::notify, "tmpfs");
     m.exited(s.tmp, 8, false, 0, s.now);
     check(m.instance(s.tmp).last == Cause::start_timeout, "startup timeout lost");
     check(m.delay(s.now) == 10, "first backoff");
     s.now += 10;
     auto i = s.action(Action::launch, "tmpfs");
-    m.launched(i, i32(Status::limit), s.now);
+    m.launched(i, std::unexpected(Status::limit), s.now);
     check(m.delay(s.now) == 20, "launch failure backoff");
     s.now += 20;
     s.launch("tmpfs", 9);
@@ -306,6 +558,10 @@ void stop() {
 int main() try {
     clients();
     parsing();
+    readiness();
+    children();
+    foreground();
+    controls();
     timing();
     stop();
     std::cout << "service manifest and lifecycle checks passed\n";

@@ -30,6 +30,20 @@ only on successful exit. Periodic work runs with a delay from completion.
 Use reverse dependency order at shutdown. Allow already running clients to
 survive a disconnected service. See the [service contract](../specs/services.md).
 
+Init borrows a validated, immutable [catalog](../../user/supervisor/catalog.hpp).
+The [child registry](../../user/supervisor/children.hpp) compares complete
+PIDs and permits an exit event to arrive after reuse of a kernel slot.
+[Control waits](../../user/supervisor/controls.hpp) own one pending token
+per unit. Inspect only active waits. An exit of the shell discards its
+tokens. A separate [foreground binding](../../user/supervisor/foreground.hpp)
+names the shell, job, application and run token.
+
+Validate readiness for the exact starting instance. Reply directly, check
+port publication and then commit the running state without another dispatch
+in between. A revoked reply token or a failed publication leaves the
+original startup deadline armed. This prevents dependents from observing
+an instance as ready after an incomplete handshake.
+
 ## Alternatives
 
 A C++ table would require relinking the supervisor for every timing change.

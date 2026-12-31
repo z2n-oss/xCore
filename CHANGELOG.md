@@ -74,6 +74,8 @@
 
 ### Changed
 
+- Init separates immutable startup configuration, child registration, launch authority, lifecycle state and pending controls. Failed readiness acknowledgements and publication attempts retain the original deadline.
+
 - The C++ event loop returns a ticket for each queued request. Cookies may repeat. The submission cursor is now 64 bits and each response carries its ticket without growing the ring pages.
 
 - User services define separate typed wire operations. The recovery shell and loader depend on the public message layouts and startup slots without including service storage or driver internals.

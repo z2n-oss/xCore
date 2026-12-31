@@ -100,7 +100,10 @@ The [supervisor](../../user/supervisor/init.cpp) owns all policy transitions in 
 event loop. It blocks until an event or the earliest pending deadline.
 Independent services can start in parallel. A service calls
 `announce_ready()` after initialization and handles `stopping(event)` in
-its event loop. The [serial service](../../user/services/serial/serial.cpp) shows how to
+its event loop. Init checks the source PID, badge and startup deadline.
+It acknowledges the service before opening the port. Only successful
+publication can release waiting dependents. A failed handshake retains
+the original startup deadline. The [serial service](../../user/services/serial/serial.cpp) shows how to
 combine this with interrupt delivery. Resource cleanup runs through normal
 C++ returns on a cooperative stop. A job can finish with a normal exit code.
 

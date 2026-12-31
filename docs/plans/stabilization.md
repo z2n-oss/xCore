@@ -95,7 +95,7 @@ local and preserve raw control images independently of the working tree.
   Bind stop authority to the current foreground job. Check natural exit
   racing interruption, queued input, a surviving background process, shell
   replacement and subsequent commands. Document the supported controls.
-- [ ] **U6.** Separate child tracking, service lookup, launch policy and
+- [x] **U6.** Separate child tracking, service lookup, launch policy and
   pending control replies from supervisor transitions. Keep the state
   machine single-owner. Test restart limits, readiness, graceful and forced
   stop, periodic work, stale exits and reply cleanup.
@@ -246,7 +246,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | U4 cancellation | The host IPC model covered middle removal, sender retirement, an unread delivered grant, denied late replies, disconnect, reuse and 64 concurrent reply races. The focused four-CPU KVM request scenario passed with 16 reserved credits and another 16 local submissions. |
 | U4 | Exclusive synchronous waits leave unrelated events in the inbox. Timed retries share an elapsed budget. The IPC model passed normal, TSan, ASan, UBSan and leak checks. Four-CPU KVM requests and two-CPU service recovery passed 2/2, including a busy ring, same-process call, zero deadline and earlier reply. |
 | U5 terminal | The serial model passed wrap, denied acknowledgements, preserved typeahead and saturated interrupts. The four-CPU KVM requests scenario confirmed that ordinary applications cannot watch for console interrupts. |
+| U6 | The supervisor now tracks opaque PIDs, shell-owned jobs and active control waits independently of service state. Service contracts and the KVM recovery scenario passed 2/2. The serial and service models passed TSan, ASan, UBSan and leak detection. Tests cover failed readiness publication, deadline wrap, stale commands and slot reuse. |
 
 ## Agent handoff
 
-Bind foreground launches to an active shell and per-invocation job number. Separate the supervisor's child registry and pending controls before adding the shell event loop.
+The server side of U5 landed together with U6 so a single component owns shell departure. Finish the asynchronous shell client, guest interruption and recovery checks before U7.

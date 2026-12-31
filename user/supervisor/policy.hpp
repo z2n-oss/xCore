@@ -24,8 +24,6 @@ class Policy {
     }
 
     void clients(Launch &spec, bool privileged) const {
-        if (privileged)
-            grant_port(spec, Slot::manager, u32(Badge::control));
         for (const auto &entry : listeners)
             grant_port(spec, entry.port, privileged ? u32(Badge::control) : 0u);
     }
@@ -36,6 +34,10 @@ class Policy {
     }
 
   public:
+    static constexpr Badge manager_badge(Profile role) {
+        return role == Profile::shell ? Badge::control : Badge::lifecycle;
+    }
+
     bool initialize() {
         // Board assignments are part of this trusted user-space policy.
         auto io = claim({Object::io_ports, 0x3f8, 8});
@@ -58,15 +60,25 @@ class Policy {
         return true;
     }
 
-    i64 start(u32 image, const char *args, const Unit *unit) {
+    [[nodiscard]] static Result<u32> application(const boot::Archive &archive, const char *name) {
+        const auto image = archive.find(name);
+        if (image < 0)
+            return std::unexpected(Status::missing);
+        // Check the resolved name so /boot/serial has the same policy as serial.
+        if (reserved(archive.entries[image].name))
+            return std::unexpected(Status::denied);
+        return u32(image);
+    }
+
+    [[nodiscard]] Result<u32> start(u32 image, const char *args, const Unit *unit) {
         Launch spec{};
         spec.image = image;
         if (!copy_string(spec.args, max_args, args))
-            return i32(Status::too_large);
+            return std::unexpected(Status::too_large);
         const auto role = unit ? profile(unit->name) : Profile::regular;
         spec.listen = listener(role);
         if (unit && unit->type == Type::daemon)
-            grant_port(spec, Slot::manager, u32(Badge::lifecycle));
+            grant_port(spec, Slot::manager, u32(manager_badge(role)));
         switch (role) {
         case Profile::terminal:
             spec.grants[index(Slot::io_ports)] = {io_.get(), Rights::use, 0};
@@ -78,7 +90,7 @@ class Policy {
             if (!storage_) {
                 auto store = create_memory(fs::backing_pages);
                 if (!store)
-                    return i32(store.error());
+                    return std::unexpected(store.error());
                 storage_ = std::move(*store);
             }
             spec.archive = environment().authority;
@@ -91,13 +103,15 @@ class Policy {
             clients(spec, role == Profile::shell);
             break;
         }
-        return detail::invoke(Call::start, detail::address(&spec), authority());
+        return decode_value(detail::invoke(Call::start, detail::address(&spec), authority()))
+            .transform([](u64 pid) { return u32(pid); });
     }
 
-    void publish(const Unit &unit, u32 pid, bool enabled) const {
+    [[nodiscard]] Status publish(const Unit &unit, u32 pid, bool enabled) const {
         const auto port = listener(profile(unit.name));
-        if (port)
-            detail::invoke(Call::publish_port, port.value, pid, enabled);
+        if (!port)
+            return Status::ok;
+        return as_status(detail::invoke(Call::publish_port, port.value, pid, enabled));
     }
 
     static Status stop(u32 pid, bool force) {
