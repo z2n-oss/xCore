@@ -112,6 +112,7 @@ void stress(Guest &guest, const Config &config) {
     guest.expect("smp", "SMP PASS");
     guest.expect("crash serial revoke", "serial lease probe, replacement ready");
     guest.expect("svc status serial", "running  last=fault vector=13");
+    guest.expect("forktest limits", "LIMITS PASS threads=138 waves=3 children=1");
     const auto forked = guest.expect("forktest stress", "FORK STRESS PASS cpus=" + config.cpus);
     require(field(forked, "rounds=") == 4 && field(forked, "slots=") > 0, "process exhaustion");
     contains(guest.expect("retire", "RETIRE PASS cpus=" + config.cpus),

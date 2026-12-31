@@ -9,8 +9,6 @@ namespace kernel {
 struct Process;
 struct Thread;
 
-inline constexpr usize inbox_size = abi::depth * arch::max_cpus;
-
 // Both links belong to the target. An origin credit remains active
 // through the reply, but occupies the inbox only until delivery.
 struct Request {
@@ -26,7 +24,8 @@ struct Request {
 static_assert(sizeof(abi::Event) * abi::depth <= page_size);
 
 struct Mailbox {
-    usize waiting{};
+    u32 waiting{};
+    u32 limit{abi::default_inbox};
     index::List<Request, &Request::queued> queued;
     index::List<Request> active;
 

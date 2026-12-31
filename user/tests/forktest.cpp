@@ -347,6 +347,8 @@ int runtime_fork() {
 } // namespace
 
 int app_main(const abi::Startup &startup) {
+    if (equal(startup.args, "limits"))
+        return forkstress::limits();
     if (equal(startup.args, "stress"))
         return forkstress::run();
     if (!incomplete() || wait_process(environment().pid) != std::unexpected(Status::missing))

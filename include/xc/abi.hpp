@@ -120,6 +120,7 @@ enum class Call : u64 {
     enable_io,
     publish_port,
     notify,
+    task_limits,
 };
 
 inline constexpr usize grant_count = 8;
@@ -154,7 +155,19 @@ struct Grant {
     u32 badge;
 };
 
+// Direct children and threads remain charged until collection. The
+// limit applies to one process and is inherited across fork.
+struct TaskLimits {
+    u32 threads{~u32{}};
+    u32 children{~u32{}};
+};
+
+inline constexpr u32 default_inbox = 128;
+
 struct Launch {
+    TaskLimits tasks{};
+    u32 handle_slots{~u32{}};
+    u32 inbox{default_inbox};
     u32 image;
     Handle archive;
     Handle listen;

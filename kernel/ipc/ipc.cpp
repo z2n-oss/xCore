@@ -343,7 +343,7 @@ Status submit(Thread &thread, const Submission &sqe, u64 position, EventWait wai
     auto &box = server->endpoint.mailbox;
     if (wait.exclusive() && server == &sender && !receiver)
         return Status::conflict;
-    if (!receiver && box.waiting == inbox_size)
+    if (!receiver && box.waiting == box.limit)
         return Status::busy;
     if (thread.queue.sequence == ReplyKey::last_sequence)
         return Status::limit;
@@ -375,10 +375,10 @@ Status submit(Thread &thread, const Submission &sqe, u64 position, EventWait wai
 // One destination and at most one waiting receiver. Any failed precondition
 // sends the entire batch through the ordered, per-entry admission path.
 bool can_send(Thread &thread, Process &server, u32 count) {
-    static_assert(depth <= inbox_size);
+    const auto &box = server.endpoint.mailbox;
     auto &q = thread.queue;
     auto *receiver = server.endpoint.receivers.first;
-    return server.endpoint.mailbox.waiting + count <= inbox_size &&
+    return count <= box.limit - box.waiting &&
            (!receiver || (!receiver->links.next && !server.endpoint.mailbox.waiting)) &&
            q.room(count) && q.sequence <= ReplyKey::last_sequence - count;
 }
@@ -501,7 +501,7 @@ Statistics collect_stats() {
 }
 
 void Mailbox::enqueue(Request &request, Event &message) {
-    if (waiting == inbox_size || request.delivery)
+    if (waiting == limit || request.delivery)
         panic("inbox admission mismatch");
     ++waiting;
     request.delivery = &message;

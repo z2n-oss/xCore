@@ -124,7 +124,7 @@ void start_thread(Thread *thread) {
 }
 
 Result<NewThread> build_thread(Process &p, u64 entry, u64 arg, u64 mask, TaskGuard &state) {
-    if (p.thread_count >= threads_per_process)
+    if (p.thread_count >= p.limits.threads)
         return std::unexpected(Status::limit);
     if (!mask || mask >> arch::cpu_count())
         return std::unexpected(Status::invalid);
@@ -156,7 +156,9 @@ Result<u64> prepare(Process &p, Process *parent, const Launch &spec, TaskGuard &
     p.word_waits = word_indexes.take();
     if (!p.word_waits)
         return std::unexpected(Status::no_memory);
-    if (auto status = p.handles.prepare(); status != Status::ok)
+    p.limits = spec.tasks;
+    p.endpoint.mailbox.limit = spec.inbox;
+    if (auto status = p.handles.prepare({spec.handle_slots}); status != Status::ok)
         return std::unexpected(status);
     if (!parent) {
         auto authority = p.authority();
@@ -213,6 +215,7 @@ Result<u64> prepare(Process &p, Process *parent, const Launch &spec, TaskGuard &
 void orphan(Process &child) {
     const auto slot = &child - processes;
     child.parent->children.erase(slot);
+    --child.parent->child_count;
     child.parent = nullptr;
     child.waiter = nullptr;
     if (child.life == Life::zombie && !deaths.contains(slot))
@@ -301,7 +304,7 @@ void bootstrap(const boot::Info &info) {
 Result<u64> launch(Process *parent, const Launch &spec, TaskGuard &state) {
     if (parent && !parent->supervisor)
         return std::unexpected(Status::denied);
-    if (spec.image >= images->count || spec.args[max_args - 1])
+    if (!spec.tasks.threads || spec.image >= images->count || spec.args[max_args - 1])
         return std::unexpected(Status::invalid);
     NewProcess p(state);
     if (!p)
@@ -367,6 +370,8 @@ Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
     if (parent.supervisor || (parent.endpoint.listener && !parent.endpoint.listener->anonymous) ||
         parent.devices.handles)
         return std::unexpected(Status::denied);
+    if (parent.child_count >= parent.limits.children)
+        return std::unexpected(Status::limit);
     auto &q = caller.queue;
     if (!q.refresh() || q.reserved || q.cq->tail != q.consumed ||
         __atomic_load_n(&q.sq->tail, __ATOMIC_ACQUIRE) != q.cq->submitted)
@@ -382,6 +387,8 @@ Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
     if (!reserved)
         return std::unexpected(reserved.error());
     auto t = std::move(*reserved);
+    child.limits = parent.limits;
+    child.endpoint.mailbox.limit = parent.endpoint.mailbox.limit;
     child.image = parent.image;
     child.startup = parent.startup;
     child.stack_size = parent.stack_size;
@@ -417,6 +424,7 @@ Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
     child.parent = &parent;
     const auto slot = &child - processes;
     parent.children.give(slot);
+    ++parent.child_count;
     births.give(slot);
     ++stats.processes;
     ++stats.forks;

@@ -54,7 +54,7 @@ i64 controlled(Process &p, TaskGuard &state, u64 handle, Rights required, u64 ad
     return encode(commit(request));
 }
 
-i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
+i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
     auto &p = *t.process;
     const auto call = Call(frame.rax);
     const auto a = frame.rdi, b = frame.rsi, c = frame.rdx;
@@ -111,6 +111,20 @@ i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
     if (p.life != Life::running)
         return result(Status::cancelled);
     switch (call) {
+    case Call::task_limits:
+        if (!a) {
+            frame.rsi = p.limits.threads;
+            frame.rdx = p.limits.children;
+            return 0;
+        }
+        if (a != 1 || !b || b > ~u32{} || c > ~u32{})
+            return result(Status::invalid);
+        if (b > p.limits.threads || c > p.limits.children)
+            return result(Status::denied);
+        if (b < p.thread_count || c < p.child_count)
+            return result(Status::busy);
+        p.limits = {u32(b), u32(c)};
+        return 0;
     case Call::exit_process:
         p.stop(state, i32(a));
         return 0;

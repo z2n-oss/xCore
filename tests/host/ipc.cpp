@@ -524,7 +524,11 @@ void service_pressure() {
 
 void direct_delivery() {
     Channel c;
+    c.server.endpoint.mailbox.limit = 0;
     ThreadRings rx(c.server, 1), tx(c.client, 0);
+    tx.post(c, 0, true);
+    tx.flush();
+    tx.response(0, Status::busy);
     const auto before = collect_stats();
     rx.wait(7);
     tx.post(c, 1, true);
@@ -1087,8 +1091,9 @@ void timeout() {
 }
 
 void saturated_inbox() {
-    static_assert(inbox_size % depth == 0);
+    constexpr usize inbox_size = 3 * depth;
     Channel c;
+    c.server.endpoint.mailbox.limit = inbox_size;
     std::array<std::optional<ThreadRings>, inbox_size / depth> senders;
     ThreadRings other(c.client, 0), rx(c.server, 1);
     const auto handles = count_handles();

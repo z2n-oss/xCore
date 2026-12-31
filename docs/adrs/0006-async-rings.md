@@ -160,8 +160,9 @@ kernel worker would consume a processor during idle periods.
 ## Consequences
 
 A submitted request consumes one credit until it completes. Its sender
-slot also provides the storage if the receiver is busy. The inbox accepts
-eight full batches and a thread can only supply one at a time. Direct
+slot also provides the storage if the receiver is busy. A launch sets the
+inbox budget independently of CPU count and ring depth. A thread
+can supply at most one full batch at a time. Direct
 delivery publishes the new completion cursor before waking a receiver
 that can immediately run on another CPU. A slow receiver
 can apply backpressure. One event loop owns each pair. Inline messages are

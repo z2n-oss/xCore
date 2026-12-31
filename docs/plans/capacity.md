@@ -56,11 +56,11 @@ Separate five decisions.
 
 ## Sequence and acceptance
 
-- [ ] **P0.1 Identity.** Move task names, handle transport and reply
+- [x] **P0.1 Identity.** Move task names, handle transport and reply
   origins across the ABI without truncation. Keep both rings within
   one page each. Exercise high generations, stale replies, rejection,
   transfer, cancellation, fork and service management.
-- [ ] **P0.2 Directory and admission.** Compare a free-segment list
+- [x] **P0.2 Directory and admission.** Compare a free-segment list
   with a hierarchical bitmap. Consider sparse, block-keyed containers
   for non-dense membership. Test empty, dense, sparse and churned
   segments. Keep scheduling scopes independent from identity width.
@@ -119,6 +119,8 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.3 threads** The kernel allocates a payload page for each live thread, uses its directory cell for reply and timer lookup and follows the owning process's member list for stop and cleanup. An exiting CPU withdraws a joined TID before unmap but keeps the assignment and payload until departure. The host IPC fixture now crosses slot 128. The local and IPC suites and KVM requests, services, SMP and volume passed. The process-local policy and global process storage remain to be converted.
 
+**P0.3 budgets** The launch policy separates thread, child, handle and queued-message budgets from storage. A process can lower its own task limits under its existing VM and scheduler ownership. KVM SMP passed three waves of 138 simultaneous threads, stale affinity, exact warm page recovery, fork inheritance and rejection above quota. Host IPC passed a zero-budget rendezvous and a custom three-batch budget. Host registry failure injection covers storage exhaustion separately.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -127,4 +129,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes per-owner limits and a guest check that crosses both historical thread ceilings, followed by dynamic processes and supervisor lifecycle delivery.
+Next work includes dynamic processes with permanent gates and a chronological lifecycle feed.

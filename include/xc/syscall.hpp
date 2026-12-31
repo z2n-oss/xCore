@@ -82,6 +82,19 @@ struct ChildExit {
         [](u64 value) { return ChildExit{i32(value), i32(value >> 32) - 1}; });
 }
 
+[[nodiscard]] inline abi::TaskLimits task_limits() {
+    u64 threads{}, children{};
+    detail::invoke_registers(abi::Call::task_limits, 0, threads, children);
+    return {u32(threads), u32(children)};
+}
+
+[[nodiscard]] inline Result<> restrict_tasks(abi::TaskLimits limits) {
+    const auto rc = detail::invoke(abi::Call::task_limits, 1, limits.threads, limits.children);
+    if (rc < 0)
+        return std::unexpected(Status(rc));
+    return {};
+}
+
 inline void yield() {
     detail::invoke(abi::Call::yield);
 }

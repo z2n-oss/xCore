@@ -59,7 +59,7 @@ bool ping() {
     EventLoop loop;
     Event result{};
     auto message = services::message(EchoOp::ping);
-    const auto cookie = (u64(environment().pid) << 32) | thread_id();
+    const auto cookie = thread_id();
     message.args[0] = cookie;
     return loop.post(service(Slot::echo), cookie, message) &&
            loop.wait(result, timeout_ms) == Status::ok && result.kind == Kind::response &&
@@ -314,6 +314,73 @@ bool restored(const abi::Statistics &baseline, bool check_pages) {
                now.in_flight == baseline.in_flight &&
                (!check_pages || now.free_pages == baseline.free_pages);
     });
+}
+
+int limits() {
+    constexpr u32 workers = 137;
+    const abi::TaskLimits budget{workers + 1, 1};
+    if (!restrict_tasks(budget) || task_limits().threads != budget.threads ||
+        task_limits().children != budget.children ||
+        restrict_tasks({0, 0}) != std::unexpected(Status::invalid) ||
+        restrict_tasks({budget.threads + 1, 0}) != std::unexpected(Status::denied))
+        return 1;
+
+    struct Blocked {
+        Gate ready, release;
+
+        static i32 run(void *argument) {
+            auto &test = *static_cast<Blocked *>(argument);
+            return test.ready.arrive() && test.release.wait() ? 0 : 1;
+        }
+    };
+
+    u64 previous{};
+    auto baseline = statistics();
+    for (unsigned wave = 0; wave < 3; ++wave) {
+        Blocked test;
+        Thread active[workers], spare;
+        ScopeExit cancel{[&] { test.release.cancel(); }};
+        for (auto &thread : active)
+            if (thread.start(Blocked::run, &test) != Status::ok)
+                return 2;
+        if (!test.ready.wait(workers) || spare.start(Blocked::run, &test) != Status::limit ||
+            restrict_tasks({workers, 0}) != std::unexpected(Status::busy) ||
+            task_limits().children != 1 ||
+            (previous && set_affinity(1, previous) != Status::invalid) || !test.release.arrive())
+            return 3;
+        previous = active[workers - 1].id();
+        for (auto &thread : active)
+            if (thread.join() != 0)
+                return 4;
+        if (!restored(baseline, wave != 0))
+            return 5;
+        if (!wave)
+            baseline = statistics();
+    }
+
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        const auto child = fork_process();
+        if (!child)
+            return 6;
+        if (!*child) {
+            const auto inherited = task_limits();
+            exit_process(inherited.threads == budget.threads && inherited.children == 1 &&
+                                 restrict_tasks({1, 0}) &&
+                                 fork_process() == std::unexpected(Status::limit)
+                             ? 0
+                             : 1);
+        }
+        if (fork_process() != std::unexpected(Status::limit) ||
+            restrict_tasks({1, 0}) != std::unexpected(Status::busy))
+            return 7;
+        const auto result = wait_process(*child);
+        if (!result || result->vector != -1 || result->code != 0)
+            return 8;
+    }
+    if (!restrict_tasks({1, 0}) || fork_process() != std::unexpected(Status::limit))
+        return 9;
+    line("LIMITS PASS threads=138 waves=3 children=1");
+    return 0;
 }
 
 int run() {

@@ -69,6 +69,26 @@ and high halves of RSI hold rights and badge. The halves of RDX hold the
 first resource number and count, both zero for non-device handles. This
 replaces the output pointer. Rebuild user programs with the kernel.
 
+### Resource policy
+
+A launch can set `tasks`, `handle_slots` and `inbox`. The last field
+counts queued requests. A zero budget still permits direct delivery to
+an idle receiver. A full inbox produces `busy` without consuming a grant.
+Choosing 128 queued requests by default keeps the existing burst budget
+independent of the CPU count.
+
+Use `task_limits()` to read the process's own thread and direct-child
+budgets. `restrict_tasks({threads, children})` can lower both atomically.
+The initial thread counts. Collection releases a charge, so an exited
+thread or child can still occupy a slot. Fork inherits the policy with
+fresh usage counters. These are per-process limits. A process tree can
+consume more in total. The integer representation sets the default range.
+
+A zero thread limit is invalid. Raising a budget is denied, lowering it
+past current use returns `busy`, and a creation past a budget returns
+`limit`. Under that budget, failure to allocate storage returns
+`no_memory`.
+
 ### Memory
 
 The [VM records](../../include/xc/abi.hpp) use byte lengths, offsets and

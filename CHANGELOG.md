@@ -4,6 +4,8 @@
 
 ### Added
 
+- A launch can set separate budgets for threads, direct children, handles and queued messages. Applications can lower their own [task limits](docs/specs/runtime.md#resource-policy) and inspect the inherited policy.
+
 - The [vacancy benchmark](docs/benchmarks/coordination/capacity/README.md) compares hierarchical and container bitmaps with linked groups under sparse and dense churn.
 
 - Six IPC traces vary batch widths, CPU placement and destination sharing. The [acceptance study](docs/benchmarks/coordination/acceptance.md) includes client progress, fairness and per-lane tails.
