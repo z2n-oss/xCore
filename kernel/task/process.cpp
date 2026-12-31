@@ -16,7 +16,7 @@ using namespace xc::abi;
 // Boot-lifetime storage. Reaping a process resets its space immediately.
 // There is no hosted exit registry at kernel shutdown.
 [[clang::no_destroy]] constinit Process processes[max_processes]{};
-constinit Thread threads[max_threads]{};
+[[clang::no_destroy]] constinit Thread threads[max_threads]{};
 Process *supervisor;
 Statistics stats;
 
@@ -97,6 +97,9 @@ class NewProcess {
 
 void recycle_thread(Thread *thread) {
     thread_owners[thread - threads].set(nullptr);
+    if (thread->queue.reserved)
+        panic("thread retired with pending requests");
+    thread->queue.outbox.reset();
     thread->phase = Phase::unused;
     thread->process = nullptr;
     if (TaskId{thread->id}.reusable() && !free_threads.give(thread - threads))
@@ -320,12 +323,11 @@ bool Thread::install_rings(u64 address) {
         return false;
     const auto submissions = space.physical(address);
     const auto completions = space.physical(cq);
-    if (!submissions || !completions)
+    if (!submissions || !completions ||
+        !queue.install(vm::direct<Submissions>(submissions), vm::direct<Completions>(completions)))
         return false;
     rings.commit();
     queue_base = address;
-    queue.sq = vm::direct<Submissions>(submissions);
-    queue.cq = vm::direct<Completions>(completions);
     return true;
 }
 

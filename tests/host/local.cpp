@@ -30,6 +30,10 @@ constinit TaskLock scheduler_lock;
 
 void sched::cooperate(sched::Cpu &) {}
 
+void vm::release_metadata(u64) {
+    panic("unexpected IPC metadata in scheduler fixture");
+}
+
 constinit sched::Cpu sched::Cpu::owners_[arch::max_cpus]{};
 
 unsigned arch::cpu() {

@@ -45,6 +45,7 @@ struct alignas(64) Thread {
 };
 
 static_assert(offsetof(Thread, id) == 64);
+static_assert(sizeof(Thread) <= page_size);
 
 extern Thread threads[max_threads];
 Thread *find_thread(Thread &self, u64 id);

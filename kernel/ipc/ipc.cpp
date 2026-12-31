@@ -13,17 +13,6 @@ namespace kernel {
 using namespace xc::abi;
 
 namespace {
-// A thread slot keeps its sequence across owners. Token decoding needs no
-// lookup table, and independent senders do not share a sequence counter.
-struct alignas(64) Outbox {
-    u64 sequence;
-    Delivery messages[depth];
-};
-
-// Each origin credit owns one immutable delivery slot until the server
-// takes the message or the sender cancels it. Idle servers need no storage.
-constinit Outbox outboxes[max_threads]{};
-
 // The thread identity selects a directory entry. It never authorizes a
 // reply. A binding observed before admission must still be covered when
 // we read a credit. The full token is matched under both endpoint claims.
@@ -226,8 +215,8 @@ void unlink(Request &r) {
 void withdraw(Request &r, RetiredRegions &retired) {
     auto &server = *r.target;
     if (auto *message = r.delivery) {
-        const auto handle = message->event.memory;
-        server.endpoint.mailbox.remove(*message);
+        const auto handle = message->memory;
+        server.endpoint.mailbox.remove(r);
         // An undelivered grant still belongs to the mailbox. Delivery
         // transfers ownership to the receiver, even if the client exits.
         if (handle)
@@ -284,7 +273,7 @@ bool take(Process &process, Event &event) {
         process.endpoint.drained();
         return false;
     }
-    event = message->event;
+    event = *message->delivery;
     box.remove(*message);
     if (event.memory)
         process.handles.publish_grant(event.memory);
@@ -303,15 +292,13 @@ void deliver(Thread &thread, const Destination &route, const Submission &sqe, u6
     const auto [server, badge] = route;
     auto &box = server->endpoint.mailbox;
     auto &queue = thread.queue;
-    const auto origin = &thread - threads;
-    auto &sequence = outboxes[origin].sequence;
     const auto slot = queue.available.take();
     if (slot == depth)
         panic("missing request slot");
-    const auto token = ReplyKey::issue(++sequence, thread.id, slot);
+    const auto token = ReplyKey::issue(++queue.sequence, thread.id, slot);
     auto &pending = queue.pending[slot];
 
-    pending = {&thread, server, token, sqe.cookie, position, nullptr, {}};
+    pending = {&thread, server, token, sqe.cookie, position, nullptr, {}, {}};
     box.active.push(pending);
     ++queue.reserved;
     const auto write = [&](Event &event) {
@@ -332,7 +319,9 @@ void deliver(Thread &thread, const Destination &route, const Submission &sqe, u6
             server->handles.publish_grant(attachment);
     } else {
         const bool empty = !box.queued.first;
-        write(box.enqueue(pending));
+        auto &message = queue.message(slot);
+        write(message);
+        box.enqueue(pending, message);
         if (empty)
             server->endpoint.signal();
     }
@@ -352,7 +341,7 @@ Status submit(Thread &thread, const Submission &sqe, u64 position, EventWait wai
         return Status::conflict;
     if (!receiver && box.waiting == inbox_size)
         return Status::busy;
-    if (outboxes[&thread - threads].sequence == ReplyKey::last_sequence)
+    if (thread.queue.sequence == ReplyKey::last_sequence)
         return Status::limit;
 
     Handle attachment{};
@@ -387,7 +376,7 @@ bool can_send(Thread &thread, Process &server, u32 count) {
     auto *receiver = server.endpoint.receivers.first;
     return server.endpoint.mailbox.waiting + count <= inbox_size &&
            (!receiver || (!receiver->links.next && !server.endpoint.mailbox.waiting)) &&
-           q.room(count) && outboxes[&thread - threads].sequence <= ReplyKey::last_sequence - count;
+           q.room(count) && q.sequence <= ReplyKey::last_sequence - count;
 }
 
 Thread *send_all(Thread &thread, const Destination &route, const Submission *items, u32 count,
@@ -507,22 +496,29 @@ Statistics collect_stats() {
     return result;
 }
 
-Event &Mailbox::enqueue(Request &r) {
-    if (waiting == inbox_size || r.delivery)
+void Mailbox::enqueue(Request &request, Event &message) {
+    if (waiting == inbox_size || request.delivery)
         panic("inbox admission mismatch");
     ++waiting;
-    const auto slot = &r - r.origin->queue.pending;
-    auto &message = outboxes[r.origin - threads].messages[slot];
-    message.request = &r;
-    r.delivery = &message;
-    queued.push(message);
-    return message.event;
+    request.delivery = &message;
+    queued.push(request);
 }
 
-void Mailbox::remove(Delivery &message) {
-    queued.erase(message);
-    message.request->delivery = nullptr;
+void Mailbox::remove(Request &request) {
+    queued.erase(request);
+    request.delivery = nullptr;
     --waiting;
+}
+
+bool Queue::install(Submissions *submissions, Completions *completions) {
+    if (outbox)
+        panic("installing live IPC rings");
+    outbox.reset(vm::metadata_frame());
+    if (!outbox)
+        return false;
+    sq = submissions;
+    cq = completions;
+    return true;
 }
 
 bool Queue::refresh() {

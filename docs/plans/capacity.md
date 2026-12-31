@@ -113,6 +113,8 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.3 runnable queues** The runnable FIFO and remote inbox now share an intrusive hook. A separate hook tracks ordered control requests. Publication never dereferences a sampled head. Control consumes the inbox before touching the FIFO and withdraws a request before releasing its assignment. Tests exercise 521 nodes, duplicate requests, concurrent posting, parking, cancellation, migration and reordering. The local contracts passed TSan, ASan, UBSan and leak checking. Five KVM suites passed including SMP and foreground cancellation.
 
+**P0.3 delivery** Removed the machine-wide outbox array. Queue installation allocates the kernel-only event page before publishing the user rings. The host IPC checks include page allocation failure and sequence exhaustion. KVM requests, EFI, SMP and services passed. The process payload is 3,904 bytes and a thread is 2,368 bytes before replacing task membership.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -121,4 +123,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes per-thread delivery storage, word wait cancellation and object-backed lifecycle queues.
+Next work includes word cancellation and stable gate placement, then process and thread payloads.

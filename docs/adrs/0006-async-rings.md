@@ -20,6 +20,13 @@ until readiness. A sender can retain its handle through replacement.
 Each accepted request still belongs to exactly one server incarnation.
 
 Each thread has a writable submission page and a read-only completion page.
+One kernel-only page backs undelivered events for the thread's credits.
+Allocate it with the rings. The request itself carries the active and
+queued links. Dequeue releases the queued link. Completion or withdrawal
+releases the active link. Only then may thread retirement return the page.
+A new thread can start with an empty sequence because its TID includes
+a fresh generation.
+
 The user C++ event loop publishes an ordered batch and consumes events with
 acquire/release operations. A single entry into the kernel submits work,
 collects available events and optionally waits with a timeout.

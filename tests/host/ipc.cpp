@@ -347,12 +347,12 @@ struct ThreadRings {
         if (!owner.handles.segments())
             require(owner.handles.prepare() == Status::ok, "process handle storage");
         require(thread.phase == Phase::unused, "thread slot already live");
+        const auto id = TaskId{thread.id}.next(slot);
+        require(id && thread.queue.install(&sq, &cq), "thread queue setup");
         require(owner.members.give(slot), "duplicate thread membership");
         thread.process = &owner;
-        cq.thread.id = thread.id = slot + 1;
+        cq.thread.id = thread.id = id;
         thread.phase = Phase::scheduled;
-        thread.queue.sq = &sq;
-        thread.queue.cq = &cq;
         sq.tail = sq.consumed = cq.tail = cq.submitted = thread.queue.consumed = start;
         thread_owners[slot].set(&owner);
     }
@@ -364,7 +364,10 @@ struct ThreadRings {
         abandon(thread);
         require(thread.process->members.erase(&thread - threads), "missing thread membership");
         thread_owners[&thread - threads].set(nullptr);
+        require(!thread.queue.reserved, "retired queue still has requests");
+        const auto id = thread.id;
         thread = {};
+        thread.id = id;
     }
 
     void post(const Channel &c, u32 id, bool attach = false) {
@@ -1417,6 +1420,79 @@ void retry_ordered(PendingBatch &batch) {
     require(batch.enter(state) == Status::ok, "frozen fallback");
 }
 
+void outbox_lifetime() {
+    const auto before = metadata_pages.load();
+    {
+        Queue queue{};
+        Submissions sq{};
+        Completions cq{};
+        {
+            MetadataBudget none(0);
+            require(!queue.install(&sq, &cq) && !queue.sq && !queue.cq && !queue.outbox,
+                    "published a queue without storage");
+        }
+        require(queue.install(&sq, &cq) && metadata_pages.load() == before + 1,
+                "incorrect outbox charge after retry");
+    }
+    require(metadata_pages.load() == before, "outbox leaked on draft destruction");
+
+    Channel channel;
+    ThreadRings rx(channel.server, 1);
+    const auto started = metadata_pages.load();
+    {
+        ThreadRings tx(channel.client, 0);
+        MetadataBudget none(0);
+        for (unsigned i = 0; i < depth; ++i)
+            tx.post(channel, i);
+        route(tx);
+        auto &queue = tx.thread.queue;
+        const auto &mailbox = channel.server.endpoint.mailbox;
+        auto *request = mailbox.queued.first;
+        require(mailbox.waiting == depth && queue.reserved == depth &&
+                    metadata_pages.load() == started + 1,
+                "queued publication allocated storage");
+        for (unsigned i = 0; i < depth; ++i) {
+            const auto slot = request ? unsigned(request - queue.pending) : depth;
+            require(slot < depth && request->delivery &&
+                        reinterpret_cast<u8 *>(request->delivery) ==
+                            vm::direct(queue.outbox.get()) + slot * sizeof(Event) &&
+                        request->delivery->token() == request->token,
+                    "queued event outside its source credit");
+            request = request->queued.next;
+        }
+        require(!request, "inbox exceeded its occupied credits");
+    }
+    const auto &mailbox = channel.server.endpoint.mailbox;
+    require(!mailbox.waiting && !mailbox.queued.first && !mailbox.active.first &&
+                metadata_pages.load() == started,
+            "abandonment left a link or page after retirement");
+}
+
+void sequence_limit() {
+    Channel channel;
+    ThreadRings tx(channel.client, 0), rx(channel.server, 1);
+    auto &queue = tx.thread.queue;
+    constexpr u64 last = ~u64{} / depth;
+    queue.sequence = last - 1;
+    tx.post(channel, 1);
+    tx.post(channel, 2);
+    auto batch = prepare(tx.thread);
+    require(!attempt(batch) && queue.sequence == last - 1 && !queue.reserved,
+            "near-overflow batch partially committed");
+    retry_ordered(batch);
+    tx.response(2, Status::limit);
+    route(rx);
+    const auto token = rx.receive(channel, 1).token();
+    require(queue.sequence == last && token.origin == tx.thread.id &&
+                respond(channel.server, token, Status::ok, {}) == Status::ok,
+            "final sequence was unusable");
+    tx.response(1, Status::ok);
+    tx.post(channel, 3);
+    tx.flush();
+    tx.response(3, Status::limit);
+    require(queue.sequence == last && !queue.reserved, "exhausted sequence wrapped");
+}
+
 enum class Withdrawal { cancel, abandon };
 
 // A receive-only participant can remove a pending delivery while a writer
@@ -1753,8 +1829,7 @@ void reused_origin(bool same) {
     route(*old);
     route(rx);
     const auto stale = rx.receive(c, 1).token();
-    const auto *slot = &old->thread.queue.pending[0];
-    require(slot->token == stale, "missing initial request");
+    require(old->thread.queue.pending[0].token == stale, "missing initial request");
     require(rx.loop.post_reply(stale) == Status::ok, "late reply");
     auto pending = prepare(rx.thread);
     old.reset();
@@ -1769,8 +1844,9 @@ void reused_origin(bool same) {
         route(sibling);
     }
     const auto token = sibling.pop(Kind::request).token();
-    require(token != stale && slot->token == token && !attempt(pending) && !rx.cq.submitted &&
-                collect_stats().in_flight == 1,
+    require(token.origin != stale.origin && token.value == stale.value &&
+                fresh.thread.queue.pending[0].token == token && !attempt(pending) &&
+                !rx.cq.submitted && collect_stats().in_flight == 1,
             "late reply completed a recycled slot");
     retry_ordered(pending);
     rx.rejected(stale, Status::denied);
@@ -1823,7 +1899,7 @@ void wrong_recipient(bool mixed) {
     for (unsigned i = 0; i < rounds; ++i) {
         tx.post(c, i);
         route(tx);
-        const auto token = c.server.endpoint.mailbox.queued.first->event.token();
+        const auto token = c.server.endpoint.mailbox.queued.first->delivery->token();
         require(wrong.loop.post_reply(token) == Status::ok, "wrong recipient probe");
         // Duplicate slots require per-entry rejection, even while the
         // real endpoint clears the delivery link.
@@ -2353,8 +2429,9 @@ void fork_grant(bool claimed, GrantOutcome outcome) {
                     "unread CQ grant missing from fork");
         } else {
             auto *queued = parent.endpoint.mailbox.queued.first;
-            require(queued && queued->event.memory, "missing mailbox grant");
-            grant = queued->event.memory;
+            require(queued && queued->delivery && queued->delivery->memory,
+                    "missing mailbox grant");
+            grant = queued->delivery->memory;
             require(!parent.lookup(grant) && !parent.lookup(Handle{grant.value | (1ull << 63)}) &&
                         !parent.export_region(grant, Rights::read) &&
                         parent.map({.memory = grant}) == std::unexpected(Status::denied) &&
@@ -2583,7 +2660,8 @@ void concurrent_routes() {
             queued += box.waiting;
             for (auto *r = box.active.first; r; r = r->links.next)
                 require(++active <= lanes * depth && r->token && r->target == &servers[i] &&
-                            (!r->delivery || r->delivery->request == r),
+                            box.queued.contains(*r) == bool(r->delivery) &&
+                            (!r->delivery || r->delivery->token() == r->token),
                         "incomplete active request");
         }
         require(!(queued % depth) && queued <= active && active == reserved &&
@@ -2694,6 +2772,8 @@ void concurrent_routes() {
 int main() {
     kernel::check_devices(remaining_pages, metadata_pages);
     reuse_submissions();
+    outbox_lifetime();
+    sequence_limit();
     service_pressure();
     direct_delivery();
     last_grants();
