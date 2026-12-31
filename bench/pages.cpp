@@ -1,3 +1,4 @@
+#include "../kernel/handles.hpp"
 #include "../kernel/index/shared.hpp"
 #include "../kernel/slots.hpp"
 #include "../kernel/trace.hpp"
@@ -523,20 +524,20 @@ struct SlotWork {
     void give(unsigned i) { ops.push_back({i, true}); }
 };
 
-// Handles in the trace are observed lowest available indices. Synthesize
+// Each record gives the lowest free offset within one bank. Synthesize
 // occupancy changes consistent with each observation using LIFO releases.
 // One full-table attempt (id == capacity) remains an unsuccessful take.
-SlotWork handle_work(const std::vector<unsigned> &indices) {
-    SlotWork work("handles-profile", 48);
+SlotWork handle_work(const std::vector<unsigned> &indices, unsigned capacity) {
+    SlotWork work("handles-profile", capacity);
     unsigned used = 0;
     for (auto i : indices) {
-        require(i <= 48, "handle index");
+        require(i <= capacity, "handle index");
         while (used < i)
             work.take(used++);
         while (used > i)
             work.give(--used);
         work.take(used);
-        if (used < 48)
+        if (used < capacity)
             ++used;
     }
     while (used)
@@ -646,14 +647,19 @@ Profile read_trace(const char *path) {
                 header.count <= 65536,
             "trace header");
     std::vector<unsigned> handles;
+    unsigned capacity = 0;
     PageWork pages{"pages-profile", {}};
     std::vector<u64> lengths;
     for (unsigned i = 0; i < header.count; ++i) {
         Record r;
         file.read(reinterpret_cast<char *>(&r), sizeof(r));
         require(bool(file), "truncated trace");
-        if (r.op == Op::handle && r.b == 48) {
-            require(r.a <= r.b, "invalid trace handle");
+        if (r.op == Op::handle) {
+            // Retain replay of the original single-table traces.
+            require((r.b == kernel::HandleTable::width || r.b == kernel::max_handles) &&
+                        (!capacity || r.b == capacity) && r.a <= r.b,
+                    "invalid trace handle");
+            capacity = unsigned(r.b);
             handles.push_back(unsigned(r.a));
         } else if (r.op == Op::page) {
             require(r.a < r.b, "invalid trace page");
@@ -670,7 +676,7 @@ Profile read_trace(const char *path) {
     pages.regions = unsigned(lengths.size());
     std::cerr << "profile handle requests=" << handles.size()
               << " shared pages=" << pages.ops.size() << " region sizes=" << pages.regions << '\n';
-    return {handle_work(handles), std::move(pages)};
+    return {handle_work(handles, capacity), std::move(pages)};
 }
 
 PageWork data_set(std::string name, u64 length, unsigned touched, unsigned run, Random &random) {
@@ -749,7 +755,10 @@ void benchmark(const Profile &profile, Random &random) {
         std::cout << ",sample_" << i;
     std::cout << '\n';
     auto generator = random;
-    compare_slots<48>(profile.handles, random);
+    if (profile.handles.available.size() == kernel::HandleTable::width)
+        compare_slots<kernel::HandleTable::width>(profile.handles, random);
+    else
+        compare_slots<kernel::max_handles>(profile.handles, random);
     compare_slots<16>(slots(16, generator), random);
     compare_slots<96>(slots(96, generator), random);
     compare_slots<4096>(slots(4096, generator), random);

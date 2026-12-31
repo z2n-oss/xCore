@@ -1,6 +1,7 @@
 #pragma once
 #include "arch/x86_64/platform.hpp"
 #include "vm.hpp"
+#include "handles.hpp"
 #include "slots.hpp"
 #include "tasks.hpp"
 #include "index/list.hpp"
@@ -15,7 +16,7 @@ namespace kernel {
 using namespace xc;
 using namespace xc::abi;
 
-constexpr unsigned max_processes = 32, max_threads = 96, max_handles = 48;
+constexpr unsigned max_processes = 32, max_threads = 96;
 constexpr unsigned threads_per_process = 16;
 constexpr usize inbox_size = depth * arch::max_cpus;
 
@@ -53,21 +54,6 @@ struct Device {
     u32 refs;
     Process *owner;
     Handle lease;
-};
-
-struct Capability {
-    u32 generation;
-    Object kind;
-    Rights rights;
-    u32 badge;
-
-    union {
-        Region *region;
-        Device *device;
-        Port *port;
-    };
-
-    void clear(Process &owner, u32 index, RetiredRegions &retired);
 };
 
 struct Delivery;
@@ -185,11 +171,9 @@ struct Process {
     index::Signals<max_threads> word_waits;
     TicketLock vm_lock{contention::Group::vm};
     vm::Space space;
-    // Installation and removal also hold scheduling state. Read-only
-    // clients can pin a region or copy metadata with just this table lock.
-    alignas(64) TicketLock table_lock{contention::Group::handles};
-    Capability handles[max_handles];
-    Slots<max_handles> vacant;
+    // A region edit requires scheduling ownership or local admission
+    // plus its bank lock. Readers can pin an object with the lock alone.
+    HandleTable handles;
     u64 startup;
     u64 stack_size;
     Process *parent;
@@ -217,9 +201,11 @@ struct Process {
     i64 use_device(Handle handle, Object kind, TaskGuard &state);
     Handle grant(Port &port, u32 badge, Rights rights);
     Handle grant(Region &region, Rights rights);
+    [[nodiscard]] Status try_close_memory(Handle handle);
     Status close(Handle handle);
     Status close(Handle handle, RetiredRegions &retired);
     Status inherit(Process &from, const Grant &grant, Handle &out);
+    void inherit_handles(const Process &parent);
     [[nodiscard]] Result<Handle> memory(usize pages);
     [[nodiscard]] Result<u64> map(const MapRequest &request);
     void cancel_waits(u64 base, u64 length);
@@ -289,6 +275,7 @@ class PendingBatch {
 };
 
 Statistics collect_stats();
+u64 count_handles();
 i64 respond(Process &server, u64 token, Status status, const Message &message);
 void disconnect(Process &process, RetiredRegions &retired);
 void abandon(Thread &thread, RetiredRegions &retired);

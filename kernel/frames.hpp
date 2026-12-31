@@ -210,6 +210,10 @@ template <class T, PoolMode Mode = PoolMode::per_cpu> class Pool {
 
     static inline constinit Arena arenas_[arch::max_cpus]{};
 
+    static Slab *slab_of(T *value) {
+        return reinterpret_cast<Slab *>(align_down(reinterpret_cast<u64>(value)));
+    }
+
     [[gnu::noinline]] static Slot *grow(Arena &home) {
         const auto pa = allocate();
         if (!pa) {
@@ -232,10 +236,18 @@ template <class T, PoolMode Mode = PoolMode::per_cpu> class Pool {
     }
 
   public:
+    // A live slot pins its slab and the owner is immutable, even if a
+    // remote CPU borrowed the slot under memory pressure.
+    static unsigned owner(T *value)
+        requires(!private_space)
+    {
+        return unsigned(slab_of(value)->owner - arenas_);
+    }
+
     static void put(T *value) {
         value->~T();
         auto *slot = reinterpret_cast<Slot *>(value);
-        auto *slab = reinterpret_cast<Slab *>(align_down(reinterpret_cast<u64>(slot)));
+        auto *slab = slab_of(value);
         slab->owner->put(slab, slot);
     }
 

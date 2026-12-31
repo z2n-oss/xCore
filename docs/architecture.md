@@ -75,10 +75,15 @@ original CPU discards the stale entry when it reaches the front.
 While a process is running, ordinary batches between two endpoints can
 claim those processes locally. An idle peer receives the completed batch
 directly. A busy server drains accepted requests from its mailbox later.
-A stop, a handle change or more complex delivery closes admission and
+A stop, a device lease change or more complex delivery closes admission and
 waits for bounded exchanges to finish. Each address space has its own VM
 lock. Faults and snapshots in different processes can overlap. Submitting
 requests from an existing thread's rings needs no VM lock.
+
+The process's [handle table](../kernel/handles.hpp) has a preferred bank
+for each CPU. A thread can allocate in another bank when its own is full.
+Any CPU can look up or close that handle directly. The bank protects a
+slot until the caller takes its own reference or copies the metadata.
 
 A CPU can keep the same address space across a short call and while
 briefly polling for a reply. While queued for its own VM lock it continues

@@ -136,6 +136,15 @@ struct HandleInfo {
     Resource resource;
     Rights rights;
     u32 badge;
+
+    constexpr u64 attributes() const { return (u64(badge) << 32) | u32(rights); }
+
+    constexpr u64 range() const { return (u64(resource.count) << 32) | resource.first; }
+
+    static constexpr HandleInfo from_registers(Object kind, u64 attributes, u64 range) {
+        return {
+            {kind, u32(range), u32(range >> 32)}, Rights(u32(attributes)), u32(attributes >> 32)};
+    }
 };
 
 struct Grant {

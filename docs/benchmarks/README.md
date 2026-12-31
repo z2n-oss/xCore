@@ -189,7 +189,9 @@ XCORE_BENCH_CPU=7 build/release/pages-bench eight.trace 97531 > pages-8.csv
 
 The [first replay](pages-4.csv) and [second replay](pages-8.csv) use recorded
 handle slot numbers to model occupancy and group shared page accesses by
-object size. Neither profile carries object identities. The frame allocation
+object size. New traces record the offset and capacity of the selected
+bank. The replay accepts these and the earlier 48-slot traces. Neither
+profile carries object identities. The frame allocation
 and large sparse cases are synthetic. Byte counts cover index storage and
 exclude data pages.
 
@@ -948,7 +950,7 @@ shortcut improved all four cases across the tested range.
 
 Run the [scaling driver](../../bench/scaling.cpp) and the [lock driver](../../bench/locks.cpp)
 separately. Use the first two, four or eight host CPUs from the
-[vCPU map](#cross-cpu-posting-and-parking). Repeat with `grants`, `cross` and `channels`.
+[vCPU map](#cross-cpu-posting-and-parking). Repeat with `siblings`, `grants`, `cross` and `channels`.
 
 ```sh
 XCORE_ACCEL=kvm XCORE_CPUS=4 XCORE_VCPU_MAP=0,2,4,6 XCORE_WORKLOAD=handles xmake run scaling
@@ -961,6 +963,11 @@ objects, checks authority and stale generations, then closes the handles in
 a permuted order. Repeat 128 times without touching the data pages. The
 guest times individual creates and closes. Overall elapsed time includes
 checks and synchronization.
+
+`siblings` puts the workers in the same process. Each holds four handles
+at once and repeats 512 times. Both tests measure 2,048 creates and closes
+per worker. Compare kernels within one workload. The number of generation
+checks and the amount of shared state differ between the two workloads.
 
 [Grants](../../user/channels.cpp) adds a read-only region to every request
 in the cross-CPU channel test. Each server inspects and closes every grant.
@@ -991,3 +998,58 @@ scheduler acquisitions queued during handles, while none of the 107,636
 table acquisitions queued. Grants queued 105,451 of 105,977 scheduler
 acquisitions. The measurements motivate separating independent handle
 changes from process lifecycle operations.
+
+### Handle ownership
+
+All runs below use KVM with the fixed host map. The first series adds one
+change at a time. These are medians of nine runs on eight vCPUs. Lock
+counts come from a separate boot of the instrumented kernel.
+
+| Independent processes | Elapsed ticks | Create p99 | Close p99 | Queued scheduler locks |
+| --- | ---: | ---: | ---: | ---: |
+| `ordered` at 1f204c7 | 20,230,254 | 6,172 | 6,304 | 98,351 |
+| `table` admit independent edits | 3,907,806 | 1,492 | 1,306 | 53 |
+| `delta` count handles on each CPU | 2,918,864 | 1,024 | 854 | 40 |
+| `shard` count regions by arena | 2,363,896 | 852 | 524 | 47 |
+| `bypass` skip the VM lock on create and close | 2,134,828 | 800 | 442 | 56 |
+| `transfer` transfer the initial reference and release sole owners locally | 2,002,158 | 756 | 412 | 59 |
+
+The next series added the sibling workload. The `control` kernel is
+`ordered` with that workload in the archive. The `opportunistic` kernel
+uses `transfer` and falls back to ordered ownership on a busy table.
+Queueing for the bank before admission reduced scheduler waits, but
+returning metadata in registers then concentrated contention on the table.
+
+| Shared process | Elapsed ticks | Close p99 | Queued table locks | Queued scheduler locks |
+| --- | ---: | ---: | ---: | ---: |
+| `opportunistic` | 19,524,566 | 9,628 | 17,825 | 35,984 |
+| `queue` | 19,153,532 | 2,810 | 127,864 | 31 |
+| `registers` | 24,411,756 | 5,400 | 134,872 | 27 |
+| `banks2` | 8,058,236 | 1,870 | 134,582 | 21 |
+| `banks4` | 3,298,128 | 816 | 63,197 | 16 |
+| `banks8` | 2,490,676 | 476 | 0 | 16 |
+| `hint` skip full banks | 2,512,636 | 484 | 0 | 14 |
+
+Eight banks separate all eight workers for this live set. Larger working
+sets can still spill into a peer's bank. In the independent test, probing
+full banks raised lock acquisitions from 107,721 to 154,569. A relaxed
+hint reduced this to 107,719 and elapsed ticks from 2,122,142 to 1,994,924.
+The final check for a full process still runs with exclusive ownership.
+
+For confirmation, alternate `control` and the selected `local` kernel at
+2, 4 and 8 vCPUs, then reverse the order. The `-b` and `-c` rows give 18
+observations per cell. Each entry reports the median of the run statistics.
+
+| Workload | CPUs | Elapsed ticks, control → local | Create p99 | Close p99 |
+| --- | ---: | ---: | ---: | ---: |
+| handles | 2 | 2,437,050 → 1,523,303 | 738 → 319 | 716 → 312 |
+| handles | 4 | 8,214,801 → 1,554,679 | 2,567 → 562 | 2,634 → 319 |
+| handles | 8 | 21,058,957 → 1,984,223 | 6,464 → 753 | 6,553 → 426 |
+| siblings | 2 | 5,258,684 → 1,901,391 | 1,551 → 566 | 1,404 → 370 |
+| siblings | 4 | 14,072,187 → 1,925,132 | 3,509 → 566 | 3,053 → 341 |
+| siblings | 8 | 31,504,155 → 2,508,868 | 7,561 → 876 | 6,731 → 479 |
+
+Eight-vCPU grants improved from 750,171 to 984,161 RPCs per billion ticks,
+but their batch p99 rose from 220,113 to 227,484. Closing grants locally
+still left 43,556 queued scheduler locks in the grant profile. This is the
+starting point for measuring transfer inside a route claim.

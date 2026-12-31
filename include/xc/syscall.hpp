@@ -14,10 +14,17 @@ namespace detail {
 [[noreturn]] void run_thread(i32 (*entry)(void *), void *argument, Rings rings);
 void teardown_thread();
 
-inline i64 invoke(abi::Call operation, u64 a = 0, u64 b = 0, u64 c = 0) {
+inline i64 invoke_registers(abi::Call operation, u64 a, u64 &b, u64 &c) {
     u64 number = u64(operation);
-    asm volatile("syscall" : "+a"(number) : "D"(a), "S"(b), "d"(c) : "rcx", "r11", "cc", "memory");
+    asm volatile("syscall"
+                 : "+a"(number), "+S"(b), "+d"(c)
+                 : "D"(a)
+                 : "rcx", "r11", "cc", "memory");
     return i64(number);
+}
+
+inline i64 invoke(abi::Call operation, u64 a = 0, u64 b = 0, u64 c = 0) {
+    return invoke_registers(operation, a, b, c);
 }
 
 template <class T> u64 address(T *ptr) {

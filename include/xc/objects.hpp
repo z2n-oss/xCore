@@ -34,11 +34,12 @@ using UniqueHandle = UniqueResource<Handle, detail::close_handle>;
 }
 
 [[nodiscard]] inline Result<abi::HandleInfo> inspect(Handle handle) {
-    abi::HandleInfo info{};
-    auto rc = detail::invoke(abi::Call::describe_handle, handle.value, detail::address(&info));
-    if (rc < 0)
-        return std::unexpected(Status(rc));
-    return info;
+    u64 attributes{}, range{};
+    const auto kind =
+        detail::invoke_registers(abi::Call::describe_handle, handle.value, attributes, range);
+    if (kind < 0)
+        return std::unexpected(Status(kind));
+    return abi::HandleInfo::from_registers(Object(kind), attributes, range);
 }
 
 [[nodiscard]] inline Result<UniqueHandle> claim(const abi::Resource &resource) {

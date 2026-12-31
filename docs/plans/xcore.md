@@ -25,8 +25,8 @@ and verify it with C++26, assembly, Clang/LLVM, xmake and headless QEMU.
 - [x] Compile service definitions into the boot archive, implement supervision and test long-running services, one-shot jobs and periodic jobs.
 - [x] Capture actual operation traces, compare indexing strategies and quantify their trade-offs.
 - [x] Index memory, task, wait and IPC paths. Narrow lock scope, run independent kernel work in parallel and measure it.
-- [ ] Measure nested and contended locks in an instrumented build and collect a multithreaded baseline including tail latency.
-- [ ] Separate local scheduling, deadlines and cross-CPU wakeups from shared routing. Revisit VM revocation, page publication and allocation.
+- [x] Measure nested and contended locks in an instrumented build and collect a multithreaded baseline including tail latency.
+- [x] Separate local scheduling, deadlines and cross-CPU wakeups from shared routing. Revisit VM revocation, page publication and allocation.
 - [ ] Compare candidates in KVM with 2, 4 and 8 CPUs, including rejection and reclamation checks.
 - [ ] Verify the agreed system and document how to reproduce the checks.
 
@@ -131,9 +131,13 @@ results at each layer.
 | Capability baseline recovery | Preserved the original patch, comparison runs, transcripts, binaries and raw samples under `artifacts/benchmarks/capbase-7b8ea7c/` before rebuilding. Verified all 66 entries in `SHA256SUMS`. The 108 timed observations match the 12 serial transcripts and all six resource counts returned to their warmed values. |
 | Capability workloads | Both KVM and TCG passed all 18 release checks on the recovered patch. The volume, standalone EFI and SMP transcripts include the two new workloads. The first lint run also identified four possible null accesses in the existing scheduler. |
 | Local handoff invariants | Made the mandatory FIFO dequeue explicit and cleared the saved thread on departure. Repeated both full release suites (18/18 each). `xmake lint` passed all 122 entries. |
+| Memory capability trials | Compared per-CPU deltas, arena counters, reference transfer, bank waiting policies, register results, 2/4/8 banks and full hints. Native IPC and ownership tests passed TSan, ASan, UBSan and LeakSanitizer on the host. The IPC test also passed after extra register and cross-bank checks. |
+| Bank selection and ABI | KVM and TCG passed 18/18 in release. Checked 354 pinned timing and lock boots against serial logs. Replayed a 48-slot trace and a new 13,064-record eight-CPU trace. `xmake lint` passed 122 entries. [Results](../benchmarks/README.md#handle-ownership) include the higher grant p99. |
+| Host mapping handshake | A repeat TSan check caught the global libstdc++ barrier allocating its tree on first use. Replaced the one-shot handshake with two latches. The IPC test passed ten TSan runs without suppressions, ASan, UBSan, leak checks, xmake and a further clang-tidy check on the edited test. |
 
 ## Agent handoff
 
-Compare pinned builds for independent
-memory handles and cross-CPU grants, including saturation, cancellation and resource return.
+Optimize attached grants under route claims. Validate reduced rights, full tables,
+mixed batches, cancellation, stale generations and resource return. Compare against
+the pinned `local` and `control` images under `artifacts/benchmarks/capability/`.
 Keep raw benchmark artifacts outside the build directory. The normalized CSVs belong in Git.

@@ -165,7 +165,7 @@ Result<u32> prepare(Process &p, Process *parent, const Launch &spec, TaskGuard &
         }
     }
     // This slot remains invisible to process lookup until every mapping
-    // and the initial thread are ready. The parent's VM lock pins grants.
+    // and the initial thread are ready. The child already owns its grants.
     const auto entry = state.unlocked([&]() -> Result<u64> {
         if (!p.space.create(p.supervisor || spec.listen || spec.archive))
             return std::unexpected(Status::no_memory);
@@ -372,24 +372,7 @@ Result<u32> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
         return std::unexpected(Status::no_memory);
     if (parent.life != Life::running)
         return std::unexpected(Status::cancelled);
-    child.vacant = parent.vacant;
-    // Inherit stale generations as well as live capabilities.
-    memcpy(child.handles, parent.handles, sizeof(child.handles));
-    child.vacant.allocated([&](unsigned i) {
-        auto &cap = child.handles[i];
-        if (cap.kind == Object::none)
-            return;
-        if (cap.kind == Object::region) {
-            cap.region->retain();
-        } else {
-            // Only the creating process can receive on its anonymous
-            // endpoint. Children inherit the same numeric handle to send.
-            if (cap.port->anonymous)
-                cap.rights = Rights::send;
-            ++cap.port->refs;
-        }
-        ++stats.handles;
-    });
+    child.inherit_handles(parent);
     t->affinity = caller.affinity;
     t->stack_base = caller.stack_base;
     t->thread_pointer = caller.thread_pointer;
@@ -505,7 +488,7 @@ void Process::stop(TaskGuard &state, i32 code, const arch::Frame *fault, u64 add
 }
 
 void Process::reset(TaskGuard &state, RetiredRegions &retired) {
-    vacant.allocated([&](unsigned slot) { handles[slot].clear(*this, slot, retired); });
+    handles.allocated([&](unsigned slot) { handles[slot].clear(*this, slot, retired); });
     state.unlocked([&] {
         retired.drain();
         space.destroy();

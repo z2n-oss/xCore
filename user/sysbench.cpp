@@ -160,13 +160,16 @@ bool run() {
         return false;
 
     const auto port = service(echo);
-    abi::HandleInfo info{};
+    u64 attributes{}, range{};
     abi::Statistics stats{};
     if (!series.measure(
             "describe",
-            [&] { return invoke(Call::describe_handle, port.value, detail::address(&info)); },
+            [&] {
+                return detail::invoke_registers(Call::describe_handle, port.value, attributes,
+                                                range);
+            },
             [&](i64 v) {
-                return !v && info.resource.kind == Object::port && info.rights == Rights::send;
+                return v == u32(Object::port) && u32(attributes) == u32(Rights::send) && !range;
             }) ||
         !series.measure(
             "stats", [&] { return invoke(Call::stats, detail::address(&stats)); },

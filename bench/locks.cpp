@@ -22,8 +22,10 @@ int main(int argc, char **argv) try {
                            std::stoul(config.cpus), true, true);
             continue;
         }
-        if (workload == "handles") {
-            handle_sample(guest.expect("parallel handles", "HANDLES PASS cpus=" + config.cpus),
+        if (workload == "handles" || workload == "siblings") {
+            const auto marker =
+                workload == "handles" ? "HANDLES PASS cpus=" : "SIBLINGS PASS cpus=";
+            handle_sample(guest.expect("parallel " + workload, marker + config.cpus),
                           std::stoul(config.cpus));
             continue;
         }

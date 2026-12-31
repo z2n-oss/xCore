@@ -5,7 +5,14 @@
 namespace kernel::vm {
 namespace {
 using Regions = Pool<Region>;
-usize objects;
+
+// The last reference can leave on any CPU, even outside admission.
+// Debit the original arena to keep independent samples nonnegative.
+struct alignas(64) LiveRegions {
+    usize count;
+};
+
+constinit LiveRegions objects[arch::max_cpus]{};
 } // namespace
 
 RegionRef Region::create(u64 bytes) {
@@ -15,26 +22,37 @@ RegionRef Region::create(u64 bytes) {
     if (!object)
         return {};
     object->length = bytes;
-    __atomic_fetch_add(&objects, 1, __ATOMIC_RELAXED);
-    return RegionRef(object.release());
+    object->refs = 1;
+    __atomic_fetch_add(&objects[Regions::owner(object.get())].count, 1, __ATOMIC_RELAXED);
+    return RegionRef::adopt(object.release());
 }
 
 usize Region::count() {
-    return __atomic_load_n(&objects, __ATOMIC_RELAXED);
+    usize total = 0;
+    for (const auto &arena : objects)
+        total += __atomic_load_n(&arena.count, __ATOMIC_RELAXED);
+    return total;
 }
 
 void Region::retain() {
-    if (__atomic_fetch_add(&refs, 1, __ATOMIC_RELAXED) == ~usize{})
+    const auto before = __atomic_fetch_add(&refs, 1, __ATOMIC_RELAXED);
+    if (!before || before == ~usize{})
         panic("region reference overflow");
 }
 
 bool Region::release_ref() {
-    const auto before = __atomic_fetch_sub(&refs, 1, __ATOMIC_ACQ_REL);
-    if (!before)
-        panic("region reference underflow");
-    if (before != 1)
-        return false;
-    __atomic_fetch_sub(&objects, 1, __ATOMIC_RELAXED);
+    // A retain borrows a live reference. As the sole owner we can
+    // release without a locked decrement, just as for physical frames.
+    if (__atomic_load_n(&refs, __ATOMIC_ACQUIRE) == 1) {
+        __atomic_store_n(&refs, 0, __ATOMIC_RELAXED);
+    } else {
+        const auto before = __atomic_fetch_sub(&refs, 1, __ATOMIC_ACQ_REL);
+        if (!before)
+            panic("region reference underflow");
+        if (before != 1)
+            return false;
+    }
+    __atomic_fetch_sub(&objects[Regions::owner(this)].count, 1, __ATOMIC_RELAXED);
     return true;
 }
 

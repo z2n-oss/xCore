@@ -62,7 +62,7 @@ thread even if it has already saved its exit code but still owns a CPU.
 Only the last departure can reclaim the process. A running process incurs
 no write to a shared reference count on a block or wake.
 
-Process lifetime, migration, handle changes and general delivery take an
+Process lifetime, migration, port and device changes and general delivery take an
 exclusive scheduler ticket. The owner closes a gate and drains one active
 flag per CPU before changing these objects. A CPU can participate locally
 without contending on a shared reference count. Simultaneous admission
@@ -88,11 +88,27 @@ dropping residency on eviction. The dispatcher can try a different VM
 lock once. On failure it leaves the old root and releases scheduling
 state before waiting.
 
-Changes to the handle table take the table lock inside scheduling state.
-A read can instead take only the process's table lock. A map operation
-takes its own reference there, then drops the lock before inserting the
-mapping. Removal hides the slot before dropping the old reference. No
-reader waits on scheduler state while holding the table lock.
+Divide each [handle table](../../kernel/handles.hpp) into cache-line aligned
+banks. Prefer the local CPU's bank for memory objects. A relaxed full hint
+can skip a bank, but only an exclusive scan can report exhaustion. The slot
+and generation still name one process-wide capability. Retire exhausted
+slots permanently. Fork copies live slots, generation history and vacancy
+maps into a private child while admission is closed.
+
+Allocate a region before taking a bank lock. Queue for one bank before
+trying local admission. If the gate closed, drop the bank before joining
+the ordered queue. An admitted CPU never waits for another bank. A read
+can pin the object with just its bank lock. Mapping drops that lock before
+entering the address space. Removal hides the slot before releasing the
+reference. Reclaim the last reference outside both admission and the bank.
+An ordered writer can wait for one bank because a bank holder cannot wait
+for scheduling ownership or another CPU.
+
+Charge handle additions and removals to the executing CPU. Sum the unsigned
+deltas under exclusive ownership. Region lifetimes extend outside admission,
+so charge both ends to the object's immutable slab owner. Each arena count
+stays nonnegative and their sum is exact at rest. See the
+[bank comparisons](../benchmarks/README.md#memory-handles-and-grants).
 
 A thread already owns its resident submission pages. Entering the kernel
 to route a batch requires no VM lock. A CPU waiting for shared scheduling

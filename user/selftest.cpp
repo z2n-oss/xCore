@@ -18,8 +18,11 @@ bool rights() {
         return false;
     auto peer = inspect(service(terminal));
     if (!peer || peer->resource.kind != Object::port || peer->rights != Rights::send ||
-        peer->badge || environment().authority || service(manager) || service(io_ports) ||
-        service(irq) || claim({Object::interrupt, 4, 1}) != std::unexpected(Status::denied) ||
+        peer->resource.first || peer->resource.count || peer->badge || environment().authority ||
+        service(manager) || service(io_ports) || service(irq) ||
+        inspect({}) != std::unexpected(Status::denied) ||
+        inspect(Handle{0xffffffff}) != std::unexpected(Status::denied) ||
+        claim({Object::interrupt, 4, 1}) != std::unexpected(Status::denied) ||
         enable_io(service(terminal)) != Status::denied ||
         acknowledge(service(terminal)) != Status::denied ||
         detail::invoke(abi::Call::make_port, 1, service(terminal).value) != i32(Status::denied))
@@ -33,9 +36,13 @@ bool rights() {
     if (!old)
         return false;
     const auto stale = old->get();
+    auto info = inspect(stale);
+    if (!info || info->resource.kind != Object::region || info->resource.first ||
+        info->resource.count || info->badge || info->rights != Rights::memory_all)
+        return false;
     old->reset();
     auto current = create_memory(1);
-    if (!current || stale == current->get() ||
+    if (!current || stale == current->get() || inspect(stale) != std::unexpected(Status::denied) ||
         Mapping::map(stale) != std::unexpected(Status::denied))
         return false;
     auto m = message(Op::ping);

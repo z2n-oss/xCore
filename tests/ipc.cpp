@@ -4,9 +4,11 @@
 #include <algorithm>
 #include <array>
 #include <barrier>
+#include <latch>
 #include <thread>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include <random>
 #include <optional>
 #include <span>
@@ -15,6 +17,18 @@
 
 namespace {
 using namespace kernel;
+
+static_assert([] {
+    constexpr HandleInfo sample{
+        {Object::interrupt, 0xfedcba98, 0x89abcdef}, Rights::use | Rights::transfer, 0xf0004321};
+    const auto decoded =
+        HandleInfo::from_registers(sample.resource.kind, sample.attributes(), sample.range());
+    return sample.attributes() == 0xf000432100000024 && sample.range() == 0x89abcdeffedcba98 &&
+           decoded.badge == sample.badge && decoded.rights == sample.rights &&
+           decoded.resource.kind == sample.resource.kind &&
+           decoded.resource.first == sample.resource.first &&
+           decoded.resource.count == sample.resource.count;
+}());
 
 void require(bool ok, const char *why,
              std::source_location where = std::source_location::current()) {
@@ -26,9 +40,11 @@ void require(bool ok, const char *why,
 
 alignas(page_size) u8 pages[64][page_size];
 Slots<64> frames;
+std::mutex frame_lock;
+bool parallel_allocations;
 unsigned allocated;
 u64 waits[max_threads];
-std::barrier lookup_gate(2);
+std::latch mapping_pinned(1), resume_mapping(1);
 thread_local unsigned host_cpu;
 } // namespace
 
@@ -58,8 +74,10 @@ void Residency::revoke() {
 }
 
 u64 allocate() {
+    std::lock_guard guard(frame_lock);
     TaskGuard unlocked;
-    require(unlocked.try_acquire(scheduler_lock), "slab allocation under the scheduler lock");
+    if (!parallel_allocations)
+        require(unlocked.try_acquire(scheduler_lock), "slab allocation under the scheduler lock");
     const auto slot = frames.take();
     require(slot < 64, "unexpected host memory exhaustion");
     ++allocated;
@@ -74,8 +92,10 @@ void FrameBatch::flush() {
 }
 
 void release(u64 pa) {
+    std::lock_guard guard(frame_lock);
     TaskGuard unlocked;
-    require(unlocked.try_acquire(scheduler_lock), "final free under the scheduler lock");
+    if (!parallel_allocations)
+        require(unlocked.try_acquire(scheduler_lock), "final free under the scheduler lock");
     const auto offset = reinterpret_cast<u64>(direct(pa)) - reinterpret_cast<u64>(pages);
     require(allocated && offset < sizeof(pages) && offset % page_size == 0 &&
                 frames.give(offset / page_size),
@@ -97,8 +117,8 @@ void PageTable::destroy() {
 
 Result<u64> Space::map(const MapRequest &, RegionRef pin, Access maximum) {
     require(pin && maximum == Access::read_write, "mapping rights snapshot");
-    lookup_gate.arrive_and_wait();
-    lookup_gate.arrive_and_wait();
+    mapping_pinned.count_down();
+    resume_mapping.wait();
     return pin->length;
 }
 } // namespace vm
@@ -183,10 +203,10 @@ struct Channel {
             RetiredRegions retired;
             TaskGuard state(scheduler_lock);
             for (auto *process : {&client, &server})
-                process->vacant.allocated(
+                process->handles.allocated(
                     [&](unsigned i) { process->handles[i].clear(*process, i, retired); });
         }
-        require(!stats.handles && !Region::count() && !allocated, "leaked channel resources");
+        require(!count_handles() && !Region::count() && !allocated, "leaked channel resources");
     }
 };
 
@@ -378,7 +398,7 @@ void direct_delivery() {
     auto *grant = c.server.lookup(request.memory, Object::region);
     require(grant && grant->rights == Rights::read &&
                 grant->region == c.client.lookup(c.memory)->region &&
-                stats.handles == before.handles + 1,
+                count_handles() == before.handles + 1,
             "incorrect memory grant");
     require(c.client.close(c.memory) == Status::ok && Region::count() == 1,
             "sender closed receiver's reference");
@@ -424,7 +444,7 @@ void last_grants() {
             else
                 kernel::disconnect(c.server, retired);
             require(retired && allocated == depth + 1 && !Region::count() &&
-                        !collect_stats().in_flight && stats.handles == 2,
+                        !collect_stats().in_flight && count_handles() == 2,
                     "retirement must detach before release");
         }
         require(!allocated, "retired pages or slab survived unlock");
@@ -437,7 +457,7 @@ void last_grants() {
 void cancellation() {
     Channel c;
     Endpoint rx(c.server, 0);
-    const auto baseline = stats.handles;
+    const auto baseline = count_handles();
     Event delivered{};
     {
         Endpoint tx(c.client, max_threads - 1);
@@ -447,9 +467,10 @@ void cancellation() {
         delivered = rx.receive(c, 1);
         tx.post(c, 2, true);
         tx.flush();
-        require(collect_stats().in_flight == 2 && stats.handles == baseline + 2, "pending grants");
+        require(collect_stats().in_flight == 2 && count_handles() == baseline + 2,
+                "pending grants");
     }
-    require(!collect_stats().in_flight && stats.handles == baseline + 1 &&
+    require(!collect_stats().in_flight && count_handles() == baseline + 1 &&
                 c.server.close(delivered.memory) == Status::ok,
             "exit must revoke only undelivered grants");
 
@@ -475,19 +496,121 @@ void mapping_pin() {
     const MapRequest request{.memory = *original};
     std::jthread mapper(
         [&] { require(owner.map(request) == page_size, "mapping changed after handle reuse"); });
-    lookup_gate.arrive_and_wait();
+    mapping_pinned.wait();
     Guard table;
-    require(table.try_acquire(owner.table_lock), "mapping retained the handle lock");
+    require(table.try_acquire(owner.handles.lock(*original)), "mapping retained the handle lock");
     table.reset();
-    require(owner.close(*original) == Status::ok, "close mapped handle");
+    require(owner.try_close_memory(*original) == Status::ok, "close mapped handle");
     auto replacement = owner.memory(2);
     require(replacement && *replacement != *original && Region::count() == 2 &&
                 owner.map(request) == std::unexpected(Status::denied),
             "stale mapping handle or premature object release");
-    lookup_gate.arrive_and_wait();
+    resume_mapping.count_down();
     mapper.join();
-    require(Region::count() == 1 && owner.close(*replacement) == Status::ok && !Region::count(),
+    require(Region::count() == 1 && owner.try_close_memory(*replacement) == Status::ok &&
+                !Region::count(),
             "region retained after mapping finished");
+}
+
+void handle_limits() {
+    Process p{};
+    p.life = Life::running;
+    p.handles[0].generation = 0x7ffffe;
+    auto last = p.memory(1);
+    require(last && p.try_close_memory(*last) == Status::ok &&
+                p.try_close_memory(*last) == Status::denied &&
+                !p.handles.banks[0].vacant().contains(0),
+            "exhausted generation recycled");
+    Handle live[max_handles - 1]{};
+    for (auto &handle : live) {
+        auto object = p.memory(1);
+        require(object.has_value(), "early slot exhaustion");
+        handle = *object;
+    }
+    require(p.memory(1) == std::unexpected(Status::limit) && Region::count() == max_handles - 1 &&
+                count_handles() == max_handles - 1,
+            "failed publication leaked an object");
+    {
+        TaskGuard control(scheduler_lock);
+        require(p.try_close_memory(live[0]) == Status::busy, "entered closed admission");
+        p.life = Life::stopping;
+    }
+    require(p.memory(1) == std::unexpected(Status::cancelled) &&
+                p.try_close_memory(live[0]) == Status::cancelled,
+            "local edit of stopped process");
+    p.life = Life::running;
+    for (auto handle : live)
+        require(p.try_close_memory(handle) == Status::ok, "lost handle after rejection");
+    require(!count_handles() && !Region::count() && !allocated, "leaked exhausted table");
+}
+
+void concurrent_handles() {
+    constexpr unsigned lanes = 4, rounds = 512;
+    Process p{};
+    p.life = Life::running;
+    Handle live[lanes]{};
+    // The mock allocator cannot demand exclusive admission when unrelated
+    // threads are also allocating. Keep the stronger check in serial tests.
+    parallel_allocations = true;
+    ScopeExit restore{[] { parallel_allocations = false; }};
+    std::barrier phase(lanes + 1);
+    std::jthread workers[lanes];
+    for (unsigned i = 0; i < lanes; ++i) {
+        workers[i] = std::jthread([&, i] {
+            host_cpu = i + 1;
+            Handle stale{};
+            for (unsigned n = 0; n < rounds; ++n) {
+                auto item = p.memory(i + 1);
+                require(item.has_value(), "concurrent publication");
+                live[i] = *item;
+                phase.arrive_and_wait();
+                const auto peer = (i + 1) % lanes;
+                auto current = live[peer];
+                {
+                    Guard table(p.handles.lock(current));
+                    auto *cap = p.lookup(current, Object::region);
+                    require(cap && cap->region->length == (peer + 1) * page_size &&
+                                cap->rights == Rights::memory_all,
+                            "partial capability");
+                }
+                if (stale) {
+                    Guard table(p.handles.lock(stale));
+                    require(!p.lookup(stale), "stale capability");
+                }
+                auto rc = p.try_close_memory(current);
+                if (rc == Status::busy)
+                    rc = p.close(current);
+                require(rc == Status::ok, "remote close");
+                stale = current;
+                phase.arrive_and_wait();
+            }
+        });
+    }
+    const auto inspect = [&] {
+        TaskGuard control(scheduler_lock);
+        Process child{};
+        child.inherit_handles(p);
+        unsigned count = 0;
+        RetiredRegions retired;
+        child.handles.allocated([&](unsigned slot) {
+            auto &cap = child.handles[slot];
+            require(cap.kind == Object::region && cap.region == p.handles[slot].region &&
+                        cap.generation == p.handles[slot].generation,
+                    "fork observed incomplete slot");
+            ++count;
+            cap.clear(child, slot, retired);
+        });
+        require(count_handles() == count && !retired, "inconsistent handle accounting");
+    };
+    for (unsigned n = 0; n < rounds; ++n) {
+        inspect();
+        phase.arrive_and_wait();
+        inspect();
+        phase.arrive_and_wait();
+    }
+    for (auto &worker : workers)
+        worker.join();
+    require(!count_handles() && !Region::count() && !allocated, "leaked cross-CPU objects");
 }
 
 void private_endpoints() {
@@ -528,13 +651,13 @@ void private_endpoints() {
     listeners[0] = *replacement;
     for (unsigned i = 0; i < listeners.size(); ++i)
         require(owners[i].close(listeners[i]) == Status::ok, "return anonymous port");
-    require(!stats.handles && !collect_stats().in_flight, "private endpoint cleanup");
+    require(!count_handles() && !collect_stats().in_flight, "private endpoint cleanup");
 }
 
 void worker_exit() {
     Channel channel;
     Endpoint tx(channel.client, 1);
-    const auto baseline = stats.handles;
+    const auto baseline = count_handles();
     u64 live;
     Handle grant;
     {
@@ -546,9 +669,9 @@ void worker_exit() {
         const auto read = worker.receive(channel, 0);
         live = read.token;
         grant = read.memory;
-        require(stats.handles == baseline + depth, "published worker grants");
+        require(count_handles() == baseline + depth, "published worker grants");
     }
-    require(collect_stats().in_flight == 1 && stats.handles == baseline + 1,
+    require(collect_stats().in_flight == 1 && count_handles() == baseline + 1,
             "unread worker requests");
     for (u32 i = 1; i < depth; ++i)
         tx.response(i, Status::cancelled);
@@ -570,7 +693,7 @@ void worker_exit() {
         tx.flush();
         worker.sq.consumed += depth + 1;
     }
-    require(stats.handles == baseline && collect_stats().in_flight == 1,
+    require(count_handles() == baseline && collect_stats().in_flight == 1,
             "worker exit hit reused origin");
     Endpoint survivor(channel.server, 3);
     survivor.flush();
@@ -591,10 +714,10 @@ void receiver_exit() {
     for (u32 i = 0; i < depth; ++i)
         other.post(c, i + 2, true);
     other.wait();
-    require(collect_stats().in_flight == depth + 1 && stats.handles == before.handles + depth + 1,
+    require(collect_stats().in_flight == depth + 1 && count_handles() == before.handles + depth + 1,
             "queued grants before disconnect");
     disconnect(c.server);
-    require(!collect_stats().in_flight && stats.handles == before.handles + 1 &&
+    require(!collect_stats().in_flight && count_handles() == before.handles + 1 &&
                 c.server.close(delivered.memory) == Status::ok,
             "disconnect grant accounting");
     require(respond(c.server, delivered.token, Status::ok, {}) == result(Status::denied),
@@ -609,7 +732,7 @@ void receiver_exit() {
     rx.empty();
     require(collect_stats().replies == before.replies &&
                 collect_stats().submissions == before.submissions + depth + 2 &&
-                stats.handles == before.handles,
+                count_handles() == before.handles,
             "disconnect counters");
 }
 
@@ -640,7 +763,7 @@ void saturated_inbox() {
     Channel c;
     std::array<std::optional<Endpoint>, inbox_size / depth> senders;
     Endpoint other(c.client, 0), rx(c.server, 1);
-    const auto handles = stats.handles;
+    const auto handles = count_handles();
     for (unsigned n = 0; n < senders.size(); ++n) {
         auto &source = senders[n].emplace(c.client, n + 2);
         for (unsigned i = 0; i < depth; ++i)
@@ -652,7 +775,7 @@ void saturated_inbox() {
     other.post(c, 99, true);
     other.flush();
     other.response(99, Status::busy);
-    require(stats.handles == handles, "full mailbox retained a grant");
+    require(count_handles() == handles, "full mailbox retained a grant");
 
     // Cancel a full batch in the middle of the list, then re-use those
     // credits from another thread. Requests already accepted keep FIFO order.
@@ -829,7 +952,7 @@ void invalid_submissions() {
         tx.response(i, Status::denied);
     tx.response(5, Status::invalid);
     require(collect_stats().submissions == before.submissions + 5 && !collect_stats().in_flight &&
-                stats.handles == before.handles,
+                count_handles() == before.handles,
             "invalid submission side effects");
 
     auto &region = *c.client.lookup(c.memory)->region;
@@ -876,7 +999,7 @@ void mixed_senders() {
         }
         if (cancel_early < 2)
             abandon(senders[cancel_early]->thread);
-        require(collect_stats().in_flight == active && stats.handles == before.handles + grants,
+        require(collect_stats().in_flight == active && count_handles() == before.handles + grants,
                 "queued cancellation disagrees with model");
         rx.flush();
         for (auto &call : batch) {
@@ -907,7 +1030,7 @@ void mixed_senders() {
         }
         a.empty();
         b.empty();
-        require(!collect_stats().in_flight && stats.handles == before.handles &&
+        require(!collect_stats().in_flight && count_handles() == before.handles &&
                     collect_stats().submissions == before.submissions + count &&
                     collect_stats().replies == before.replies + replies,
                 "mixed sender counters disagree with model");
@@ -954,7 +1077,7 @@ void concurrent_routes() {
                         servers[i].close(listeners[i]) == Status::ok,
                     "release concurrent ports");
         }
-        require(stats.handles == before.handles, "concurrent port leak");
+        require(count_handles() == before.handles, "concurrent port leak");
     }};
     std::optional<Endpoint> senders[lanes], receivers[lanes], workers[lanes];
     for (unsigned i = 0; i < lanes; ++i) {
@@ -1095,6 +1218,8 @@ int main() {
     last_grants();
     cancellation();
     mapping_pin();
+    handle_limits();
+    concurrent_handles();
     private_endpoints();
     worker_exit();
     receiver_exit();

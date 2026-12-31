@@ -51,6 +51,21 @@ contract, porting Bash and porting a third-party libc remain future work.
 
 ## Current native interface
 
+### Capabilities
+
+Own a handle with [UniqueHandle](../../include/xc/objects.hpp). Borrow it
+with `get()` and transfer ownership with `release()`. A handle names a
+generation of a process slot. Its value gives no allocation order or CPU
+affinity. Any thread in the process can close it. A mapping holds its own
+reference, so a successful map survives a concurrent close.
+
+`inspect(handle)` returns one consistent [HandleInfo](../../include/xc/abi.hpp)
+or an error. On x86-64 the native `describe_handle` takes the handle in RDI
+and returns the object kind or a negative error in RAX. On success the low
+and high halves of RSI hold rights and badge. The halves of RDX hold the
+first resource number and count, both zero for non-device handles. This
+replaces the output pointer. Rebuild user programs with the kernel.
+
 ### Memory
 
 The [VM records](../../include/xc/abi.hpp) use byte lengths, offsets and

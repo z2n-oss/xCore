@@ -61,6 +61,7 @@ int main(int argc, char **argv) try {
     const Scenario scenarios[] = {
         {"grants", "channels grants", "CHANNELS", "rpc_per_gtsc,p50,p95,p99"},
         {"handles", "parallel handles", "HANDLES", handle_fields.c_str()},
+        {"siblings", "parallel siblings", "SIBLINGS", handle_fields.c_str()},
         {"channels", "channels", "CHANNELS", "rpc_per_gtsc,p50,p95,p99"},
         {"cross", "channels cross", "CHANNELS", "rpc_per_gtsc,p50,p95,p99"},
         {"sparse", "sparse", "SPARSE", sparse_fields.c_str()},
@@ -105,7 +106,7 @@ int main(int argc, char **argv) try {
         samples[i] = field(text, "elapsed_tsc=");
         require(samples[i], "no elapsed ticks");
         std::cout << config.accelerator << ',' << cpus << ',' << i + 1 << ',' << samples[i] << ',';
-        if (workload == "handles") {
+        if (workload == "handles" || workload == "siblings") {
             emit(handle_sample(text, cpus));
             continue;
         }

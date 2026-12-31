@@ -64,6 +64,12 @@
 - Batched physical returns group retired private and shared frames by arena. The `parallel reclaim` workload checks local, interleaved and last-mapping returns.
 - Device lease changes and launch argument copies release scheduler ownership before waiting for other CPUs. `crash serial revoke` tests I/O revocation across CPUs and service recovery.
 - The `parallel handles` and `channels grants` workloads check handle reuse, rights and cross-CPU transfers in the system suite and report latency and throughput in the benchmark drivers.
+- `parallel siblings` measures handle allocation and release by threads sharing one process.
+
+### Changed
+
+- Memory handles prefer a CPU-local bank within the existing process quota. Creation and close can proceed without taking the VM or scheduler lock.
+- Native `describe_handle` returns its metadata in registers. Rebuild the kernel and boot archive together. The C++ `inspect` interface is unchanged.
 
 ### Fixed
 

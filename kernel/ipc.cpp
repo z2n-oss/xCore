@@ -356,7 +356,14 @@ Result<Thread *> route_batch(Thread &caller, const Submission *items, u32 count,
         return {};
     };
     if (items[0].action == SubmissionKind::request) {
+        // A caller may supply a slot currently changing between a region
+        // and a free slot. Once checked, a port is stable until we leave
+        // admission. Only an exclusive operation can change its binding.
+        Guard table;
+        if (claims && !table.try_acquire(p.handles.lock(items[0].port)))
+            return std::unexpected(Status::busy);
         const auto port = destination(p, items[0].port);
+        table.reset();
         if (!port || port->server == &p)
             return std::unexpected(Status::unsupported);
         auto &server = *port->server;
@@ -386,6 +393,7 @@ Result<Thread *> route_batch(Thread &caller, const Submission *items, u32 count,
 
 Statistics collect_stats() {
     auto result = stats;
+    result.handles = count_handles();
     for (const auto &cpu : batches) {
         result.submissions += cpu.submitted;
         result.replies += cpu.replied;

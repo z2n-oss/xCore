@@ -298,18 +298,16 @@ void report_returns(Returns &team, u32 cpus, u64 elapsed) {
         (void)team.fail(0, "report");
 }
 
-constexpr unsigned handle_rounds = 128;
-constexpr unsigned width = abi::depth;
-constexpr unsigned operations = handle_rounds * width;
+constexpr unsigned operations = 2048;
 
-// Each process creates and closes its own regions. No data pages need
-// to be faulted in for this measurement.
+// The handles name empty regions. Each CPU owns a disjoint sample slice.
 struct Handles : TeamState<1> {
     alignas(64) u64 open[abi::max_cpus * operations];
     alignas(64) u64 close[abi::max_cpus * operations];
 };
 
-bool handles(Handles &team, u32 id, u32 cpus, u64 &elapsed) {
+template <unsigned width> bool handles(Handles &team, u32 id, u32 cpus, u64 &elapsed) {
+    static_assert(operations % width == 0);
     const auto original = affinity();
     if (!original || set_affinity(1ull << id) != Status::ok)
         return team.fail(id, "pin");
@@ -325,7 +323,7 @@ bool handles(Handles &team, u32 id, u32 cpus, u64 &elapsed) {
     if (!team.arrive(1, id, cpus))
         return false;
     const auto start = benchmark::timestamp();
-    for (unsigned round = 0; round < handle_rounds; ++round) {
+    for (unsigned round = 0; round < operations / width; ++round) {
         const auto offset = base + round * width;
         for (unsigned i = 0; i < width; ++i) {
             const auto before = benchmark::timestamp();
@@ -359,12 +357,12 @@ bool handles(Handles &team, u32 id, u32 cpus, u64 &elapsed) {
     return finish > start || team.fail(id, "clock");
 }
 
-void report_handles(Handles &team, u32 cpus, u64 elapsed) {
+void report_handles(Handles &team, u32 cpus, u64 elapsed, bool siblings) {
     const auto count = cpus * operations;
     const auto open = benchmark::percentiles(team.open, count);
     const auto close = benchmark::percentiles(team.close, count);
     Text<320> out;
-    out.append("HANDLES PASS cpus=")
+    out.append(siblings ? "SIBLINGS PASS cpus=" : "HANDLES PASS cpus=")
         .decimal(cpus)
         .append(" cycles=")
         .decimal(count)
@@ -384,6 +382,55 @@ void report_handles(Handles &team, u32 cpus, u64 elapsed) {
         .decimal(close.p99);
     if (out.truncated() || print_bytes(out.c_str(), out.size(), true) != Status::ok)
         team.fail(0, "report");
+}
+
+int siblings() {
+    const auto cpus = statistics().cpus;
+    auto storage = Mapping::allocate(align_up(sizeof(Handles)) / page_size);
+    if (!storage || cpus < 2 || cpus > abi::max_cpus) {
+        line("SIBLINGS FAIL stage=setup");
+        return 1;
+    }
+    auto &team = *::new (storage->data()) Handles{};
+
+    // Four live objects per thread leave room for inherited handles
+    // even with eight simultaneous creators in one process.
+    struct Lane {
+        Handles *team;
+        u32 id, cpus;
+    } lanes[abi::max_cpus]{};
+
+    auto work = [](void *arg) -> i32 {
+        const auto &lane = *static_cast<Lane *>(arg);
+        u64 elapsed{};
+        return handles<4>(*lane.team, lane.id, lane.cpus, elapsed) ? 0 : 1;
+    };
+    Thread workers[abi::max_cpus];
+    u32 next = 1;
+    for (; next < cpus; ++next) {
+        lanes[next] = {&team, next, cpus};
+        if (workers[next].start(work, &lanes[next], 1ull << next) != Status::ok) {
+            team.fail(next, "thread");
+            break;
+        }
+    }
+    u64 elapsed{};
+    if (!team.aborted())
+        (void)handles<4>(team, 0, cpus, elapsed);
+    for (u32 i = 1; i < next; ++i)
+        if (workers[i].join() != 0)
+            team.fail(i, "join");
+    if (team.aborted()) {
+        Text<96> error;
+        line(error.append("SIBLINGS FAIL cpu=")
+                 .decimal(team.lane)
+                 .append(" stage=")
+                 .append(team.stage)
+                 .c_str());
+        return 1;
+    }
+    report_handles(team, cpus, elapsed, true);
+    return team.aborted() ? 1 : 0;
 }
 
 template <class Group, class Work, class Report> int run(Work work, Report summary) {
@@ -442,11 +489,15 @@ template <class Group, class Work, class Report> int run(Work work, Report summa
 
 int app_main(const abi::Startup &startup) {
     if (equal(startup.args, "handles"))
-        return run<Handles>(handles, report_handles);
+        return run<Handles>(handles<abi::depth>, [](Handles &team, u32 cpus, u64 elapsed) {
+            report_handles(team, cpus, elapsed, false);
+        });
+    if (equal(startup.args, "siblings"))
+        return siblings();
     if (equal(startup.args, "reclaim"))
         return run<Returns>(reclaim, report_returns);
     if (startup.args[0]) {
-        line("usage: parallel [reclaim|handles]");
+        line("usage: parallel [reclaim|handles|siblings]");
         return 1;
     }
     return run<Team>(worker, [](Team &, u32, u64 elapsed) { report(statistics(), elapsed); });

@@ -30,7 +30,7 @@ template <class Spec, class F>
 i64 controlled(Process &p, TaskGuard &state, u64 handle, Rights required, u64 address, F commit) {
     const Handle authority{u32(handle)};
     {
-        Guard table(p.table_lock);
+        Guard table(p.handles.lock(authority));
         if (!p.authorized(authority, required))
             return result(Status::denied);
     }
@@ -61,19 +61,6 @@ i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
                                     [&](const Resource &request) { return p.claim(request); });
     case Call::close:
         return result(p.close(Handle{u32(a)}));
-    case Call::create_memory:
-        return encode(p.memory(a));
-    case Call::describe_handle: {
-        Guard table(p.table_lock);
-        auto *cap = p.lookup(Handle{u32(a)});
-        if (!cap)
-            return result(Status::denied);
-        HandleInfo info{{cap->kind, 0, 0}, cap->rights, cap->badge};
-        if (cap->kind == Object::io_ports || cap->kind == Object::interrupt)
-            info.resource = cap->device->range;
-        table.reset();
-        return p.space.store(b, info) ? 0 : result(Status::fault);
-    }
     case Call::map: {
         MapRequest request;
         if (!p.space.fetch(a, request))
@@ -197,6 +184,36 @@ bool handle_control(Thread &t, arch::Frame &frame, TaskGuard &state) {
         return true;
     };
     switch (Call(frame.rax)) {
+    case Call::describe_handle: {
+        const Handle handle{u32(a)};
+        Guard table(p.handles.lock(handle));
+        const auto *cap = p.lookup(handle);
+        if (!cap) {
+            frame.rax = result(Status::denied);
+            return true;
+        }
+        // Capture one coherent record under the table guard. No output
+        // pointer, page walk or fault is needed for these five words.
+        HandleInfo info{{cap->kind, 0, 0}, cap->rights, cap->badge};
+        if (cap->kind == Object::io_ports || cap->kind == Object::interrupt)
+            info.resource = cap->device->range;
+        frame.rax = u32(info.resource.kind);
+        frame.rsi = info.attributes();
+        frame.rdx = info.range();
+        return true;
+    }
+    case Call::create_memory:
+        // The running thread pins the allocation policy. Creating a
+        // region neither walks user memory nor installs a translation.
+        frame.rax = encode(p.memory(a));
+        return true;
+    case Call::close: {
+        const auto rc = p.try_close_memory(Handle{u32(a)});
+        if (rc == Status::busy || rc == Status::unsupported)
+            return false;
+        frame.rax = result(rc);
+        return true;
+    }
     case Call::affinity:
         return route([&]() -> i64 {
             auto *other = find_thread(t, a);
@@ -215,8 +232,9 @@ bool handle_control(Thread &t, arch::Frame &frame, TaskGuard &state) {
     case Call::wait_process:
         return route([&] { return wait_process(t, a); });
     case Call::memory_size: {
-        Guard table(p.table_lock);
-        auto *cap = p.lookup(Handle{u32(a)}, Object::region);
+        const Handle handle{u32(a)};
+        Guard table(p.handles.lock(handle));
+        auto *cap = p.lookup(handle, Object::region);
         frame.rax = cap ? i64(cap->region->length) : result(Status::denied);
         return true;
     }

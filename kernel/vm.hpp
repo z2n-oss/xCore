@@ -39,8 +39,8 @@ struct Region {
     u64 frame(u64 offset, bool allow_allocation);
 };
 
-// Only unreachable objects can be linked here. Remove capabilities under
-// the scheduler lock and let the final owner reclaim the pages outside it.
+// Only unreachable objects can be linked here. An ordered cancellation
+// can retire many grants before it releases scheduler ownership.
 class [[nodiscard]] RetiredRegions {
     Region *first_{};
 
@@ -68,6 +68,19 @@ class [[nodiscard]] RegionRef {
     explicit RegionRef(Region *region) : region_(region) {
         if (region_)
             region_->retain();
+    }
+
+    // Transfer an existing reference across a capability boundary.
+    static RegionRef adopt(Region *owned) {
+        RegionRef ref;
+        ref.region_ = owned;
+        return ref;
+    }
+
+    [[nodiscard]] Region *release() {
+        auto *owned = region_;
+        region_ = nullptr;
+        return owned;
     }
 
     RegionRef(const RegionRef &other) : RegionRef(other.region_) {}
