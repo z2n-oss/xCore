@@ -79,6 +79,7 @@ host_tool("contracts", "tests/host/contracts.cpp")
 target_end()
 
 host_tool("service-contracts", "tests/host/services.cpp")
+    add_includedirs("user")
     add_tests("services")
 target_end()
 

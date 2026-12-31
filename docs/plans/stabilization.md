@@ -81,7 +81,7 @@ local and preserve raw control images independently of the working tree.
 - [x] **U2.** Move user programs, runtime, host contracts and benchmark data
   into purpose-specific directories. Update xmake, links and verification
   commands. Compare archive contents and run tests before changing clients.
-- [ ] **U3.** Replace `protocol.hpp` with scoped operations, minimal wire
+- [x] **U3.** Replace `protocol.hpp` with scoped operations, minimal wire
   data and client libraries. Keep numeric encodings explicit. Give service
   discovery one source for startup slots, roles and readiness. Verify that
   clients need no service internals and that disconnected services can
@@ -201,7 +201,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | U2 programs | Grouped user programs by role, split host and QEMU tests and moved 51 datasets by domain. A CRT basename change affected the ELF symbol table. Keeping its original name restored byte identity of both boot images, the kernel, archive and manifest. KVM passed 18/18 after each build. |
 | U2 | Boot and ELF formats now have separate public directories. A full rebuild reproduced both images, kernel, archive and manifest. KVM and TCG passed 18/18 each. All 84 headers compiled independently, all 291 links resolved and xmake lint passed 143 files. |
 | U3 wire | Replaced the aggregate service header with explicit operation codes for each domain, scoped slots and badges, console I/O and lifecycle clients. The shell no longer includes tmpfs. KVM passed 18/18 and all 93 private and public headers compiled independently. |
+| U3 | Launch and recovery share a checked public listener table. File and manager clients validate replies. Service contracts and KVM service and volume scenarios passed 3/3. The dependency and link check covered 96 headers and 293 links. |
 
 ## Agent handoff
 
-Give role-based discovery one binding table. Extract file and management codecs from shell policy and verify service replacement before changing request identity.
+Start U4 with mailbox grant ownership during fork. Give each request a sequence independent of its cookie before exposing cancellation and bounded waits.

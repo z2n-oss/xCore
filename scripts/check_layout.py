@@ -33,7 +33,8 @@ def dependencies(source: Path, errors: list[str]) -> set[Path]:
 def check_headers(errors: list[str]) -> int:
     headers = sorted(p.relative_to(ROOT) for tree in ("kernel", "include", "user")
                      for p in (ROOT / tree).rglob("*.hpp"))
-    graph = {path: dependencies(path, errors) for path in headers}
+    clients = [p.relative_to(ROOT) for p in (ROOT / "user").rglob("*.cpp")]
+    graph = {path: dependencies(path, errors) for path in headers + clients}
     try:
         order = list(TopologicalSorter(graph).static_order())
     except CycleError as error:
@@ -58,6 +59,9 @@ def check_headers(errors: list[str]) -> int:
                     errors.append(f"{source} depends on implementation {dependency}")
             if origin == ("user", "protocol") and dest == ("user", "client"):
                 errors.append(f"{source} depends on client {dependency}")
+            if (tree == "user" and source.parts[1] in ("shell", "bench", "demo", "tests")
+                    and dest in (("user", "services"), ("user", "supervisor"))):
+                errors.append(f"{source} depends on implementation {dependency}")
     return len(headers)
 
 

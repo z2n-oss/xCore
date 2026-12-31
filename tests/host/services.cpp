@@ -1,5 +1,6 @@
 #include "../../tools/manifest.hpp"
 #include "../../user/supervisor/lifecycle.hpp"
+#include "client/files.hpp"
 #include <cstring>
 #include <iostream>
 
@@ -10,6 +11,29 @@ using units_compiler::compile;
 void check(bool result, const char *why) {
     if (!result)
         throw std::runtime_error(why);
+}
+
+void clients() {
+    using namespace services;
+    static_assert(binding(profile("serial"))->port == Slot::terminal);
+    static_assert(binding(profile("tmpfs"))->port == Slot::filesystem);
+    static_assert(binding(profile("echo"))->port == Slot::echo);
+    static_assert(!binding(profile("shell")) && !binding(profile("unbound")));
+    Message reply{};
+    const auto end = fs::decode_entry(reply, 3, true);
+    check(end && end->next == 0, "end of directory");
+    check(!fs::decode_entry(reply, 0, false), "empty stat reply");
+    reply.length = 3;
+    copy_string(reply.text, sizeof(reply.text), "tmp");
+    reply.args[0] = 1;
+    reply.args[2] = 4;
+    const auto entry = fs::decode_entry(reply, 3, true);
+    check(entry && entry->directory && equal(entry->name, "tmp"), "directory reply");
+    check(!fs::decode_entry(reply, 4, true), "duplicate directory position");
+    reply.text[3] = 'x';
+    check(!fs::decode_entry(reply, 3, true), "unterminated name");
+    reply.length = abi::max_text;
+    check(!fs::decode_entry(reply, 3, true), "oversized name");
 }
 
 void invalid(const std::string &text) {
@@ -280,6 +304,7 @@ void stop() {
 } // namespace
 
 int main() try {
+    clients();
     parsing();
     timing();
     stop();

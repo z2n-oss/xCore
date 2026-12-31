@@ -139,7 +139,7 @@ class Lifecycle {
             // manual recovery command. Rate-limit them through a full
             // cooldown instead of leaving the only console unreachable.
             const auto role = profile(spec.name);
-            if (role == Profile::terminal || role == Profile::shell)
+            if (console_role(role))
                 s.transition(State::backoff, now + spec.window_ms);
             else
                 s.transition(State::failed);
@@ -187,8 +187,7 @@ class Lifecycle {
         auto &s = instances_[i];
         if (shutdown_ || s.state == State::stopping)
             return Status::conflict;
-        if (cmd == Command::stop &&
-            (profile(unit(i).name) == Profile::terminal || profile(unit(i).name) == Profile::shell))
+        if (cmd == Command::stop && console_role(profile(unit(i).name)))
             return Status::denied;
         if (cmd == Command::start) {
             if (!s.pid)

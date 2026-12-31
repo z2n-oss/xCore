@@ -18,22 +18,21 @@ class Policy {
 
     static u32 authority() { return environment().authority.value; }
 
+    void grant_port(Launch &spec, Slot slot, u32 badge) const {
+        const auto i = index(slot);
+        spec.grants[i] = {ports_[i].get(), Rights::send, badge};
+    }
+
     void clients(Launch &spec, bool privileged) const {
-        for (u32 i = privileged ? index(Slot::manager) : index(Slot::terminal); i < port_count; ++i)
-            spec.grants[i] = {ports_[i].get(), Rights::send, privileged ? u32(Badge::control) : 0u};
+        if (privileged)
+            grant_port(spec, Slot::manager, u32(Badge::control));
+        for (const auto &entry : listeners)
+            grant_port(spec, entry.port, privileged ? u32(Badge::control) : 0u);
     }
 
     Handle listener(Profile profile) const {
-        switch (profile) {
-        case Profile::terminal:
-            return ports_[index(Slot::terminal)].get();
-        case Profile::filesystem:
-            return ports_[index(Slot::filesystem)].get();
-        case Profile::echo:
-            return ports_[index(Slot::echo)].get();
-        default:
-            return {};
-        }
+        const auto *entry = binding(profile);
+        return entry ? ports_[index(entry->port)].get() : Handle{};
     }
 
   public:
@@ -67,8 +66,7 @@ class Policy {
         const auto role = unit ? profile(unit->name) : Profile::regular;
         spec.listen = listener(role);
         if (unit && unit->type == Type::daemon)
-            spec.grants[index(Slot::manager)] = {ports_[index(Slot::manager)].get(), Rights::send,
-                                                 u32(Badge::lifecycle)};
+            grant_port(spec, Slot::manager, u32(Badge::lifecycle));
         switch (role) {
         case Profile::terminal:
             spec.grants[index(Slot::io_ports)] = {io_.get(), Rights::use, 0};

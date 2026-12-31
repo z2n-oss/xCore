@@ -1,5 +1,5 @@
 #pragma once
-#include <xc/abi.hpp>
+#include <xc/boot/roles.hpp>
 
 namespace services {
 // The issuer assigns grants at launch. A service replacement preserves
@@ -20,6 +20,37 @@ constexpr xc::u32 index(Slot slot) {
 
 inline constexpr auto port_count = index(Slot::echo) + 1;
 static_assert(index(Slot::irq) < xc::abi::grant_count);
+
+struct Binding {
+    xc::units::Profile profile;
+    Slot port;
+};
+
+// These are the only public service listeners. The supervisor port is
+// private to init and the shell receives a management badge for it.
+inline constexpr Binding listeners[] = {
+    {xc::units::Profile::terminal, Slot::terminal},
+    {xc::units::Profile::filesystem, Slot::filesystem},
+    {xc::units::Profile::echo, Slot::echo},
+};
+
+constexpr const Binding *binding(xc::units::Profile role) {
+    for (const auto &entry : listeners)
+        if (entry.profile == role)
+            return &entry;
+    return nullptr;
+}
+
+static_assert([] {
+    xc::u32 used = 1u << index(Slot::manager);
+    for (const auto &entry : listeners) {
+        const auto bit = 1u << index(entry.port);
+        if ((used & bit) || binding(entry.profile) != &entry)
+            return false;
+        used |= bit;
+    }
+    return used == (1u << port_count) - 1;
+}());
 
 enum class Badge : xc::u32 { control = 1, lifecycle = 2 };
 } // namespace services

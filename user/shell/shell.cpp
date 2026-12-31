@@ -1,6 +1,7 @@
 #include "client/console.hpp"
 #include "client/lifecycle.hpp"
-#include "protocol/files.hpp"
+#include "client/files.hpp"
+#include "client/manager.hpp"
 #include "protocol/fault.hpp"
 
 namespace {
@@ -49,94 +50,104 @@ class Shell {
         return true;
     }
 
-    void file_command(FileOp op, char *args) {
-        char *path = word(args);
-        if (!*path && op != FileOp::list) {
-            line("error: path required");
-            return;
-        }
-        Message m = message(op);
-        if (!absolute(path, m.text)) {
-            report(Status::too_large);
-            return;
-        }
-        if (op == FileOp::write || op == FileOp::append) {
-            m.length = length(args);
-            if (m.length > fs::payload) {
-                report(Status::too_large);
-                return;
-            }
-            memcpy(m.text + fs::path_size, args, m.length);
-        } else if (*args) {
-            report(Status::invalid);
-            return;
-        }
-        bool newline = false;
+    static void list(const char *path) {
+        u64 cursor = 0;
         for (;;) {
-            auto response = request(service(Slot::filesystem), m);
-            auto &r = response.message;
-            if (response.status != Status::ok) {
-                report(response.status);
+            auto entry = fs::list(path, cursor);
+            if (!entry) {
+                report(entry.error());
                 return;
             }
-            if (op == FileOp::stat) {
-                if (r.args[0])
-                    copy_string(cwd_, sizeof(cwd_), m.text);
-                else
-                    report(Status::not_directory);
+            if (!entry->next)
                 return;
-            }
-            if (op == FileOp::list) {
-                if (!r.length)
-                    return;
-                Text<96> row;
-                row.append(r.text);
-                if (r.args[0])
-                    row.append('/');
-                else
-                    row.append("  ").decimal(r.args[1]).append(" bytes");
-                line(row.c_str());
-                m.args[0] = r.args[2];
-            } else if (op == FileOp::read) {
-                if (r.length) {
-                    if (!m.args[0] && r.length >= 4 && memcmp(r.text, "\177ELF", 4) == 0) {
-                        line("ELF64 executable");
-                        return;
-                    }
-                    print_bytes(r.text, r.length);
-                    newline = r.text[r.length - 1] == '\n';
-                }
-                if (r.length < abi::max_text) {
-                    if (!newline)
-                        print("\n");
-                    return;
-                }
-                m.args[0] += r.length;
-            } else
-                return;
+            Text<96> row;
+            row.append(entry->name);
+            if (entry->directory)
+                row.append('/');
+            else
+                row.append("  ").decimal(entry->size).append(" bytes");
+            line(row.c_str());
+            cursor = entry->next;
         }
     }
 
-    static void tasks() {
-        auto m = message(ManagerOp::list_tasks);
-        line("PID  NAME  KIND  RESTARTS");
-        for (;;) {
-            auto result = request(service(Slot::manager), m);
-            if (result.status != Status::ok) {
-                report(result.status);
+    static void cat(const char *path) {
+        bool newline = false;
+        for (u64 offset = 0;;) {
+            auto part = fs::read(path, offset);
+            if (!part) {
+                report(part.error());
                 return;
             }
-            auto &r = result.message;
-            if (!r.length)
+            if (!offset && part->length >= 4 && memcmp(part->text, "\177ELF", 4) == 0) {
+                line("ELF64 executable");
+                return;
+            }
+            if (part->length) {
+                if (print_bytes(part->text, part->length) != Status::ok)
+                    return;
+                newline = part->text[part->length - 1] == '\n';
+            }
+            if (part->length < abi::max_text) {
+                if (!newline)
+                    print("\n");
+                return;
+            }
+            offset += part->length;
+        }
+    }
+
+    void file_command(FileOp op, char *args) {
+        const char *name = word(args);
+        if (!*name && op != FileOp::list) {
+            line("error: path required");
+            return;
+        }
+        char path[fs::path_size];
+        if (!absolute(name, path)) {
+            report(Status::too_large);
+            return;
+        }
+        if (*args && op != FileOp::write && op != FileOp::append) {
+            report(Status::invalid);
+            return;
+        }
+        if (op == FileOp::list)
+            return list(path);
+        if (op == FileOp::read)
+            return cat(path);
+        if (op == FileOp::stat) {
+            auto info = fs::stat(path);
+            if (!info)
+                report(info.error());
+            else if (!info->directory)
+                report(Status::not_directory);
+            else
+                copy_string(cwd_, sizeof(cwd_), path);
+            return;
+        }
+        report(fs::edit(op, path, args));
+    }
+
+    static void tasks() {
+        line("PID  NAME  KIND  RESTARTS");
+        u64 cursor = 0;
+        for (;;) {
+            auto entry = manager::task(cursor);
+            if (!entry) {
+                report(entry.error());
+                return;
+            }
+            if (!entry->next())
                 return;
             Text<100> row;
-            row.decimal(r.args[1])
+            row.decimal(entry->pid())
                 .append("  ")
-                .append(r.text)
-                .append(r.args[3] ? "  app  " : "  system  ")
-                .decimal(r.args[2]);
+                .append(entry->name())
+                .append(entry->application() ? "  app  " : "  system  ")
+                .decimal(entry->restarts());
             line(row.c_str());
-            m.args[0] = r.args[0];
+            cursor = entry->next();
         }
     }
 
@@ -165,13 +176,6 @@ class Shell {
         }
     }
 
-    static Event unit_request(ManagerOp op, const char *name, u64 argument = 0) {
-        auto query = message(op);
-        query.args[0] = argument;
-        copy_string(query.text, sizeof(query.text), name);
-        return request(service(Slot::manager), query);
-    }
-
     void services_command(char *args) {
         auto *action = word(args);
         const auto *name = word(args);
@@ -194,34 +198,34 @@ class Shell {
         }
         u32 cursor = 0;
         for (;;) {
-            auto result = unit_request(op, name, cursor);
-            if (result.status != Status::ok) {
-                report(result.status);
+            auto result = manager::unit(op, name, cursor);
+            if (!result) {
+                report(result.error());
                 return;
             }
             if (op == ManagerOp::unit_restart && equal(name, "shell")) {
                 quitting_ = true;
                 return;
             }
-            const auto &r = result.message;
-            if (!r.length)
+            const auto &r = *result;
+            if (!*r.summary())
                 return;
             Text<288> row;
-            row.append(r.text)
+            row.append(r.summary())
                 .append(" pid=")
-                .decimal(r.args[0])
+                .decimal(r.pid())
                 .append(" runs=")
-                .decimal(r.args[1])
+                .decimal(r.runs())
                 .append(" restarts=")
-                .decimal(u32(r.args[2]))
+                .decimal(r.restarts())
                 .append(" failures=")
-                .decimal(r.args[2] >> 32)
+                .decimal(r.failures())
                 .append(" kills=")
-                .decimal(r.args[3]);
+                .decimal(r.kills());
             line(row.c_str());
             if (*name)
                 return;
-            cursor = r.op;
+            cursor = r.next();
         }
     }
 
@@ -231,38 +235,33 @@ class Shell {
         const bool revoke = equal(name, "serial revoke");
         if (revoke)
             name = "serial";
-        Slot slot;
-        if (equal(name, "tmpfs") || equal(name, "fs"))
-            slot = Slot::filesystem;
-        else if (equal(name, "serial"))
-            slot = Slot::terminal;
-        else if (equal(name, "echo"))
-            slot = Slot::echo;
-        else {
+        if (equal(name, "fs"))
+            name = "tmpfs";
+        const auto *entry = binding(units::profile(name));
+        if (!entry) {
             line("usage: crash tmpfs|serial [revoke]|echo|shell");
             return;
         }
-        if (slot == Slot::filesystem)
-            name = "tmpfs";
-        auto old = unit_request(ManagerOp::unit_status, name);
-        if (old.status != Status::ok || !old.message.args[0]) {
+        auto old = manager::unit(ManagerOp::unit_status, name);
+        if (!old || !old->pid()) {
             report(Status::peer_closed);
             return;
         }
-        auto event = request(service(slot), message(revoke ? FaultOp::revoke_io : FaultOp::crash));
+        auto event =
+            request(service(entry->port), message(revoke ? FaultOp::revoke_io : FaultOp::crash));
         if (event.status != (revoke ? Status::ok : Status::peer_closed)) {
             report(event.status);
             return;
         }
-        auto ready = unit_request(ManagerOp::wait_replacement, name, old.message.args[0]);
-        if (ready.status == Status::ok) {
+        auto ready = manager::unit(ManagerOp::wait_replacement, name, old->pid());
+        if (ready) {
             Text<96> text;
             line(text.append(name)
                      .append(revoke ? " lease probe" : " disconnected")
                      .append(", replacement ready")
                      .c_str());
         } else
-            report(ready.status);
+            report(ready.error());
     }
 
     static void show_stats() {
@@ -419,13 +418,10 @@ class Shell {
                 report(Status::invalid);
                 return;
             }
-            auto m = message(ManagerOp::kill);
-            m.args[0] = pid;
-            report(request(service(Slot::manager), m).status);
+            report(manager::kill(pid));
         } else if (equal(cmd, "shutdown")) {
             line("Shutting down xCore");
-            const auto status =
-                request(service(Slot::manager), message(ManagerOp::shutdown)).status;
+            const auto status = manager::shutdown();
             quitting_ = status == Status::ok;
             report(status);
         } else {

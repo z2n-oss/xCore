@@ -135,6 +135,9 @@ to device ranges, interrupts and endpoints. It allocates tmpfs backing on
 the first launch and retains it for the rest of the boot. Allocation errors
 follow the unit's launch failure policy. Each bootstrap role is bound to its
 matching image. General services can use the standard client endpoints.
-Adding a new hardware role requires changing the trusted policy.
+The [listener table](../../user/protocol/startup.hpp) binds each public
+service role to one port. Both launch policy and recovery commands consult
+it. Replacing the server preserves those client handles. Adding a new
+hardware role requires changing the trusted policy.
 See [device authority](../adrs/0009-device-authority.md)
 and [the supervision decision](../adrs/0010-supervision.md).

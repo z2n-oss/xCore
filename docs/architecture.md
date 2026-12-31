@@ -146,6 +146,8 @@ accepted together, each entry gets its usual result. The `ipc_grants`
 counter in `stats` counts handles delivered or queued through the local
 batch path. Each service has a [wire contract](../user/protocol/).
 The [client library](../user/client/) reads the grants assigned by init.
+File and management clients check reply lengths and advancing cursors
+before returning directory entries, tasks or service state.
 The shell uses the same file messages as other clients and has no view
 of the private tmpfs tree.
 
