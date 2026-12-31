@@ -1,3 +1,5 @@
+#include "bench/array.hpp"
+#include "bench/layout.hpp"
 #include "bench/measure.hpp"
 #include "client/console.hpp"
 #include <xc/objects.hpp>
@@ -64,8 +66,8 @@ struct Group {
     u32 cpus;
     u32 arrivals{}, phase{};
     alignas(64) u32 finished{};
-    Lane lanes[abi::max_cpus]{};
-    u64 samples[abi::max_cpus * rounds]{};
+    benchmark::Column<Lane> lanes{};
+    benchmark::Column<u64> samples{};
 
     void cancel() {
         for (auto *word : {&arrivals, &phase}) {
@@ -148,7 +150,9 @@ struct Population {
 }
 
 bool run(Group &group, const Population &initial, u64 &elapsed) {
-    u64 children[abi::max_cpus]{};
+    benchmark::Array<u64> children(group.cpus);
+    if (!children)
+        return false;
     ScopeExit reap{[&] {
         group.cancel();
         for (auto pid : children)
@@ -194,7 +198,10 @@ bool exercise() {
     if (cpus < 2 || cpus > abi::max_cpus || set_affinity(1) != Status::ok || !pinned(0))
         return false;
     const auto initial = population(false);
-    auto region = create_memory(align_up(sizeof(Group)) / page_size);
+    benchmark::Layout layout{sizeof(Group)};
+    const auto lanes = layout.reserve<Lane>(cpus);
+    const auto samples = layout.reserve<u64>(cpus * rounds);
+    auto region = create_memory(layout.pages());
     if (!region)
         return false;
     auto mapping = Mapping::map(region->get(), true);
@@ -202,6 +209,8 @@ bool exercise() {
         return false;
     region->reset();
     auto &group = *::new (mapping->data()) Group{cpus};
+    lanes.bind(&group, group.lanes);
+    samples.bind(&group, group.samples);
     u64 elapsed{};
     if (!run(group, initial, elapsed))
         return false;
@@ -215,7 +224,7 @@ bool exercise() {
     }
     if (completed != cpus * rounds || !least || slowest > elapsed)
         return false;
-    const auto rank = benchmark::percentiles(group.samples, completed);
+    const auto rank = benchmark::percentiles(group.samples.data(), completed);
     const auto longest = group.samples[completed - 1];
     if (mapping->unmap() != Status::ok || population(false) != initial)
         return false;

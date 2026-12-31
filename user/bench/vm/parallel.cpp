@@ -1,3 +1,5 @@
+#include "bench/array.hpp"
+#include "bench/layout.hpp"
 #include "bench/measure.hpp"
 #include "client/console.hpp"
 #include "protocol/echo.hpp"
@@ -12,11 +14,11 @@ constexpr u32 rounds = 16;
 constexpr u32 pages = 256;
 constexpr u64 watchdog_ms = 10000;
 
-// Every stage gets its own arrival mask. Fast peers can enter the next
+// Every stage gets its own arrival count. Fast peers can enter the next
 // stage without resetting a word that another process may still be reading.
 template <u32 stages> struct TeamState {
     static constexpr u32 sleeping = 1u << 30, stopped = 1u << 31;
-    static_assert(abi::max_cpus < 30);
+    static constexpr u32 arrivals = sleeping - 1;
 
     struct alignas(64) Gate {
         u32 word;
@@ -29,6 +31,10 @@ template <u32 stages> struct TeamState {
     u32 lane;
     char stage[32];
 
+    static auto columns(benchmark::Layout &, u32) {
+        return [](TeamState &) {};
+    }
+
     bool aborted() const { return __atomic_load_n(&failed, __ATOMIC_ACQUIRE); }
 
     bool fail(u32 id, const char *reason) {
@@ -39,7 +45,7 @@ template <u32 stages> struct TeamState {
             copy_string(stage, sizeof(stage), reason);
             for (auto &gate : gates) {
                 if (__atomic_fetch_or(&gate.word, stopped, __ATOMIC_RELEASE) & sleeping)
-                    wake_word(gate.word, abi::max_cpus);
+                    wake_word(gate.word, ~usize{});
             }
         }
         return false;
@@ -47,14 +53,13 @@ template <u32 stages> struct TeamState {
 
     bool arrive(u32 index, u32 id, u32 cpus) {
         auto &word = gates[index].word;
-        const u32 all = (1u << cpus) - 1;
-        auto value = __atomic_or_fetch(&word, 1u << id, __ATOMIC_ACQ_REL);
-        if ((value & all) == all && (value & sleeping) && wake_word(word, cpus) < 0)
+        auto value = __atomic_add_fetch(&word, 1, __ATOMIC_ACQ_REL);
+        if ((value & arrivals) == cpus && (value & sleeping) && wake_word(word, cpus) < 0)
             return fail(id, "wake");
         // Avoid a kernel round trip for nearby arrivals. Once a sleeper
         // advertises itself, either the last arrival wakes it or wait_word
         // observes the intervening change. The timeout catches a lost peer.
-        for (unsigned spins = 0; !(value & stopped) && (value & all) != all; ++spins) {
+        for (unsigned spins = 0; !(value & stopped) && (value & arrivals) != cpus; ++spins) {
             if (spins < 512) {
                 asm volatile("pause" ::: "memory");
             } else if (!(value & sleeping)) {
@@ -74,18 +79,18 @@ template <u32 stages> struct TeamState {
         // to resume in user mode, then have each acknowledge that it saw
         // the whole team before anyone issues the measured syscall.
         const auto deadline = clock_ms() + watchdog_ms;
-        auto meet = [&](u32 &mask, const char *stage) {
-            auto seen = __atomic_or_fetch(&mask, 1u << id, __ATOMIC_ACQ_REL);
+        auto meet = [&](u32 &count, const char *stage) {
+            auto seen = __atomic_add_fetch(&count, 1, __ATOMIC_ACQ_REL);
             // Keep the launch poll in guest user mode. In particular, a
             // long PAUSE loop can cause a VM exit just before the walk.
-            for (unsigned spins = 0; seen != all; ++spins) {
+            for (unsigned spins = 0; seen != cpus; ++spins) {
                 if ((spins & 8191) == 8191) {
                     if (aborted())
                         return false;
                     if (clock_ms() >= deadline)
                         return fail(id, stage);
                 }
-                seen = __atomic_load_n(&mask, __ATOMIC_ACQUIRE);
+                seen = __atomic_load_n(&count, __ATOMIC_ACQUIRE);
             }
             return !aborted();
         };
@@ -198,11 +203,14 @@ enum Pass : u32 { small, dense, mixed, shared_object, passes };
 constexpr unsigned repetitions = 64;
 
 struct Returns : TeamState<passes * repetitions> {
-    struct alignas(64) Series {
-        u64 ticks[abi::max_cpus * repetitions];
-    };
+    benchmark::Column<u64> samples{};
 
-    Series samples[passes];
+    static auto columns(benchmark::Layout &layout, u32 cpus) {
+        const auto data = layout.reserve<u64>(passes * cpus * repetitions);
+        return [data](Returns &team) { data.bind(&team, team.samples); };
+    }
+
+    u64 *ticks(u32 pass, u32 cpus) { return samples.data() + pass * cpus * repetitions; }
 };
 
 Result<Mapping> reserve(u32 pass, u32 count) {
@@ -225,9 +233,9 @@ bool reclaim(Returns &team, u32 id, u32 cpus, u64 &elapsed) {
     }};
     u32 current = id;
     constexpr auto stride = page_size / sizeof(u64);
-    for (auto &series : team.samples)
+    for (u32 pass = 0; pass < passes; ++pass)
         for (u32 i = 0; i < repetitions; ++i)
-            series.ticks[id * repetitions + i] = 0;
+            team.ticks(pass, cpus)[id * repetitions + i] = 0;
     if (!team.arrive(0, id, cpus))
         return false;
     const auto start = benchmark::timestamp();
@@ -266,7 +274,7 @@ bool reclaim(Returns &team, u32 id, u32 cpus, u64 &elapsed) {
             const auto end = benchmark::timestamp();
             if (status != Status::ok || end <= before)
                 return team.fail(id, "drop");
-            team.samples[pass].ticks[id * repetitions + round] = end - before;
+            team.ticks(pass, cpus)[id * repetitions + round] = end - before;
         }
     }
     if (!team.arrive(passes * repetitions + 1, id, cpus))
@@ -286,7 +294,7 @@ void report_returns(Returns &team, u32 cpus, u64 elapsed) {
         .append(" elapsed_tsc=")
         .decimal(elapsed);
     for (u32 i = 0; i < passes; ++i) {
-        const auto sample = benchmark::percentiles(team.samples[i].ticks, cpus * repetitions);
+        const auto sample = benchmark::percentiles(team.ticks(i, cpus), cpus * repetitions);
         const auto field = [&](const char *suffix, u64 ticks) {
             text.append(" ").append(names[i]).append(suffix).decimal(ticks);
         };
@@ -303,8 +311,16 @@ constexpr unsigned operations = 2048;
 
 // The handles name empty regions. Each CPU owns a disjoint sample slice.
 struct Handles : TeamState<1> {
-    alignas(64) u64 open[abi::max_cpus * operations];
-    alignas(64) u64 close[abi::max_cpus * operations];
+    benchmark::Column<u64> open{}, close{};
+
+    static auto columns(benchmark::Layout &layout, u32 cpus) {
+        const auto created = layout.reserve<u64>(cpus * operations);
+        const auto closed = layout.reserve<u64>(cpus * operations);
+        return [created, closed](Handles &team) {
+            created.bind(&team, team.open);
+            closed.bind(&team, team.close);
+        };
+    }
 };
 
 template <unsigned width> bool handles(Handles &team, u32 id, u32 cpus, u64 &elapsed) {
@@ -317,8 +333,8 @@ template <unsigned width> bool handles(Handles &team, u32 id, u32 cpus, u64 &ela
             team.fail(id, "restore");
     }};
     const auto base = id * operations;
-    memset(team.open + base, 0, operations * sizeof(u64));
-    memset(team.close + base, 0, operations * sizeof(u64));
+    memset(team.open.data() + base, 0, operations * sizeof(u64));
+    memset(team.close.data() + base, 0, operations * sizeof(u64));
     UniqueHandle live[width];
     Handle stale{};
     if (!team.arrive(1, id, cpus))
@@ -360,8 +376,8 @@ template <unsigned width> bool handles(Handles &team, u32 id, u32 cpus, u64 &ela
 
 void report_handles(Handles &team, u32 cpus, u64 elapsed, bool siblings) {
     const auto count = cpus * operations;
-    const auto open = benchmark::percentiles(team.open, count);
-    const auto close = benchmark::percentiles(team.close, count);
+    const auto open = benchmark::percentiles(team.open.data(), count);
+    const auto close = benchmark::percentiles(team.close.data(), count);
     Text<320> out;
     out.append(siblings ? "SIBLINGS PASS cpus=" : "HANDLES PASS cpus=")
         .decimal(cpus)
@@ -387,26 +403,33 @@ void report_handles(Handles &team, u32 cpus, u64 elapsed, bool siblings) {
 
 int siblings() {
     const auto cpus = cpu_count();
-    auto storage = Mapping::allocate(align_up(sizeof(Handles)) / page_size);
+    benchmark::Layout layout{sizeof(Handles)};
+    const auto bind = Handles::columns(layout, cpus);
+    auto storage = Mapping::allocate(layout.pages());
     if (!storage || cpus < 2 || cpus > abi::max_cpus) {
         line("SIBLINGS FAIL stage=setup");
         return 1;
     }
     auto &team = *::new (storage->data()) Handles{};
+    bind(team);
 
-    // Four live objects per thread leave room for inherited handles
-    // even with eight simultaneous creators in one process.
     struct Lane {
         Handles *team;
         u32 id, cpus;
-    } lanes[abi::max_cpus]{};
+    };
+
+    benchmark::Array<Lane> lanes(cpus);
+    benchmark::Array<Thread> workers(cpus);
+    if (!workers || !lanes) {
+        line("SIBLINGS FAIL stage=workers");
+        return 1;
+    }
 
     auto work = [](void *arg) -> i32 {
         const auto &lane = *static_cast<Lane *>(arg);
         u64 elapsed{};
         return handles<4>(*lane.team, lane.id, lane.cpus, elapsed) ? 0 : 1;
     };
-    Thread workers[abi::max_cpus];
     u32 next = 1;
     for (; next < cpus; ++next) {
         lanes[next] = {&team, next, cpus};
@@ -436,7 +459,9 @@ int siblings() {
 
 template <class Group, class Work, class Report> int run(Work work, Report summary) {
     const auto cpus = cpu_count();
-    auto object = create_memory(align_up(sizeof(Group)) / page_size);
+    benchmark::Layout layout{sizeof(Group)};
+    const auto bind = Group::columns(layout, cpus);
+    auto object = create_memory(layout.pages());
     if (cpus < 2 || cpus > abi::max_cpus || !object) {
         line("PARALLEL FAIL stage=setup");
         return 1;
@@ -448,9 +473,14 @@ template <class Group, class Work, class Report> int run(Work work, Report summa
     }
     object->reset();
     auto &team = *::new (shared->data()) Group{};
+    bind(team);
     u64 elapsed{};
     {
-        u64 children[abi::max_cpus]{};
+        benchmark::Array<u64> children(cpus);
+        if (!children) {
+            line("PARALLEL FAIL stage=children");
+            return 1;
+        }
         ScopeExit reap{[&] {
             for (u32 id = 1; id < cpus && children[id]; ++id) {
                 const auto child = wait_process(children[id]);

@@ -1,17 +1,18 @@
+#include "bench/array.hpp"
 #include "bench/measure.hpp"
 #include "client/console.hpp"
 #include <xc/thread.hpp>
 
 namespace {
 using namespace services;
-constexpr u32 rounds = 24, capacity = 2 * abi::max_cpus;
+constexpr u32 rounds = 24;
 constexpr u64 watchdog_ms = 15000;
-alignas(64) u64 lateness[rounds * abi::max_cpus];
 static_assert(rounds % 8 == 0);
 
 struct Team {
     static constexpr u32 cancelled = 1u << 31;
     u32 cpus;
+    benchmark::Array<u64, 64> lateness{rounds * cpus};
     u32 arrived{}, phase{};
     const char *error{};
     u64 start{}, elapsed{};
@@ -23,7 +24,7 @@ struct Team {
             __atomic_fetch_or(&arrived, cancelled, __ATOMIC_RELEASE);
             __atomic_fetch_or(&phase, cancelled, __ATOMIC_RELEASE);
             wake_word(arrived);
-            wake_word(phase, capacity);
+            wake_word(phase, 2 * cpus);
         }
         return false;
     }
@@ -107,7 +108,7 @@ bool exercise(Worker &worker) {
     EventLoop loop;
     Event event;
     const auto next = (core + 1) % team.cpus;
-    auto *samples = lateness + id * rounds;
+    auto *samples = team.lateness.data() + id * rounds;
     // Exercise both sides of a 5 ms tick. Each worker uses every delay
     // for both sleep and empty IPC before and after changing CPUs.
     constexpr u64 delays[]{1, 5, 6, 5};
@@ -153,10 +154,14 @@ int app_main(const abi::Startup &) {
         return 1;
     }
     ScopeExit restore{[&] { (void)set_affinity(original); }};
-    memset(lateness, 0, sizeof(lateness));
     Team team{cpus};
-    Worker workers[capacity]{{&team, 0}};
-    Thread helpers[capacity];
+    benchmark::Array<Worker> workers(2 * cpus);
+    benchmark::Array<Thread> helpers(2 * cpus);
+    if (!team.lateness || !workers || !helpers) {
+        line("DEADLINES FAIL stage=storage");
+        return 1;
+    }
+    workers[0] = {&team, 0};
     for (u32 i = 1; i < 2 * cpus; ++i) {
         workers[i] = {&team, i};
         if (helpers[i].start(run, &workers[i], 1ull << (i % cpus)) != Status::ok) {
@@ -184,7 +189,7 @@ int app_main(const abi::Startup &) {
         line(Text<96>{}.append("DEADLINES FAIL stage=").append(team.error).c_str());
         return 1;
     }
-    const auto rank = benchmark::percentiles(lateness, sleeps + timeouts);
+    const auto rank = benchmark::percentiles(team.lateness.data(), sleeps + timeouts);
     Text<240> out;
     out.append("DEADLINES PASS cpus=")
         .decimal(cpus)

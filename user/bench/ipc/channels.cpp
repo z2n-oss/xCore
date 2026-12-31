@@ -1,3 +1,5 @@
+#include "bench/array.hpp"
+#include "bench/layout.hpp"
 #include "bench/measure.hpp"
 #include "client/console.hpp"
 #include "protocol/echo.hpp"
@@ -9,7 +11,7 @@ namespace {
 using namespace services;
 constexpr u32 width = abi::depth, batches = 256;
 constexpr u64 watchdog_ms = 10000;
-static_assert(width == 16 && abi::max_cpus <= 15);
+static_assert(width == 16);
 
 // The first two batches test admission before the clock starts. Hold every
 // server until all endpoints have a full batch of outstanding reply credits.
@@ -23,9 +25,7 @@ struct Team {
     u32 flags[phases]{};
     u64 failed{};
     char reason[48]{};
-    alignas(64) u64 times[abi::max_cpus * batches]{};
-
-    u32 all() const { return (1u << cpus) - 1; }
+    benchmark::Column<u64> times{};
 
     bool stopped() const { return __atomic_load_n(&failed, __ATOMIC_ACQUIRE); }
 
@@ -47,22 +47,24 @@ struct Team {
         return false;
     }
 
+    // Both roles arrive exactly once at ready. All other gates have
+    // one publisher per channel or a single coordinator.
     u32 target(Phase phase) const {
         if (phase == start || phase == release)
             return 1;
         if (phase == ready)
-            return all() | (all() << abi::max_cpus);
-        return all();
+            return 2 * cpus;
+        return cpus;
     }
 
-    bool signal(Phase phase, u32 bit = 1) {
+    bool signal(Phase phase) {
         auto &word = flags[phase];
-        const auto before = __atomic_fetch_or(&word, bit, __ATOMIC_ACQ_REL);
+        const auto before = __atomic_fetch_add(&word, 1, __ATOMIC_ACQ_REL);
         if (before & cancelled)
             return false;
-        if (before & bit)
-            return fail("duplicate arrival");
-        return (before | bit) != target(phase) || wake_word(word, ~usize{}) >= 0 || fail("wake");
+        if (before >= target(phase))
+            return fail("excess arrival");
+        return before + 1 != target(phase) || wake_word(word, ~usize{}) >= 0 || fail("wake");
     }
 
     bool wait(Phase phase) {
@@ -252,7 +254,7 @@ struct Channel {
             return false;
         // Each fork inherits the shared area with demand-mapped translations.
         // Touch this client's entire sample slice before the start barrier.
-        auto *samples = team.times + id * batches;
+        auto *samples = team.times.data() + id * batches;
         memset(samples, 0, batches * sizeof(*samples));
         // The full local SQ rejects an extra post. After the first flush,
         // the second full SQ remains queued until the client returns credits.
@@ -260,8 +262,8 @@ struct Channel {
             loop.flush() != Status::ok || !submit(1) || loop.flush() != Status::busy ||
             loop.post(port, 0, {}) != std::unexpected(Status::busy))
             return team.fail("credit pressure");
-        if (!team.signal(queued, 1u << id) || !team.wait(answered) || !drain<false>(0) ||
-            !drain<false>(1) || !team.signal(ready, 1u << id) || !team.wait(start))
+        if (!team.signal(queued) || !team.wait(answered) || !drain<false>(0) || !drain<false>(1) ||
+            !team.signal(ready) || !team.wait(start))
             return false;
         for (u32 batch = 0; batch < batches; ++batch) {
             if (team.stopped())
@@ -274,15 +276,14 @@ struct Channel {
                 return team.fail("client timer");
             samples[batch] = end - begin;
         }
-        return team.signal(done, 1u << id) && team.wait(release);
+        return team.signal(done) && team.wait(release);
     }
 
     bool run_server(u32 core) {
         if (!team.wait(queued) || !drain<true>(0) || loop.post_reply({}) != Status::busy ||
-            !flush_replies() || !team.signal(answered, 1u << id))
+            !flush_replies() || !team.signal(answered))
             return team.fail("server warmup");
-        if (!drain<true>(1) || !flush_replies() ||
-            !team.signal(ready, 1u << (id + abi::max_cpus)) || !team.wait(start))
+        if (!drain<true>(1) || !flush_replies() || !team.signal(ready) || !team.wait(start))
             return false;
         // Waiting for the next request submits the previous reply batch.
         for (u32 batch = 0; batch < batches; ++batch)
@@ -371,7 +372,9 @@ bool pair(Team &team, u32 id, Mode mode) {
 }
 
 bool run(Team &team, Mode mode, u64 &elapsed) {
-    u64 children[abi::max_cpus]{};
+    benchmark::Array<u64> children(team.cpus);
+    if (!children)
+        return team.fail("children");
     ScopeExit reap{[&] {
         for (auto pid : children)
             if (pid)
@@ -409,13 +412,12 @@ bool run(Team &team, Mode mode, u64 &elapsed) {
 }
 
 // One service on CPU 0 and one independent client on every other CPU.
-// Four grants per sender keep the peak live set below the server quota.
+// Every sender holds a batch of four grants until the server replies.
 constexpr u32 fan_width = 4;
 
 bool fan_client(Channel &c) {
     auto &team = c.team;
-    const auto bit = 1u << (c.id - 1);
-    auto *samples = team.times + (c.id - 1) * batches;
+    auto *samples = team.times.data() + (c.id - 1) * batches;
     memset(samples, 0, batches * sizeof(*samples));
     const auto exchange = [&](u32 batch) {
         if (!c.submit(batch, fan_width))
@@ -428,8 +430,8 @@ bool fan_client(Channel &c) {
         }
         return seen == (1u << fan_width) - 1 || team.fail("fan-in responses");
     };
-    if (!c.connect() || !c.prepare() || !team.signal(queued, bit) || !team.wait(queued) ||
-        !exchange(0) || !team.signal(answered, bit) || !team.wait(start))
+    if (!c.connect() || !c.prepare() || !team.signal(queued) || !team.wait(queued) ||
+        !exchange(0) || !team.signal(answered) || !team.wait(start))
         return false;
     for (u32 batch = 0; batch < batches; ++batch) {
         const auto begin = benchmark::timestamp();
@@ -440,16 +442,19 @@ bool fan_client(Channel &c) {
             return team.fail("fan-in client timer");
         samples[batch] = end - begin;
     }
-    return team.signal(done, bit) && team.wait(release);
+    return team.signal(done) && team.wait(release);
 }
 
 bool fan_in(Team &team, u64 &elapsed) {
+    benchmark::Array<u64> children(team.cpus);
+    benchmark::Array<u32> next(team.cpus);
+    if (!children || !next)
+        return team.fail("fan-in storage");
     auto listener = create_channel();
     const auto original = affinity();
     if (!listener || !original || set_affinity(1) != Status::ok)
         return team.fail("fan-in server");
     const auto server = environment().pid;
-    u64 children[abi::max_cpus]{};
     ScopeExit reap{[&] {
         for (auto pid : children)
             if (pid)
@@ -470,7 +475,6 @@ bool fan_in(Team &team, u64 &elapsed) {
     // The service must see each accepted prefix intact, even when a
     // single CQ drain contains requests from several independent clients.
     Channel service{team, 0, server, 0, listener->get()};
-    u32 next[abi::max_cpus]{};
     const auto serve = [&] {
         ReplyToken tokens[fan_width];
         u32 seen = 0, batch = 0;
@@ -648,7 +652,7 @@ bool session(Team &team, UniqueHandle &listener, u32 cpus, bool abandon) {
     // the kernel. Every rejected reply must retain its original token.
     const auto *sq = current_rings().submissions;
     const auto first = sq->tail;
-    if (!c.drain<true>(0) || !team.signal(ready, 1u << abi::max_cpus) || !team.wait(ready))
+    if (!c.drain<true>(0) || !team.signal(ready) || !team.wait(ready))
         return team.fail("abandon gate");
     team.reap(*child);
     reap.release();
@@ -729,7 +733,11 @@ int app_main(const abi::Startup &startup) {
         line("CHANNELS FAIL stage=configuration");
         return 1;
     }
-    auto memory = create_memory(align_up(sizeof(Team)) / page_size);
+    const auto clients = fan ? cpus - 1 : cpus;
+    const auto participants = cancel || stressing ? 1u : clients;
+    benchmark::Layout layout{sizeof(Team)};
+    const auto times = layout.reserve<u64>(participants * batches);
+    auto memory = create_memory(layout.pages());
     if (!memory) {
         line("CHANNELS FAIL stage=memory");
         return 1;
@@ -740,8 +748,8 @@ int app_main(const abi::Startup &startup) {
         return 1;
     }
     memory->reset();
-    const auto clients = fan ? cpus - 1 : cpus;
-    auto &team = *::new (mapping->data()) Team{cancel || stressing ? 1u : clients, grants};
+    auto &team = *::new (mapping->data()) Team{participants, grants};
+    times.bind(&team, team.times);
     u64 elapsed{};
     Text<256> out;
     if (stressing) {
@@ -767,7 +775,7 @@ int app_main(const abi::Startup &startup) {
     }
     const auto samples = clients * batches;
     const auto completed = samples * (fan ? fan_width : width);
-    const auto rank = benchmark::percentiles(team.times, samples);
+    const auto rank = benchmark::percentiles(team.times.data(), samples);
     out.append(fan ? "FANIN PASS cpus=" : "CHANNELS PASS cpus=")
         .decimal(cpus)
         .append(" cross=")
@@ -783,7 +791,7 @@ int app_main(const abi::Startup &startup) {
         .append(" completed=")
         .decimal(completed);
     if (!fan)
-        out.append(" busy=").decimal(__builtin_popcount(team.flags[queued]));
+        out.append(" busy=").decimal(team.flags[queued]);
     out.append(" elapsed_tsc=")
         .decimal(elapsed)
         .append(" rpc_per_gtsc=")

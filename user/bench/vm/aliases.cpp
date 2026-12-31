@@ -1,4 +1,7 @@
+#include "bench/array.hpp"
+#include "bench/layout.hpp"
 #include "bench/measure.hpp"
+#include "bench/vm/page.hpp"
 #include "client/console.hpp"
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
@@ -74,7 +77,7 @@ struct Objects {
 
 struct Team {
     static constexpr u32 sleeping = 1u << 30, stopped = 1u << 31;
-    static_assert(abi::max_cpus < 30);
+    static constexpr u32 arrivals = sleeping - 1;
 
     // Each gate is used once. An old wake cannot advance the next round.
     struct Gate {
@@ -82,6 +85,7 @@ struct Team {
     };
 
     u32 cpus;
+    u32 stride{benchmark::page_stride(cpus)};
     u32 failed{};
     u32 index{};
     char stage[32]{};
@@ -89,22 +93,21 @@ struct Team {
 
     // Each process records into its own cache-line-aligned slice. The
     // parent sorts the contiguous samples only after reaping the children.
-    alignas(64) u64 map[abi::max_cpus * mappings]{};
-    alignas(64) u64 unmap[abi::max_cpus * mappings]{};
-    alignas(64) u64 fault[2][abi::max_cpus * offsets]{};
+    benchmark::Column<u64> map{};
+    benchmark::Column<u64> unmap{};
+    benchmark::Column<u64> fault[2]{};
 
     // Fork inherits the mapping but faults its own PTEs. Keep first
     // accesses to this control object outside the workload interval.
     void prefault(u32 id) {
         for (const auto &gate : gates)
             (void)__atomic_load_n(&gate.arrived, __ATOMIC_RELAXED);
-        memset(map + id * mappings, 0, mappings * sizeof(u64));
-        memset(unmap + id * mappings, 0, mappings * sizeof(u64));
+        memset(map.data() + id * mappings, 0, mappings * sizeof(u64));
+        memset(unmap.data() + id * mappings, 0, mappings * sizeof(u64));
         u32 base = 0;
         for (const auto &group : groups) {
             for (auto &pass : fault)
-                memset(pass + abi::max_cpus * base + id * group.count, 0,
-                       group.count * sizeof(u64));
+                memset(pass.data() + cpus * base + id * group.count, 0, group.count * sizeof(u64));
             base += group.count;
         }
     }
@@ -126,12 +129,10 @@ struct Team {
 
     bool meet(u32 number, u32 id, bool align = false) {
         auto &gate = gates[number];
-        const u32 all = (1u << cpus) - 1;
-        const u32 mine = 1u << id;
-        auto value = __atomic_or_fetch(&gate.arrived, mine, __ATOMIC_ACQ_REL);
-        if ((value & all) == all && (value & sleeping) && wake_word(gate.arrived, cpus) < 0)
+        auto value = __atomic_add_fetch(&gate.arrived, 1, __ATOMIC_ACQ_REL);
+        if ((value & arrivals) == cpus && (value & sleeping) && wake_word(gate.arrived, cpus) < 0)
             return fail(id, "wake", number);
-        for (unsigned spins = 0; !(value & stopped) && (value & all) != all; ++spins) {
+        for (unsigned spins = 0; !(value & stopped) && (value & arrivals) != cpus; ++spins) {
             if (spins < 1024)
                 asm volatile("pause" ::: "memory");
             else if (!(value & sleeping))
@@ -148,9 +149,9 @@ struct Team {
         // A sleeping vCPU may still be returning from the waiter. Give it
         // a short window to join the fault race without timing the wake.
         if (align && (value & sleeping)) {
-            __atomic_fetch_or(&gate.running, mine, __ATOMIC_ACQ_REL);
+            __atomic_fetch_add(&gate.running, 1, __ATOMIC_ACQ_REL);
             for (unsigned i = 0; i < 4096; ++i) {
-                if (__atomic_load_n(&gate.running, __ATOMIC_ACQUIRE) == all)
+                if (__atomic_load_n(&gate.running, __ATOMIC_ACQUIRE) == cpus)
                     break;
                 asm volatile("pause" ::: "memory");
             }
@@ -168,9 +169,9 @@ struct Lane {
     u32 id;
 
     bool visit(abi::MapRequest request, u32 iteration, u64 &latency) const {
-        constexpr u32 line_words = 64 / sizeof(u64);
+        const auto stride = team.stride;
         constexpr u32 words = page_size / sizeof(u64);
-        const auto mine = id * line_words;
+        const auto mine = id * stride;
         const auto start = benchmark::timestamp();
         auto view = Mapping::create(request);
         const auto mapped = benchmark::timestamp();
@@ -192,25 +193,25 @@ struct Lane {
         latency = after - before;
         if (iteration < offsets) {
             // Check the entire page exactly once across all processes.
-            // Every writer owns its line, even while peers check theirs.
-            for (auto base = mine; base < words; base += team.cpus * line_words)
-                for (u32 j = 0; j < line_words; ++j)
+            // Each slice belongs to one writer throughout the initial check.
+            for (auto base = mine; base < words; base += team.cpus * stride)
+                for (u32 j = 0; j < stride; ++j)
                     if (page[base + j])
                         return team.fail(id, "zero", iteration);
             if (prior)
                 return team.fail(id, "first load", iteration);
-        } else if (prior != tag(iteration - offsets, id) || page[mine + line_words - 1] != ~prior) {
+        } else if (prior != tag(iteration - offsets, id) || page[mine + stride - 1] != ~prior) {
             return team.fail(id, "residency", iteration);
         }
 
         page[mine] = tag(iteration, id);
-        page[mine + line_words - 1] = ~tag(iteration, id);
+        page[mine + stride - 1] = ~tag(iteration, id);
         if (!team.meet(2 + 2 * iteration, id))
             return false;
         for (u32 peer = 0; peer < team.cpus; ++peer) {
-            const auto base = peer * line_words;
+            const auto base = peer * stride;
             if (page[base] != tag(iteration, peer) ||
-                page[base + line_words - 1] != ~tag(iteration, peer))
+                page[base + stride - 1] != ~tag(iteration, peer))
                 return team.fail(id, "publication", iteration);
         }
 
@@ -242,7 +243,7 @@ struct Lane {
             u32 base = 0;
             for (u32 group = 0; group < group_count; ++group) {
                 const auto count = groups[group].count;
-                auto *ticks = team.fault[pass] + abi::max_cpus * base + id * count;
+                auto *ticks = team.fault[pass].data() + team.cpus * base + id * count;
                 for (u32 i = 0; i < count; ++i)
                     if (!visit(objects.request(group, i), pass * offsets + base + i, ticks[i]))
                         return false;
@@ -278,12 +279,12 @@ bool report(Team &team, u64 elapsed) {
         field("_p95=", p.p95);
         field("_p99=", p.p99);
     };
-    series("map", "", team.map, team.cpus * mappings);
-    series("unmap", "", team.unmap, team.cpus * mappings);
+    series("map", "", team.map.data(), team.cpus * mappings);
+    series("unmap", "", team.unmap.data(), team.cpus * mappings);
     u32 base = 0;
     for (const auto &group : groups) {
         for (u32 pass = 0; pass < 2; ++pass)
-            series(group.name, pass ? "_hot" : "_first", team.fault[pass] + abi::max_cpus * base,
+            series(group.name, pass ? "_hot" : "_first", team.fault[pass].data() + team.cpus * base,
                    team.cpus * group.count);
         base += group.count;
     }
@@ -295,8 +296,14 @@ bool report(Team &team, u64 elapsed) {
 int app_main(const abi::Startup &) {
     const auto cpus = cpu_count();
     Objects objects;
-    auto object = create_memory(align_up(sizeof(Team)) / page_size);
-    if (!cpus || cpus > abi::max_cpus || !object || !objects.prepare()) {
+    benchmark::Layout layout{sizeof(Team)};
+    const auto map = layout.reserve<u64>(cpus * mappings);
+    const auto unmap = layout.reserve<u64>(cpus * mappings);
+    const auto first = layout.reserve<u64>(cpus * offsets);
+    const auto hot = layout.reserve<u64>(cpus * offsets);
+    auto object = create_memory(layout.pages());
+    if (!cpus || cpus > abi::max_cpus || !benchmark::page_stride(cpus) || !object ||
+        !objects.prepare()) {
         line("ALIASES FAIL stage=objects");
         return 1;
     }
@@ -307,9 +314,17 @@ int app_main(const abi::Startup &) {
     }
     object->reset();
     auto &team = *::new (shared->data()) Team{cpus};
+    map.bind(&team, team.map);
+    unmap.bind(&team, team.unmap);
+    first.bind(&team, team.fault[0]);
+    hot.bind(&team, team.fault[1]);
     u64 elapsed{};
     {
-        u64 children[abi::max_cpus]{};
+        benchmark::Array<u64> children(cpus);
+        if (!children) {
+            line("ALIASES FAIL stage=children");
+            return 1;
+        }
         ScopeExit reap{[&] {
             for (u32 id = 1; id < cpus && children[id]; ++id) {
                 const auto child = wait_process(children[id]);

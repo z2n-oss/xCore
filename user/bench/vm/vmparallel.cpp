@@ -1,5 +1,7 @@
+#include "bench/array.hpp"
 #include "client/console.hpp"
 #include "bench/measure.hpp"
+#include "bench/vm/page.hpp"
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
 
@@ -17,7 +19,7 @@ struct Team {
     };
 
     u32 count;
-    Progress peers[abi::max_cpus]{};
+    benchmark::Array<Progress> peers{count};
     u32 failed{};
 
     u32 failure() const { return __atomic_load_n(&failed, __ATOMIC_ACQUIRE); }
@@ -68,8 +70,12 @@ template <class Task> bool together(u32 count, Task task) {
         Task *work;
     };
 
-    Participant participants[abi::max_cpus]{};
-    Thread helpers[abi::max_cpus];
+    benchmark::Array<Participant> participants(count);
+    benchmark::Array<Thread> helpers(count);
+    if (!team.peers || !participants || !helpers) {
+        line("VMPARALLEL FAIL stage=workers");
+        return false;
+    }
     auto enter = [](void *argument) -> i32 {
         auto &p = *static_cast<Participant *>(argument);
         auto &lane = p.lane;
@@ -110,8 +116,8 @@ template <class Task> bool together(u32 count, Task task) {
     return true;
 }
 
-// Up to eight simultaneous creators and eight short-lived threads. The
-// thread ID ties the completion to its own stack, mapping and join slot.
+// Each CPU launches a short-lived thread. The thread ID identifies
+// its stack, mapping and join slot.
 bool churn(u32 id) {
     Thread thread;
     auto job = [](void *) -> i32 {
@@ -134,14 +140,12 @@ bool churn(u32 id) {
     return result && u32(*result) == u32(tid);
 }
 
-constexpr usize stride = 64 / sizeof(u64);
-static_assert(abi::max_cpus * stride * sizeof(u64) <= page_size);
-
 u64 tag(u32 round, u32 id, u32 phase) {
     return 0xface000000000000ull | (u64(round) << 32) | (u64(id) << 16) | phase;
 }
 
 bool exercise(u32 cpus) {
+    const auto stride = benchmark::page_stride(cpus);
     auto page = Mapping::allocate(1);
     auto object = create_memory(2);
     if (!page || !object) {
@@ -165,7 +169,7 @@ bool exercise(u32 cpus) {
             const auto owner = r % cpus;
             const auto writer = (owner + 1) % cpus;
             // Each core starts with a writable translation. No other core
-            // touches its cache line until every store has been published.
+            // reads its tag until every store has been published.
             source[slot] = tag(r, id, 1);
             if (!lane.meet())
                 return false;
@@ -303,6 +307,7 @@ constexpr u32 lengths[] = {1,  2,  3,  4,  5,  7,  8,  9,   15,  16,
 constexpr u32 ranges = sizeof(lengths) / sizeof(lengths[0]);
 
 bool publish(u32 cpus) {
+    const auto stride = benchmark::page_stride(cpus);
     auto page = Mapping::allocate(1);
     if (!page)
         return false;
@@ -313,7 +318,9 @@ bool publish(u32 cpus) {
         u32 generation{};
     };
 
-    Signal written[abi::max_cpus];
+    benchmark::Array<Signal> written(cpus);
+    if (!written)
+        return false;
     return together(cpus, [&](Lane &lane) {
         const u32 id = lane.id;
         for (auto &r = lane.round; r < cow_rounds; ++r) {
@@ -347,20 +354,24 @@ bool publish(u32 cpus) {
             }
             // Inspect each store as soon as its independent signal arrives.
             // A barrier before this read could hide a stale translation.
-            u32 pending = ((1u << cpus) - 1) & ~(1u << reader);
+            // A publication stays valid until the next barrier. Recheck
+            // visible stores while other writers are still faulting.
             const auto deadline = clock_ms() + watchdog_ms;
-            while (pending) {
-                for (auto bits = pending; bits; bits &= bits - 1) {
-                    const auto i = u32(__builtin_ctz(bits));
-                    if (__atomic_load_n(&written[i].generation, __ATOMIC_ACQUIRE) != r + 1)
+            for (;;) {
+                bool pending = false;
+                for (u32 i = 0; i < cpus; ++i) {
+                    if (i == reader)
                         continue;
-                    if (source[i * stride] != tag(r, i, 2))
+                    if (__atomic_load_n(&written[i].generation, __ATOMIC_ACQUIRE) != r + 1)
+                        pending = true;
+                    else if (source[i * stride] != tag(r, i, 2))
                         return lane.fail("publication");
-                    pending &= ~(1u << i);
                 }
                 if (lane.team->failure())
                     return false;
-                if (pending && clock_ms() >= deadline)
+                if (!pending)
+                    break;
+                if (clock_ms() >= deadline)
                     return lane.fail("writer-timeout");
             }
             if (id == reader && source[id * stride] != tag(r, id, 1))
@@ -380,9 +391,10 @@ bool publish(u32 cpus) {
 }
 
 bool remap(u32 cpus) {
+    const auto stride = benchmark::page_stride(cpus);
     constexpr auto largest = lengths[ranges - 1];
-    constexpr auto sentinel = abi::max_cpus * stride;
-    static_assert(sentinel < words && largest * page_size <= boundary + page_size);
+    constexpr auto sentinel = words - 1;
+    static_assert(largest * page_size <= boundary + page_size);
     auto object = create_memory(2 * largest);
     if (!object)
         return false;
@@ -467,6 +479,7 @@ bool remap(u32 cpus) {
 }
 
 bool measure(u32 cpus, u64 *ticks) {
+    const auto stride = benchmark::page_stride(cpus);
     auto page = Mapping::allocate(1);
     if (!page)
         return false;
@@ -508,6 +521,7 @@ constexpr u32 sweep_samples = 128;
 // mapping on every core so the cost of refilling unrelated entries is
 // visible in the round-trip time as well as the writer's own latency.
 bool sweep_case(u32 cpus, u32 pages, bool freeze, u64 &total) {
+    const auto stride = benchmark::page_stride(cpus);
     auto region = Mapping::allocate(pages);
     if (!region)
         return false;
@@ -628,6 +642,7 @@ struct Series {
 };
 
 bool unchanged(u32 cpus) {
+    const auto stride = benchmark::page_stride(cpus);
     constexpr u32 pages = 128;
     auto page = Mapping::allocate(1);
     auto source = Mapping::allocate(1);
@@ -761,7 +776,8 @@ int run(u32 cpus) {
 int app_main(const abi::Startup &startup) {
     const auto cpus = cpu_count();
     const auto mask = affinity();
-    if (cpus < 2 || cpus > abi::max_cpus || !mask || set_affinity(1) != Status::ok) {
+    if (cpus < 2 || cpus > abi::max_cpus || !benchmark::page_stride(cpus) || !mask ||
+        set_affinity(1) != Status::ok) {
         line("VMPARALLEL FAIL stage=setup");
         return 1;
     }

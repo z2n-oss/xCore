@@ -1,3 +1,4 @@
+#include "bench/array.hpp"
 #include "bench/measure.hpp"
 #include "client/console.hpp"
 #include <xc/thread.hpp>
@@ -5,9 +6,7 @@
 namespace {
 using namespace services;
 constexpr u32 rounds = 1024, trips = 256, moves = 32, unbound = 128;
-constexpr u32 capacity = 2 * abi::max_cpus;
 constexpr u64 watchdog_ms = 10000;
-alignas(64) u64 samples[rounds * capacity];
 constinit thread_local volatile u64 marker{};
 
 enum class Scenario : u8 { alternate, move, transfer };
@@ -35,7 +34,8 @@ struct Team {
 
     u32 iterations() const { return moving() ? moves : timing_transfers() ? trips : rounds; }
 
-    Pair pairs[abi::max_cpus]{};
+    benchmark::Array<Pair> pairs{scenario == Scenario::alternate ? cpus : 0};
+    benchmark::Array<u64, 64> samples{moving() ? 0 : iterations() * 2 * cpus};
     u32 arrived{}, released{};
     const char *error{};
     u64 start{}, elapsed{};
@@ -49,7 +49,7 @@ struct Team {
             __atomic_fetch_or(&arrived, stop, __ATOMIC_RELEASE);
             __atomic_fetch_or(&released, stop, __ATOMIC_RELEASE);
             wake_word(arrived);
-            wake_word(released, capacity);
+            wake_word(released, 2 * cpus);
         }
         return false;
     }
@@ -88,7 +88,7 @@ struct Team {
                 return fail("timer");
         }
         __atomic_fetch_add(&released, 1, __ATOMIC_RELEASE);
-        return wake_word(released, capacity) >= 0 || fail("release");
+        return wake_word(released, 2 * cpus) >= 0 || fail("release");
     }
 };
 
@@ -97,7 +97,7 @@ bool alternate(Worker &worker, u64 tid) {
     const auto core = worker.index / 2;
     const auto side = worker.index % 2;
     auto &turn = team.pairs[core].turn;
-    auto *times = samples + worker.index * rounds;
+    auto *times = team.samples.data() + worker.index * rounds;
     u32 calls = 0;
 
     // The follower may be released first. Never spin behind a peer on
@@ -182,7 +182,7 @@ bool migrate(Worker &worker, u64 tid) {
 bool transfer(Worker &worker, u64 tid) {
     auto &team = *worker.team;
     const auto home = worker.index / 2, next = (home + 1) % team.cpus;
-    auto *times = samples + worker.index * trips;
+    auto *times = team.samples.data() + worker.index * trips;
     const auto move_to = [](u32 target) {
         const auto mask = 1ull << target;
         return set_affinity(mask) == Status::ok && cpu() == target && affinity() == mask &&
@@ -224,9 +224,12 @@ i32 run(void *argument) {
 // Begin with a single busy CPU. Widen the workers' masks while they
 // are runnable. Extra CPUs must claim work even without a new wakeup.
 bool spread(Team &team) {
+    benchmark::Array<u32> seen(team.cpus);
+
     struct Load {
-        u32 seen{1}, done{};
-    } load;
+        u32 *seen;
+        u32 done{};
+    } load{seen.data()};
 
     const auto work = [](void *arg) -> i32 {
         auto &state = *static_cast<Load *>(arg);
@@ -234,14 +237,16 @@ bool spread(Team &team) {
         while (!__atomic_load_n(&state.done, __ATOMIC_ACQUIRE)) {
             const auto here = cpu();
             if (last != here) {
-                __atomic_fetch_or(&state.seen, 1u << here, __ATOMIC_RELEASE);
+                __atomic_store_n(&state.seen[here], 1, __ATOMIC_RELEASE);
                 last = here;
             }
             asm volatile("pause" ::: "memory");
         }
         return 0;
     };
-    Thread peers[abi::max_cpus];
+    benchmark::Array<Thread> peers(team.cpus);
+    if (!peers || !seen)
+        return team.fail("spread storage");
     ScopeExit stop{[&] { __atomic_store_n(&load.done, 1, __ATOMIC_RELEASE); }};
     const auto all = (1u << team.cpus) - 1;
     for (unsigned i = 1; i < team.cpus; ++i)
@@ -251,11 +256,12 @@ bool spread(Team &team) {
         if (set_affinity(all, peers[i].id()) != Status::ok)
             return team.fail("spread affinity");
     const auto until = clock_ms() + watchdog_ms;
-    while (__atomic_load_n(&load.seen, __ATOMIC_ACQUIRE) != all) {
-        if (clock_ms() >= until)
-            return team.fail("idle CPU");
-        yield();
-    }
+    for (u32 i = 1; i < team.cpus; ++i)
+        while (!__atomic_load_n(&seen[i], __ATOMIC_ACQUIRE)) {
+            if (clock_ms() >= until)
+                return team.fail("idle CPU");
+            yield();
+        }
     __atomic_store_n(&load.done, 1, __ATOMIC_RELEASE);
     for (unsigned i = 1; i < team.cpus; ++i) {
         auto outcome = peers[i].join();
@@ -266,9 +272,12 @@ bool spread(Team &team) {
 }
 
 bool exercise(Team &team) {
-    Worker workers[capacity]{{&team, 0}};
-    Thread helpers[capacity];
     const auto count = 2 * team.cpus;
+    benchmark::Array<Worker> workers(count);
+    benchmark::Array<Thread> helpers(count);
+    if (!workers || !helpers)
+        return team.fail("worker storage");
+    workers[0] = {&team, 0};
     for (u32 i = 1; i < count; ++i) {
         workers[i] = {&team, i};
         if (helpers[i].start(run, &workers[i], 1ull << (i / 2)) != Status::ok) {
@@ -276,7 +285,7 @@ bool exercise(Team &team) {
             break;
         }
     }
-    if (!team.stopped() && run(workers))
+    if (!team.stopped() && run(workers.data()))
         team.fail("main");
     for (u32 i = 1; i < count && helpers[i].id(); ++i) {
         const auto joined = helpers[i].join();
@@ -324,7 +333,7 @@ bool exercise(Team &team) {
             .decimal(calls);
     }
     if (!team.moving()) {
-        const auto rank = benchmark::percentiles(samples, completed);
+        const auto rank = benchmark::percentiles(team.samples.data(), completed);
         out.append(" p50=")
             .decimal(rank.p50)
             .append(" p95=")
@@ -351,8 +360,10 @@ int app_main(const abi::Startup &startup) {
         return 1;
     }
     ScopeExit restore{[&] { (void)set_affinity(original); }};
-    if (!team.moving())
-        memset(samples, 0, sizeof(samples));
+    if (!team.samples || !team.pairs) {
+        line("DISPATCH FAIL stage=storage");
+        return 1;
+    }
     if ((!team.moving() || spread(team)) && exercise(team))
         return 0;
     line(Text<96>{}.append("DISPATCH FAIL stage=").append(team.error).c_str());

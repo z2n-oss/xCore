@@ -141,6 +141,8 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.5 statistics** Separated full-width per-CPU samples from the exact aggregate result. The shared clock supplies the online count. The host test covered counters past bit 32 and rejected out-of-range IDs before narrowing. The local contract, 8-CPU SMP and volume passed. The Shell still prints one line per CPU.
 
+**P0.5 workload sizing** Private buffers grow with participating threads. Forked peers use offsets relative to each shared column, so aliases need no fixups. Counted phase gates check excess arrivals and wake on the last arrival or cancellation. Single-page probes preserve each pair of related values. KVM SMP and volume passed on the same build as the scaling driver.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -149,4 +151,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes sizing private and shared user workloads from the actual participants, then CPU mask and scheduler storage migration.
+Next work includes migrating machine and VM storage, scheduler state and affinity.

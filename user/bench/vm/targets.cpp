@@ -1,4 +1,7 @@
+#include "bench/array.hpp"
+#include "bench/layout.hpp"
 #include "bench/measure.hpp"
+#include "bench/vm/page.hpp"
 #include "client/console.hpp"
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
@@ -8,8 +11,6 @@ namespace {
 using namespace services;
 constexpr u32 warmup = 16, samples = 128, rounds = warmup + samples;
 constexpr u64 watchdog_ms = 10000;
-constexpr usize stride = 64 / sizeof(u64);
-static_assert(abi::max_cpus * stride * sizeof(u64) <= page_size);
 
 struct alignas(64) Peer {
     u32 step{};
@@ -18,13 +19,14 @@ struct alignas(64) Peer {
 
 struct Team {
     u32 cpus, targets;
+    u32 stride{benchmark::page_stride(targets + 1)};
     u32 failed{};
     char stage[32]{};
     alignas(64) u32 phase{};
-    Peer peers[abi::max_cpus]{};
+    benchmark::Column<Peer> peers{};
     abi::Statistics before{}, after{};
     alignas(64) u64 writer[samples]{};
-    alignas(64) u64 gaps[(abi::max_cpus - 2) * samples]{};
+    benchmark::Column<u64> gaps{};
 
     bool aborted() const { return __atomic_load_n(&failed, __ATOMIC_ACQUIRE); }
 
@@ -70,7 +72,7 @@ bool observe(Team &team, u32 id) {
     const auto mask = 1ull << id;
     if (set_affinity(mask) != Status::ok || cpu() != id || affinity() != mask)
         return team.fail(id, "observer affinity");
-    auto *gaps = team.gaps + (id - team.targets - 1) * samples;
+    auto *gaps = team.gaps.data() + (id - team.targets - 1) * samples;
     memset(gaps, 0, samples * sizeof(u64));
     auto &peer = team.peers[id];
     for (u32 r = 0; r < rounds; ++r) {
@@ -114,6 +116,7 @@ struct Resident {
     bool run() {
         if (cpu() != id || affinity() != (1ull << id))
             return team->fail(id, "resident affinity");
+        const auto stride = team->stride;
         const auto other = (id + 1) % (team->targets + 1);
         for (u32 r = 0; r < rounds; ++r) {
             const auto step = 2 * r + 1;
@@ -145,7 +148,7 @@ bool measure(Team &team, Mapping &page) {
         if (status != Status::ok || end <= start)
             return team.fail(0, "downgrade");
         __atomic_store_n(&team.phase, step, __ATOMIC_RELEASE);
-        if (words[stride] != tag(r, 1) || cpu() != 0)
+        if (words[team.stride] != tag(r, 1) || cpu() != 0)
             return team.fail(0, "writer read");
         if (r >= warmup)
             team.writer[team.peers[0].completed++] = end - start;
@@ -174,8 +177,10 @@ bool exercise(Team &team) {
         return team.fail(0, "allocate");
     auto *words = page->data<volatile u64>();
     *words = 0;
-    Resident residents[abi::max_cpus]{};
-    Thread helpers[abi::max_cpus];
+    benchmark::Array<Resident> residents(team.targets + 1);
+    benchmark::Array<Thread> helpers(team.targets + 1);
+    if (!residents || !helpers)
+        return team.fail(0, "resident storage");
     auto entry = [](void *arg) -> i32 { return static_cast<Resident *>(arg)->run() ? 0 : 1; };
     for (u32 id = 1; id <= team.targets; ++id) {
         residents[id] = {&team, words, id};
@@ -186,7 +191,7 @@ bool exercise(Team &team) {
         return false;
     for (u32 id = 1; id <= team.targets; ++id) {
         auto child = helpers[id].join();
-        if (!child || *child || words[id * stride] != ~tag(rounds, id))
+        if (!child || *child || words[id * team.stride] != ~tag(rounds, id))
             return team.fail(id, "resident exit");
     }
     return true;
@@ -211,7 +216,7 @@ bool report(Team &team, u64 &elapsed) {
         elapsed += ticks;
     const auto gaps = (team.cpus - team.targets - 1) * samples;
     const auto latency = benchmark::percentiles(team.writer, samples);
-    const auto noise = benchmark::percentiles(team.gaps, gaps);
+    const auto noise = benchmark::percentiles(team.gaps.data(), gaps);
     if (!latency.p50 || (gaps && !noise.p50))
         return team.fail(0, "empty timing");
 
@@ -250,8 +255,12 @@ bool report(Team &team, u64 &elapsed) {
 int app_main(const abi::Startup &) {
     const auto cpus = cpu_count();
     const auto original = affinity();
-    auto object = create_memory(align_up(sizeof(Team)) / page_size);
-    if (!object || cpus < 2 || cpus > abi::max_cpus || !original || set_affinity(1) != Status::ok) {
+    benchmark::Layout layout{sizeof(Team)};
+    const auto peers = layout.reserve<Peer>(cpus);
+    const auto gaps = layout.reserve<u64>(cpus > 2 ? (cpus - 2) * samples : 0);
+    auto object = create_memory(layout.pages());
+    if (!object || cpus < 2 || cpus > abi::max_cpus || !benchmark::page_stride(cpus) || !original ||
+        set_affinity(1) != Status::ok) {
         line("TARGETS FAIL stage=setup");
         return 1;
     }
@@ -265,8 +274,14 @@ int app_main(const abi::Startup &) {
     u64 elapsed = 0;
     for (u32 targets = 1; targets < cpus; ++targets) {
         auto &team = *::new (shared->data()) Team{cpus, targets};
+        peers.bind(&team, team.peers);
+        gaps.bind(&team, team.gaps);
         {
-            u64 children[abi::max_cpus]{};
+            benchmark::Array<u64> children(cpus);
+            if (!children) {
+                line("TARGETS FAIL stage=children");
+                return 1;
+            }
             ScopeExit reap{[&] {
                 for (u32 id = targets + 1; id < cpus && children[id]; ++id) {
                     auto result = wait_process(children[id]);

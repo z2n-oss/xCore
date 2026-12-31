@@ -1,3 +1,5 @@
+#include "bench/array.hpp"
+#include "bench/layout.hpp"
 #include "bench/measure.hpp"
 #include "client/console.hpp"
 #include <xc/objects.hpp>
@@ -24,9 +26,9 @@ struct Team {
     u32 cpus;
     u32 arrived{}, phase{}, failed{}, iteration{};
     char stage[32]{};
-    Inbox inbox[abi::max_cpus]{};
-    Counts counts[abi::max_cpus]{};
-    alignas(64) u64 samples[abi::max_cpus / 2 * rounds]{};
+    benchmark::Column<Inbox> inbox{};
+    benchmark::Column<Counts> counts{};
+    benchmark::Column<u64> samples{};
 
     bool aborted() const { return __atomic_load_n(&failed, __ATOMIC_ACQUIRE); }
 
@@ -112,7 +114,7 @@ bool relay(Team &team, Team &alias, u32 id, u64 &elapsed) {
     auto &out = alias.inbox[next];
     auto &counts = team.counts[id];
     counts.pid = environment().pid;
-    auto *samples = team.samples + (head / 2) * rounds;
+    auto *samples = team.samples.data() + (head / 2) * rounds;
     if (id == head)
         memset(samples, 0, rounds * sizeof(u64));
 
@@ -194,7 +196,7 @@ bool report(Team &team, Team &alias, u64 elapsed) {
         timeouts += counts.timeouts;
     }
     const auto groups = team.cpus / 2;
-    const auto rank = benchmark::percentiles(team.samples, groups * rounds);
+    const auto rank = benchmark::percentiles(team.samples.data(), groups * rounds);
     Text<240> text;
     text.append("RELAYS PASS cpus=")
         .decimal(team.cpus)
@@ -225,7 +227,11 @@ bool report(Team &team, Team &alias, u64 elapsed) {
 
 int app_main(const abi::Startup &) {
     const auto cpus = cpu_count();
-    auto object = create_memory(align_up(sizeof(Team)) / page_size);
+    benchmark::Layout layout{sizeof(Team)};
+    const auto boxes = layout.reserve<Inbox>(cpus);
+    const auto counts = layout.reserve<Counts>(cpus);
+    const auto samples = layout.reserve<u64>(cpus / 2 * rounds);
+    auto object = create_memory(layout.pages());
     if (cpus < 2 || cpus > abi::max_cpus || !object) {
         line("RELAYS FAIL stage=setup");
         return 1;
@@ -238,10 +244,17 @@ int app_main(const abi::Startup &) {
     }
     object->reset();
     auto &team = *::new (mapping->data()) Team{cpus};
+    boxes.bind(&team, team.inbox);
+    counts.bind(&team, team.counts);
+    samples.bind(&team, team.samples);
     auto &alias = *second->data<Team>();
     u64 elapsed{};
     {
-        u64 children[abi::max_cpus]{};
+        benchmark::Array<u64> children(cpus);
+        if (!children) {
+            line("RELAYS FAIL stage=children");
+            return 1;
+        }
         ScopeExit reap{[&] {
             for (u32 id = 1; id < cpus && children[id]; ++id) {
                 const auto child = wait_process(children[id]);

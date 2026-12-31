@@ -1,3 +1,5 @@
+#include "bench/array.hpp"
+#include "bench/layout.hpp"
 #include "bench/measure.hpp"
 #include "client/console.hpp"
 #include <xc/objects.hpp>
@@ -6,9 +8,9 @@
 
 namespace {
 using namespace services;
-constexpr u32 width = abi::depth, batches = 512, capacity = abi::max_cpus / 2;
+constexpr u32 width = abi::depth, batches = 512;
 constexpr u64 timeout_ms = 8000;
-static_assert(width == 16 && capacity < 31);
+static_assert(width == 16);
 
 u32 observe(const u32 &word) {
     return __atomic_load_n(&word, __ATOMIC_ACQUIRE);
@@ -34,10 +36,8 @@ struct Trial {
     char reason[40]{};
     alignas(64) u32 ready{}, start{}, release{}, done{};
     alignas(64) u32 joined{};
-    Lane lanes[capacity]{};
-    u64 times[capacity * batches]{};
-
-    u32 all() const { return (1u << pairs) - 1; }
+    benchmark::Column<Lane> lanes{};
+    benchmark::Column<u64> times{};
 
     static constexpr u32 cancelled = 1u << 31;
 
@@ -73,13 +73,13 @@ struct Trial {
         }
     }
 
-    bool signal(u32 &word, u32 bit = 1) {
-        const auto old = __atomic_fetch_or(&word, bit, __ATOMIC_ACQ_REL);
+    bool signal(u32 &word, u32 expected = 1) {
+        const auto old = __atomic_fetch_add(&word, 1, __ATOMIC_ACQ_REL);
         if (old & cancelled)
             return false;
-        if (old & bit)
-            return fail("duplicate arrival");
-        return wake_word(word, ~usize{}) >= 0 || fail("wake");
+        if (old >= expected)
+            return fail("excess arrival");
+        return old + 1 != expected || wake_word(word, ~usize{}) >= 0 || fail("wake");
     }
 
     void reap(u64 pid) {
@@ -106,7 +106,7 @@ struct Trial {
     }
 
     bool measure(u64 &elapsed) {
-        if (!wait(ready, all()))
+        if (!wait(ready, pairs))
             return false;
         const auto deadline = clock_ms() + timeout_ms;
         u64 previous{};
@@ -127,7 +127,7 @@ struct Trial {
             } else {
                 asm volatile("pause" ::: "memory");
             }
-        } while (observe(done) != all());
+        } while (observe(done) != pairs);
         const auto end = benchmark::timestamp();
         if (end <= begin || !pinned(0))
             return fail("controller clock");
@@ -197,11 +197,11 @@ struct Pair {
         if (!pin(core))
             return trial.fail("client affinity");
         auto &lane = trial.lanes[index];
-        auto *samples = trial.times + index * batches;
+        auto *samples = trial.times.data() + index * batches;
         memset(samples, 0, batches * sizeof(*samples));
         // A successful warmup proves that the server is already serving.
-        const u32 bit = 1u << index;
-        if (!exchange<false>(0) || !trial.signal(trial.ready, bit) || !trial.wait(trial.start))
+        if (!exchange<false>(0) || !trial.signal(trial.ready, trial.pairs) ||
+            !trial.wait(trial.start))
             return false;
         const auto initial = observe(trial.joined);
         u32 prior = initial, first{};
@@ -229,7 +229,7 @@ struct Pair {
             return trial.fail("lane clock");
         lane.elapsed = stop - start;
         lane.joins = prior - initial;
-        __atomic_fetch_or(&trial.done, bit, __ATOMIC_RELEASE);
+        __atomic_fetch_add(&trial.done, 1, __ATOMIC_RELEASE);
         return trial.wait(trial.release);
     }
 };
@@ -257,7 +257,9 @@ bool pair(Trial &trial, u32 index) {
 }
 
 bool run(Trial &trial, u64 &elapsed) {
-    u64 children[capacity]{};
+    benchmark::Array<u64> children(trial.pairs);
+    if (!children)
+        return trial.fail("children");
     ScopeExit reap{[&] {
         for (auto pid : children)
             if (pid)
@@ -284,7 +286,11 @@ int app_main(const abi::Startup &startup) {
         return 1;
     }
     ScopeExit restore{[&] { (void)set_affinity(mask); }};
-    auto region = create_memory(align_up(sizeof(Trial)) / page_size);
+    const auto pairs = cpus < 4 ? 1u : (cpus - 2) / 2;
+    benchmark::Layout layout{sizeof(Trial)};
+    const auto lanes = layout.reserve<Lane>(pairs);
+    const auto times = layout.reserve<u64>(pairs * batches);
+    auto region = create_memory(layout.pages());
     if (!region) {
         line("INTERFERENCE FAIL stage=memory");
         return 1;
@@ -295,8 +301,9 @@ int app_main(const abi::Startup &startup) {
         return 1;
     }
     region->reset();
-    const auto pairs = cpus < 4 ? 1u : (cpus - 2) / 2;
     auto &trial = *::new (mapping->data()) Trial{cpus, pairs, !solo};
+    lanes.bind(&trial, trial.lanes);
+    times.bind(&trial, trial.times);
     u32 finished{};
     Thread watchdog;
     auto expire = [](void *arg) -> i32 {
@@ -323,7 +330,7 @@ int app_main(const abi::Startup &startup) {
     }
     const auto samples = pairs * batches;
     const auto completed = samples * width;
-    const auto rank = benchmark::percentiles(trial.times, samples);
+    const auto rank = benchmark::percentiles(trial.times.data(), samples);
     const auto joins = observe(trial.joined);
     u64 slowest{};
     u32 least = batches, observed = joins, overlap{};

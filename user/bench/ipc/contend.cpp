@@ -1,3 +1,4 @@
+#include "bench/array.hpp"
 #include "bench/measure.hpp"
 #include "client/console.hpp"
 #include "protocol/echo.hpp"
@@ -13,13 +14,6 @@ static_assert(width == 16 && width * attempts == 1u << 16);
 
 // Prefault once, then give each CPU a contiguous slice of each series.
 // No sample counters, allocations or cross-CPU TSC differences are needed.
-struct Samples {
-    alignas(64) u64 ipc[abi::max_cpus * batches];
-    alignas(64) u64 yielding[abi::max_cpus * yield_groups];
-    alignas(64) u64 waking[abi::max_cpus * wakes];
-};
-
-Samples samples;
 static_assert(batches % 8 == 0 && yield_groups % 8 == 0 && wakes % 8 == 0);
 
 bool percentiles(const char *name, u64 *data, u32 count) {
@@ -51,7 +45,9 @@ struct alignas(64) Worker {
 struct Team {
     static constexpr u32 stop = 1u << 31;
     u32 count;
-    Worker workers[abi::max_cpus]{};
+    benchmark::Array<Worker> workers{count};
+    benchmark::Array<u64, 64> ipc{count * batches}, yielding{count * yield_groups},
+        waking{count * wakes};
     u32 arrived{}, phase{};
     const char *error{};
     u32 failed_cpu{};
@@ -203,7 +199,7 @@ bool handoffs(Worker &self) {
     auto &peer = team.workers[next].turn;
     // The leader starts each round and waits for the token to return.
     // A relay waits for the token and passes it to the next participant.
-    return measure<wakes>(self, samples.waking, [&](u32 i) {
+    return measure<wakes>(self, team.waking.data(), [&](u32 i) {
         if (self.id != first && !team.wait(self.turn, i + 1))
             return false;
         __atomic_fetch_add(&peer, 1, __ATOMIC_RELEASE);
@@ -222,7 +218,7 @@ bool exercise(Worker &self) {
     if (!ping(self, loop, batches) || !team.meet(self.id, 1))
         return false;
     self.busy = 0;
-    if (!measure<batches>(self, samples.ipc, [&](u32 i) { return ping(self, loop, i); }))
+    if (!measure<batches>(self, team.ipc.data(), [&](u32 i) { return ping(self, loop, i); }))
         return false;
     Event extra;
     if (loop.try_pop(extra))
@@ -232,7 +228,8 @@ bool exercise(Worker &self) {
             yield();
         return true;
     };
-    return team.meet(self.id, 2) && measure<yield_groups>(self, samples.yielding, yield_group) &&
+    return team.meet(self.id, 2) &&
+           measure<yield_groups>(self, team.yielding.data(), yield_group) &&
            team.meet(self.id, 3) && handoffs(self) && team.meet(self.id, 4);
 }
 
@@ -260,9 +257,12 @@ int app_main(const abi::Startup &) {
         return 1;
     }
     ScopeExit restore{[&] { (void)set_affinity(original); }};
-    memset(&samples, 0, sizeof(samples));
     Team team{cpus};
-    Thread threads[abi::max_cpus];
+    benchmark::Array<Thread> threads(cpus);
+    if (!team.workers || !team.ipc || !team.yielding || !team.waking || !threads) {
+        line("CONTEND FAIL stage=storage");
+        return 1;
+    }
     for (u32 i = 0; i < cpus; ++i) {
         auto &worker = team.workers[i];
         worker.team = &team;
@@ -287,9 +287,9 @@ int app_main(const abi::Startup &) {
             failure(&team);
         return 1;
     }
-    if (!percentiles("ipc", samples.ipc, cpus * batches) ||
-        !percentiles("yield16", samples.yielding, cpus * yield_groups) ||
-        !percentiles("wake", samples.waking, cpus * wakes))
+    if (!percentiles("ipc", team.ipc.data(), cpus * batches) ||
+        !percentiles("yield16", team.yielding.data(), cpus * yield_groups) ||
+        !percentiles("wake", team.waking.data(), cpus * wakes))
         return 1;
     u64 busy = 0;
     u32 awakened = 0;

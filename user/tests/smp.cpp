@@ -1,3 +1,4 @@
+#include "bench/array.hpp"
 #include "client/console.hpp"
 #include "protocol/echo.hpp"
 #include <xc/objects.hpp>
@@ -29,11 +30,12 @@ struct alignas(64) Lane {
 };
 
 struct Group {
-    Mutex lock;
-    ConditionVariable arrived, go;
-    Lane lanes[abi::max_cpus];
-    unsigned cpus, ready, counter;
-    bool started, failed;
+    unsigned cpus;
+    Mutex lock{};
+    ConditionVariable arrived{}, go{};
+    benchmark::Array<Lane> lanes{cpus};
+    unsigned ready{}, counter{};
+    bool started{}, failed{};
 };
 
 bool communicate(unsigned seed) {
@@ -114,9 +116,10 @@ i32 worker(void *argument) {
 }
 
 bool run_group(unsigned cpus) {
-    Group group{};
-    group.cpus = cpus;
-    Thread workers[abi::max_cpus];
+    Group group{cpus};
+    benchmark::Array<Thread> workers(cpus);
+    if (!group.lanes || !workers)
+        return false;
     const auto before = __atomic_load_n(&destroyed, __ATOMIC_ACQUIRE);
     unsigned started = 0;
     for (; started < cpus; ++started) {

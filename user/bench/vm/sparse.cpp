@@ -1,3 +1,5 @@
+#include "bench/array.hpp"
+#include "bench/layout.hpp"
 #include "bench/measure.hpp"
 #include "client/console.hpp"
 #include <xc/objects.hpp>
@@ -33,7 +35,6 @@ struct Order {
 // power-of-two object. Key zero deliberately exercises its final page.
 constexpr u64 offset(u32 key, bool stride) {
     // On the second workload every key shares its low nine bits.
-    static_assert(abi::max_cpus * rounds * 512ull <= pages);
     return (pages - 1 - (key * (stride ? 512ull : 0xd1b54a32d192ed03ull) % pages)) * page_size;
 }
 
@@ -41,15 +42,15 @@ constexpr u32 hot_key(u32 id) {
     return id * rounds + id;
 }
 
-template <u32 N> struct alignas(64) Series {
-    u64 ticks[abi::max_cpus * N]{};
+template <u32 N> struct Series {
+    benchmark::Column<u64> ticks{};
 
-    void prepare(u32 id) { memset(ticks + id * N, 0, N * sizeof(u64)); }
+    void prepare(u32 id) { memset(ticks.data() + id * N, 0, N * sizeof(u64)); }
 
     u64 &at(u32 id, u32 i) { return ticks[id * N + i]; }
 
     void report(Text<1024> &out, const char *name, u32 cpus) {
-        const auto p = benchmark::percentiles(ticks, cpus * N);
+        const auto p = benchmark::percentiles(ticks.data(), cpus * N);
         out.append(' ').append(name).append("_p50=").decimal(p.p50);
         out.append(' ').append(name).append("_p95=").decimal(p.p95);
         out.append(' ').append(name).append("_p99=").decimal(p.p99);
@@ -62,7 +63,7 @@ struct Team {
     bool stride;
     u32 arrived{}, phase{}, failed{}, iteration{};
     char stage[32]{};
-    u64 pid[abi::max_cpus]{};
+    benchmark::Column<u64> pid{};
     Series<rounds> fault[passes]{};
     Series<mappings> hit{}, map{}, unmap{};
 
@@ -267,9 +268,21 @@ int app_main(const abi::Startup &startup) {
         return 1;
     }
     const auto cpus = cpu_count();
+    if (cpus < 2 || cpus > abi::max_cpus || cpus > rounds || cpus * rounds * 512ull > pages) {
+        line("SPARSE FAIL stage=cpus");
+        return 1;
+    }
+    benchmark::Layout layout{sizeof(Team)};
+    const auto pids = layout.reserve<u64>(cpus);
+    const auto faults = layout.reserve<u64>(cpus * rounds);
+    const auto remaps = layout.reserve<u64>(cpus * rounds);
+    const auto hots = layout.reserve<u64>(cpus * rounds);
+    const auto hits = layout.reserve<u64>(cpus * mappings);
+    const auto maps = layout.reserve<u64>(cpus * mappings);
+    const auto unmaps = layout.reserve<u64>(cpus * mappings);
     auto object = create_memory(pages);
-    auto control = create_memory(align_up(sizeof(Team)) / page_size);
-    if (cpus < 2 || cpus > abi::max_cpus || !object || !control) {
+    auto control = create_memory(layout.pages());
+    if (!object || !control) {
         line("SPARSE FAIL stage=setup");
         return 1;
     }
@@ -280,9 +293,20 @@ int app_main(const abi::Startup &startup) {
     }
     control->reset();
     auto &team = *::new (shared->data()) Team{cpus, stride};
+    pids.bind(&team, team.pid);
+    faults.bind(&team, team.fault[first].ticks);
+    remaps.bind(&team, team.fault[remap].ticks);
+    hots.bind(&team, team.fault[hot].ticks);
+    hits.bind(&team, team.hit.ticks);
+    maps.bind(&team, team.map.ticks);
+    unmaps.bind(&team, team.unmap.ticks);
     u64 elapsed{};
     {
-        u64 children[abi::max_cpus]{};
+        benchmark::Array<u64> children(cpus);
+        if (!children) {
+            line("SPARSE FAIL stage=children");
+            return 1;
+        }
         ScopeExit reap{[&] {
             for (u32 id = 1; id < cpus && children[id]; ++id) {
                 const auto child = wait_process(children[id]);
