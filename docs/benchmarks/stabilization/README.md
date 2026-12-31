@@ -133,3 +133,35 @@ The [four-CPU repeat](repeat/contend.csv) found a private p99 of 811,
 Keep the 2.8% shared echo difference from the untuned split visible.
 The shared echo case has a wider spread between boots. Compare both
 contended and independent peers again after the admission change.
+
+## Integrated user and kernel checkpoint
+
+The `kernel16` control is a byte-for-byte copy of the selected K6 capture
+(`probe16`). The `stabilized` capture is `7cb7d8b`. Each uses its own kernel,
+archive and driver. The native request and grant protocol changed in between.
+This comparison measures the whole system. Use the same commands above
+with tags `a b`, timing workloads `cross grants fanin_grants contend streams
+siblings dispatch` and profiles `grants streams`. Only four-CPU cross and
+grants used two more tags (`c d`) to check their wider spread. All 104 KVM
+boots passed sample, shutdown and resource validation.
+
+| Eight vCPUs | Metric | K6 | Integrated |
+| --- | --- | ---: | ---: |
+| [Ordinary cross-CPU pairs](integrated/channels.csv) | RPC rate / batch p99 | 5,604,787 / 30,354 | 6,072,517 / 26,725 |
+| [Pairs with a grant](integrated/channels.csv) | RPC rate / batch p99 | 3,862,153 / 46,474 | 3,806,994 / 50,296 |
+| [Shared grant receiver](integrated/fanin.csv) | RPC rate / batch p99 | 325,140 / 93,294 | 325,460 / 94,214 |
+| [Sibling owners](integrated/handles.csv) | Total time | 2,423,424 | 2,431,706 |
+| [Pinned handoffs](integrated/dispatch.csv) | p99 | 1,589 | 1,593 |
+| [Shared echo](integrated/contend.csv) | Batch p99 | 84,695 | 90,523 |
+| [Echo and tmpfs](integrated/streams.csv) | Total time | 17,475,385 | 18,547,394 |
+
+Four-CPU ordinary throughput fell from 3,341,010 to 2,993,742 and grant
+throughput from 1,842,558 to 1,710,341. The corresponding p99 values
+moved from 26,889 to 27,632 and 52,848 to 52,747. Both variants visit
+several timing modes. Keep the four-CPU test for the next routing study.
+
+The two independent services took 7.0%, 6.7% and 6.1% longer at 2, 4 and
+8 CPUs. All six boot pairs agree on the direction. The [profiles](integrated/locks.csv)
+show zero failed route claims on eight CPUs in both builds. Timing includes
+client calls, metadata lookup, service replies and copies. Check these costs
+individually before attributing the difference to scheduling.

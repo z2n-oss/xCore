@@ -42,7 +42,7 @@ and public header in isolation with its freestanding Clang search paths.
 | `system/requests` | Four CPUs, ring pressure, local and admitted cancellation, grant ownership, foreground ETX, surviving background process and resource return |
 | `system/services` | Cold boot with tmpfs and echo inactive, failed probe, recovery from the same shell, storage retention, jobs, deadlines and repeated failures |
 | `system/volume` | Two CPUs, separate files, shell and tmpfs operations, recovery, preemption, SMP stress, measurement and a second clean boot |
-| `system/efi` | Four CPUs, embedded boot resources, applications, parallel work and reclamation |
+| `system/efi` | Four CPUs, embedded boot resources, heap page recovery, fork during finalization, callback exit, late TLS, parallel work and reclamation |
 | `system/smp` | Eight CPUs, cross-CPU posting, translation revocation, migration and parallel stress |
 | `system/loader` | Truncated and incompatible ELF files, missing interpreter or library, a missing symbol and an invalid relocation, followed by valid launches |
 
@@ -57,8 +57,8 @@ Each guest test runs in a headless QEMU process. The [driver](../tests/qemu/gues
 sends serial commands, checks their echo and reads to the next prompt with a
 deadline. The guest powers off through the supervisor. Look in
 `build/<mode>/checks/` for the serial transcript and kernel log. For example,
-`volume-tcg.serial.txt` contains the first session and
-`volume-tcg-fresh.serial.txt` shows the new boot. These files are overwritten
+`volume-kvm.serial.txt` contains the first session and
+`volume-kvm-fresh.serial.txt` shows the new boot. These files are overwritten
 when you repeat that test with the same accelerator and mode.
 
 Before the repeated workload, `channels stress` sends batches of one
@@ -104,20 +104,17 @@ the scheduling result is a wall-clock duration in nanoseconds.
 ### Reference run
 
 These observations come from an x86-64 Arch Linux host with Clang, LLD and
-LLVM 23.1.7, xmake 3.1.3, QEMU 11.2.0 and edk2-ovmf 202611. The release
-build used q35, 256 MiB and two vCPUs. KVM used the host CPU model and
-multi-threaded TCG used the max CPU model. The two virtual clocks can differ.
-Treat the results as observations for this setup. The tests enforce
+LLVM 23.1.7, xmake 3.1.3, QEMU 11.2.0 and edk2-ovmf 202611. The KVM release
+checkpoint `7cb7d8b` used q35, 256 MiB and two vCPUs with the host CPU
+model. Treat the results as observations for this setup. The tests check
 correctness and ordered percentiles without a throughput or latency target.
 
-| Accelerator | Sample | p50 ticks | p95 ticks | p99 ticks | RPC/s (batch 1) | RPC/s (batch 16) | Ticks/dispatch |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| KVM | 1 | 11,690 | 12,002 | 12,180 | 219,648 | 739,584 | 1,900 |
-| KVM | 2 | 11,816 | 12,176 | 12,370 | 219,904 | 740,096 | 1,903 |
-| KVM | 3 | 12,002 | 12,414 | 12,694 | 219,392 | 739,584 | 1,872 |
-| TCG | 1 | 112,414 | 121,146 | 170,652 | 22,528 | 64,256 | 30,668 |
-| TCG | 2 | 112,448 | 120,132 | 170,350 | 22,784 | 64,256 | 30,666 |
-| TCG | 3 | 112,484 | 120,448 | 160,784 | 22,784 | 64,000 | 30,163 |
+| Sample | p50 ticks | p95 ticks | p99 ticks | RPC/s (batch 1) | RPC/s (batch 16) | Ticks/dispatch |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 3,252 | 3,310 | 3,354 | 798,464 | 6,388,992 | 425 |
+| 2 | 3,234 | 3,298 | 3,334 | 794,368 | 6,404,352 | 426 |
+| 3 | 3,238 | 3,306 | 3,346 | 799,232 | 6,388,736 | 426 |
 
 Both throughput columns count individual completed round trips per guest
-second.
+second. For pinned multi-CPU comparisons and their limitations see the
+[stabilization experiments](benchmarks/stabilization/README.md).

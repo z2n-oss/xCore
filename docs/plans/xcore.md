@@ -137,11 +137,13 @@ results at each layer.
 | Claimed memory grants | Checked generation reuse, mixed and denied grants, each credit split, contention, exit and full tables. Corrected a test that expected the raw sequence instead of its encoded cookie. IPC passed TSan ten times and ownership once. Both passed ASan, UBSan and leak checks. The freestanding register policy rejects the installed standard library's floating-point limits via `<span>`. Keep the frozen pointer and bounded count together on the submission path. |
 | Grant selection | The [comparison](../benchmarks/README.md#grant-transfer) adds 666 pinned KVM timing and lock boots to the preceding 354. Matched the selected kernel byte for byte with the release test build. Both accelerators passed all 18 checks including shared receivers. The final kernel has no unresolved symbols. |
 | Transfer checkpoint | `xmake lint` passed 122 entries. Verified 4,587 files in `transfer-checkpoint.sha256` including build inputs, candidate images, raw samples, test outputs and the standalone EFI application. |
+| Stabilization | The [kernel and user checkpoints](stabilization.md#verification) separate task, service, request, file and runtime ownership. The [pinned comparison](../benchmarks/stabilization/README.md#integrated-user-and-kernel-checkpoint) records gains and losses. |
 
 ## Agent handoff
 
 The capability and IPC study is complete. Keep the selected `classify` image,
 other candidates, raw profiles, logs and transcripts under
 `artifacts/benchmarks/capability/` outside the build directory. Verified
-measurement rows are in Git. Continue in the [architecture stabilization
-plan](stabilization.md#agent-handoff).
+measurement rows are in Git. The stabilization evidence is under
+`artifacts/benchmarks/stabilization/`. Keep the files named by `k6.sha256`
+and `u9.sha256` unchanged. Continue with the [coordination work](concurrency.md#agent-handoff).

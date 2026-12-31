@@ -5,8 +5,9 @@ path crosses most of the system.
 
 1. The serial driver receives an interrupt event. It reads the UART and
    replies to the shell's outstanding input request.
-2. The shell parses the command and sends a launch request to the supervisor.
-   Its control capability authorizes the operation.
+2. The shell posts two requests. It asks the supervisor to launch a
+   foreground application and the serial driver to watch for Ctrl+C.
+   Its control capabilities authorize both operations.
 3. The supervisor finds `hello` in the boot archive, selects the new
    process's capabilities and asks the kernel to start the image.
 4. The kernel creates an address space, establishes the initial stack and
@@ -14,7 +15,15 @@ path crosses most of the system.
    runs constructors and calls `app_main`.
 5. The program sends its greeting to the serial service. When it exits, the
    kernel reclaims the process and emits an exit event. The supervisor
-   completes the original launch request, and the shell prints a new prompt.
+   completes the original launch request. The shell retires the watch
+   and prints a new prompt.
+
+If Ctrl+C arrives first, the [foreground loop](../user/shell/foreground.hpp)
+asks the supervisor to interrupt that job. The supervisor checks both the
+shell identity and job number, so a delayed interrupt cannot reach the
+next job. The driver buffers ordinary characters for the next prompt.
+The console can run with echo and tmpfs stopped. Use `svc` to see
+which unit failed and `svc start tmpfs` to bring the file service back.
 
 ## Who owns what
 
@@ -26,7 +35,12 @@ path crosses most of the system.
 | Serial service | COM1 register access, interrupt acknowledgement and terminal I/O | [serial](../user/services/serial/serial.cpp) |
 | File service | Directory lookup, file operations, read-only archive and RAM tree | [tmpfs](../user/services/tmpfs/filesystem.hpp) |
 | Shell | Command parsing and current working directory | [shell](../user/shell/shell.cpp) |
-| Runtime | Symbol resolution, TLS, C++ lifetime and dynamic allocation | [linker](../user/linker/), [CRT](../user/runtime/runtime.cpp), [heap](../user/runtime/heap.cpp) |
+| Runtime | Symbol resolution, TLS, C++ lifetime and dynamic allocation | [linker](../user/linker/), [CRT](../user/runtime/), [runtime contract](specs/runtime.md#returning-from-c-code) |
+
+The [wire definitions](../user/protocol/) describe messages and startup
+slots. The [clients](../user/client/) turn those into typed operations.
+For example, a file client borrows a capability from its startup record.
+Only the supervisor can attach a replacement server to that port.
 
 ### Inside a process
 

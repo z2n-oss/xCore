@@ -106,7 +106,7 @@ local and preserve raw control images independently of the working tree.
   allocator page ownership from block selection and synchronization.
   Exercise constructors, destructors, thread teardown, fork, alignment,
   allocation failure, repeated reuse and page return.
-- [ ] **U9.** Repeat the integrated matrix. Update the reader guides,
+- [x] **U9.** Repeat the integrated matrix. Update the reader guides,
   decision records, current numbers and remaining limits.
 
 ### Request ownership checkpoints
@@ -278,7 +278,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | U5 | Seven deterministic foreground event orders passed. The service model and KVM service replacement passed. Four-CPU KVM requests and two-CPU KVM volume passed, including two ETX timings, queued commands, background survival, shell replacement, faults and reboot. A debug probe traced the first extra page to a shell stack write at 0x102ff0 next to RSP 0x102fe0. The probe was removed. After first use all six resource counts match exactly. The result now carries only exit fields. All 102 headers compiled and 297 links resolved. |
 | U7 | Separated tmpfs wire handling, namespace lookup and atomic record publication. The host contract and ASan, UBSan and leak checks passed, including remapping, interrupted mutations and all 64 slots. The two-CPU KVM volume showed an acknowledged write across a crash and append across a manual restart, then a clean reboot. Updated the expected tmpfs restart count to two. All 104 headers passed the dependency check. |
 | U8 | Separated startup, TLS, registration, slabs and C++ operators. All 38 defined dynamic symbols remain unchanged. The four-CPU standalone KVM scenario passed, including a fork during finalization, 64 immediate exits per pass, recursive and filtered callbacks, late TLS, alignment, exhaustion and exact page recovery. All 105 headers compiled in isolation and 303 links resolved. |
+| U9 | At 7cb7d8b all six KVM scenarios passed with identical images and driver across the two invocations. Reused the U8 EFI result and prior unaffected host contracts. Lint passed 148 entries. The [paired comparison](../benchmarks/stabilization/README.md#integrated-user-and-kernel-checkpoint) covers 104 boots. Verified 566 files under `u9.sha256`. Mixed services and four-CPU cross traffic need follow-up. |
 
 ## Agent handoff
 
-Complete U9 with the remaining changed KVM scenarios, lint and pinned comparisons. Preserve the archived K6 kernel and boot archive together across the private ABI change.
+Continue immediately with the [concurrency plan](concurrency.md#agent-handoff). Keep the two archived images together with their own drivers. The native ABI changed at U4.
