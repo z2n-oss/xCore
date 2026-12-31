@@ -47,6 +47,12 @@ lock, services translation requests and leaves the root before halting,
 waiting on control state or entering a different root. A post for the
 same root can reuse its translations and I/O bitmap.
 
+IPC and address waits prepare a successful return before handing the
+assignment to another CPU. A successful waker detaches and posts the
+waiter without writing its saved frame. Cancellation and timeout still
+override the result before publication. The state needed to unlink a
+wait and choose the destination fits in the first cache line.
+
 A poll starts after saving the full user state. A blocking address
 wait puts the non-recycled thread ID in the poll continuation before
 releasing the assignment. An IPC wait and a control retry use zero to

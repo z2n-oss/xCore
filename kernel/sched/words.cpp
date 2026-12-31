@@ -75,7 +75,7 @@ Result<Resume> try_word(const Operation &op, arch::Frame &frame, Cpu &local, Gua
             return std::unexpected(Status::busy);
         (resolved ? local.word_resolved : local.word_cached).add();
         const auto rc = op.apply(
-            word, key, caller, [&] { save(caller, frame); },
+            word, key, caller, [&] { save_wait(caller, frame); },
             [&](Thread &peer) { resume_peer(peer, local, Assignment::additional); });
         if (rc && op.waiting()) {
             // No old slot access after releasing the bucket. Only the ID

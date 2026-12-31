@@ -7,7 +7,7 @@ import re
 import subprocess
 
 
-def boot(directory, tag, cpus, pins, workload, driver, firmware):
+def boot(directory, tag, cpus, pins, workload, driver, firmware, cpu):
     name = f"{tag}-{workload}-{driver}-{cpus}"
     log = directory / "checks" / (name + "-kvm.log")
     image = directory / ("xcore.img" if driver == "scaling" else "locks.img")
@@ -15,7 +15,7 @@ def boot(directory, tag, cpus, pins, workload, driver, firmware):
     # and alternate firmware transports. Keep their selection out of a trial.
     command = [
         directory / driver, name, str(cpus), "kvm", directory,
-        "-machine", "q35", "-accel", "kvm", "-cpu", "host", "-smp", str(cpus),
+        "-machine", "q35", "-accel", "kvm", "-cpu", cpu, "-smp", str(cpus),
         "-m", "256M", "-nic", "none", "-display", "none", "-monitor", "none",
         "-serial", "stdio", "-bios", firmware,
         "-drive", f"if=virtio,format=raw,readonly=on,file={image}",
@@ -35,6 +35,8 @@ def main():
     parser.add_argument("--cpus", nargs="+", type=int, choices=range(2, 9), default=[2, 4, 8])
     parser.add_argument("--pin", nargs="+", type=int, required=True, help="ordered host CPU IDs")
     parser.add_argument("--tags", nargs="+", default=["a", "b"], help="one tag per boot series")
+    parser.add_argument("--mask-fsgsbase", nargs="+", type=Path, default=[], metavar="DIR",
+                        help="hide FSGSBASE on the selected archived variants")
     parser.add_argument("--timings", nargs="+", default=[])
     parser.add_argument("--locks", nargs="+", default=[], help="profile once in the first series")
     args = parser.parse_args()
@@ -44,6 +46,8 @@ def main():
     if (len(args.pin) < max(args.cpus) or len(set(args.pin)) != len(args.pin)
             or not set(args.pin) <= os.sched_getaffinity(0)):
         parser.error("assign each vCPU to a different available host CPU")
+    if set(args.mask_fsgsbase) - set(args.variants):
+        parser.error("--mask-fsgsbase expects a subset of the input directories")
     if not args.timings and not args.locks:
         parser.error("specify --timings or --locks")
     for values in (args.tags, args.timings, args.locks, args.variants, args.cpus):
@@ -64,11 +68,12 @@ def main():
         for cpus in sizes:
             variants = args.variants if (i + args.cpus.index(cpus)) % 2 == 0 else args.variants[::-1]
             for directory in variants:
+                cpu = "host,-fsgsbase" if directory in args.mask_fsgsbase else "host"
                 for work in args.timings:
-                    boot(directory, tag, cpus, args.pin, work, "scaling", firmware)
+                    boot(directory, tag, cpus, args.pin, work, "scaling", firmware, cpu)
                 if i == 0:
                     for work in args.locks:
-                        boot(directory, tag, cpus, args.pin, work, "locks", firmware)
+                        boot(directory, tag, cpus, args.pin, work, "locks", firmware, cpu)
 
 
 if __name__ == "__main__":

@@ -28,7 +28,7 @@ Resume transfer(const Exchange &transaction, RouteClaims &claims, EventWait wait
     auto &current = *local.current;
     const bool block = transaction.action == EventAction::block;
     if (block) {
-        save(current, frame);
+        save_wait(current, frame);
         wait.block(current);
         current.assigned = false;
     }

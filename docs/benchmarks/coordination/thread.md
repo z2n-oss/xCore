@@ -126,7 +126,11 @@ the host's CPU feature bits alone imply that the OS enabled the feature.
 The next [144 boots](bases/base.csv) use the by-value ID throughout.
 `t1base` is the original MSR kernel. `maskedbases` and `nativebases` use
 the same volume and driver. The sole change in that pair is QEMU's
-`-cpu host,-fsgsbase` versus `-cpu host`. Check the reported
+`-cpu host,-fsgsbase` versus `-cpu host`. To repeat the trial pass both
+capture paths to `scripts/compare.py` and add
+`--mask-fsgsbase "$d/maskedbases"` with the same path used for the
+masked capture. This is also how to replay `msrref`, `msrpack`,
+`msrret` and `msrwake` in the following experiments. Check the reported
 `user_bases` value in the separate KVM SMP scenario. The flag means
 that **every** online processor agreed on the mode before any user
 thread could start. Each number below is a median of 18 observations
@@ -148,3 +152,78 @@ varied in both directions. A [mandatory shared wake](bases/relays.csv)
 took longer with direct bases on five of six boot pairs. That case
 saves registers even when it can subsequently reuse them. Test its
 ownership and cache layout separately.
+
+## Who writes a sleeping thread's result
+
+A shared wake reads the matching physical key and queue links. It removes
+the waiter, disarms it, finds its eligible CPU and hands off an assignment.
+In the original layout those fields span more than one line. With direct
+bases the waiter also writes FS and GS near its matching key. The waker
+dirties a separate saved-frame line by setting the return value to zero.
+
+The [first experiment](baseplace/relays.csv) kept all code paths.
+`refbase` uses the original layout. `linebase` aligns the object to 64 bytes
+and regroups the fields at the existing widths. `packbase` narrows the CPU
+index and affinity mask to fit the shared wait state in one line and moves
+the saved bases to the next line. `msrref` and `msrpack` run the corresponding
+images with the feature masked. The aligned variants use 1,920 bytes per
+thread instead of 1,888. Four pairs per topology, 180 boots total.
+
+| CPUs | Relay p50, original / grouped / packed | Packed p99, masked / enabled | [Mixed IPC](baseplace/contend.csv), original / packed, million ticks | [Independent IPC](baseplace/channels.csv), original / packed, million calls per billion ticks |
+| ---: | --- | --- | --- | --- |
+| 2 | 6,209 / 5,639 / 4,707 | 10,670 / 9,665 | 1.76 / 1.61 | 2.68 / 2.78 |
+| 4 | 7,089 / 6,260 / 6,555 | 10,601 / 9,792 | 4.74 / 3.93 | 4.04 / 4.74 |
+| 8 | 7,378 / 7,352 / 6,877 | 9,779 / 13,886 | 8.57 / 9.14 | 7.79 / 8.35 |
+
+The gains on two CPUs did not settle the issue on eight. A [second
+experiment](wakebase/relays.csv) compares ordinary saving (`refret` and
+`packret`) with preparing the result locally before publishing a wait
+(`ownret` and `ownpack`). The ordered path already initializes the return
+value before rescheduling. A timeout or cancellation still overrides it.
+`msrret` masks the instruction feature on `refret`. `stashlate` instead
+moves the base save after FXSAVE. There are two pairs per topology and
+144 boots. These trials distinguish code effects without identifying
+a particular hardware cache event.
+
+[Independent IPC](wakebase/channels.csv) reached 8.57 million with
+`ownpack` at eight CPUs. Relay p99 changed from 11,481 on `packret` to
+9,382 at eight and from 9,815 to 7,139 at four. On the original layout
+local result preparation alone regressed the four-CPU IPC rate and
+two-CPU relay tail. Delaying the save improved the [mixed workload](wakebase/contend.csv)
+and [services](wakebase/streams.csv), with lower two-CPU independent IPC
+throughput. Compare the combinations with the original system before
+selecting a layout.
+
+## Wake result and layout choice
+
+Keep the packed first cache line and local success result. Retain the
+early save. The [240-boot confirmation](wakecheck/relays.csv) pairs
+the T1 kernel (`t1wake`), direct bases alone (`directwake`), the selected
+combination (`packedwake`), its masked control (`msrwake`) and the later
+save on the same layout (`latepack`). Two boots per topology, original
+T1 archive and driver throughout. The aligned thread object adds 3 KiB
+for the fixed 96 slots. Affinity is still a 64-bit user value. The
+kernel validates it before narrowing to the supported CPU set.
+
+| CPUs | Relay p99, T1 / direct / selected | [Dispatch p99](wakecheck/dispatch.csv), T1 / selected | [Cross rate](wakecheck/channels.csv), millions, T1 / selected | [Echo and tmpfs](wakecheck/streams.csv), million ticks, T1 / selected |
+| ---: | --- | --- | --- | --- |
+| 2 | 12,056 / 20,234 / 8,324 | 1,065 / 930 | 2.67 / 2.76 | 12.82 / 12.40 |
+| 4 | 12,886 / 9,504 / 6,821 | 1,066 / 932 | 3.73 / 3.89 | 13.44 / 12.85 |
+| 8 | 12,089 / 11,192 / 9,100 | 1,310 / 1,127 | 7.63 / 8.51 | 13.30 / 12.89 |
+
+The selected [mixed IPC](wakecheck/contend.csv) intervals are 1.71,
+3.88 and 8.75 million. T1 used 1.70, 4.07 and 8.95 million. The later
+save gave faster four-CPU independent IPC but longer relay tails at
+two and four and a longer mixed interval at eight. [Shared receiver](wakecheck/fanin.csv)
+throughput at eight CPUs is still 0.8% below T1. The comparison with
+direct bases alone changed sign between topologies. Eight-CPU grants
+p99 rose 8.1% against direct bases with one loss in two pairs.
+
+At eight CPUs the selected relay p99 beats the previous best of 9,382.
+The [IPC beside thread churn](wakecheck/interference.csv) rate is 4.46
+million. It beats the accepted pre-T1 figure by 6.3% and trails the best
+4.87 million by 8.5%. Its p99 exceeds T1 in this series by 16.8%, with
+one loss in two pairs. Keep that workload and fan-in as separate
+controls in the scoped admission experiment. The selected production
+build also contains the independent ELF placement fix, so its volume
+gets a separate identity.

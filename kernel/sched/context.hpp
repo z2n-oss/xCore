@@ -12,6 +12,14 @@ inline void save(Thread &thread, const arch::Frame &frame) {
     thread.fpu.save();
 }
 
+// The common successful wake only transfers the assignment. Prepare its
+// result on the saving CPU. Cancellation and timeout override it locally
+// under the wait claim before publishing their own result.
+inline void save_wait(Thread &thread, arch::Frame &frame) {
+    frame.rax = 0;
+    save(thread, frame);
+}
+
 void deactivate(Cpu &local);
 void select_root(Process &process, Cpu &local);
 void restore_thread(Thread &thread);

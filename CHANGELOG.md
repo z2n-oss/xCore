@@ -81,6 +81,7 @@
 ### Changed
 
 - KVM guests with FSGSBASE on every CPU can update user FS and GS directly. Switching and fork preserve both live bases. Other configurations keep the MSR implementation.
+- A blocked IPC or address wait prepares the success result locally. A successful handoff can post its peer using the first cache line of the thread record without writing the saved frame.
 - Each CPU accounts for its own runnable threads. Remote posts avoid a write to a busy CPU's parking flag. An uncontested yield returns directly. A short wait can reuse the live FPU and FS state after checking identity, ownership and root residency.
 
 - Short unaligned copies and overlapping moves use register-sized groups with bounded tails. The kernel and EFI adapter still use general registers only.

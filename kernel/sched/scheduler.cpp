@@ -156,7 +156,6 @@ void sched::ready_local(Thread &thread, Cpu &local) {
 Assignment sched::resume_peer(Thread &peer, Cpu &local, Assignment requested) {
     const bool ipc = peer.phase == Phase::event;
     peer.detach();
-    peer.frame.rax = 0;
     unsigned target = peer.cpu;
     if (requested == Assignment::replace_local && !local.ready.count() &&
         (peer.affinity & (1ull << local.id())))

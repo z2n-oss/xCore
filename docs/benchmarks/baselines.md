@@ -68,9 +68,9 @@ python3 scripts/baselines.py --trial docs/benchmarks/coordination/tails quick \
 ```
 
 `previous` is the last accepted checkpoint that actually ran this case.
-`prior_best` considers all earlier accepted configurations and fresh
-measurements of those same configurations marked `reference`. A reference
-can improve an observed maximum without replacing the current system.
+`prior_best` considers earlier accepted configurations and every archived
+`reference`, including rejected candidates. A reference can improve a
+single metric without replacing the current system.
 The historical comparison includes only pinned KVM series with at least
 two complete boots. A new workload can have a previous value before it
 has a confirmed historical target. A candidate under review never changes

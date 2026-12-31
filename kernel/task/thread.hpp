@@ -8,21 +8,24 @@
 #include <xc/result.hpp>
 
 namespace kernel {
-struct Thread {
+struct alignas(64) Thread {
+    static_assert(arch::max_cpus <= 16);
+    // A peer needs only this first line to detach and post a waiter.
     WaitState phase;
     bool assigned; // Live registers, a FIFO entry or a pending CPU post.
+    u8 cpu;
+    u16 affinity;
     Process *process;
+    Waiters *wait_queue;
+    Process *waiting_for;
+    index::Links<Thread> links;
+    u64 word_pa;
+    u64 word_va;
+
     u32 id;
     u32 saved_on;
     u64 stack_base;
     u64 queue_base;
-    Process *waiting_for;
-    Waiters *wait_queue;
-    index::Links<Thread> links;
-    u32 cpu;
-    u64 affinity;
-    u64 word_pa;
-    u64 word_va;
     arch::ThreadBases bases;
     Thread *joiner;
     i32 exit_status;
@@ -37,6 +40,8 @@ struct Thread {
     bool install_rings(u64 address);
     void discard(TaskGuard &state);
 };
+
+static_assert(offsetof(Thread, id) == 64);
 
 extern Thread threads[max_threads];
 Thread *find_thread(Thread &self, u64 id);
