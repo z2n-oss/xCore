@@ -11,11 +11,13 @@ namespace vm {
 class RetiredRegions;
 }
 
+void initialize_ipc(unsigned cpus);
+
 struct RouteClaims {
-    TaskLock::Domain::Participant &scope;
+    Admission::Participant &scope;
     Claim server, client;
 
-    explicit RouteClaims(TaskLock::Domain::Participant &admission) : scope(admission) {}
+    explicit RouteClaims(Admission::Participant &admission) : scope(admission) {}
 
     void reset() {
         client.reset();

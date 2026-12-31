@@ -228,7 +228,7 @@ PendingBatch prepare(Thread &thread, EventWait intent = {EnterMode::flush, 0}) {
     return *batch;
 }
 
-TaskLock::Domain::Participant admit(const PendingBatch &batch) {
+Admission::Participant admit(const PendingBatch &batch) {
     return {scheduler_lock.domain, arch::cpu(), batch.owners};
 }
 
@@ -1716,7 +1716,7 @@ void crossing_peers() {
     std::latch draining(1);
     std::jthread writer;
     {
-        TaskLock::Domain::Participant origin(scheduler_lock.domain, 2, Owner{third});
+        Admission::Participant origin(scheduler_lock.domain, 2, Owner{third});
         require(bool(origin), "active origin admission");
         writer = std::jthread([&] {
             host_cpu = 1;
@@ -1728,7 +1728,7 @@ void crossing_peers() {
             check(state);
         });
         draining.wait();
-        TaskLock::Domain::Participant unrelated(scheduler_lock.domain, arch::cpu(), Owner{idle});
+        Admission::Participant unrelated(scheduler_lock.domain, arch::cpu(), Owner{idle});
         require(bool(unrelated), "disconnect blocked unrelated participant");
     }
     writer.join();
@@ -2788,6 +2788,9 @@ void concurrent_routes() {
 
 int main() {
     kernel::vm::Region::initialize(fixture_cpus);
+    kernel::scheduler_lock.domain.initialize(fixture_cpus);
+    kernel::initialize_handles(fixture_cpus);
+    kernel::initialize_ipc(fixture_cpus);
     kernel::check_devices(remaining_pages, metadata_pages);
     reuse_submissions();
     outbox_lifetime();

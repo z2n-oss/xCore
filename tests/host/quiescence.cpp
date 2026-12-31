@@ -6,10 +6,16 @@
 #include <optional>
 #include <thread>
 
+namespace kernel {
+[[noreturn]] void panic(const char *) {
+    std::abort();
+}
+} // namespace kernel
+
 namespace {
 constexpr unsigned cpus = 8;
 using kernel::Owner;
-using Domain = kernel::Admission<cpus>;
+using Domain = kernel::Admission;
 kernel::ProcessGate gates[3];
 constexpr Owner source{gates[0]}, target{gates[1]}, independent{gates[2]};
 using Participant = Domain::Participant;
@@ -26,6 +32,7 @@ void drain() {
     // Model all CPUs already inside. Retire one per wait callback so
     // this case exercises the slow path even on a single host CPU.
     Domain domain;
+    domain.initialize(cpus);
     std::optional<Participant> active[cpus];
     for (unsigned first = 0; first < cpus; ++first) {
         for (unsigned cpu = 0; cpu < cpus; ++cpu)
@@ -54,6 +61,7 @@ void drain() {
 
 void scoped() {
     Domain domain;
+    domain.initialize(cpus);
     std::optional<Participant> reader, peer;
     require(bool(reader.emplace(domain, 0, source)), "source admission");
     require(reader->extend(independent) && reader->contains(source) &&
@@ -85,6 +93,7 @@ void scoped() {
 
 void large_scope() {
     Domain domain;
+    domain.initialize(cpus);
     std::array<kernel::ProcessGate, 4097> objects{};
     const auto owner = [&](unsigned i) { return Owner{objects[i]}; };
     {
@@ -130,6 +139,7 @@ struct alignas(64) Lane {
 void concurrent() {
     constexpr unsigned rounds = 512;
     Domain domain;
+    domain.initialize(cpus);
     Lane lanes[cpus];
     std::atomic<unsigned> closed{};
     std::array<std::jthread, cpus> workers;

@@ -1,4 +1,5 @@
 #include "route.hpp"
+#include "arch/per_cpu.hpp"
 #include "state.hpp"
 #include "port.hpp"
 #include "cap/transfer.hpp"
@@ -118,7 +119,7 @@ struct alignas(64) Batch {
     }
 };
 
-constinit Batch batches[arch::max_cpus]{};
+constinit arch::PerCpu<Batch> batches;
 
 Batch &local() {
     return batches[arch::cpu()];
@@ -485,6 +486,10 @@ Result<Thread *> route_batch(Thread &caller, const Submission *items, u32 count,
     return origin->phase == Phase::event ? origin : nullptr;
 }
 } // namespace
+
+void initialize_ipc(unsigned cpus) {
+    batches.initialize(cpus);
+}
 
 Statistics collect_stats() {
     auto result = stats;

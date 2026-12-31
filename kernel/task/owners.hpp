@@ -1,5 +1,6 @@
 #pragma once
 #include "identity.hpp"
+#include "arch/per_cpu.hpp"
 #include <xc/abi.hpp>
 
 namespace kernel {
@@ -28,7 +29,7 @@ inline constexpr AllOwners all_owners{};
 // A non-preemptible operation owns one CPU row. The short path can
 // admit a caller and one distinct destination per submission. Larger
 // shared wakes and arbitrary teardown use the unbounded writer path.
-template <unsigned N> class Admission {
+class Admission {
     static constexpr unsigned capacity = abi::depth + 1;
 
     struct alignas(64) Row {
@@ -52,9 +53,11 @@ template <unsigned N> class Admission {
 
     alignas(64) u32 all_{};
     ProcessGate *closed_{};
-    Row rows_[N]{};
+    arch::PerCpu<Row> rows_;
 
   public:
+    void initialize(unsigned count) { rows_.initialize(count); }
+
     class [[nodiscard]] Participant {
         Admission &domain_;
         Row &row_;

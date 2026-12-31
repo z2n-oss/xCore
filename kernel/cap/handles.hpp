@@ -217,5 +217,6 @@ class HandleTable {
     }
 };
 
+void initialize_handles(unsigned cpus);
 u64 count_handles();
 } // namespace kernel

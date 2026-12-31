@@ -276,6 +276,10 @@ void bootstrap(const boot::Info &info) {
     clock_page.reset(vm::allocate());
     if (!clock_page)
         panic("cannot allocate clock page");
+    const auto cpus = arch::cpu_count();
+    scheduler_lock.domain.initialize(cpus);
+    initialize_handles(cpus);
+    initialize_ipc(cpus);
     configure_scheduler(*vm::direct<abi::Clock>(clock_page.get()));
     volume = info.archive;
     images = boot::Archive::view({vm::direct<u8>(volume.start), volume.size});

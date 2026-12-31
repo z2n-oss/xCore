@@ -34,7 +34,7 @@ void vm::release_metadata(u64) {
     panic("unexpected IPC metadata in scheduler fixture");
 }
 
-constinit sched::Cpu sched::Cpu::owners_[arch::max_cpus]{};
+constinit arch::PerCpu<sched::Cpu> sched::Cpu::owners_;
 
 unsigned arch::cpu() {
     return 0;
@@ -52,7 +52,7 @@ unsigned arch::cpu_count() {
 namespace {
 using namespace kernel::index;
 constexpr unsigned slots = 97;
-constexpr unsigned cpus = kernel::arch::max_cpus;
+constexpr unsigned cpus = 8;
 static_assert(slots > 64 && cpus >= 2);
 
 void require(bool condition, const char *why) {
@@ -807,6 +807,8 @@ void reuse() {
 } // namespace
 
 int main() {
+    kernel::sched::Cpu::initialize();
+    kernel::scheduler_lock.domain.initialize(cpus);
     tickets<kernel::TicketLock>();
     tickets<kernel::BlockingLock>();
     queues();

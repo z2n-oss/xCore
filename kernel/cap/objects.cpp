@@ -1,4 +1,5 @@
 #include "handles.hpp"
+#include "arch/per_cpu.hpp"
 #include "transfer.hpp"
 #include "device/device.hpp"
 #include "ipc/port.hpp"
@@ -21,13 +22,13 @@ struct alignas(64) HandleDelta {
     u64 live;
 };
 
-constinit HandleDelta deltas[arch::max_cpus]{};
+constinit arch::PerCpu<HandleDelta> deltas;
 
 // Queue before admission. A stalled table user cannot hold up a control
 // operation on another CPU. Refusal leaves the table unchanged.
 class [[nodiscard]] LocalTable {
     Guard table_;
-    TaskLock::Domain::Participant admitted_;
+    Admission::Participant admitted_;
 
   public:
     LocalTable(Process &owner, TicketLock &lock)
@@ -62,6 +63,10 @@ void remove_locked(Process &owner, unsigned index) {
     --deltas[arch::cpu()].live;
 }
 } // namespace
+
+void initialize_handles(unsigned cpus) {
+    deltas.initialize(cpus);
+}
 
 u64 count_handles() {
     u64 total = 0;

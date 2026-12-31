@@ -8,7 +8,7 @@ namespace kernel::sched {
 // Service in-flight TLB invalidations while control closes the domain.
 template <class F>
 auto participate(Cpu &local, InitialOwners owners, F operation)
-    -> std::invoke_result_t<F &, TaskLock::Domain::Participant &> {
+    -> std::invoke_result_t<F &, Admission::Participant &> {
     // Count refusals and claim conflicts against the same bound. A
     // sustained conflict must eventually queue behind the writer.
     constexpr unsigned max_attempts = 32;
@@ -17,7 +17,7 @@ auto participate(Cpu &local, InitialOwners owners, F operation)
             cooperate(local);
             arch::relax();
         }
-        TaskLock::Domain::Participant participant(scheduler_lock.domain, local.id(), owners);
+        Admission::Participant participant(scheduler_lock.domain, local.id(), owners);
         if (!participant) {
             contention::admission_busy();
             continue;

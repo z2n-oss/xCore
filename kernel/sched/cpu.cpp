@@ -5,12 +5,7 @@
 
 namespace kernel {
 using sched::Cpu;
-constinit Cpu Cpu::owners_[arch::max_cpus]{};
-
-void Cpu::initialize() {
-    for (unsigned i = 0; i < arch::max_cpus; ++i)
-        owners_[i].index_ = i;
-}
+constinit arch::PerCpu<Cpu> Cpu::owners_;
 
 void configure_scheduler(abi::Clock &clock) {
     clock.cpus = arch::cpu_count();

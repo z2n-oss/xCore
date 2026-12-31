@@ -1,6 +1,7 @@
 #include "contention.hpp"
 #ifdef XCORE_LOCK_PROFILE
 #include "arch/x86_64/platform.hpp"
+#include "arch/per_cpu.hpp"
 #include "log.hpp"
 
 namespace kernel::contention {
@@ -13,7 +14,8 @@ struct alignas(64) Local {
     Drain drain{};
 };
 
-Local cpus[arch::max_cpus];
+constinit arch::PerCpu<Local> cpus;
+constinit arch::PerCpu<Drain> rows;
 bool enabled;
 
 u64 read(const u64 &field) {
@@ -31,6 +33,8 @@ void maximum(u64 &field, u64 value) {
 } // namespace
 
 void begin() {
+    cpus.initialize(arch::cpu_count());
+    rows.initialize(arch::cpu_count());
     enabled = true;
 }
 
@@ -101,7 +105,6 @@ void dump() {
     // Snapshot both reports before debug output extends the shutdown
     // critical section. Peers may still record admission failures.
     const DrainHeader header{.cpu_count = arch::cpu_count()};
-    Drain rows[arch::max_cpus];
     for (unsigned i = 0; i < header.cpu_count; ++i) {
         const auto &d = cpus[i].drain;
         rows[i] = {read(d.closures),  read(d.contended),     read(d.observed),
@@ -124,7 +127,7 @@ void dump() {
                 out.under[j] += read(src.under[j]);
         }
     emit(&header, sizeof(header));
-    emit(rows, header.cpu_count * sizeof(Drain));
+    emit(rows.begin(), header.cpu_count * sizeof(Drain));
     emit(&report, sizeof(report));
 }
 } // namespace kernel::contention

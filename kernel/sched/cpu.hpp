@@ -1,5 +1,6 @@
 #pragma once
 #include "diag/counter.hpp"
+#include "arch/per_cpu.hpp"
 #include "diag/trace.hpp"
 #include "index/deadlines.hpp"
 #include "index/local.hpp"
@@ -22,14 +23,19 @@ struct alignas(64) Cpu {
   private:
     unsigned index_{};
     index::Pressure pressure_;
-    static Cpu owners_[arch::max_cpus];
+    friend class arch::PerCpu<Cpu>;
+    static arch::PerCpu<Cpu> owners_;
     constexpr Cpu() = default;
 
   public:
     Cpu(const Cpu &) = delete;
     Cpu &operator=(const Cpu &) = delete;
 
-    static void initialize();
+    static void initialize() {
+        owners_.initialize(arch::cpu_count());
+        for (unsigned cpu = 0; cpu < owners_.size(); ++cpu)
+            owners_[cpu].index_ = cpu;
+    }
 
     static Cpu &local() { return owners_[arch::cpu()]; }
 

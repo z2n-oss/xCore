@@ -9,8 +9,7 @@ class TaskLock {
     alignas(64) BlockingLock order_{contention::Group::scheduler};
 
   public:
-    using Domain = Admission<arch::max_cpus>;
-    Domain domain;
+    Admission domain;
 };
 
 extern TaskLock scheduler_lock;
