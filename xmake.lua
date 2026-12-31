@@ -342,6 +342,12 @@ benchmark("index", "indexes")
 benchmark("scheduler", "scheduler")
 benchmark("pages", "pages")
 
+host_tool("admission-bench", "bench/admission/main.cpp")
+    add_files("bench/admission/check.cpp")
+    add_includedirs("kernel")
+    add_tests("admission")
+target_end()
+
 host_tool("frames-bench", "bench/frames.cpp")
     add_includedirs("kernel")
     add_tests("frames")

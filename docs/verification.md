@@ -35,6 +35,7 @@ and public header in isolation with its freestanding Clang search paths.
 | `ipc-contracts/ipc` | Ring credits, cancellation, mixed grants, stale slots, partial delivery, concurrent transfers, capability lifetime and reply tokens |
 | `local-contracts/local` | CPU-owned FIFO and concurrent remote posts |
 | `quiescence-contracts/quiescence` | Exclusive control and publication across eight concurrent CPU slots |
+| `admission-bench/admission` | Concurrent publication, conflicting and disjoint writers, extension, reuse and fallback for three admission layouts |
 | `shootdown-contracts/shootdown` | Translation invalidation, acknowledgment and departure |
 | `ownership/rollback` | VM rollback, reclamation and shared page publication |
 | `index-bench/indexes`, `scheduler-bench/scheduler` | Compare range, ready and timer indexes with reference models |
