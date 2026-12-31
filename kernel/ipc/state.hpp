@@ -47,7 +47,7 @@ struct Queue {
     Slots<abi::depth> available;
     Request pending[abi::depth];
     bool refresh();
-    bool room() const;
+    bool room(u32 count = 1) const;
 
     bool idle() const { return !reserved && consumed == cq->tail; }
 };

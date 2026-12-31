@@ -188,9 +188,24 @@ void Thread::unblock(i64 value) {
 } // namespace kernel
 
 namespace {
-Status enter(Thread &thread, bool wait, u64 timeout) {
+Status enter(Thread &thread, EventWait intent) {
     TaskGuard state;
-    return PendingBatch(thread).enter({wait ? EnterMode::wait : EnterMode::flush, timeout}, state);
+    auto batch = PendingBatch::freeze(thread, intent);
+    return batch ? batch->enter(state) : batch.error();
+}
+
+Status enter(Thread &thread, bool wait, u64 timeout) {
+    return enter(thread, {wait ? EnterMode::wait : EnterMode::flush, timeout});
+}
+
+PendingBatch prepare(Thread &thread, EventWait intent = {EnterMode::flush, 0}) {
+    auto batch = PendingBatch::freeze(thread, intent);
+    require(bool(batch), "unexpected malformed submission prefix");
+    return *batch;
+}
+
+TaskLock::Domain::Participant admit(const PendingBatch &batch) {
+    return {scheduler_lock.domain, arch::cpu(), batch.owners};
 }
 
 Status respond(Process &server, u64 token, Status status, const Message &message) {
@@ -1161,15 +1176,14 @@ void mixed_senders() {
 // Keep the frozen SQ prefix on its originating CPU across failed attempts.
 // Both process claims must survive the block and wake, just as in transfer().
 void route(ThreadRings &endpoint, bool block, Thread *wake) {
-    PendingBatch batch(endpoint.thread);
+    const EventWait wait{block ? EnterMode::wait : EnterMode::flush, 7};
+    auto batch = prepare(endpoint.thread, wait);
     for (unsigned attempt = 0; attempt < 100000; ++attempt, std::this_thread::yield()) {
-        TaskLock::Domain::Participant participant(scheduler_lock.domain, arch::cpu(),
-                                                  batch.owners());
+        auto participant = admit(batch);
         if (!participant)
             continue;
         RouteClaims claims(participant);
-        const EventWait wait{block ? EnterMode::wait : EnterMode::flush, 7};
-        auto exchange = batch.try_route(claims, wait);
+        auto exchange = batch.try_route(claims);
         if (!exchange) {
             require(exchange.error() == Status::busy, "uniform batch required ordered admission");
             continue;
@@ -1178,7 +1192,7 @@ void route(ThreadRings &endpoint, bool block, Thread *wake) {
                     exchange->wake == wake && endpoint.cq.submitted == endpoint.sq.tail,
                 "incorrect exchange or partial admission");
         if (block)
-            wait.block(endpoint.thread);
+            batch.wait.block(endpoint.thread);
         if (wake)
             wake->unblock(0);
         return;
@@ -1190,13 +1204,13 @@ static_assert(Deadline{}.remaining(234) == forever);
 static_assert(Deadline::after(forever - 1, 6).remaining(1) == 3);
 static_assert(Deadline::after(forever - 1, 6).remaining(4) == 0);
 
-// A frozen batch must survive loss of its first prediction. A failed
+// A binding may change while the batch is frozen. A failed
 // attempt leaves the same bytes for ordered validation and publication.
 bool attempt(PendingBatch &batch) {
-    TaskLock::Domain::Participant participant(scheduler_lock.domain, arch::cpu(), batch.owners());
+    auto participant = admit(batch);
     require(bool(participant), "unexpected writer in frozen route");
     RouteClaims claims(participant);
-    auto outcome = batch.try_route(claims, {EnterMode::flush, 0});
+    auto outcome = batch.try_route(claims);
     if (!outcome) {
         require(outcome.error() == Status::unsupported, "unexpected rejection");
         return false;
@@ -1207,7 +1221,7 @@ bool attempt(PendingBatch &batch) {
 
 void retry_ordered(PendingBatch &batch) {
     TaskGuard state;
-    require(batch.enter({EnterMode::flush, 0}, state) == Status::ok, "frozen fallback");
+    require(batch.enter(state) == Status::ok, "frozen fallback");
 }
 
 enum class Withdrawal { cancel, abandon };
@@ -1228,8 +1242,8 @@ void withdraw_in_delivery(Withdrawal reason, bool dequeue) {
     std::latch draining(1);
     std::jthread writer;
     {
-        PendingBatch batch(rx.thread);
-        TaskLock::Domain::Participant reader(scheduler_lock.domain, arch::cpu(), batch.owners());
+        auto batch = prepare(rx.thread);
+        auto reader = admit(batch);
         require(bool(reader), "receive admission");
         writer = std::jthread([&] {
             host_cpu = 1;
@@ -1243,8 +1257,7 @@ void withdraw_in_delivery(Withdrawal reason, bool dequeue) {
         draining.wait();
         if (dequeue) {
             RouteClaims claims(reader);
-            require(batch.try_route(claims, {EnterMode::flush, 0}).has_value(),
-                    "receive while draining");
+            require(batch.try_route(claims).has_value(), "receive while draining");
         }
     }
     writer.join();
@@ -1263,10 +1276,11 @@ void withdraw_in_delivery(Withdrawal reason, bool dequeue) {
             "withdrawal leaked grant or credit");
 }
 
-void ordered_peers() {
+void crossing_peers() {
     Channel c;
     Process third{}, idle{};
     third.slot = 3;
+    third.id = 31;
     idle.slot = 4;
     third.life = Life::running;
     const auto local = make_port(third, PortMode::bound);
@@ -1281,12 +1295,116 @@ void ordered_peers() {
         require(state.contains(covered) && !state.contains(Owners{idle}), "wrong ordered scope");
     };
 
-    tx.post(c, 1, true);
+    // Drive the same mixed prefix through both entry paths. Arm both
+    // receivers so applying individual entries must also post the wakes.
+    for (const bool claimed : {false, true}) {
+        const auto apply = [claimed](PendingBatch batch) {
+            if (claimed)
+                require(attempt(batch), "mixed route fell back to ordered admission");
+            else
+                retry_ordered(batch);
+        };
+        worker.wait();
+        side.wait();
+        tx.post(c, 10);
+        require(tx.loop.post(send, cookie(11), payload(11)).has_value(), "second destination");
+        auto requests = prepare(tx.thread);
+        tx.last_submission().port = c.port;
+        if (claimed) {
+            for (auto *busy : {&third, &c.client}) {
+                auto participant = admit(requests);
+                Claim held;
+                RouteClaims claims(participant);
+                require(participant && held.try_acquire(busy->endpoint.lock) &&
+                            requests.try_route(claims) == std::unexpected(Status::busy),
+                        "entered a contended mixed route");
+                require(tx.cq.submitted + 2 == tx.sq.tail && !tx.thread.queue.reserved &&
+                            worker.thread.phase == Phase::event &&
+                            side.thread.phase == Phase::event,
+                        "published part of an unclaimed batch");
+            }
+        }
+        apply(requests);
+        const auto first = worker.receive(c, 10).token();
+        const auto second = side.receive(c, 11).token();
+        tx.wait();
+        require(side.loop.post(back, cookie(12), payload(12)).has_value(), "second origin");
+        side.wait();
+        worker.flush();
+        const auto back_call = worker.pop(Kind::request);
+        require(back_call.source == third.id && back_call.badge == c.badge &&
+                    worker.loop.post_reply(first) == Status::ok &&
+                    worker.loop.post(forward, cookie(13), payload(13)) &&
+                    worker.loop.post_reply(back_call.token()) == Status::ok,
+                "interleaved request and replies");
+        apply(prepare(worker.thread));
+        tx.response(10, Status::ok);
+        const auto forwarded = side.pop(Kind::request);
+        require(forwarded.source == c.server.id && forwarded.badge == c.badge &&
+                    forwarded.message.op == 13,
+                "wrong prepared destination");
+        side.response(12, Status::ok);
+        require(side.loop.post_reply(second) == Status::ok &&
+                    side.loop.post_reply(forwarded.token()) == Status::ok,
+                "two reply origins");
+        apply(prepare(side.thread));
+        tx.response(11, Status::ok);
+        worker.response(13, Status::ok);
+        require(!collect_stats().in_flight, "mixed completion retained a credit");
+
+        // One free CQ credit can admit only the first destination.
+        for (u32 i = 1; i < depth; ++i)
+            require(tx.loop.post(c.memory, cookie(i), {}).has_value(), "denied port");
+        tx.flush();
+        tx.post(c, 14);
+        require(tx.loop.post(send, cookie(15), payload(15)).has_value(), "deferred destination");
+        apply(prepare(tx.thread));
+        require(tx.cq.submitted + 1 == tx.sq.tail && tx.thread.queue.reserved == 1 &&
+                    c.server.endpoint.mailbox.waiting == 1 && !third.endpoint.mailbox.waiting,
+                "mixed route exceeded completion capacity");
+        for (u32 i = 1; i < depth; ++i)
+            tx.response(i, Status::denied);
+        route(tx);
+        route(worker);
+        route(side);
+        require(respond(c.server, worker.receive(c, 14).token(), Status::ok, {}) == Status::ok &&
+                    respond(third, side.receive(c, 15).token(), Status::ok, {}) == Status::ok,
+                "retry after partial submission");
+        tx.response(14, Status::ok);
+        tx.response(15, Status::ok);
+    }
+
+    // A second entry cannot borrow the first entry's send authority.
+    tx.post(c, 16);
+    require(tx.loop.post(c.memory, cookie(17), {}).has_value(), "mixed non-port submission");
+    auto denied = prepare(tx.thread);
+    tx.last_submission().port = send;
+    {
+        auto participant = admit(denied);
+        RouteClaims claims(participant);
+        require(participant && !denied.try_route(claims) && !tx.thread.queue.reserved &&
+                    !c.server.endpoint.mailbox.waiting,
+                "unauthorized mixed route");
+    }
+    retry_ordered(denied);
+    tx.response(17, Status::denied);
+    route(worker);
+    require(respond(c.server, worker.receive(c, 16).token(), Status::ok, {}) == Status::ok,
+            "discarded valid neighbor");
+    tx.response(16, Status::ok);
+
+    // A memory grant after a claimable prefix forces an ordered retry.
+    const auto handles = count_handles();
     require(tx.loop.post(send, cookie(2), payload(2)).has_value(), "mixed send");
+    tx.post(c, 1, true);
+    auto grants = prepare(tx.thread);
+    require(!attempt(grants) && !third.endpoint.mailbox.waiting &&
+                !c.server.endpoint.mailbox.waiting && handles == count_handles() &&
+                !tx.thread.queue.reserved,
+            "grant preflight had side effects");
     {
         TaskGuard state;
-        require(PendingBatch(tx.thread).enter({EnterMode::flush, 0}, state) == Status::ok,
-                "mixed ordered send");
+        require(grants.enter(state) == Status::ok, "mixed ordered send");
         check(state);
     }
     route(worker);
@@ -1364,20 +1482,15 @@ void closed_listener() {
     tx.response(1, Status::ok);
 
     tx.post(c, 2, true);
-    PendingBatch pending(tx.thread);
+    auto pending = prepare(tx.thread);
     {
-        TaskLock::Domain::Participant participant(scheduler_lock.domain, arch::cpu(),
-                                                  pending.owners());
-        if (participant) {
-            RouteClaims claims(participant);
-            require(pending.try_route(claims, {EnterMode::flush, 0}) ==
-                            std::unexpected(Status::busy) &&
-                        participant.contains(Owners{c.client}) &&
-                        !participant.contains(Owners{c.server}),
-                    "refusal lost ownership or entered a closed target");
-        } else {
-            require(pending.owners().contains(Owners{c.server}), "refused unrelated owner");
-        }
+        auto participant = admit(pending);
+        require(bool(participant), "refused unrelated owner");
+        RouteClaims claims(participant);
+        require(pending.try_route(claims) == std::unexpected(Status::busy) &&
+                    participant.contains(Owners{c.client}) &&
+                    !participant.contains(Owners{c.server}),
+                "refusal lost ownership or entered a closed target");
     }
     require(tx.cq.submitted == 1 && !tx.thread.queue.reserved, "partial send on closure");
     release.count_down();
@@ -1403,7 +1516,7 @@ void rebound_port() {
     auto &port = *c.server.endpoint.listener;
     tx.post(c, 1, true);
     const auto handles = count_handles();
-    PendingBatch batch(tx.thread);
+    auto batch = prepare(tx.thread);
     tx.last_submission().message = payload(7);
     port.publish(false);
     require(!attempt(batch) && !tx.cq.submitted && !collect_stats().in_flight &&
@@ -1424,7 +1537,7 @@ void rebound_port() {
     // Reissue the same slot with a different badge. A valid new handle
     // in the user's ring must never authorize the frozen old generation.
     tx.post(c, 2);
-    PendingBatch stale(tx.thread);
+    auto stale = prepare(tx.thread);
     const auto i = HandleTable::index(c.port);
     require(c.client.close(c.port) == Status::ok, "release port generation");
     c.client.handles.next = i / HandleTable::width;
@@ -1452,8 +1565,10 @@ void reused_origin(bool same) {
     route(*old);
     route(rx);
     const auto stale = rx.receive(c, 1).token();
+    const auto *slot = &old->thread.queue.pending[0];
+    require(slot->token == stale, "missing initial request");
     require(rx.loop.post_reply(stale) == Status::ok, "late reply");
-    PendingBatch pending(rx.thread);
+    auto pending = prepare(rx.thread);
     old.reset();
     require(!attempt(pending) && !rx.cq.submitted, "reply followed a retired origin");
     ThreadRings fresh(owner, 0);
@@ -1466,8 +1581,8 @@ void reused_origin(bool same) {
         route(sibling);
     }
     const auto token = sibling.pop(Kind::request).token();
-    require(token != stale && !((token ^ stale) & 0xffff) && !attempt(pending) &&
-                !rx.cq.submitted && collect_stats().in_flight == 1,
+    require(token != stale && slot->token == token && !attempt(pending) && !rx.cq.submitted &&
+                collect_stats().in_flight == 1,
             "late reply completed a recycled slot");
     retry_ordered(pending);
     rx.rejected(stale, Status::denied);
@@ -1478,7 +1593,30 @@ void reused_origin(bool same) {
     fresh.response(2, Status::ok);
 }
 
-void wrong_recipient() {
+// Exercise both delivery paths without duplicating the kernel's token
+// layout. Every single-bit change must leave the outstanding call intact.
+void reply_identity() {
+    Channel c;
+    ThreadRings tx(c.client, max_threads - 1), rx(c.server, 1);
+    tx.post(c, 1);
+    route(tx);
+    route(rx);
+    const auto token = rx.receive(c, 1).token();
+    for (unsigned i = 0; i < 64; ++i) {
+        const auto altered = token ^ (u64{1} << i);
+        require(rx.loop.post_reply(altered) == Status::ok, "post altered token");
+        auto batch = prepare(rx.thread);
+        require(!attempt(batch), "accepted altered token");
+        retry_ordered(batch);
+        rx.rejected(altered, Status::denied);
+        require(tx.thread.queue.reserved == 1 && !tx.cq.tail, "lost live request");
+    }
+    require(rx.loop.post_reply(token) == Status::ok, "post original token");
+    route(rx);
+    tx.response(1, Status::ok);
+}
+
+void wrong_recipient(bool mixed) {
     Channel c;
     Process third{};
     third.life = Life::running;
@@ -1499,14 +1637,21 @@ void wrong_recipient() {
         route(tx);
         const auto token = c.server.endpoint.mailbox.queued.first->event.token();
         require(wrong.loop.post_reply(token) == Status::ok, "wrong recipient probe");
-        PendingBatch batch(wrong.thread);
+        // Duplicate slots require per-entry rejection, even while the
+        // real endpoint clears the delivery link.
+        if (mixed)
+            require(wrong.loop.post_reply(token) == Status::ok, "second wrong recipient probe");
+        auto batch = prepare(wrong.thread);
         // The wrong server must check the target before inspecting the
         // delivery field. Only the real target protects that field.
         phase.arrive_and_wait();
-        require(!attempt(batch), "accepted a different server's reply");
-        retry_ordered(batch);
+        require(attempt(batch) == mixed, "unexpected wrong recipient route");
+        if (!mixed)
+            retry_ordered(batch);
         phase.arrive_and_wait();
         wrong.rejected(token, Status::denied);
+        if (mixed)
+            wrong.rejected(token, Status::denied);
         require(rx.receive(c, i).token() == token &&
                     respond(c.server, token, Status::ok, {}) == Status::ok,
                 "lost real reply");
@@ -1518,23 +1663,26 @@ void exclusive_call(bool claimed) {
     Channel c;
     ThreadRings tx(c.client, 0), rx(c.server, 1);
     constexpr EventWait call{EnterMode::call, forever};
-    const auto invoke = [&] {
-        TaskGuard state;
-        return PendingBatch(tx.thread).enter(call, state);
-    };
+    const auto invoke = [&] { return enter(tx.thread, call); };
     const auto refuse = [&] {
         const auto before = tx.cq.submitted;
         {
-            PendingBatch batch(tx.thread);
-            TaskLock::Domain::Participant participant(scheduler_lock.domain, arch::cpu(),
-                                                      batch.owners());
+            auto batch = prepare(tx.thread, call);
+            auto participant = admit(batch);
             RouteClaims claims(participant);
-            require(!batch.try_route(claims, call), "claim took a busy ring");
+            require(!batch.try_route(claims), "claim took a busy ring");
         }
         require(invoke() == Status::busy && tx.cq.submitted == before, "accepted a busy call");
     };
     require(invoke() == Status::invalid, "empty call admitted");
     tx.post(c, 0);
+    require(enter(tx.thread, {EnterMode::call, 0}) == Status::invalid && !tx.cq.submitted,
+            "accepted a call with a finite deadline");
+    auto &first = tx.last_submission();
+    first.action = SubmissionKind::reply;
+    require(invoke() == Status::invalid && !tx.cq.submitted,
+            "accepted a reply as a synchronous request");
+    first.action = SubmissionKind::request;
     tx.flush();
     tx.post(c, 1);
     refuse(); // An older request is pending.
@@ -1548,14 +1696,13 @@ void exclusive_call(bool claimed) {
     // cannot select this waiter even when it has spare completion space.
     c.client.endpoint.signal();
     if (claimed) {
-        PendingBatch batch(tx.thread);
-        TaskLock::Domain::Participant participant(scheduler_lock.domain, arch::cpu(),
-                                                  batch.owners());
+        auto batch = prepare(tx.thread, call);
+        auto participant = admit(batch);
         RouteClaims claims(participant);
-        auto delivery = batch.try_route(claims, call);
+        auto delivery = batch.try_route(claims);
         require(delivery && delivery->action == EventAction::block && !delivery->wake,
                 "claimed synchronous route");
-        call.block(tx.thread);
+        batch.wait.block(tx.thread);
     } else {
         c.client.endpoint.notifications = 2;
         require(invoke() == Status::ok, "ordered synchronous route");
@@ -1735,11 +1882,10 @@ void rejected_grants() {
         const auto before = collect_stats();
         const auto head = tx.cq.submitted;
         {
-            TaskLock::Domain::Participant participant(scheduler_lock.domain, arch::cpu(),
-                                                      batch.owners());
+            auto participant = admit(batch);
             RouteClaims claims(participant);
             require(bool(participant), "admission refused");
-            auto exchange = batch.try_route(claims, {EnterMode::flush, 0});
+            auto exchange = batch.try_route(claims);
             require(!exchange && exchange.error() == expected, "unexpected preflight result");
         }
         const auto after = collect_stats();
@@ -1752,12 +1898,12 @@ void rejected_grants() {
     };
     const auto fallback = [](PendingBatch &batch) {
         TaskGuard state;
-        require(batch.enter({EnterMode::flush, 0}, state) == Status::ok, "ordered batch fallback");
+        require(batch.enter(state) == Status::ok, "ordered batch fallback");
     };
 
     // A failed nonblocking claim must not consume the frozen prefix.
     tx.post(c, 0, true);
-    PendingBatch busy(tx.thread);
+    auto busy = prepare(tx.thread);
     {
         Guard source(c.client.handles.lock(c.memory));
         reject(busy, Status::busy);
@@ -1779,7 +1925,7 @@ void rejected_grants() {
     // Closing a source after freezing the SQ cannot redirect a grant
     // to the new occupant of the same slot.
     tx.post(c, 8, true);
-    PendingBatch stale(tx.thread);
+    auto stale = prepare(tx.thread);
     const auto old = c.memory;
     require(c.client.try_close_memory(old) == Status::ok, "retire frozen source");
     const auto replacement = c.client.memory(1);
@@ -1803,7 +1949,7 @@ void rejected_grants() {
         if (i == 2)
             item.rights = Rights::read | Rights::write;
     }
-    PendingBatch denied(tx.thread);
+    auto denied = prepare(tx.thread);
     reject(denied, Status::denied);
     tx.sq.entries[(tx.sq.tail - 2) % depth].rights = Rights::read;
     fallback(denied);
@@ -1826,7 +1972,7 @@ void rejected_grants() {
         require(bool(c.server.memory(1)), "fill grant table");
     tx.post(c, 4, true);
     tx.post(c, 5, true);
-    PendingBatch limited_space(tx.thread);
+    auto limited_space = prepare(tx.thread);
     reject(limited_space, Status::limit);
     fallback(limited_space);
     tx.response(5, Status::limit);
@@ -2031,20 +2177,19 @@ void concurrent_port_replacement() {
     std::optional<PendingBatch> frozen;
     for (unsigned i = 0; i < rounds; ++i) {
         phase.arrive_and_wait();
-        frozen.emplace(tx.thread);
-        TaskLock::Domain::Participant reader(scheduler_lock.domain, arch::cpu(), frozen->owners());
+        frozen.emplace(prepare(tx.thread));
+        auto reader = admit(*frozen);
         require(!reader, "entered a replacing sender");
         phase.arrive_and_wait();
     }
     churn.join();
 
-    // Neither speculative prediction nor editing the user's SQ after
-    // freezing may authorize the retired generation.
+    // Editing the SQ after freezing cannot authorize a retired generation.
     tx.last_submission().port = c.port;
     require(!attempt(*frozen) && !tx.cq.submitted && !tx.thread.queue.reserved &&
                 !c.server.endpoint.mailbox.waiting && count_handles() == before.handles &&
                 collect_stats().ipc_grants == before.ipc_grants,
-            "stale prediction committed a grant");
+            "retired handle committed a grant");
     retry_ordered(*frozen);
     tx.response(1, Status::denied);
     tx.post(c, 2, true);
@@ -2070,7 +2215,7 @@ void concurrent_port_filter() {
     // A bogus port index must never read a concurrently changing record.
     const Handle wrong{(1u << 8) | (HandleTable::width + 1)};
     require(tx.loop.post(wrong, cookie(8), {}).has_value(), "submit wrong object");
-    PendingBatch batch(tx.thread);
+    auto batch = prepare(tx.thread);
     parallel_allocations = true;
     ScopeExit restore{[] { parallel_allocations = false; }};
     std::barrier phase(2);
@@ -2087,11 +2232,10 @@ void concurrent_port_filter() {
     });
     for (unsigned round = 0; round < rounds; ++round) {
         phase.arrive_and_wait();
-        TaskLock::Domain::Participant participant(scheduler_lock.domain, arch::cpu(),
-                                                  batch.owners());
+        auto participant = admit(batch);
         RouteClaims claims(participant);
-        require(bool(participant) && batch.try_route(claims, {EnterMode::flush, 0}) ==
-                                         std::unexpected(Status::unsupported),
+        require(bool(participant) &&
+                    batch.try_route(claims) == std::unexpected(Status::unsupported),
                 "wrong type reached a route");
     }
     churn.join();
@@ -2299,12 +2443,14 @@ int main() {
     for (auto reason : {Withdrawal::cancel, Withdrawal::abandon})
         for (bool dequeue : {false, true})
             withdraw_in_delivery(reason, dequeue);
-    ordered_peers();
+    crossing_peers();
     closed_listener();
     rebound_port();
     reused_origin(false);
     reused_origin(true);
-    wrong_recipient();
+    reply_identity();
+    wrong_recipient(false);
+    wrong_recipient(true);
     exclusive_call(false);
     exclusive_call(true);
     request_identity();

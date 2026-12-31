@@ -117,10 +117,15 @@ A sleeping thread stays on its original CPU's timer tree. A reply from
 another CPU can invalidate the pending timeout by clearing a tag. The
 original CPU discards the stale entry when it reaches the front.
 
-While a process is running, ordinary batches between two endpoints can
-claim those processes locally. An idle peer receives the completed batch
-directly. A busy server drains accepted requests from its mailbox later.
-A stop, device lease change or more complex delivery takes a writer
+[IPC entry](adrs/0006-async-rings.md) freezes the submitted prefix and
+wait policy once. Requests extend admission to the current port owner.
+Uniform replies use the process slot in the token to cover both parties
+in one publication. For several peers, the caller can claim each
+involved mailbox once. Both local and ordered delivery use the same
+frozen data and recheck authority before committing. A waiting peer
+receives the completed batch directly. A busy server drains accepted
+requests from its mailbox later.
+A stop, device lease change or persistent conflict takes a writer
 ticket. The writer names the affected processes and waits only for CPUs
 working on those slots. Other clients can continue exchanging messages.
 An exact system snapshot and final shutdown still cover all slots. Each

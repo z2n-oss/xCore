@@ -22,10 +22,13 @@ def require(ok, why):
 @cache
 def plan(cpus, workload):
     """Reconstruct legal batch boundaries and work from the frozen input."""
-    require(cpus in (3, 5, 7), "topology outside acceptance grid")
-    names = ("holdout_a", "holdout_b", "holdout_c")
+    names = ("holdout_a", "holdout_b", "holdout_c", "holdout_d", "holdout_e", "holdout_f")
     require(workload in names, "unknown trace")
     profile = names.index(workload) + 1
+    if profile >= 4:
+        require(cpus in (4, 6, 8), "topology outside acceptance grid")
+        return subsequent_plan(cpus, profile)
+    require(cpus in (3, 5, 7), "topology outside acceptance grid")
     lanes, turns = ((max(2, (cpus+1)//2), 173), (cpus-1, 211), (min(8, cpus+1), 257))[profile-1]
     widths = (11, 3, 15, 1, 9, 8, 6, 14, 16, 4, 12, 7, 2, 13, 5, 10)
     agents = []
@@ -53,6 +56,39 @@ def plan(cpus, workload):
                 shared += (width + 1 - i % 2) // 2
             elif i % 3 == 0:
                 shared += sum((s + turn) % 5 != 0 for s in range(width))
+        agents.append((sender, receiver, total, shared, frozenset(boundaries)))
+    return profile, turns, tuple(agents)
+
+
+def subsequent_plan(cpus, profile):
+    lanes, turns, step, shift, sizes = {
+        4: (cpus - cpus//4, 192, 1, 3, (1, 1, 1, 2, 1, 3, 2, 1, 1, 1, 4, 1, 2, 5, 1, 16)),
+        5: (cpus//2 + 1, 224, 5, 7, (16, 9, 12, 16, 15, 8, 6, 4, 11, 14, 12, 3, 16, 10, 13, 7)),
+        6: (cpus, 256, 1, 2, (3, 2, 1, 1, 2, 3, 1, 2, 12, 13, 14, 16, 15, 12, 15, 16)),
+    }[profile]
+    agents = []
+    for i in range(lanes):
+        if profile == 4:
+            sender = i + 1
+            receiver = (sender + cpus//2) % cpus
+        elif profile == 5:
+            sender, receiver = i, (cpus-1-i if i % 2 else i)
+        else:
+            sender, receiver = (i+1) % cpus, (i-1) % cpus
+        total = shared = 0
+        boundaries = {0}
+        for turn in range(turns):
+            width = sizes[(step*turn + shift*i) % 16]
+            total += width
+            boundaries.add(total)
+            if profile == 4:
+                shared += width if turn//8 % 4 == -i % 4 else 0
+            elif profile == 5:
+                shared += sum(s//4 % 2 == (turn//7 + i) % 2 for s in range(width))
+            elif width < 12:
+                shared += width if turn//16 % 3 == -i % 3 else 0
+            else:
+                shared += width - len(range((-turn-i) % 3, width, 3))
         agents.append((sender, receiver, total, shared, frozenset(boundaries)))
     return profile, turns, tuple(agents)
 

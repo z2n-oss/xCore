@@ -4,7 +4,7 @@
 
 ### Added
 
-- Three IPC traces vary batch widths and destination sharing. The [acceptance study](docs/benchmarks/coordination/acceptance.md) includes client progress, fairness and per-lane tails.
+- Six IPC traces vary batch widths, CPU placement and destination sharing. The [acceptance study](docs/benchmarks/coordination/acceptance.md) includes client progress, fairness and per-lane tails.
 - `lifegroup` times concurrent creation and retirement in one process per CPU. `dispatch transfer` checks TLS and placement on every leg of a timed migration.
 - Scheduler diagnostics count additional process scopes covered by an ordered operation. Analysis tools can still read the original per-CPU drain report.
 - `sysbench base` checks actual FS changes against unchanged pointers. `sysbench threadlife` and `sysbench thread_remote` measure creation, first user entry and join. `tls` isolates user access to the thread pointer and rings.
@@ -83,6 +83,9 @@
 
 ### Changed
 
+- IPC uses the current port binding for requests and a process slot in the reply token for replies. Both delivery paths use the same frozen submission prefix and wait policy. Contended operations have one bounded retry loop.
+
+- Multi-destination IPC can claim each mailbox once and share the ordered delivery loop. A conflict releases the claims before retrying.
 - Ordered scheduling uses the existing blocking ticket queue. The lock profiler emits `XCSCOPE` records. The archive reader retains both earlier layouts and tracks the slowest worker's progress beside aggregate throughput.
 - [Architecture review](docs/adrs/0011-simplicity.md) now includes independent validation workloads, isolated comparisons of added mechanisms and a deletion review at each stage.
 - Scheduling and lifecycle changes drain only the affected process slots. Unrelated IPC, address waits and timeout delivery can continue. Shared word wakes verify the entire selected prefix before waking anyone.

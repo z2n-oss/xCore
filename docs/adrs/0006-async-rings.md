@@ -34,9 +34,14 @@ cookie nor a recycled ring slot identifies a request. A failed validation
 returns the same ticket as a successful reply. A partial flush reports
 backpressure even if an older completion is ready.
 
-Copy entries into kernel-owned state before acting on them. Check the distance
-between monotonic producer and consumer indices and validate capabilities and
-message lengths. Reserve completion space before accepting a request. Give
+[Freeze the prefix](../../kernel/ipc/route.hpp) and its wait policy as
+one operation. Reject an invalid producer distance, call shape or call
+timeout before entering admission. Classification covers the immutable
+entries in per-CPU scratch. Reuse it across retries. Individual malformed
+entries still produce their own ordered errors. A failed attempt may
+lose a port binding, handle generation, request, receiver or credit.
+Recheck those under the new claims. Never reread the user's submissions
+on fallback. Reserve completion space before accepting a request. Give
 the receiver one reply token bound to the targeted process. A service restart
 rebinds the endpoint, completes old requests with a peer error and invalidates
 old reply tokens. Waiting times out independently of the pending request.
@@ -59,6 +64,16 @@ response wakes the thread. This avoids copying unrelated arrivals into a
 second queue and losing attachments when a client changes modes. A call to
 the same process needs a waiting receiver to avoid a self-deadlock.
 
+A reply token is opaque to user space. The [kernel](../../kernel/ipc/ipc.cpp)
+packs the process slot, thread slot and reply credit below a sequence
+private to the permanent thread slot. The current limits need 5, 7
+and 4 bits, leaving 48 bits for the sequence. Refuse exhaustion before
+wrap. The low fields identify what to protect. After admission, match
+the published owner before touching thread state. Under the claims,
+match the entire token and the target and require that delivery has
+completed. These checks handle a late reply across thread or process
+reuse and preserve the original request if any field is wrong.
+
 A submission can also carry a reply. Successful replies publish directly
 to the original caller's reserved completion. A rejected reply produces a
 local event with the token and error. The submitter needs room for that
@@ -72,8 +87,25 @@ address spaces or polling for new work. Both directions can make progress
 while unrelated endpoints exchange batches. If the server is busy, the
 sender's reserved slots also own the queued records. Receiving a request
 releases its delivery slot but keeps its token active. A fallback reuses
-the same frozen submissions. It covers multiple destinations,
-mixed event classes, rejected entries and contention beyond the limit.
+the same frozen submissions.
+
+A prefix containing several destinations or both requests and replies
+can instead claim a set. Protect the caller and then each distinct peer
+before committing any entry. Release all claims on conflict. Reserve
+at most one peer per submission in a bounded stack array of scoped
+owners. Resolve each port under the caller's protection. Recheck its
+binding after extending the process set. This pins the binding through
+the shared per-entry delivery loop. A reply needs both origin and server
+claims even if an earlier submission named the same origin. Check the
+recipient before reading the delivery link that it protects. Wake each
+completed waiter with the result published. The caller's claim spans
+the final block decision, including a partially accepted prefix.
+
+A grant in a multi-destination or mixed-action prefix requires the
+ordered writer. Same-port requests can use the grant transaction below.
+Ordered delivery also handles unavailable peers, withdrawn entries,
+special kernel events and persistent contention. It uses the same
+per-entry results and completion credit rules.
 See the [handoff ordering](0005-smp-transitions.md) for CPU ownership.
 
 Requests to one peer may mix ordinary messages and memory grants. Under

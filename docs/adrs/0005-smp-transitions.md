@@ -134,16 +134,24 @@ set protects the slots again. Only a pin or renewed identity and lifetime
 checks can establish that a previous object is still there. Service
 translation requests while waiting for tickets or draining participants.
 
-A batch to one peer can claim the two processes with nonblocking attempts
-under their joint coverage. Each claim covers the mailbox, the list of receivers,
+Begin request admission with the caller. Resolve the port, extend to
+its destination and recheck the binding before accessing peer state.
+A uniform reply has a [token naming the origin slot](0006-async-rings.md).
+Publish both process bits at once, then check directory membership.
+Neither direction needs a record of the previous client.
+Claim the two processes without blocking under their joint coverage.
+A mixed prefix can extend this set once per distinct peer. Every
+extension and claim must succeed before the first delivery.
+Each claim covers the mailbox, the list of receivers,
 reply credits and blocked receivers. A local
 exchange can transfer one assignment directly. A cross-CPU exchange posts
 a complete slot to its owner, who can run it immediately. Order the saved
 registers, credits and deadline removal before publication. If allowed
 by affinity, a service can stay with its client when there is no backlog.
 A failed attempt reuses the frozen ring
-prefix for general delivery. Admission retries are bounded, service TLB
-requests between attempts and eventually join the ordered queue.
+prefix for general delivery. A [single limit](../benchmarks/coordination/simplification.md)
+bounds refusals and conflicting claims together. Service TLB requests
+between attempts. Persistent contention joins the ordered queue.
 
 A per-process VM lock protects address ranges, page-table edits and
 re-entry. A caller needing both locks takes the VM lock first. A thread

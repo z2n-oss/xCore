@@ -10,7 +10,7 @@ inline constexpr auto holdout_fields =
     "worst_lane_p99,max_tsc";
 
 inline auto holdout_sample(std::string_view text, unsigned cpus, char profile) {
-    require(cpus >= 2 && cpus <= holdout::capacity && profile >= 'a' && profile <= 'c',
+    require(cpus >= 2 && cpus <= holdout::capacity && profile >= 'a' && profile <= 'f',
             "invalid holdout inputs");
     const holdout::Trace trace{unsigned(profile - 'a' + 1), cpus};
     uint64_t count{}, shared{}, busy{}, worst{}, maximum{};

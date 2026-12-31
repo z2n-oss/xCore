@@ -408,3 +408,118 @@ publication is complete and no wake is pending. Compare the intrusive
 list of active requests against a target-owned index of origin credits.
 Test both in isolation and together. Keep admission and endpoint
 changes independently reversible.
+
+## Independent placement and traffic
+
+The second study had a sealed input design with SHA-256
+`0dd2451988c424a6c92d6e9ceca94304652de74785489db67a0e47380982a1a6`.
+Freeze the kernels before opening the workload. Use KVM, the same q35
+machine and firmware, and the first 4, 6 and 8 logical CPUs from
+`2 6 8 3 10 4 0 9`. CPUs 2 and 3 share a host core. CPUs 8 and 9
+share another. Use the existing per-client completion, identity,
+deadline and resource checks. Keep lone busy responses visible.
+The [trace generator](../../../user/bench/ipc/holdout_trace.hpp) and
+[host decoder](../../../scripts/holdout.py) independently compute the
+placements and offered work. A particular input gives every lane the
+same amount of work.
+
+| Workload | Turns per lane | Requests per lane | Distribution |
+| --- | ---: | ---: | --- |
+| [D](independent/holdout_d.csv) | 192 | 516 | Mainly small batches, rotating the group using the shared listener |
+| [E](independent/holdout_e.csv) | 224 | 2,408 | Large batches with alternating groups of four destinations |
+| [F](independent/holdout_f.csv) | 256 | 2,048 | Different offsets into alternating narrow and wide phases |
+
+Use the [comparison procedure](../stabilization/README.md#comparing-two-builds)
+with the following arguments. Preserve capture order. The release study
+records nine invocations after one warmup in each of four boot orders.
+Only the first order adds three invocations of each lock profile.
+
+```sh
+python3 scripts/compare.py "$@" --pin 2 6 8 3 10 4 0 9 --cpus 4 6 8 \
+  --tags a b c d --timings holdout_d holdout_e holdout_f \
+  --locks holdout_d holdout_e holdout_f
+python3 scripts/summarize.py "$@" --export "$output"
+```
+
+| Capture in order | Mechanism |
+| --- | --- |
+| checkprev | Accepted preceding scoped writer |
+| checkmix | Frozen C2 candidate minimalset |
+| checkflat | Keyloop without group admission |
+| checkfifo | Separate voluntary FIFO turn on minimalset |
+| checkshort | End peer ownership after delivery if there is no pending wake |
+| checkindex | Target-owned occupancy bits for each origin and credit |
+| checksplit | Both endpoint changes together |
+
+The final three captures test C4 mechanisms on the frozen C2 candidate.
+The C4 screen uses the same inputs and has no effect on C2 selection.
+Compare those mechanisms to checkmix in isolation. Keep zero early
+progress, individual pair directions and the strongest eligible control
+for every metric. Do not combine the metrics into a score.
+
+### Decision and remaining costs
+
+All 315 boots passed, including the resource and per-lane checks.
+The C++ trace and Python reconstruction agreed for 9,984 batches
+and 72,984 requests across the nine inputs. Offline replay produced
+the same tables. The raw manifest has SHA-256
+`866366c771684bfd7b5f30fceed725746f6d3e00e2bdebb9be93d65d4d419c74`.
+The sealed program omits the later defensive check for a zero
+duration before printing. That check is after measurement. All seven
+captures share the exact same guest program and host drivers. The
+integrated release kernel matches checkmix byte for byte.
+
+[Pooled changes and wins](independent/holdout_pairs.csv) below compare
+checkmix with checkprev in CPU order 4, 6 and 8. Percentages express the
+change in the raw metric. Parentheses count favorable boot medians out
+of four.
+
+| Trace | Rate | Batch p99 | Minimum progress before the first finisher |
+| --- | --- | --- | --- |
+| D | +1% (2), +4% (3), +6% (4) | +2% (3), −10% (3), −6% (3) | −1% (1), +3% (3), within 1% (2) |
+| E | +7% (4), +10% (3), +6% (3) | +12% (2), +11% (2), +8% (1) | −3% (0), −20% (0), −17% (0) |
+| F | +13% (4), +7% (3), +8% (4) | −15% (4), −7% (3), −55% (4) | −8% (0), −7% (1), −55% (0) |
+
+Keep checkmix as the coordination checkpoint. It removes a global
+writer from mixed delivery while preserving the same commit loop.
+On eight-CPU E the [writer](independent/locks.csv) went from 4,482
+acquisitions to 1,226, with 13.9 million wait ticks falling to 1.1
+million. This comes with 69,581 failed route attempts against 3,361.
+The rate rose from 1.97 to 2.10 million. The simpler checkflat reached
+1.95 million with 5,479 writer acquisitions and 19.7 million wait
+ticks. Keeping the writer everywhere would restore the serialization
+that the mixed workload exposed.
+
+The data confirm a scheduling cost. Faster uncontended clients finish
+before a colocated peer has received comparable CPU time. On eight-CPU
+F the pooled p99 fell from 307,588 to 139,118 while the worst lane
+rose from 710,823 to 780,405. Checkfifo addressed that lane in every
+pair, down to 84,355 with 70% early progress. It also dropped the rate
+from 1.77 to 1.61 million. On E at eight CPUs it cut the worst lane
+from 199,124 to 52,576 at a 13% rate cost against checkmix. This
+matches the earlier [regular-load penalty](#regular-workloads-and-handoffs).
+Keep that alternative as a reference. Track the per-lane regression
+and the four-CPU mixed p99 across the capacity work. Revisit dispatch
+fairness independently of the IPC API.
+
+Shortening the claim or replacing the active list did improve some
+outcomes. For instance checkindex raised E throughput at eight CPUs
+by 5% while reducing p99 by 14% against checkmix. But on eight-CPU
+F it raised p99 by 80% in the pooled data, losing all four pairs.
+Checkshort also lost all four pairs there. A bitmap per destination
+sized for every possible origin also couples endpoint memory to system
+capacity. Keep these trials archived. Preserve the active list with
+storage proportional to live requests.
+
+### C2 deletion review
+
+Remove the prediction and conditional writer acquisition. The
+ordinary contiguous batch still publishes its tail once. A single
+budget covers refusals and claim conflicts. Decode each offered
+prefix once, keeping completion credit checks and accepted-entry
+semantics common. Do not ship the role order policies, an array of
+cached destinations, a second polling threshold, a CPU turn counter
+or a special queue copy. Keep the idle poll, direct transfer and
+general copy loop with their [isolated measurements](simplification.md).
+The [next architectural change](../../plans/concurrency.md) must
+replace the fixed process mask and packed reply scope.

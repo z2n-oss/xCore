@@ -88,7 +88,7 @@ Keep failure evidence and retest the repair before measuring again.
   faults and collection. Measure coordination separately from VM, route,
   handle and word locks. Identify hidden scans and cache lines that writers
   share despite independent targets.
-- [ ] **C2. Coordination candidates.** Compare the current gate with scoped
+- [x] **C2. Coordination candidates.** Compare the current gate with scoped
   admission, owner-directed posts and deferred retirement. Define a protocol
   for unpublishing an endpoint or task, rejecting new references, resolving
   in-flight work and reusing stable slots. Establish a single linearization
@@ -328,7 +328,8 @@ the ordinary final drain on every idle path.
 | C2 verification and C4 preparation | [702 KVM boots](../benchmarks/coordination/simplification.md#rejecting-invalid-input-once) isolated the freeze boundary and copy implementation. Four-CPU pair throughput and service tails need follow-up. An [injected supervisor delay](../verification.md#fork-and-supervisor-progress) reproduced transient process slot pressure on both kernels. The revised guest passed both delayed runs, the normal volume test and six runs alongside four spinners. A prior 64-run spinner job hit the outer 180-second deadline after 38 complete runs. |
 | C2 independent validation | [900 screening boots](../benchmarks/coordination/simplification.md#work-on-each-attempt), 480 confirmation boots and [225 independent boots](../benchmarks/coordination/acceptance.md) exposed a repeatable mixed-destination loss. A further 168 boots separate writer fallback and endpoint contention. Keep the candidate open. Both guest drivers passed the warmed snapshot check on the revised reporting code. The 154-file lint pass, isolated compilation of 110 headers, 16 script tests and the historical artifact check passed. |
 | C2 group claims and runnable peers | [1,923 KVM boots](../benchmarks/coordination/acceptance.md#order-of-endpoint-acquisition) separate claim order, rotation and ordinary workload costs. Preserve single-destination publication. An extra CPU-local flag reduced switches but lost four-CPU mixed p99 in every pair. Keep the burst fairness issue visible for C3 and C6. |
+| C2 | The [independent workload](../benchmarks/coordination/acceptance.md#decision-and-remaining-costs) passed 315 KVM boots and offline replay. The C2 release kernel matches the selected bytes. Eight integrated checks, 17 script tests, 110 standalone headers, 154 lint entries and 30,969 historical metric rows passed. IPC, scheduling and quiescence passed TSan, ASan, UBSan and leak checks. Keep per-lane fairness and mixed p99 open. |
 
 ## Agent handoff
 
-Confirm frozen minimalset, check group rollback and run a new independent study. Compare C4 peer release and target-owned request indexes separately. Continue with C3 lifetime, T3 and T4.
+P0 capacity work precedes C3 and all further small-scale tuning. Preserve the C2 controls. Remove process and thread cardinality from admission, identity, IPC, lifecycle and user management before extending retirement experiments.

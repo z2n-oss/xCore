@@ -52,6 +52,27 @@ class Holdout(unittest.TestCase):
                     widths = {b-a for a, b in zip(ordered, ordered[1:])}
                     self.assertEqual(widths, set(range(1, 17)))
 
+    def test_independent_inputs(self):
+        # Frozen workload totals for the 4, 6 and 8 CPU placements.
+        cases = {
+            "d": (192, 516, (3, 5, 6), (342, 588, 684)),
+            "e": (224, 2408, (3, 4, 5), (3624, 4832, 6040)),
+            "f": (256, 2048, (4, 6, 8), (5151, 7712, 10287)),
+        }
+        for suffix, (turns, messages, counts, totals) in cases.items():
+            workload = "holdout_" + suffix
+            for cpus, count, shared in zip((4, 6, 8), counts, totals, strict=True):
+                _, rounds, lanes = holdout.plan(cpus, workload)
+                self.assertEqual((rounds, len(lanes)), (turns, count))
+                self.assertEqual(sum(lane[3] for lane in lanes), shared)
+                for client, server, completed, offered, boundaries in lanes:
+                    self.assertEqual(completed, messages)
+                    self.assertEqual(len(boundaries), turns + 1)
+                    self.assertLess(max(client, server), cpus)
+                    self.assertTrue(0 < offered < completed)
+            with self.assertRaisesRegex(ValueError, "topology"):
+                holdout.plan(5, workload)
+
     def test_corrupt_warmup_or_profile(self):
         for old, new in [
                 ("client=1", "client=0"), ("server=1", "server=2"), ("lane=1", "lane=0"),

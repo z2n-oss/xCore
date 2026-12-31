@@ -59,7 +59,7 @@ struct Exchange {
     EventAction action;
 };
 
-enum class BatchKind : u8 { ordered, requests, grants, replies };
+enum class BatchKind : u8 { individual, requests, grants, replies };
 
 // A frozen prefix of this CPU's submission scratch space. Validation is
 // reused when an opportunistic handoff falls back to ordered admission.
@@ -67,21 +67,23 @@ class PendingBatch {
     Thread &caller_;
     const abi::Submission *items_;
     u64 head_;
-    Owners owners_;
-    u8 count_;
-    BatchKind kind_{BatchKind::ordered};
+    u32 count_;
+    BatchKind kind_;
 
-    [[nodiscard]] bool accepts(EventWait wait) const;
+    [[nodiscard]] EventAction apply(u32 consumed = 0);
+    [[nodiscard]] Result<Exchange> try_group(RouteClaims &claims);
+
+    PendingBatch(Thread &caller, const abi::Submission *items, u64 head, u32 count, BatchKind kind,
+                 EventWait intent);
 
   public:
-    explicit PendingBatch(Thread &thread);
+    const Owners owners;
+    const EventWait wait;
 
-    bool transferable() const { return !count_ || kind_ != BatchKind::ordered; }
+    [[nodiscard]] static Result<PendingBatch> freeze(Thread &caller, EventWait wait);
 
-    [[nodiscard]] Owners owners() const { return owners_; }
-
-    [[nodiscard]] Result<Exchange> try_route(RouteClaims &claims, EventWait wait);
-    [[nodiscard]] Status enter(EventWait wait, TaskGuard &state);
+    [[nodiscard]] Result<Exchange> try_route(RouteClaims &claims);
+    [[nodiscard]] Status enter(TaskGuard &state);
 };
 
 void pump(Process &process, TaskGuard &state);

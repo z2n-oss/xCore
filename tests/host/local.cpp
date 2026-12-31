@@ -491,23 +491,29 @@ void replacement() {
     require(!Cpu::load_hint(0), "stale replacement credit");
 }
 
-void stale_prediction() {
+void bounded_admission() {
     using namespace kernel;
     auto &domain = scheduler_lock.domain;
-    const auto caller = Owners::slot(0), stale = Owners::slot(1), target = Owners::slot(2);
-    domain.close(stale, {}, [](bool) { require(false, "unexpected active reader"); });
+    const auto caller = Owners::slot(0), target = Owners::slot(1), closed = Owners::slot(2);
+    const auto idle = [](bool) { require(false, "leaked participant"); };
+    domain.close(closed, {}, idle);
     unsigned calls{};
-    auto outcome = sched::participate(
-        sched::Cpu::local(), caller,
-        [&](auto &row) -> Result<> {
-            ++calls;
-            require(row.contains(caller) && !row.contains(stale) && row.extend(target),
-                    "prediction displaced mandatory owner");
-            return {};
-        },
-        stale);
+    auto outcome = sched::participate(sched::Cpu::local(), caller, [&](auto &row) -> Result<> {
+        require(row.contains(caller) && !row.contains(closed) && !row.contains(target) &&
+                    !row.extend(closed) && row.extend(target),
+                "unrelated closure or claim survived retry");
+        if (++calls == 1)
+            return std::unexpected(Status::busy);
+        return {};
+    });
+    require(outcome && calls == 2, "failed to retry a busy exchange");
+    auto refused = sched::participate(sched::Cpu::local(), closed, [&](auto &) -> Result<> {
+        ++calls;
+        return {};
+    });
+    require(refused == std::unexpected(Status::busy) && calls == 2, "entered a closed owner");
+    domain.close(Owners::all(), closed, idle);
     domain.open();
-    require(outcome && calls == 1, "stale prediction blocked independent target");
 }
 
 void ordered_bucket() {
@@ -615,7 +621,7 @@ int main() {
     signals();
     deadlines();
     word_waiters();
-    stale_prediction();
+    bounded_admission();
     ordered_bucket();
     replacement();
     publication();

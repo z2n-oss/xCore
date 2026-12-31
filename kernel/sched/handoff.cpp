@@ -45,22 +45,17 @@ Resume transfer(const Exchange &transaction, RouteClaims &claims, EventWait wait
     return after_block(local, assignment, Idle::poll);
 }
 
-Result<Resume> try_handoff(PendingBatch &batch, EventWait wait, arch::Frame &frame, Cpu &local) {
-    if (!batch.transferable())
-        return std::unexpected(Status::unsupported);
-    return participate(
-        local, Owners{*local.current->process},
-        [&](auto &participant) -> Result<Resume> {
-            local.admit();
-            if (local.changes.pending())
-                return std::unexpected(Status::unsupported);
-            RouteClaims claims(participant);
-            auto transaction = batch.try_route(claims, wait);
-            if (!transaction)
-                return std::unexpected(transaction.error());
-            return transfer(*transaction, claims, wait, frame, local);
-        },
-        batch.owners());
+Result<Resume> try_handoff(PendingBatch &batch, arch::Frame &frame, Cpu &local) {
+    return participate(local, batch.owners, [&](auto &participant) -> Result<Resume> {
+        local.admit();
+        if (local.changes.pending())
+            return std::unexpected(Status::unsupported);
+        RouteClaims claims(participant);
+        auto transaction = batch.try_route(claims);
+        if (!transaction)
+            return std::unexpected(transaction.error());
+        return transfer(*transaction, claims, batch.wait, frame, local);
+    });
 }
 
 } // namespace
@@ -76,12 +71,16 @@ Resume enter_ipc(arch::Frame &frame, Cpu &local) {
         return Resume::ready(frame);
     // Freeze user input once. A failed preflight releases every claim
     // before handing the very same prefix to ordered delivery.
-    PendingBatch batch(caller);
-    if (auto switched = try_handoff(batch, wait, frame, local))
+    auto batch = PendingBatch::freeze(caller, wait);
+    if (!batch) {
+        frame.rax = result(batch.error());
+        return Resume::ready(frame);
+    }
+    if (auto switched = try_handoff(*batch, frame, local))
         return *switched;
     auto &process = *caller.process;
     SwitchLocks locks;
-    frame.rax = result(batch.enter(wait, locks.tasks));
+    frame.rax = result(batch->enter(locks.tasks));
     return finish_call(local, frame, process, locks);
 }
 } // namespace kernel::sched

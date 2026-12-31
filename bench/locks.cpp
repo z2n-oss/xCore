@@ -66,7 +66,7 @@ int main(int argc, char **argv) try {
     const bool acceptance = workload.starts_with("holdout_");
     std::string before;
     if (acceptance) {
-        require(workload.size() == 9 && workload.back() >= 'a' && workload.back() <= 'c',
+        require(workload.size() == 9 && workload.back() >= 'a' && workload.back() <= 'f',
                 "unknown holdout");
     }
     for (unsigned round = 0; round < 3; ++round) {
