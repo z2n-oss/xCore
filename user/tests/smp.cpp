@@ -15,7 +15,7 @@ struct LocalTrace {
 };
 
 constinit thread_local volatile u64 marker = 0x11223344;
-alignas(256) constinit thread_local volatile u8 payload[page_size + 73]{};
+alignas(2 * page_size) constinit thread_local volatile u8 payload[page_size + 73]{};
 thread_local LocalTrace trace{};
 
 struct Group;
@@ -66,8 +66,8 @@ i32 worker(void *argument) {
     lane.ring = detail::address(current_rings().submissions);
     const auto valid = cpu() == id && affinity() == (1ull << id) &&
                        detail::address(__builtin_thread_pointer()) == lane.tp &&
-                       detail::address(payload) % 256 == 0 && !payload[page_size + 72] &&
-                       marker == 0x11223344 && !trace.value;
+                       detail::address(payload) % (2 * page_size) == 0 &&
+                       !payload[page_size + 72] && marker == 0x11223344 && !trace.value;
     marker = 4000 + id;
     trace.value = 5000 + id;
     payload[page_size + 72] = u8(id + 1);

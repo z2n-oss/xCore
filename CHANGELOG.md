@@ -107,6 +107,8 @@
 
 ### Fixed
 
+- Relocating a PIE or shared object preserves the alignment residue of its TLS template even when it needs more alignment than the load segments.
+
 - tmpfs constructs typed replies in place and compares bounded names inline. Reusing a file slot cannot leak an old suffix into the response.
 
 - Release images use an explicit link order for the EFI adapter and native interpreter so filesystem enumeration cannot change their contents.

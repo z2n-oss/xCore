@@ -167,6 +167,22 @@ void tables() {
 }
 
 void storage() {
+    Fixture fixture;
+    auto &segment = fixture.segments()[4];
+    segment.align = 2 * page_size;
+    Image image;
+    check(image.parse_user(fixture.file()) && image.alignment() == segment.align,
+          "placement preserves over-aligned TLS");
+    xc::link::Layout linked, loaded;
+    u64 fixed{}, moved{};
+    check(linked.add(tls_image(image, 0), fixed) &&
+              loaded.add(tls_image(image, image.alignment()), moved) && fixed == moved &&
+              (-moved % segment.align) == segment.vaddr % segment.align,
+          "load bias preserves local-exec TLS offsets");
+    segment.memsz = segment.filesz = 0;
+    check(image.parse_user(fixture.file()) && image.alignment() == page_size,
+          "empty TLS leaves placement unchanged");
+
     xc::link::Layout layout;
     u64 offset = 0;
     check(layout.add({0x1040, 8, 48, 64}, offset) && offset == 64, "main thread block");

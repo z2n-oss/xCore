@@ -73,7 +73,11 @@ The [VM records](../../include/xc/abi.hpp) use byte lengths, offsets and
 addresses in 4 KiB units. Address zero selects placement. An exact address
 must be free. A mapping may request a power-of-two alignment and a page-aligned
 residue within it. This lets a loader preserve the congruence of the load
-bias. The native constructor for a memory object takes a page count.
+bias. For a nonempty TLS segment, both loaders also align the bias to
+`PT_TLS.p_align`. The template can begin at a nonzero offset within that
+alignment. Retaining that offset lets the CRT reproduce the linker's
+negative offsets from FS. An empty segment adds no placement constraint.
+The native constructor for a memory object takes a page count.
 
 Use [Mapping](../../include/xc/objects.hpp) for whole-range ownership.
 Release ownership to manage separate pieces with map_range, protect_range,

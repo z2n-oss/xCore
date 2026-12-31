@@ -77,3 +77,11 @@ candidates, their inputs, and any unresolved losses.
   use the selected by-value ID. Keep FSGSBASE on capable systems.
   Both feature modes passed KVM SMP. Preserve the masked image and
   isolate the remaining overhead of forced shared wakes in C2.
+
+- ELF alignment prerequisite. A relocated local-exec template with 8 KiB
+  alignment and a 4 KiB bias reproduced a 4 KiB displacement between the
+  linked and computed offsets. Include nonempty TLS alignment in the shared
+  ELF image plan. The SMP test now links a PIE with 4 KiB load segments and
+  an 8 KiB TLS alignment. Its template starts at residue 4 KiB. The host
+  contract passed in release, TSan and ASan with UBSan and leak detection.
+  KVM loader and eight-CPU SMP passed.

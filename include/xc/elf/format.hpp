@@ -94,6 +94,10 @@ class Image {
             } else if (s.type == Segment::tls) {
                 if (role == Role::kernel || tls_ || s.align >= limit)
                     return false;
+                // The CRT computes the static TLS block from the relocated
+                // template address. Preserve its link-time alignment residue.
+                if (s.memsz)
+                    alignment_ = max(alignment_, s.align);
                 tls_ = &s;
             } else if (s.type == Segment::relro) {
                 if (relro_)
