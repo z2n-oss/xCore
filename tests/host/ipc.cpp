@@ -173,16 +173,10 @@ Result<u64> Space::map(const MapRequest &, RegionRef pin, Access maximum) {
 }
 } // namespace vm
 
-bool take_interrupt(Process &, Event &) {
-    return false;
-}
+void check_devices(unsigned &budget, const std::atomic<unsigned> &pages);
 
 bool take_lifecycle(Event &) {
     return false;
-}
-
-void release_device(Device &, Process &, Handle) {
-    panic("unexpected device");
 }
 
 void Thread::block(Phase reason, u64 timeout, unsigned) {
@@ -2698,6 +2692,7 @@ void concurrent_routes() {
 } // namespace
 
 int main() {
+    kernel::check_devices(remaining_pages, metadata_pages);
     reuse_submissions();
     service_pressure();
     direct_delivery();

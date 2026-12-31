@@ -85,6 +85,7 @@
 
 ### Changed
 
+- Device records grow with live grants. A failed claim releases both the hardware reservation and any private storage before returning.
 - Capability handles preserve a 64-bit slot and generation across grants, fork and interrupt delivery. Handle tables and port storage grow on demand.
 - Ordered admission closes individual object gates, gathers arbitrary numbers of owners and checks only active CPU rows. A large shared wake can use ordered admission without a fixed process mask.
 - Task IDs carry an independent generation in the high word. The supervisor tracks active children by full PID in a growing ordered index. Shell control, fork, join, cancellation and event sources use the complete 64-bit identity.

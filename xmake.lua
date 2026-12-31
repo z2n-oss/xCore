@@ -104,7 +104,7 @@ target_end()
 host_tool("ipc-contracts", "tests/host/ipc.cpp")
     add_includedirs("kernel")
     add_files("kernel/ipc/ipc.cpp", "kernel/cap/objects.cpp", "kernel/cap/table.cpp",
-              "kernel/vm/region.cpp")
+              "kernel/vm/region.cpp", "kernel/device/devices.cpp", "tests/host/devices.cpp")
     add_tests("ipc")
 target_end()
 

@@ -1,14 +1,16 @@
 #include "device.hpp"
 #include "ipc/route.hpp"
 #include "task/process.hpp"
+#include "vm/metadata.hpp"
 
 namespace kernel {
 using namespace xc::abi;
 
 namespace {
-constexpr unsigned device_count = 64;
-Device devices[device_count];
-Slots<device_count> available;
+// The ordered writer owns both reservations and device references.
+// Every live capability pins its device and the containing slab.
+using Devices = vm::MetadataPool<Device>;
+constinit Devices::LocalPool objects;
 Device *lines[arch::irq_count];
 u32 pins;
 u64 ports[65536 / 64];
@@ -41,8 +43,7 @@ bool reserve(const Resource &range) {
     });
 }
 
-void relinquish(Device &device) {
-    const auto &range = device.range;
+void relinquish(const Resource &range) {
     if (range.kind == Object::interrupt) {
         pins &= ~(1u << arch::irq_pin(range.first));
         lines[range.first] = nullptr;
@@ -52,7 +53,6 @@ void relinquish(Device &device) {
             return true;
         });
     }
-    available.give(&device - devices);
 }
 } // namespace
 
@@ -65,21 +65,19 @@ Result<Handle> Process::claim(const Resource &range) {
                range.count > 65536 - range.first) {
         return std::unexpected(Status::invalid);
     }
-    const auto id = available.take();
-    if (id == device_count)
-        return std::unexpected(Status::limit);
-    ScopeExit slot{[&] { available.give(id); }};
     if (!reserve(range))
         return std::unexpected(Status::conflict);
-    slot.release();
-    auto &device = kernel::devices[id];
-    device = {range, 0, nullptr, {}};
-    ScopeExit reservation{[&] { relinquish(device); }};
-    if (range.kind == Object::interrupt)
-        lines[range.first] = &device;
-    auto handle = grant(device);
+    ScopeExit reservation{[&] { relinquish(range); }};
+    auto device = objects.take();
+    if (!device)
+        return std::unexpected(Status::no_memory);
+    device->range = range;
+    auto handle = grant(*device);
     if (!handle)
         return std::unexpected(handle.error());
+    if (range.kind == Object::interrupt)
+        lines[range.first] = device.get();
+    (void)device.release();
     reservation.release();
     return handle;
 }
@@ -130,8 +128,10 @@ void release_device(Device &device, Process &p, Handle handle) {
         device.owner = nullptr;
         device.lease = {};
     }
-    if (!--device.refs)
-        relinquish(device);
+    if (!--device.refs) {
+        relinquish(device.range);
+        Devices::put(&device);
+    }
 }
 
 void interrupt(unsigned line, TaskGuard &state) {

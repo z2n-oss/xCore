@@ -107,6 +107,8 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.2** The old 32-bit exclusion set has been removed. Each CPU publishes its active object keys. The ordered writer groups gate closures before scanning the CPU rows. Local entry is bounded by a submission prefix. Teardown and ordered wake do not share that bound. Host tests cover a sparse set of 2,049 simultaneous closures, a late reader, a refused extension at the local bound and reopening. The quiescence, local and IPC checks passed under TSan, ASan, UBSan and leak checking. KVM requests, services, SMP and volume passed. Stable gate placement moves to the registry with process allocation in P0.3.
 
+**P0.4 device inventory** The audit found a separate 64-device pool. Replaced it with writer-owned metadata slabs. The integrated IPC contract exercises 304 live devices, overlapping ranges, sparse returns, IRQ alias rejection and rollback under quota and allocation failure. The host check and KVM service recovery passed.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -115,4 +117,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes intrusive scheduling structures and active deadlines, then task allocation. C2 and the identity checkpoint remain the comparison points for admission.
+Next work includes active deadline and scheduling queues for P0.3. Processor routing still has a separate legacy pin bound to remove with topology discovery.
