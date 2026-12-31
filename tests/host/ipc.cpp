@@ -61,6 +61,7 @@ u64 waits[max_threads];
 std::latch mapping_pinned(1), resume_mapping(1);
 thread_local unsigned host_cpu;
 thread_local std::latch *on_drain;
+thread_local const char *forbidden_wait;
 } // namespace
 
 // Run the real rings, capability table and region allocator on the host.
@@ -72,6 +73,8 @@ Statistics stats{};
 constinit TaskLock scheduler_lock;
 
 void task_wait() {
+    if (forbidden_wait)
+        panic(forbidden_wait);
     if (auto *waiter = std::exchange(on_drain, nullptr))
         waiter->count_down();
 }
@@ -86,6 +89,16 @@ unsigned arch::cpu() {
 }
 
 namespace vm {
+// A blocking acquisition calls task_wait before waiting for a ticket
+// or draining a participant. Fail at that point in the serial fixtures.
+void check_unlocked(TaskGuard &guard, const char *reason) {
+    if (parallel_allocations)
+        return;
+    forbidden_wait = reason;
+    guard.acquire(scheduler_lock, Owners::all());
+    forbidden_wait = nullptr;
+}
+
 void Residency::revoke() {
     panic("unexpected device in IPC test");
 }
@@ -93,9 +106,7 @@ void Residency::revoke() {
 u64 allocate() {
     std::lock_guard guard(frame_lock);
     TaskGuard unlocked;
-    if (!parallel_allocations)
-        require(unlocked.try_acquire(scheduler_lock, Owners::all()),
-                "slab allocation under the scheduler lock");
+    check_unlocked(unlocked, "slab allocation under the scheduler lock");
     const auto slot = frames.take();
     require(slot < 64, "unexpected host memory exhaustion");
     ++allocated;
@@ -112,9 +123,7 @@ void FrameBatch::flush() {
 void release(u64 pa) {
     std::lock_guard guard(frame_lock);
     TaskGuard unlocked;
-    if (!parallel_allocations)
-        require(unlocked.try_acquire(scheduler_lock, Owners::all()),
-                "final free under the scheduler lock");
+    check_unlocked(unlocked, "final free under the scheduler lock");
     const auto offset = reinterpret_cast<u64>(direct(pa)) - reinterpret_cast<u64>(pages);
     require(allocated && offset < sizeof(pages) && offset % page_size == 0 &&
                 frames.give(offset / page_size),

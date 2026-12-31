@@ -30,7 +30,6 @@ void drain() {
     for (unsigned first = 0; first < cpus; ++first) {
         for (unsigned cpu = 0; cpu < cpus; ++cpu)
             require(bool(active[cpu].emplace(domain, cpu, all)), "missing admission");
-        require(!domain.try_close(all), "coordinator admitted over a participant");
         unsigned left = 0;
         unsigned observed = 0;
         domain.close(all, Owners{}, [&](bool initial) {
@@ -45,10 +44,8 @@ void drain() {
         // slot zero are already empty when the scan reaches them.
         require(observed == (first ? first : cpus), "counted unobserved or repeated slots");
         domain.open();
-        require(domain.try_close(all), "try_close failed without participants");
-        require(!Participant(domain, first, all), "admission after try_close");
-        domain.open();
         domain.close(all, Owners{}, [](bool) { std::abort(); });
+        require(!Participant(domain, first, all), "admission after closure");
         domain.open();
     }
 }
@@ -59,9 +56,7 @@ void scoped() {
     require(bool(reader.emplace(domain, 0, source)), "source admission");
     require(reader->extend(independent) && reader->contains(source | independent),
             "extension dropped an owner");
-    require(!domain.try_close(independent), "extension missing from row");
-    require(bool(Participant(domain, 1, independent)), "failed try did not reopen");
-    require(domain.try_close(Owners{}), "registry ticket drained a participant");
+    domain.close(Owners{}, Owners{}, [](bool) { std::abort(); });
     require(bool(peer.emplace(domain, 1, target)), "registry ticket blocked a participant");
     domain.close(target, Owners{}, [&](bool first) {
         require(first && peer, "waited for a disjoint reader");
@@ -71,16 +66,16 @@ void scoped() {
         peer.reset();
     });
     require(!peer && !Participant(domain, 1, target), "target escaped closure");
-    Participant unrelated(domain, 2, independent);
+    Participant unrelated(domain, 2, source);
     require(bool(unrelated), "disjoint admission refused");
-    domain.close(target | source, target, [&](bool first) {
+    domain.close(target | independent, target, [&](bool first) {
         require(first && reader, "waited beyond the newly covered set");
         reader.reset();
     });
-    require(!reader, "refusal unpublished the source");
-    require(!unrelated.extend(source) && !unrelated.extend(target), "partial writer closure");
+    require(!reader, "refusal unpublished the extension");
+    require(!unrelated.extend(independent) && !unrelated.extend(target), "partial writer closure");
     domain.open();
-    require(unrelated.extend(source | target), "reopening lost");
+    require(unrelated.extend(independent | target), "reopening lost");
 }
 
 using Data = std::array<u64, 8>;

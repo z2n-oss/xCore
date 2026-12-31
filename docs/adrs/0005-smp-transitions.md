@@ -108,6 +108,11 @@ no write to a shared reference count on a block or wake.
 
 Process lifetime, migration, port and device changes and general delivery
 share a writer ticket. The ticket protects the registry and orders writers.
+Every caller queues. Use the [blocking ticket queue](../../kernel/sync.hpp)
+with separate issued and serving counters so the owner releases by
+store. Conditional acquisition is required by VM and handle transactions.
+The [writer comparison](../benchmarks/coordination/scopes.md#writer-queue-decision)
+records the trade-offs.
 Only an explicit [set of process slots](../../kernel/task/owners.hpp) excludes
 local work. Slots are permanent exclusion domains across reuse. The ticket
 alone covers no process. Exact snapshots of the scheduler and the final

@@ -91,6 +91,8 @@ controls, profiles, repeated data and differences in placement.
 python3 scripts/baselines.py --workload cross grants --metric rpc_per_gtsc p99
 # Every stage that has a comparable result for this case
 python3 scripts/baselines.py --history --workload streams --cpus 8
+# Keep the slowest lane visible beside aggregate throughput and tail latency
+python3 scripts/baselines.py --history --workload lifegroup --metric min_progress lifetimes_per_gtsc p99
 # Check a recorded stage, including boot-by-boot direction
 python3 scripts/baselines.py --stage Fix --paired k6 --metric ipc_p99 wake_p99
 # Inspect a candidate before deciding whether it belongs in the registry

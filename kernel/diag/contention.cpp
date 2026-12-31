@@ -92,11 +92,6 @@ void closed(u64 elapsed, unsigned observed, bool extending) {
     maximum(row.max_close_tsc, elapsed);
 }
 
-void try_close_busy() {
-    if (enabled)
-        add(cpus[arch::cpu()].drain.try_close_busy);
-}
-
 void admission_busy() {
     if (enabled)
         add(cpus[arch::cpu()].drain.admission_busy);
@@ -109,9 +104,9 @@ void dump() {
     Drain rows[arch::max_cpus];
     for (unsigned i = 0; i < header.cpu_count; ++i) {
         const auto &d = cpus[i].drain;
-        rows[i] = {read(d.closures),       read(d.contended),     read(d.observed),
-                   read(d.close_tsc),      read(d.max_close_tsc), read(d.try_close_busy),
-                   read(d.admission_busy), read(d.extensions)};
+        rows[i] = {read(d.closures),  read(d.contended),     read(d.observed),
+                   read(d.close_tsc), read(d.max_close_tsc), read(d.admission_busy),
+                   read(d.extensions)};
     }
     Report report;
     for (const auto &cpu : cpus)

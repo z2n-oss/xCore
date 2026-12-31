@@ -4,13 +4,23 @@ import unittest
 from scripts.summarize import DRAIN_FIELDS, drain_rows, lifegroup_runs
 
 
-def report(*rows):
+def report(*rows, signature=b"XCDRAIN"):
     record = struct.Struct(f"<{len(rows[0])}Q")
-    return (struct.pack("<8sII", b"XCDRAIN", record.size, len(rows)) +
+    return (struct.pack("<8sII", signature, record.size, len(rows)) +
             b"".join(record.pack(*row) for row in rows))
 
 
 class ClosureReport(unittest.TestCase):
+    def test_blocking_writer(self):
+        row = (5, 1, 1, 55, 20, 19, 3)
+        blob = report(row, (0,) * 7, signature=b"XCSCOPE")
+        self.assertEqual(drain_rows(blob, 2, 2)[0],
+                         ["kvm", 2, 0, 5, 1, 1, 55, 20, 0, 19, 3])
+        with self.assertRaisesRegex(ValueError, "scheduler count"):
+            drain_rows(blob, 2, 5)
+        with self.assertRaisesRegex(ValueError, "header mismatch"):
+            drain_rows(report((*row, 0), signature=b"XCSCOPE"), 1, 2)
+
     def test_archived_layouts(self):
         self.assertEqual(drain_rows(b"before closure accounting", 2, 1), [])
         old = (2, 1, 1, 80, 60, 1, 2)

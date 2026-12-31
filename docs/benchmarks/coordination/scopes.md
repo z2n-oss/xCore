@@ -430,3 +430,105 @@ used to admit work. The [isolated two-CPU pair](best/solo.csv) also
 lost tail latency with no competition for the receiver. Check both
 a capacity hint and a lower poll limit under pressure. Keep the four
 boot controls even if the next screen improves one metric.
+
+### Ring pressure screen and deletion review
+
+[240 boots](saturation/fanin.csv) check the small-batch explanation.
+`stageold`, `stagescope` and `stageactive` repeat the three controls.
+`ringsum` parks only when calls are already active and the queued
+records plus this batch reach ring capacity. `ringover` parks above
+capacity. `ringtwo` requires different outstanding origins and a
+combined depth at least as large as the ring. `ringfull` uses the old
+queue size alone. The last three use the `ringsum` test and a second
+poll budget instead of immediate park.
+
+| Build | Four-CPU fan-in rate | Mixed p99, 2 | Mixed p99, 4 | Local pair p99, 2 |
+| --- | ---: | ---: | ---: | ---: |
+| stageold | 1.26 | 19,372 | 36,990 | 4,752 |
+| stagescope | 1.29 | 16,818 | 36,826 | 4,791 |
+| stageactive | 0.88 | 21,545 | 30,424 | 6,176 |
+| ringsum | 1.26 | 18,337 | 28,793 | 5,263 |
+| ringover | 1.26 | 14,087 | 90,556 | 4,823 |
+| ringtwo | 1.30 | 22,085 | 74,987 | 6,024 |
+| ringfull | 1.48 | 14,725 | 91,644 | 6,144 |
+| ring64 | 1.47 | 24,297 | 29,242 | 6,186 |
+| ring128 | 1.40 | 19,531 | 36,555 | 6,147 |
+| ring192 | 1.29 | 13,957 | 36,167 | 4,797 |
+
+Rates are millions per billion guest ticks, tails in ticks.
+Avoiding the early park restored fan-in. The [mixed tails](saturation/contend.csv)
+move in both directions. Even the last candidate, which looks good by
+these medians, lost four-CPU [isolated RPC throughput](saturation/solo.csv)
+against the original by 14.5%. Its eight-CPU [cross rate](saturation/channels.csv)
+was 9.29 million. That is within 1% of the other copy candidates.
+[Poll counts](saturation/handoff.csv) include the shell and controller.
+
+Apply [ADR-0011](../../adrs/0011-simplicity.md). Drop the second budget,
+backlog state, queue-depth heuristics, CPU-sensitive copies and full-ring
+copy branch. Keep their patches with the measurements. The next comparisons
+remove the previous destination cache, pre-admission lookups and
+overlapping retry limits individually. Test a single general copy
+implementation separately. No ring pattern or CPU count selects a policy.
+
+## Removing a test-only operation from the writer
+
+The only two callers of `TaskGuard::try_acquire` were allocation
+assertions in the [host IPC fixture](../../../tests/host/ipc.cpp).
+The production scheduler always queues. The fixture now fails on
+entry to the existing wait callback while checking that allocation
+can take the writer immediately. This tests both a busy ticket and
+a conflicting participant. The CPU must still service translation
+requests while waiting in the kernel. The conditional ticket operations
+on VM and handle locks have production callers.
+
+[90 boots](writer/lifegroup.csv) compare the old packed queue with
+the existing blocking ticket queue. The latter uses independent
+issued and serving counters. Release is a store. In this build,
+`llvm-size` text went from 110,566 to 109,494 bytes. Counting instruction
+lines beginning with a lock prefix in the entire disassembly gave 151
+and 127. These are static counts. The four-CPU rate in this screen fell
+from 376,728 to 343,224. Both pairs were slower. A change in the
+instruction count alone cannot establish a speedup.
+
+The new closure record uses the `XCSCOPE` signature and seven counters.
+Each writer ticket corresponds to one initial closure. Additional
+covered owners count as extensions. The historical reader recognizes
+the two `XCDRAIN` layouts and fills the missing counter when exporting
+new recordings. Archived drivers remain paired with their original
+profiles.
+
+### Writer queue decision
+
+Repeat the release control as `pairqueue`, the simple blocking queue
+as `plainqueue`, and a version that isolates issued and serving on
+two cache lines as `apartqueue`. The packed control's kernel, driver
+and release image match the first control byte for byte. All three
+new [profiles](counters/locks.csv) use the new scope format. [198
+boots](counters/lifegroup.csv) include four timing boots per build
+and topology. Every rate below counts complete lifetimes per billion
+ticks. Use the middle of the 36 runs in each cell.
+
+| CPUs | Packed | Blocking | Separate lines |
+| ---: | ---: | ---: | ---: |
+| 2 | 237,069 | 243,603 | 239,782 |
+| 4 | 380,820 | 380,830 | 380,678 |
+| 8 | 302,992 | 304,448 | 354,371 |
+
+The four-CPU deficit fell from 8.9% to a tie. In two pairs the
+blocking queue lost and in the other two it won. The earlier lower
+[grant rate](writer/channels.csv) also [reversed](counters/channels.csv).
+The four-CPU [interference p99](counters/interference.csv) remained
+higher in three pairs, 11,743 against 9,608. The [wake and route
+counts](counters/handoff.csv) include work from the controller.
+These runs change the release instruction and code placement together.
+Recheck interference after reducing the number of tickets taken.
+The [two-CPU migration interval](counters/transfer.csv) returned to
+within 1% of the packed control.
+
+Separate lines improved the busiest eight-CPU lifetime test by 16.4%
+over the blocking queue. They reduced the two-CPU grant rate by 17.2%
+and increased the four-CPU [mixed IPC interval](counters/contend.csv)
+by 19.1%. The simple blocking queue is already used for other
+unconditional locks. Keep it and revisit the cost of the critical
+sections. The migration and lifetime experiments remove acquisitions
+at their source.

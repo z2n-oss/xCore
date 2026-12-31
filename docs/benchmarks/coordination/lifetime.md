@@ -127,3 +127,46 @@ and reused the active root. Eight-CPU [scheduler acquisitions](movepolicy/locks.
 were 478 with immediate park and 486 with polling. The latency difference
 persists while ticket counts are nearly unchanged. Keep the bounded
 poll after a migration, without forwarding a live-register identity.
+
+## Removing tickets from a full lifetime
+
+The [165-boot comparison](reclaim/lifegroup.csv) begins with
+`rawlife`, the same kernel as `groupref`. `pairedlife` combines
+preparing the mappings first with registering a join under the VM guard.
+`quietlife` adds early exit publication under a process participant and
+endpoint claim for a thread with a known joiner, no outstanding requests
+and no unread completions. It releases those claims before unmapping.
+An ordered step still handles address waiters, membership and reuse.
+`atomiclife` also moves slot reservation and initialization outside
+the writer using striped atomic bitmaps. `freshlife` further publishes
+the new slot under a process participant. It checks newly occupied
+directory entries on ordered reply paths.
+
+| Build | Lifetimes per billion ticks, 2 | 4 | 8 | p99 at 8 | Minimum progress at 8 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| rawlife | 242,022 | 375,527 | 301,076 | 35,028 | 246 |
+| pairedlife | 237,636 | 422,690 | 407,981 | 29,629 | 231 |
+| quietlife | 239,805 | 458,433 | 496,674 | 19,924 | 225 |
+| atomiclife | 240,323 | 419,360 | 650,540 | 14,415 | 190 |
+| freshlife | 250,746 | 487,145 | 697,228 | 12,525 | 179 |
+
+At eight CPUs the last candidate more than doubled aggregate throughput
+and reduced the pooled p99. A slower lane completed only 179 of its 256
+lifetimes before the first lane finished, against 246 on the original.
+At four CPUs [concurrent RPCs](reclaim/interference.csv) fell from 2.07 to
+1.36 million while background joins increased from 174 to 253. The
+[local](reclaim/threadlife.csv) and [remote](reclaim/thread_remote.csv)
+single-creator medians changed far less. See the [lock profile](reclaim/locks.csv)
+for admissions and waiting cycles.
+
+### Review before integration
+
+A scan of independent free-slot words can observe a false exhaustion
+when one stripe gains a slot before another loses its last one.
+A faster reservation is useful only with exact capacity semantics
+and without premature reuse of a departing thread's slot. Keep these
+implementations experimental. Prefer a single ownership boundary, one
+recheck before committing mappings and the same unmap-before-wake
+order for every waiting joiner. Avoid a second per-CPU copy of the
+live-thread count if an exact snapshot already excludes membership
+changes. Retest fairness and interference before selecting.

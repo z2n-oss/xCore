@@ -12,7 +12,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REPORTS = ROOT / "docs/benchmarks"
 LEDGER = REPORTS / "history/stages.csv"
-METRICS = ("_tsc", "p50", "p95", "p99", "_per_gtsc", "p50_ms", "p95_ms", "p99_ms")
+HIGHER_IS_BETTER = ("_per_gtsc", "min_progress")
+METRICS = ("_tsc", "p50", "p95", "p99", "p50_ms", "p95_ms", "p99_ms", *HIGHER_IS_BETTER)
 
 
 def records(path):
@@ -74,7 +75,7 @@ def median(boots):
 
 
 def faster(field, value, reference):
-    return value > reference if field.endswith("_per_gtsc") else value < reference
+    return value > reference if field.endswith(HIGHER_IS_BETTER) else value < reference
 
 
 def delta(value, reference):

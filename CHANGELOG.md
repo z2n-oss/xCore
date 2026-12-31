@@ -82,6 +82,7 @@
 
 ### Changed
 
+- Ordered scheduling uses the existing blocking ticket queue. The lock profiler emits `XCSCOPE` records. The archive reader retains both earlier layouts and tracks the slowest worker's progress beside aggregate throughput.
 - [Architecture review](docs/adrs/0011-simplicity.md) now includes independent validation workloads, isolated comparisons of added mechanisms and a deletion review at each stage.
 - Scheduling and lifecycle changes drain only the affected process slots. Unrelated IPC, address waits and timeout delivery can continue. Shared word wakes verify the entire selected prefix before waking anyone.
 

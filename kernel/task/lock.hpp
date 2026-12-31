@@ -6,7 +6,7 @@
 namespace kernel {
 class TaskLock {
     friend class TaskGuard;
-    alignas(64) TicketLock order_{contention::Group::scheduler};
+    alignas(64) BlockingLock order_{contention::Group::scheduler};
 
   public:
     using Domain = Admission<arch::max_cpus>;
@@ -63,23 +63,6 @@ class [[nodiscard]] TaskGuard {
         lock_ = &lock;
         // A registry-only ticket still has an initial, empty closure.
         close(owners, false);
-    }
-
-    [[nodiscard]] bool try_acquire(TaskLock &lock, Owners owners) {
-        if (lock_)
-            panic("task ticket already held");
-        if (!lock.order_.try_lock())
-            return false;
-        const auto start = contention::Probe::timestamp();
-        if (!lock.domain.try_close(owners)) {
-            contention::try_close_busy();
-            lock.order_.unlock();
-            return false;
-        }
-        contention::closed(contention::Probe::timestamp() - start, 0, false);
-        held_ = owners;
-        lock_ = &lock;
-        return true;
     }
 
     void reset() {

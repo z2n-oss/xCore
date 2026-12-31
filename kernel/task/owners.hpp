@@ -103,19 +103,6 @@ template <unsigned N> class Admission {
         }
     }
 
-    [[nodiscard]] bool try_close(Owners owners) {
-        if (!owners.bits())
-            return true;
-        __atomic_store_n(&closed_, owners.bits(), __ATOMIC_SEQ_CST);
-        for (auto &row : rows_) {
-            if (__atomic_load_n(&row.bits, __ATOMIC_SEQ_CST) & owners.bits()) {
-                open();
-                return false;
-            }
-        }
-        return true;
-    }
-
     void open() { __atomic_store_n(&closed_, 0, __ATOMIC_RELEASE); }
 };
 } // namespace kernel

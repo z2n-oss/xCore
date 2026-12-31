@@ -43,19 +43,23 @@ DRAIN_FIELDS = ["accelerator", "cpus", "cpu", "closures", "contended", "observed
 
 
 def drain_rows(prefix, cpus, acquired):
-    # K6 recordings predate the separate drain report.
-    _, signature, payload = prefix.partition(b"XCDRAIN\0")
-    if not signature:
-        return []
+    _, current, payload = prefix.partition(b"XCSCOPE\0")
+    if not current:
+        _, legacy, payload = prefix.partition(b"XCDRAIN\0")
+        if not legacy:
+            return []  # K6 predates the separate drain report.
     require(len(payload) >= 8, "truncated closure header")
     width, count = struct.unpack_from("<II", payload)
-    require(width in (56, 64) and count == cpus > 0, "closure header mismatch")
+    require(width in ((56,) if current else (56, 64)) and count == cpus > 0,
+            "closure header mismatch")
     require(len(payload) == 8 + cpus * width, "truncated closure report")
     record = struct.Struct("<7Q" if width == 56 else "<8Q")
     rows = []
     tickets = 0
     for cpu, values in enumerate(record.iter_unpack(payload[8:])):
-        if width == 56:
+        if current:
+            values = (*values[:5], 0, *values[5:])  # No conditional scheduler tickets.
+        elif width == 56:
             values = (*values, 0)  # C1 closed the entire domain once per ticket.
         total, busy, active, elapsed, longest, failed, _, extensions = values
         require((not extensions or extensions < total) and

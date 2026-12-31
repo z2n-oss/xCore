@@ -7,6 +7,15 @@ from scripts.baselines import comparison, observations
 
 
 class Ledger(unittest.TestCase):
+    def test_progress_loss_survives_a_throughput_win(self):
+        rate = ("lifegroup", 8, "lifetimes_per_gtsc")
+        progress = ("lifegroup", 8, "min_progress")
+        trial = {rate: {"a": [650]}, progress: {"a": [190]}}
+        before = {rate: {"a": [301]}, progress: {"a": [246]}}
+        rows = list(comparison("trial", trial, {}, {}, before))
+        self.assertEqual({row[3]: row[-1] for row in rows},
+                         {"lifetimes_per_gtsc": 0, "min_progress": 1})
+
     def test_throughput_and_tail_have_opposite_directions(self):
         rate, tail = ("cross", 4, "rpc_per_gtsc"), ("cross", 4, "p99")
         samples = {rate: {"a": [10], "b": [20]}, tail: {"a": [10], "b": [20]}}
