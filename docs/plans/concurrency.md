@@ -193,6 +193,33 @@ over the selected TCB in C7 and C8.
    mappings, handles or resident CPUs and compare against the C2 build
    before changing the CRT in T3 and T4.
 
+#### Publication and reclamation trials
+
+The [first screen](../benchmarks/coordination/lifetime.md) isolates
+mapping, join and migration. Pair early and late slot acquisition with
+the direct join. Separate a worker with a registered joiner and an
+empty CQ from one that owes replies or withdrawals. Hold the VM lock,
+the process participant and the endpoint claim while observing the
+queue and publishing exit. After publication an affinity update cannot
+write the header. The assigned CPU pins the owner even across stop.
+Unmap without a task ticket. Only then publish the result, detach
+membership and recycle.
+
+Compare the existing slot bitmap under ordered control with atomic
+reservation before publication. A private slot has no published owner
+and a retiring assignment must finish before another CPU can initialize
+its storage. A directory lookup that gains a binding after the first
+scope calculation must revalidate coverage before reading payload.
+Check stale timers, stale replies, process stop, full tables, partial
+mapping failure and simultaneous creation on separate CPUs. Keep the
+registry simpler if these changes do not improve the paired results.
+
+For migration compare immediate park with the normal bounded poll.
+Measure the cost of rewriting a still-scheduled phase and releasing
+and reacquiring assignment. Keep full register capture on the source
+before posting the slot. Release admission before polling and keep
+the ordinary final drain on every idle path.
+
 ### Kernel follow-through
 
 - [ ] **C4. Endpoint and IPC.** Establish explicit ownership of listener
@@ -264,7 +291,8 @@ over the selected TCB in C7 and C8.
 | C2 ownership sets | [Admission](../../kernel/task/owners.hpp) can extend a CPU row or a writer's process set. The first integration explicitly uses all processes. Eight-CPU KVM SMP and the IPC and quiescence contracts passed, including TSan, ASan, UBSan and leak checks. The quiescence release binary matches the tested candidate. Four parser tests cover 56- and 64-byte records. The new parser verified 102 older boots, preserving all 168 drain rows with zero extensions. |
 | C2 process coverage | [1,392 KVM boots](../benchmarks/coordination/scopes.md) separate full and scoped exclusion, placement, destination discovery and bucket claims. Integrated IPC, CPU-local dispatch, SMP, request, service, volume and embedded EFI checks passed. The host IPC and local tests passed TSan and ASan with UBSan and leak checks. Standalone compilation covered 109 headers. Six script tests and lint on 152 entries passed. The new schedule exercises a stale hint while the predicted process stays closed and a control post between local replacement and selection. |
 | C3 measurements | [Parallel lifetimes and affinity](../benchmarks/coordination/lifetime.md) passed eight preliminary KVM boots on two and eight CPUs. The integrated archive and both drivers match the checked bytes. Eight parser tests include incomplete runs, bad percentiles and mismatched totals. |
+| C2 and C3 trials | [The wider IPC check](../benchmarks/coordination/scopes.md#full-workload-check-before-selection) rejected the outstanding-call hint after a 36% fan-in loss at four CPUs. [267 KVM boots](../benchmarks/coordination/lifetime.md) covered competing creators, migration, switch cost and ticket counts. A bounded poll repaired the two-CPU migration tail and reduced the eight-CPU interval by 77.6% against ordered control. Eight-CPU KVM SMP passed for the three poll candidates, combined mapping and join, quiet exit and striped slot reservation. |
 
 ## Agent handoff
 
-Complete C2 selection of payload moves and the reply poll hint. Compare registry admission, mapping before publication, direct join registration and self-directed migration on the same C3 archive. Run T3 and T4 after C3.
+Select the IPC hint only after retesting small batches, saturated rings and local latency. Test independent publication on one fixed C3 archive, then integrate the self move with a bounded poll. T3 and T4 precede C7.

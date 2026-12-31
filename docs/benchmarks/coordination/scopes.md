@@ -205,3 +205,228 @@ ticks. The [independent pair](scoped/channels.csv) at two CPUs achieved
 with `gateold`. The [mixed IPC](scoped/contend.csv) leg took 1.88
 million ticks against 1.68 paired and 1.52 in the earlier `stashlate`
 trial. Focus on CPU-local lookup costs before changing task lifetime.
+
+## CPU-local lookup costs
+
+[360 paired boots](lookup/channels.csv) compare six builds at two, four
+and eight CPUs. `holdold` and `holdnew` are the original and integrated
+kernels. `scratch` passes the CPU scratch address through every batch
+operation. `asmid` inlines volatile GS assembly and `segment` uses an
+inline Clang GS address-space load at a checked offset. `fused` combines
+the Clang load and scratch reference. These GS tests affect the kernel
+while it owns the CPU. They are independent of [user FS and
+TLS](../../plans/thread-context.md).
+
+| CPUs | Metric | holdold | holdnew | scratch | asmid | segment | fused |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | Cross elapsed | 2.886 | 3.054 | 3.284 | 2.966 | 2.968 | 2.966 |
+| 4 | Cross elapsed | 2.929 | 3.102 | 3.672 | 3.980 | 3.618 | 3.352 |
+| 8 | Cross elapsed | 3.818 | 3.916 | 4.068 | 3.910 | 3.888 | 3.870 |
+| 2 | Mixed elapsed | 2.233 | 2.330 | 2.533 | 2.362 | 2.199 | 2.306 |
+| 4 | Mixed elapsed | 4.392 | 4.634 | 5.342 | 4.876 | 5.391 | 4.868 |
+| 8 | Mixed elapsed | 8.866 | 9.017 | 9.793 | 9.398 | 9.974 | 9.161 |
+
+Elapsed times are in millions of guest ticks. The GS load eliminated all
+40 direct calls to the CPU ID function in the release kernel. At two
+CPUs it narrowed the independent-pair rate gap from 5.5% to 2.8% and
+improved [mixed IPC p99](lookup/contend.csv) by 23% against the original
+gate. At four and eight CPUs that IPC leg took 22% and 12% longer in
+the pooled medians and lost all four pairs. Neither inlining assembly
+nor carrying a scratch reference removed those losses. The GS load
+improved [eight-CPU wake p99](lookup/relays.csv) by 13% but lost at
+two CPUs. The [interference](lookup/interference.csv) rates of the
+integrated build beat the original in every pair at four and eight
+CPUs. Retain the original CPU lookup. Next isolate the fixed-size
+message copy inside the claimed interval.
+
+## Message delivery under the endpoint claims
+
+The request and reply paths copy a 192-byte message, including all
+152 text bytes. Binary protocols can use the array even when the text
+length is zero. Keep all bytes, the frozen SQ prefix and the single
+CQ publication. The [first 240 boots](payload/channels.csv) change
+only the direct message assignment. `payold` and `payref` use the old
+and integrated kernels. `payrep` asks Clang for an inline copy, `payloop`
+inlines the generic short-copy implementation with a known length and
+`payline` fully unrolls six 32-byte transfers. Disassembly of `payrep`
+shows one `rep movsq` per message, with no call to `memcpy`. The
+delivery function shrank from 915 to 901 bytes. Full unrolling grew it
+to 1,488 bytes.
+
+| CPUs | Independent RPCs per billion ticks, payold → payrep | p99 | Mixed IPC, million ticks | Interference rate change |
+| ---: | --- | --- | --- | ---: |
+| 2 | 2.77M → 3.26M | 13,348 → 10,520 | 1.71 → 1.52 | −9.3% |
+| 4 | 5.01M → 5.34M | 18,559 → 15,181 | 3.91 → 3.74 | +19.5% |
+| 8 | 8.55M → 9.34M | 19,358 → 17,288 | 8.24 → 8.30 | +18.5% |
+
+At two and eight CPUs `payrep` beat the global gate in all four pairs
+on both independent RPCs and grants. Its two-CPU [interference
+rate](payload/interference.csv) lost all four pairs. Four-CPU
+[mixed IPC p99](payload/contend.csv) more than tripled. That test
+uses a single shared server that may queue requests. Isolate the
+complete event copy on dequeue and the SQ freeze separately.
+
+[189 more boots](frozen/channels.csv) keep the previous three controls
+as `copyold`, `copybase` and `copymsg`. Starting with `copymsg`,
+`payqueue` inlines the copy of the entire queued event, and `payfull`
+also inlines the complete contiguous SQ copy when every slot is used.
+`payword` and `payboth` use word moves for every size of SQ segment,
+with the queued event change only in `payboth`.
+
+`payfull` reached 3.29, 5.57 and 9.05 million independent RPCs per
+billion ticks. But four-CPU [mixed p99](frozen/contend.csv) remained
+high in both pairs. The pooled p99 was 105,350 against 44,821 for
+`copyold` and 38,034 for `copybase`. Even at two CPUs, the same
+`copymsg` volume lost a previous win in the mixed interval. In
+[interference](frozen/interference.csv), `payfull` completed 350
+lifetimes at two CPUs against 206 on the original. The RPC rate fell
+from 3.28 to 2.95 million. This workload pins the two communicating
+threads together at two CPUs. There were [no remote wakes or
+queue insertions](frozen/handoff.csv) in either boot. Changing just
+the indirect path cannot repair the local loss.
+
+## Polling and locality
+
+The [192-boot sweep](spin/channels.csv) keeps word polling fixed at
+256 iterations. `laneold` and `lanenew` repeat the original and scoped
+controls. The other variants use the `payfull` code with the indicated
+IPC spin limit. Zero still performs the ordinary final drain.
+The [boot counters](spin/handoff.csv) subtract the two statistics
+samples around all nine measured invocations. They include the shell
+and other activity in the same interval. Compare them with the
+[earlier counters](payload/handoff.csv) separately from the per-run
+latency observations.
+
+| Metric | old | scoped | 0 | 64 | 256 | 512 | 1,024 | 2,048 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Same CPU, two vCPUs | 3.36 | 3.34 | 3.03 | 3.02 | 3.02 | 3.02 | 3.02 | 3.01 |
+| Independent, four vCPUs | 4.93 | 3.92 | 2.69 | 3.25 | 5.52 | 5.38 | 6.18 | 5.24 |
+| Independent, eight vCPUs | 8.57 | 8.54 | 5.14 | 5.76 | 9.27 | 9.25 | 9.28 | 9.16 |
+| Mixed IPC p99, four vCPUs | 38,203 | 43,539 | 32,003 | 33,789 | 115,946 | 62,998 | 49,042 | 100,934 |
+
+Rates are in millions per billion guest ticks. The [same-CPU
+loss](spin/solo.csv) survived every budget with no background churn.
+The [mixed tail](spin/contend.csv) responded very differently. At four
+CPUs, one 256-iteration boot hit 2,681 polls out of 3,122 yet had a
+median p99 of 129,320. Both 64-iteration boots hit fewer than 70 and
+had p99 below 34,000. High hit counts alone do not establish that
+spinning helps. The short fixed budget gave up over a third of the
+independent rate. Test selecting the idle path based on actual handoff.
+
+### A warm destination and a likely reply
+
+The [192-boot comparison](nearby/solo.csv) repeats `laneold`, `lanenew`
+and `lane256` as `nearold`, `nearmain` and `nearbase`. All changes
+below start with `nearbase`. Compare the same-CPU pair with
+[independent pairs](nearby/channels.csv) and [the shared Echo
+server](nearby/contend.csv).
+
+| Candidate | Change | Same CPU rate | Two-CPU cross rate | Four-CPU mixed p99 |
+| --- | --- | ---: | ---: | ---: |
+| nearold | Before process coverage | 3.390 | 2.821 | 35,961 |
+| nearmain | Scoped, generic message copies | 3.349 | 2.665 | 38,492 |
+| nearbase | All messages use fixed-size word moves | 2.954 | 3.268 | 122,891 |
+| bytecopy | Byte moves for all messages | 2.994 | 3.233 | 100,207 |
+| hotchunks | Inline short copy for a waiter last on this CPU | 3.366 | 3.250 | 56,000 |
+| hotcalls | Generic assignment for the same case | 3.339 | 3.070 | 65,857 |
+| wakepoll | Poll only immediately after waking a peer | 2.993 | 3.343 | 29,509 |
+| wakechunks | Combine hotchunks and wakepoll | 3.320 | 3.110 | 36,232 |
+
+The CPU is a locality hint. Resolve the waiter under its endpoint
+claim and copy the same bytes either way. The next scheduler choice
+can place it elsewhere. At eight CPUs under [interference](nearby/interference.csv)
+`hotcalls` delivered 5.90 million against the original 4.97 million.
+At four CPUs under mixed traffic, [polling after a wake](nearby/handoff.csv)
+reduced the average count to 15–16 polls per invocation. The two-CPU
+mixed IPC interval still rose from 1.66 to 1.97 million. A server that
+is already running can reply promptly without a wake.
+
+### Outstanding work at the destination
+
+The [252-boot comparison](peer/channels.csv) uses the original
+`returnold`, scoped `returnbase` and hot local assignment with polling
+on a wake (`designated`). `callsmall` also removes the full contiguous
+submission specialization. The last three variants retain that
+specialization. They park when the destination has queued messages,
+any outstanding calls, or at least a ringful of queued messages
+respectively. Read the hint while the destination claim is held,
+before delivering the new batch. Delivery, blocking and the last
+drain do not depend on it.
+
+| Variant | Cross rate, 2 | Cross rate, 8 | Mixed interval, 2 | Mixed p99, 4 | RPC p99 beside churn, 8 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| returnold | 2.84 | 8.45 | 1.70 | 40,100 | 11,686 |
+| returnbase | 2.64 | 7.76 | 1.87 | 37,078 | 10,298 |
+| designated | 3.21 | 9.35 | 1.84 | 39,240 | 8,754 |
+| callsmall | 3.35 | 8.94 | 2.14 | 31,295 | 8,677 |
+| queuedidle | 3.36 | 9.21 | 2.01 | 61,802 | 8,748 |
+| activeidle | 3.36 | 9.27 | 2.09 | 27,702 | 8,588 |
+| depthidle | 3.26 | 9.30 | 1.63 | 96,804 | 8,673 |
+
+Rates are in millions per billion guest ticks. Intervals are in millions
+of ticks and tails in ticks. The [mixed results](peer/contend.csv)
+show why a single threshold is difficult to pick. Waiting for a full
+ring restored the two-CPU interval and lost much of the four-CPU
+tail improvement. [Interference](peer/interference.csv) and [wake
+counts](peer/handoff.csv) isolate the independent case.
+
+### Feedback or a direct observation
+
+Another [192 boots](feedback/channels.csv) hold the payload moves
+constant after `flexbase`. `flexold`, `flexbase` and `flexactive` repeat
+`returnold`, `returnbase` and `activeidle`. The three `credit` candidates
+keep one counter per CPU. After a miss they sample one in 4, 16 or 64
+subsequent idle paths without a direct handoff. A hit restores the full
+budget. `mixedidle` parks only if the first and last outstanding calls
+have different origins. `queuedmix` also requires unread mail.
+
+| Build | Mixed interval, 2 | Mixed p99, 4 | Cross rate, 8 | RPC p99 beside churn, 8 |
+| --- | ---: | ---: | ---: | ---: |
+| flexold | 1.65 | 39,135 | 8.57 | 11,667 |
+| flexbase | 1.86 | 39,538 | 8.30 | 9,783 |
+| flexactive | 1.80 | 28,503 | 9.21 | 8,547 |
+| credit4 | 1.54 | 109,964 | 9.23 | 8,627 |
+| credit16 | 2.06 | 141,376 | 9.22 | 8,691 |
+| credit64 | 1.58 | 56,837 | 8.64 | 9,882 |
+| mixedidle | 1.54 | 54,093 | 9.22 | 8,670 |
+| queuedmix | 1.86 | 71,284 | 9.31 | 8,795 |
+
+The [mixed tail](feedback/contend.csv) on four CPUs remains sensitive
+to the budget. [A hit](feedback/handoff.csv) can lead to another full
+poll on a busy server. The outstanding list is already owned by the
+route and tests one pointer. It needs no sampling counter, extra
+ownership or inspection of remote senders. Repeat this choice against
+both baselines. In particular, its two-CPU mixed intervals were 22.5%
+and 9.4% longer than the global control in the two screening series.
+Check [same-CPU progress](feedback/interference.csv) independently.
+
+### Full workload check before selection
+
+[270 KVM boots](best/channels.csv) repeat the global control
+(`oldscope`), the process-scoped kernel (`earlyscope`) and the local
+assignment plus outstanding-call hint (`c2best`). This series uses the
+same [extended archive](lifetime.md) and drivers for all three.
+Each rate is in millions of requests per billion guest ticks.
+Read each cell as global / scoped / candidate. Each topology includes
+four boots per kernel for timings and one for each of two lock profiles.
+
+| Workload | 2 CPUs | 4 CPUs | 8 CPUs |
+| --- | ---: | ---: | ---: |
+| Independent rate | 2.80 / 2.68 / 3.37 | 4.01 / 4.31 / 6.48 | 8.29 / 8.39 / 9.30 |
+| With grants | 1.43 / 1.43 / 1.56 | 2.08 / 2.46 / 2.70 | 4.33 / 4.36 / 4.64 |
+| [Fan-in rate](best/fanin.csv) | 0.92 / 0.85 / 1.14 | 1.14 / 1.33 / 0.85 | 0.67 / 0.67 / 0.70 |
+| [Mixed interval](best/contend.csv), millions | 1.68 / 1.87 / 1.91 | 4.31 / 4.39 / 3.52 | 8.57 / 8.54 / 7.99 |
+| Mixed p99 | 21,522 / 16,304 / 20,893 | 41,363 / 42,072 / 28,525 | 74,246 / 72,712 / 66,567 |
+| [Echo and tmpfs](best/streams.csv), millions | 12.24 / 12.10 / 11.81 | 12.39 / 12.13 / 11.89 | 12.77 / 12.41 / 12.46 |
+| [RPC p99 during churn](best/interference.csv) | 5,241 / 5,091 / 6,164 | 10,757 / 9,674 / 6,673 | 14,132 / 9,894 / 8,663 |
+
+Reject the blanket hint. Four-CPU fan-in lost all four pairs against
+both controls. Each client offers four messages at a time. Three
+clients fit in one receiver ring and a prior active request is a poor
+reason to pay for a halt and interrupt. The median fell 36.0% below
+the earlier 1.33 million high. In the [mixed workload](best/handoff.csv)
+two-CPU idle polls fell from roughly 1,100 to 34 per boot. Most polls
+used to admit work. The [isolated two-CPU pair](best/solo.csv) also
+lost tail latency with no competition for the receiver. Check both
+a capacity hint and a lower poll limit under pressure. Keep the four
+boot controls even if the next screen improves one metric.

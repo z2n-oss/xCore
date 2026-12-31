@@ -50,3 +50,80 @@ time waiting to be scheduled on a competing destination. Keep this
 separate from the cost of two FS writes and from same-root rotation.
 The controller also times the full parallel interval. At eight CPUs the
 run includes 4,096 round trips and 8,192 completed migrations.
+
+## First separation of publication and join
+
+The [132-boot screen](parallelstart/lifegroup.csv) uses the same guest
+archive and host drivers. Start each candidate separately from
+`groupref`, the process-scoped kernel before the payload copy change.
+`groupreg` reserves the private slot under an empty writer scope.
+`groupmap` builds a reservation with guarded stack and both rings under
+the process VM lock. It takes one writer ticket for allocation and
+publication only after mapping succeeds. `groupjoin` retains the
+original creation path. The VM guard pins membership and serializes
+joins. For a live target it can register a joiner under one process
+participant and let the local CPU dispatch. Retaining an exited target
+for collection still requires ordered disposal.
+
+| Build | Lifetimes per billion ticks, 2 | 4 | 8 | p99 at 8 | Scheduler acquisitions at 8 | Wait ticks at 8 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| groupref | 234,158 | 377,367 | 297,058 | 35,189 | 32,146 | 161,193,552 |
+| groupreg | 241,592 | 387,690 | 307,817 | 31,857 | 32,142 | 158,406,110 |
+| groupmap | 230,628 | 387,438 | 338,514 | 29,233 | 25,815 | 123,184,744 |
+| groupjoin | 238,586 | 434,412 | 349,997 | 28,913 | 25,796 | 111,259,000 |
+
+[The instrumented boots](parallelstart/locks.csv) include setup and
+warmup. Three runs of eight lanes doing 264 lifetimes each contain
+6,336 creations. Both of the final two builds removed roughly one
+ticket per creation. Neither recovered the four-CPU rate at eight CPUs.
+[Local creation](parallelstart/threadlife.csv) at eight CPUs took
+7,619 ticks at the median on the original and 7,745 with late
+allocation. [Remote creation](parallelstart/thread_remote.csv) rose
+from 23,151 to 23,616. The [RPC rate beside churn](parallelstart/interference.csv)
+also fell from 5.18 to 4.55 million. Test a combined variant,
+then separate the exit that owes no delivery from peer withdrawal.
+
+## Self-directed moves
+
+The [60-boot screen](pinmove/transfer.csv) repeats the control as
+`pinref`. `groupmove` commits the caller's own mask under its process
+participant. If the mask excludes this CPU, save the registers, post
+the slot to its destination and park the old CPU if empty. An external
+affinity update or a pending change still uses ordered control.
+
+| CPUs | Original interval | Self move interval | Original p99 | Self move p99 | Original tickets | Self move tickets |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 1,491,995 | 1,651,743 | 6,255 | 15,254 | 6,437 | 292 |
+| 4 | 3,460,145 | 4,283,444 | 24,751 | 23,611 | 12,648 | 349 |
+| 8 | 6,419,313 | 4,657,115 | 32,567 | 26,434 | 25,065 | 475 |
+
+The [ticket count](pinmove/locks.csv) confirms the intended removal.
+[Local rotation](pinmove/dispatch.csv) changed little. The two-CPU
+median round trip fell from 5,704 to 4,898 ticks, yet the tail more
+than doubled. Compare parking with a post followed by a bounded poll
+and measure actual hits before choosing.
+
+### After publishing a migration
+
+[75 boots](movepolicy/transfer.csv) repeat ordered moves and local
+moves followed by an immediate park. `movepoll` changes only the empty
+CPU continuation. `moveagain` also leaves the assignment set while
+reusing the ordinary publication helper. `movepost` updates the CPU
+and ring view and posts the slot directly. A migrating thread remains
+scheduled throughout. There is no wake result to prepare. Every variant
+saves the full live register state before the post.
+
+| Build | Two CPUs, interval / p99 | Four CPUs, interval / p99 | Eight CPUs, interval / p99 |
+| --- | ---: | ---: | ---: |
+| moveref | 1,513,443 / 6,805 | 3,314,975 / 26,032 | 6,461,215 / 32,885 |
+| movepark | 1,801,748 / 15,769 | 4,266,122 / 24,640 | 4,745,495 / 27,050 |
+| movepoll | 1,304,050 / 6,472 | 1,327,036 / 6,699 | 1,464,445 / 7,164 |
+| moveagain | 1,292,963 / 6,347 | 1,337,135 / 7,052 | 1,482,803 / 7,330 |
+| movepost | 1,257,328 / 6,236 | 1,312,727 / 6,575 | 1,445,357 / 7,024 |
+
+The [eight-CPU estimates](movepolicy/handoff.csv) include 10,488
+polls across four boots of `movepost`. Of these, 10,029 admitted work
+and reused the active root. Eight-CPU [scheduler acquisitions](movepolicy/locks.csv)
+were 478 with immediate park and 486 with polling. The latency difference
+persists while ticket counts are nearly unchanged. Keep the bounded
+poll after a migration, without forwarding a live-register identity.
