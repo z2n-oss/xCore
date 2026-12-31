@@ -56,7 +56,7 @@ local and preserve raw control images independently of the working tree.
   device, capability, port, queue, thread and process state. Keep a lifetime
   root for each embedded subobject. Check headers in isolation, inspect the
   include graph and repeat IPC, ownership, KVM and TCG checks.
-- [ ] **K3.** Isolate CPU-local storage, placement and ordered task
+- [x] **K3.** Isolate CPU-local storage, placement and ordered task
   admission from the register and address-space switch. Restore the FPU,
   FS base, root and I/O map before user return. Exercise migration,
   same-root reuse, stop while assigned, lease revocation and idle wakeup.
@@ -169,7 +169,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | Host checks | After K2, xmake lint passed all 122 entries. The optional Python layout check passed on 75 headers and 251 links. A temporary fixture confirmed detection of a cycle and direct and transitive dependencies on private owners. |
 | K3 CPU state | The private CPU array admits only owner access, remote posts, change signals and sampling. Shared the single-writer counter with VM. KVM passed 18/18, then the eight-CPU test passed again after removing a duplicate owner read. The layout check passed with 78 headers. |
 | K3 context | Moved FPU, TLS, I/O and VM activation into the machine return module. Replaced the duplicated selection and flags with a 16-byte disposition pinned by the local current slot. Both KVM and TCG passed 18/18. The header check passed and the kernel has no undefined symbols. |
+| K3 | Unified assignment publication for ordered placement, direct transfers and local expiry. The sender accounts for one arrival or reuses its own assignment, then publishes the complete slot. KVM passed 18/18 and a repeat eight-CPU boot. TCG SMP and the header check passed. |
 
 ## Agent handoff
 
-Unify runnable publication for ordered placement, bounded transfers and timeouts. Make the lock boundary explicit before extracting timer and address waits.
+Separate timer work, wait registration and address waits. Keep owner-only expiry, VM-before-control ordering and the bounded retries in admission.hpp.

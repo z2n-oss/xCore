@@ -1,9 +1,9 @@
 #include "index/parking.hpp"
-#include "cpu.hpp"
+#include "admission.hpp"
+#include "dispatch.hpp"
 #include "clock.hpp"
 #include "scheduler.hpp"
 #include "device/device.hpp"
-#include "context.hpp"
 #include "ipc/route.hpp"
 #include "task/process.hpp"
 #include "task/syscall.hpp"
@@ -42,26 +42,28 @@ unsigned choose(const Thread &thread, Cpu &local) {
     return best;
 }
 
-void place(Thread &thread, unsigned target) {
+// Every path publishes exactly one assignment. Once the post succeeds
+// the receiver may immediately reuse the slot and all its links.
+void publish(Thread &thread, Cpu &local, unsigned target, Assignment assignment) {
+    const auto slot = unsigned(&thread - threads);
+    if (assignment == Assignment::additional)
+        placement.arrive(target, local.id());
     if (thread.cpu != target) {
         thread.cpu = target;
         __atomic_store_n(&thread.queue.cq->thread.cpu, target, __ATOMIC_RELEASE);
     }
-}
-
-void assign(Thread &thread, Cpu &local) {
-    const auto target = choose(thread, local);
-    const auto slot = unsigned(&thread - threads);
-    placement.arrive(target, local.id());
     thread.assigned = true;
     thread.phase = Phase::scheduled;
-    place(thread, target);
     if (local.id() == target) {
         local.enqueue(slot);
         return;
     }
     Cpu::post(target, slot);
     local.notifications |= placement.claim(1u << target);
+}
+
+void assign(Thread &thread, Cpu &local) {
+    publish(thread, local, choose(thread, local), Assignment::additional);
 }
 
 void unassign(Thread &thread, Process &process, Cpu &local) {
@@ -137,25 +139,6 @@ void tick(Cpu &local) {
         __atomic_store_n(&clock_page->uptime_ms, now() + arch::tick_ms, __ATOMIC_RELEASE);
 }
 
-// Never wait with a claim or admission slot held. Keep servicing any
-// in-flight TLB invalidation while the control path closes the domain.
-template <class F> auto participate(Cpu &local, F operation) -> decltype(operation()) {
-    unsigned conflicts = 0;
-    for (unsigned attempt = 0; attempt < 512; ++attempt) {
-        if (attempt) {
-            cooperate(local);
-            arch::relax();
-        }
-        TaskLock::Domain::Participant participant(scheduler_lock.domain, local.id());
-        if (!participant)
-            continue;
-        auto outcome = operation();
-        if (outcome || outcome.error() != Status::busy || ++conflicts == 32)
-            return outcome;
-    }
-    return std::unexpected(Status::busy);
-}
-
 // Only the arming CPU edits its tree. A remote wake clears the ownership
 // tag under scheduler state. A new wait on the same CPU replaces the slot.
 // At most one stale leaf per CPU and slot can survive migration.
@@ -219,10 +202,7 @@ bool expire_local(Cpu &local) {
             } else {
                 return std::unexpected(Status::unsupported);
             }
-            thread.phase = Phase::scheduled;
-            thread.assigned = true;
-            placement.arrive(local.id(), local.id());
-            local.enqueue(slot);
+            ready_local(thread, local);
         }
         return {};
     };
@@ -289,13 +269,6 @@ Resume dispatch(Thread *next, Cpu &local) {
     return Resume::switch_to(*next, local.collect_wakes());
 }
 } // namespace
-
-void acquire_tasks(TaskGuard &state) {
-    // No VM lock is held. Cooperate with a concurrent invalidation even
-    // when its initiator is holding scheduling state and IF is clear.
-    auto &local = Cpu::local();
-    state.acquire(scheduler_lock, [&] { cooperate(local); });
-}
 
 void reconsider(Thread &thread) {
     Cpu::reconsider(thread.cpu, &thread - threads);
@@ -367,32 +340,25 @@ void Thread::block(Phase reason, u64 timeout, unsigned bucket) {
     start.resume(local);
 }
 
-// Publish a complete slot only after detaching its deadline and restoring
-// the saved result. A peer can dispatch immediately after the release.
-static unsigned resume_peer(Thread &peer, Cpu &local, bool replacing) {
+void sched::ready_local(Thread &thread, Cpu &local) {
+    publish(thread, local, local.id(), Assignment::additional);
+}
+
+Assignment sched::resume_peer(Thread &peer, Cpu &local, Assignment requested) {
     const bool ipc = peer.phase == Phase::event;
     peer.detach();
     peer.frame.rax = 0;
-    peer.phase = Phase::scheduled;
-    peer.assigned = true;
-    if (replacing && !local.ready.count() && (peer.affinity & (1ull << local.id())))
-        place(peer, local.id());
-    else if (!(peer.affinity & (1ull << peer.cpu)))
-        place(peer, __builtin_ctzll(peer.affinity));
-    const auto target = peer.cpu;
-    if (!replacing || target != local.id())
-        placement.arrive(target, local.id());
-    if (target == local.id()) {
-        if (ipc)
-            local.local_wakes.add();
-        local.enqueue(&peer - threads);
-    } else {
-        if (ipc)
-            local.remote_wakes.add();
-        Cpu::post(target, &peer - threads);
-        local.notifications |= placement.claim(1u << target);
-    }
-    return target;
+    unsigned target = peer.cpu;
+    if (requested == Assignment::replace_local && !local.ready.count() &&
+        (peer.affinity & (1ull << local.id())))
+        target = local.id();
+    else if (!(peer.affinity & (1ull << target)))
+        target = __builtin_ctzll(peer.affinity);
+    if (ipc)
+        (target == local.id() ? local.local_wakes : local.remote_wakes).add();
+    const auto actual = target == local.id() ? requested : Assignment::additional;
+    publish(peer, local, target, actual);
+    return actual;
 }
 
 // Return true if the owner can park. A simultaneous poster either
@@ -407,8 +373,9 @@ static bool park_empty(Cpu &local) {
     return false;
 }
 
-static Resume after_block(Cpu &local, bool replaced, bool poll) {
-    if (!replaced) {
+Resume sched::after_block(Cpu &local, Assignment assignment, Idle idle) {
+    if (assignment == Assignment::additional) {
+        const bool poll = idle == Idle::poll;
         placement.depart(local.id());
         local.admit();
         if (!local.ready.count() && (poll || park_empty(local))) {
@@ -449,7 +416,7 @@ static Result<Resume> try_sleep(arch::Frame &frame, Cpu &local) {
         save(current, frame);
         current.block(Phase::sleep, frame.rdi);
         current.assigned = false;
-        return after_block(local, false, false);
+        return after_block(local, Assignment::additional, Idle::park);
     });
 }
 
@@ -474,8 +441,9 @@ static Result<Resume> try_word(arch::Frame &frame, Cpu &local, Guard &memory,
             return std::unexpected(Status::busy);
         (resolved ? local.word_resolved : local.word_cached).add();
         if (Call(frame.rax) == Call::wake_word) {
-            frame.rax = bucket.wake(word, p, frame.rsi,
-                                    [&](Thread &peer) { resume_peer(peer, local, false); });
+            frame.rax = bucket.wake(word, p, frame.rsi, [&](Thread &peer) {
+                resume_peer(peer, local, Assignment::additional);
+            });
         } else if (!word.matches(u32(frame.rsi))) {
             frame.rax = result(Status::conflict);
         } else if (!frame.rdx) {
@@ -488,7 +456,7 @@ static Result<Resume> try_word(arch::Frame &frame, Cpu &local, Guard &memory,
             caller.assigned = false;
             claim.reset();
             memory.reset();
-            return after_block(local, false, true);
+            return after_block(local, Assignment::additional, Idle::poll);
         }
         return Resume::resume_current(local, frame, local.collect_wakes());
     });
@@ -523,15 +491,18 @@ static Resume transfer(const Exchange &transaction, RouteClaims &claims, arch::F
         current.block(Phase::event, frame.rsi);
         current.assigned = false;
     }
-    const auto target = transaction.wake ? resume_peer(*transaction.wake, local, transaction.block)
-                                         : arch::max_cpus;
+    auto assignment = Assignment::additional;
+    if (transaction.wake)
+        assignment =
+            resume_peer(*transaction.wake, local,
+                        transaction.block ? Assignment::replace_local : Assignment::additional);
     // No shared mailbox or blocked thread is touched below this point.
     claims.reset();
     if (!transaction.block) {
         frame.rax = result(transaction.status);
         return Resume::resume_current(local, frame, local.collect_wakes());
     }
-    return after_block(local, target == local.id(), true);
+    return after_block(local, assignment, Idle::poll);
 }
 
 static Result<Resume> try_handoff(PendingBatch &batch, arch::Frame &frame, Cpu &local) {
