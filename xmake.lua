@@ -357,6 +357,10 @@ benchmark("scheduler", "scheduler")
 benchmark("pages", "pages")
 benchmark("vacancies", "vacancies")
 
+host_tool("supervisor-bench", "bench/services.cpp")
+    add_includedirs("user")
+target_end()
+
 host_tool("admission-bench", "bench/admission/main.cpp")
     add_files("bench/admission/check.cpp")
     add_includedirs("kernel")

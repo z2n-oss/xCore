@@ -129,6 +129,8 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.6 early measurement** The [135-boot decomposition](../benchmarks/coordination/capacity/README.md#separating-the-identity-changes) verified five revisions and made the grant, cross-CPU and thread lifetime costs visible. The raw archive is sealed. The ledger now includes all three P0 comparisons. Verified the complete history against artifacts and passed 19 host script tests including mixed lock-report widths. Keep the losses open until architectural isolation and confirmation on other workloads.
 
+**P0.4 supervisor measurements** The [648 host observations](../benchmarks/coordination/capacity/services.md) retain all input sizes and secondary seeds. Compared the actual headers against the measured graph and registry sources. The xmake target reproduced all 50 operation checksums on the first seed. The new AVL costs more for small replacements and full listings. Keep the 1,021-entry query difference open. The wide-fan-out counter made a separate stop case slower and was discarded.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -137,4 +139,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes the supervisor data review and P0.5 machine resources. Resolve the reproducible P0 cost before resuming micro-optimization.
+Next work includes a clearer shutdown loop and machine capacity, starting with the physical frame directory.

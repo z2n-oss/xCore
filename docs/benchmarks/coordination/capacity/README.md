@@ -184,3 +184,9 @@ is 61.1% below the earlier reclamation trial. Isolate the new payload
 allocations, queue representation and frame placement before considering
 routing changes. Check independent mixes and queue occupancy alongside
 the original workloads.
+
+## Supervisor
+
+The [supervisor study](services.md) measures PID churn, misses, list
+walks, idle scheduling and dependency updates with up to 1,021 live
+records. It includes the costs of losing a small, fixed table.
