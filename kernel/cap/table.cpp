@@ -18,8 +18,7 @@ Status HandleTable::append() {
         root_.reset(::new (vm::direct(pa)) Root{});
         page = &root_->first;
     } else {
-        const auto level = tier(n);
-        const auto pa = tree_[level].frame(n, capacity(level), true);
+        const auto pa = tail_.append(n);
         if (!pa)
             return Status::no_memory;
         page = ::new (vm::direct(pa)) Segment{};

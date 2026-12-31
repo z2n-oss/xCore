@@ -1,5 +1,5 @@
 #pragma once
-#include "index/pages.hpp"
+#include "index/segments.hpp"
 #include "index/slots.hpp"
 #include "vm/metadata.hpp"
 #include <xc/abi.hpp>
@@ -116,28 +116,6 @@ class HandleTable {
 
     static_assert(sizeof(Root) <= page_size && sizeof(Handle) == sizeof(u64));
 
-    struct Metadata {
-        static constexpr auto allocate = vm::metadata_frame;
-        static constexpr auto release = vm::release_metadata;
-
-        static u64 *data(u64 pa) { return vm::direct<u64>(pa); }
-
-        struct Batch {
-            void add(u64 pa) { vm::release_metadata(pa); }
-        };
-    };
-
-    // Segment zero lives in the root. Each following radix tier covers
-    // one more digit of the segment number. Appending a tier never moves
-    // a published slot or changes another tier's addressing.
-    static constexpr unsigned bits = __builtin_ctz(page_size / sizeof(u64));
-    static constexpr unsigned tiers = (32 - __builtin_ctz(per_segment) + bits - 1) / bits;
-    static_assert((per_segment & (per_segment - 1)) == 0);
-
-    static unsigned tier(u32 number) { return (31 - __builtin_clz(number)) / bits; }
-
-    static constexpr u64 capacity(unsigned level) { return 1ull << ((level + 1) * bits); }
-
     static void dispose(Root *root) {
         root->~Root();
         vm::release_metadata(reinterpret_cast<u64>(root) - boot::direct_base);
@@ -145,14 +123,13 @@ class HandleTable {
 
     HandleLimits limits_;
     UniqueResource<Root *, dispose> root_;
-    index::Pages<Metadata, 1, 0> tree_[tiers];
+    index::SegmentTail<vm::Metadata, per_segment> tail_;
     u32 segments_{};
 
     Segment &segment(u32 number) const {
         if (!number)
             return root_->first;
-        const auto level = tier(number);
-        return *vm::direct<Segment>(tree_[level].lookup(number, capacity(level)));
+        return *vm::direct<Segment>(tail_.lookup(number));
     }
 
     Group &group(u32 slot) const { return segment(slot / per_segment).groups[stripe(slot)]; }

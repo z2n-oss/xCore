@@ -108,6 +108,11 @@ host_tool("ipc-contracts", "tests/host/ipc.cpp")
     add_tests("ipc")
 target_end()
 
+host_tool("registry-contracts", "tests/host/registry.cpp")
+    add_includedirs("kernel")
+    add_tests("registry")
+target_end()
+
 host_tool("local-contracts", "tests/host/local.cpp")
     add_includedirs("kernel")
     add_tests("local")

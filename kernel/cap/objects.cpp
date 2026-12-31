@@ -11,7 +11,7 @@ using namespace xc::abi;
 namespace {
 // The ordered writer protects the free list and reference counts.
 // A live send handle keeps its listener stable after unbinding.
-using Ports = vm::Pool<Port, vm::PoolMode::private_space, vm::metadata_frame, vm::release_metadata>;
+using Ports = vm::MetadataPool<Port>;
 constinit Ports::LocalPool ports;
 
 // The CPU that releases a handle can differ from the installing CPU.
