@@ -279,15 +279,14 @@ class Lifecycle {
         for (;;) {
             u32 i;
             if (shutdown_) {
-                while (remaining_) {
-                    i = catalog.ordered(remaining_ - 1);
-                    if (instance(i).pid)
-                        break;
-                    transition(i, State::inactive);
-                    --remaining_;
-                }
                 if (!remaining_)
                     return {Action::power, 0};
+                i = catalog.ordered(remaining_ - 1);
+                if (!instance(i).pid) {
+                    transition(i, State::inactive);
+                    --remaining_;
+                    continue;
+                }
                 if (instance(i).state != State::stopping)
                     stop(i, Cause::stopped, false, now);
             } else {

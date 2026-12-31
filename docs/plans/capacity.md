@@ -131,6 +131,8 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.4 supervisor measurements** The [648 host observations](../benchmarks/coordination/capacity/services.md) retain all input sizes and secondary seeds. Compared the actual headers against the measured graph and registry sources. The xmake target reproduced all 50 operation checksums on the first seed. The new AVL costs more for small replacements and full listings. Keep the 1,021-entry query difference open. The wide-fan-out counter made a separate stop case slower and was discarded.
 
+**P0.4 shutdown review** Merged the reverse shutdown cursor into the dispatch loop. Every path to a state lookup now selects a rank explicitly. The host service state machine and KVM service recovery with ordered shutdown passed after this cleanup.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -139,4 +141,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes a clearer shutdown loop and machine capacity, starting with the physical frame directory.
+Next work includes P0.5 sparse physical frames, firmware inventory and CPU discovery.
