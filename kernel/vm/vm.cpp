@@ -4,6 +4,13 @@
 #include <xc/memory.hpp>
 
 namespace kernel::vm {
+void initialize_cpus(unsigned count) {
+    initialize_frame_arenas(count);
+    counters.per_cpu.initialize(count);
+    Region::initialize(count);
+    Shootdown::initialize(count);
+}
+
 namespace {
 
 bool valid_range(u64 base, u64 length) {

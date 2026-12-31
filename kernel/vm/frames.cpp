@@ -14,7 +14,7 @@ constexpr u64 address_bits = 0x000ffffffffff000ull;
 // pages touched by a usable range. Sparse holes cost no leaf storage and
 // a frame number selects its metadata in constant time on every CPU.
 constexpr u64 refs_base = 0xffffff0000000000ull;
-constexpr u64 bands_base = refs_base + (1ull << 37);
+constexpr u64 bands_base = refs_base + (1ull << 38);
 constexpr usize upper_frame = boot::physical_limit / page_size;
 static_assert(boot::direct_base + boot::physical_limit <= refs_base);
 static_assert(refs_base + upper_frame * sizeof(FrameReferences) <= bands_base);
@@ -28,18 +28,53 @@ struct Metadata {
     }
 };
 
-constexpr unsigned shards = min(64, arch::max_cpus);
-constinit index::FrameBands<Metadata, shards> available;
+constinit index::FrameBands<Metadata> available;
 usize reserve;
 u64 supervisor;
+
+// The tail of the metadata window belongs to permanent boot objects.
+// Start on a fresh PDPT entry so preflight can account exactly for every
+// newly required directory and page table. PML4[509] stays independent.
+constexpr u64 storage_start = align_up(bands_base + upper_frame, 1ull << 30);
+constexpr u64 storage_limit = refs_base + (1ull << 39);
+static_assert(storage_start < storage_limit);
+constinit u64 cursor = storage_start;
+
+constexpr usize storage_frames(u64 end) {
+    const auto pages = (end - storage_start) / page_size;
+    const auto tables = (pages + 511) / 512;
+    const auto directories = (tables + 511) / 512;
+    return pages + tables + directories;
+}
+
+static_assert(storage_frames(storage_start) == 0);
+static_assert(storage_frames(storage_start + page_size) == 3);
+static_assert(storage_frames(storage_start + (1ull << 21)) == 514);
+static_assert(storage_frames(storage_start + (1ull << 30) + page_size) == 262660);
+
+template <class Page> void map_pages(u64 start, u64 end, Page page) {
+    for (u64 va = align_down(start); va < end; va += page_size) {
+        auto *table = direct<u64>(supervisor);
+        for (unsigned shift = 39; shift > 12; shift -= 9) {
+            auto &entry = table[(va >> shift) & 511];
+            if (!entry)
+                entry = page() | present | writable | nx;
+            table = direct<u64>(entry & address_bits);
+        }
+        auto &entry = table[(va >> 12) & 511];
+        if (!entry)
+            entry = page() | present | writable | nx;
+    }
+}
 
 // Consume only the ends of the final ranges. A prefix of the original
 // inventory then accounts for all free pages, even across large holes.
 // Permanent metadata and its page tables never enter the free lists.
 class Bootstrap {
-    const boot::Range *ranges_;
-    u32 count_;
-    u64 cursor_;
+    const boot::Range *ranges_{};
+    u32 count_{};
+    u64 cursor_{};
+    usize remaining_{};
 
     void reset() {
         const auto &tail = ranges_[count_ - 1];
@@ -47,7 +82,17 @@ class Bootstrap {
     }
 
   public:
-    Bootstrap(const boot::Range *ranges, u32 count) : ranges_(ranges), count_(count) { reset(); }
+    constexpr Bootstrap() = default;
+
+    Bootstrap(const boot::Range *ranges, u32 count) : ranges_(ranges), count_(count) {
+        for (u32 i = 0; i < count; ++i)
+            remaining_ += ranges[i].size / page_size;
+        reset();
+    }
+
+    bool active() const { return ranges_ != nullptr; }
+
+    usize remaining() const { return remaining_; }
 
     u64 page() {
         if (cursor_ == ranges_[count_ - 1].start) {
@@ -55,24 +100,10 @@ class Bootstrap {
                 panic("no memory for frame metadata");
             reset();
         }
+        --remaining_;
         cursor_ -= page_size;
         memset(direct(cursor_), 0, page_size);
         return cursor_;
-    }
-
-    void map(u64 start, u64 end) {
-        for (u64 va = align_down(start); va < end; va += page_size) {
-            auto *table = direct<u64>(supervisor);
-            for (unsigned shift = 39; shift > 12; shift -= 9) {
-                auto &entry = table[(va >> shift) & 511];
-                if (!entry)
-                    entry = page() | present | writable | nx;
-                table = direct<u64>(entry & address_bits);
-            }
-            auto &entry = table[(va >> 12) & 511];
-            if (!entry)
-                entry = page() | present | writable | nx;
-        }
     }
 
     void publish() const {
@@ -84,6 +115,10 @@ class Bootstrap {
     }
 };
 
+// The BSP can reserve permanent arrays before the firmware processor
+// inventory is known. Only after discovery do free bands acquire owners.
+constinit Bootstrap memory;
+
 FrameReferences &references(u64 pa) {
     if (!pa || pa % page_size || pa >= boot::physical_limit)
         panic("bad frame");
@@ -91,10 +126,9 @@ FrameReferences &references(u64 pa) {
                                                 pa / page_size * sizeof(FrameReferences));
 }
 
-// During early frame setup GS has no per-CPU base yet. Clear or copy
-// only after taking exclusive ownership outside the allocator lock.
+// Regular allocation begins after the BSP has established its GS base.
 u64 obtain() {
-    const auto pa = available.take(arch::cpu_count() ? arch::cpu() : 0) * page_size;
+    const auto pa = available.take(arch::cpu()) * page_size;
     if (pa)
         references(pa).open();
     return pa;
@@ -108,9 +142,7 @@ void protect_alias(const boot::Range range) {
         auto *pd = direct<u64>(pdpt[(va >> 30) & 511] & address_bits);
         auto &entry = pd[(va >> 21) & 511];
         if (entry & large) {
-            auto page = allocate();
-            if (!page)
-                panic("cannot split kernel mapping");
+            const auto page = memory.page();
             auto *pt = direct<u64>(page);
             auto start = align_down(pa, 2 << 20);
             for (usize i = 0; i < 512; ++i)
@@ -124,25 +156,33 @@ void protect_alias(const boot::Range range) {
 
 void initialize(const boot::Info &info) {
     const auto *ranges = direct<boot::Range>(info.inventory.start);
-    Bootstrap memory(ranges, info.count);
+    memory = Bootstrap(ranges, info.count);
     supervisor = memory.page();
     auto *root = direct<u64>(supervisor);
     memcpy(root + 256, direct<u64>(info.page_table) + 256, 2048);
     if (root[510])
         panic("occupied frame metadata window");
+    const auto next = [] { return memory.page(); };
     for (u32 i = 0; i < info.count; ++i) {
         const auto &r = ranges[i];
         const auto first = r.start / page_size, end = (r.start + r.size) / page_size;
-        memory.map(refs_base + first * sizeof(FrameReferences),
-                   refs_base + end * sizeof(FrameReferences));
-        memory.map(bands_base + first, bands_base + end);
+        map_pages(refs_base + first * sizeof(FrameReferences),
+                  refs_base + end * sizeof(FrameReferences), next);
+        map_pages(bands_base + first, bands_base + end, next);
     }
     arch::switch_root(supervisor);
-    memory.publish();
-    reserve = min(free_count() / 32, 1024);
     protect_alias(info.kernel);
     protect_alias(info.archive);
     arch::flush_root();
+}
+
+void initialize_frame_arenas(unsigned count) {
+    available.initialize(count);
+    memory.publish();
+    if (available.size() != memory.remaining())
+        panic("inconsistent free frame count");
+    memory = {};
+    reserve = min(free_count() / 32, 1024);
     log("xCore: free frames=");
     hex(free_count());
     log(" kernel root=");
@@ -152,6 +192,26 @@ void initialize(const boot::Info &info) {
 
 u64 kernel_root() {
     return supervisor;
+}
+
+void *boot_storage(usize bytes) {
+    if (!bytes || bytes > storage_limit - cursor)
+        return nullptr;
+    const auto start = cursor;
+    const auto end = start + align_up(bytes);
+    const auto budget = memory.active() ? memory.remaining() : free_count();
+    if (storage_frames(end) - storage_frames(start) > budget)
+        return nullptr;
+    map_pages(start, end, [] {
+        if (memory.active())
+            return memory.page();
+        const auto pa = allocate();
+        if (!pa)
+            panic("boot storage accounting");
+        return pa;
+    });
+    cursor = end;
+    return reinterpret_cast<void *>(start);
 }
 
 usize free_count() {

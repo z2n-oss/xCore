@@ -3,11 +3,10 @@
 
 namespace kernel::vm {
 namespace {
-static_assert(arch::max_cpus <= Shootdown::max_cpus);
 // The writer and the readers pay for each INVLPG. A full reload also
 // evicts unrelated translations. See the KVM permission-range sweep.
 constexpr usize local_limit = 4;
-static_assert(local_limit <= Shootdown::max_pages);
+static_assert(local_limit < page_size);
 
 void invalidate(u64 first, unsigned pages) {
     if (!pages)
@@ -23,37 +22,31 @@ void Residency::service(unsigned cpu) {
 
 bool Residency::issue(u64 address, usize pages) {
     advance();
-    const auto active = readers();
-    if (!active)
-        return false;
     if (pages > local_limit)
         pages = 0;
-    const auto local = 1u << arch::cpu();
-    const auto targets = active & ~local;
-    if (targets) {
-        targets_ = targets;
-        request_.publish(targets, address, pages);
-        const auto ipis = arch::notify_peers(targets, arch::tlb_vector);
+    const auto issued =
+        request_.publish(arch::cpu(), address, pages, [](u64 targets, unsigned base) {
+            return arch::notify_peers(targets, arch::tlb_vector, base);
+        });
+    if (issued.targets) {
+        targets_ = issued.targets;
         auto &events = counters.local();
         events.batches.add();
-        events.ipis.add(ipis);
-        events.targets.add(__builtin_popcount(targets));
+        events.ipis.add(issued.ipis);
+        events.targets.add(issued.targets);
         if (!pages)
             events.full.add();
     }
-    if (active & local)
+    if (issued.local)
         invalidate(address, unsigned(pages));
-    return targets != 0;
+    return issued.targets != 0;
 }
 
 void Residency::finish() {
-    while (request_.outstanding(readers()))
-        arch::relax();
-    const auto departed = request_.pending();
-    request_.clear();
+    const auto departed = request_.finish(arch::relax);
     auto &events = counters.local();
-    events.acknowledged.add(__builtin_popcount(targets_ & ~departed));
-    events.departures.add(__builtin_popcount(departed));
+    events.acknowledged.add(targets_ - departed);
+    events.departures.add(departed);
 }
 
 void Residency::replace(u64 va, u64 &translation, u64 value) {
@@ -61,7 +54,7 @@ void Residency::replace(u64 va, u64 &translation, u64 value) {
     // Do not expose a writable COW copy while another CPU could still
     // read the old frame. Fault handlers wait for the owning VM lock.
     const bool changing =
-        value && ((value ^ translation) & addresses) && (readers() & ~(1u << arch::cpu()));
+        value && ((value ^ translation) & addresses) && request_.readers(arch::cpu());
     translation = changing ? 0 : value;
     if (issue(align_down(va), 1))
         finish();

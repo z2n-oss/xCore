@@ -169,27 +169,28 @@ inline std::vector<Workload> recorded(const std::string &path, const std::string
     };
 
     std::vector<Space> spaces;
-    std::map<u32, usize> active;
+    std::map<u64, usize> active;
     Distribution runnable, eligible, handles, offsets;
     for (u32 i = 0; i < header.count; ++i) {
         Record r{};
         file.read(reinterpret_cast<char *>(&r), sizeof(r));
         require(bool(file), "trace truncated");
+        const auto source = r.source;
         switch (r.op) {
         case Op::open: {
-            require(!active.contains(r.source) && r.a < archive.count, "address space id");
+            require(!active.contains(source) && r.a < archive.count, "address space id");
             const auto &name = entries[r.a].name;
             require(name[0] && !name[sizeof(name) - 1], "archive name");
             const std::string image(name);
             auto group = image == "smp" || image == "dynamic" || image == "forktest"    ? image
                          : image == "vmtest" || image == "selftest" || image == "hello" ? "apps"
                                                                                         : "boot";
-            active.emplace(r.source, spaces.size());
+            active.emplace(source, spaces.size());
             spaces.push_back({std::move(group), {}});
             break;
         }
         case Op::close:
-            active.erase(r.source);
+            active.erase(source);
             break;
         case Op::schedule:
             runnable.add(r.b);
@@ -202,8 +203,8 @@ inline std::vector<Workload> recorded(const std::string &path, const std::string
             offsets.add(r.a);
             break;
         default:
-            require(active.contains(r.source), "unregistered address space");
-            spaces.at(active.at(r.source)).records.push_back(r);
+            require(active.contains(source), "unregistered address space");
+            spaces.at(active.at(source)).records.push_back(r);
         }
     }
     runnable.print("runnable");

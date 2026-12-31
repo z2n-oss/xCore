@@ -78,6 +78,12 @@ host_tool("contracts", "tests/host/contracts.cpp")
     add_tests("boot")
 target_end()
 
+host_tool("topology-contracts", "tests/host/topology.cpp")
+    add_includedirs("kernel")
+    add_files("kernel/arch/x86_64/acpi.cpp")
+    add_tests("xapic")
+target_end()
+
 host_tool("service-contracts", "tests/host/services.cpp")
     add_includedirs("user")
     add_tests("services")
@@ -105,6 +111,7 @@ host_tool("ipc-contracts", "tests/host/ipc.cpp")
     add_includedirs("kernel")
     add_files("kernel/ipc/ipc.cpp", "kernel/cap/objects.cpp", "kernel/cap/table.cpp",
               "kernel/vm/region.cpp", "kernel/device/devices.cpp", "tests/host/devices.cpp")
+    add_files("tests/host/boot.cpp")
     add_tests("ipc")
 target_end()
 
@@ -125,12 +132,14 @@ target_end()
 
 host_tool("shootdown-contracts", "tests/host/shootdown.cpp")
     add_includedirs("kernel")
+    add_files("tests/host/boot.cpp")
     add_tests("shootdown")
 target_end()
 
 host_tool("ownership", "tests/host/ownership.cpp")
     add_includedirs("kernel")
     add_files("kernel/vm/vm.cpp", "kernel/vm/tables.cpp", "kernel/vm/region.cpp")
+    add_files("tests/host/boot.cpp")
     add_tests("rollback")
 target_end()
 

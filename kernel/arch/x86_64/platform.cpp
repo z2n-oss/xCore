@@ -1,8 +1,10 @@
 #include "platform.hpp"
 #include "acpi.hpp"
+#include "destination.hpp"
 #include "instructions.hpp"
 #include "log.hpp"
 #include "thread_bases.hpp"
+#include "arch/per_cpu.hpp"
 #include <cpuid.h>
 #include <xc/memory.hpp>
 
@@ -43,10 +45,10 @@ struct alignas(64) Local {
     alignas(16) u8 stack[32768];
 };
 
-static_assert(offsetof(Local, user_stack) == 8);
+static_assert(offsetof(Local, user_stack) == 8 && offsetof(Local, id) == 16);
 
 alignas(16) Gate idt[256];
-Local locals[max_cpus];
+constinit PerCpu<Local> locals;
 Topology topology;
 u64 kernel_table;
 u32 timer_count;
@@ -55,12 +57,36 @@ bool apic_live;
 constexpr u32 mask = 1 << 16;
 
 extern "C" void load_gdt(const Descriptor *);
+extern "C" void ap_enter();
 extern "C" void syscall_entry();
 extern "C" u64 isr_table[256];
 extern "C" const u8 ap_start[], ap_long[], ap_params[], ap_gdt[], ap_end[];
 
 volatile u32 &lapic(u32 offset) {
     return *reinterpret_cast<volatile u32 *>(boot::direct_base + topology.lapic + offset);
+}
+
+void enable_apic() {
+    const u64 base = read_msr(0x1b);
+    if (base & (1u << 10))
+        panic("x2APIC mode unsupported");
+    if ((base & ~0xfffull) != topology.lapic)
+        panic("inconsistent local APIC address");
+    if (!(base & (1u << 11)))
+        write_msr(0x1b, base | (1u << 11));
+}
+
+unsigned pin_count() {
+    auto *io = reinterpret_cast<volatile u32 *>(boot::direct_base + topology.ioapic);
+    io[0] = 1; // IOAPICVER
+    const auto pins = ((io[4] >> 16) & 255) + 1;
+    // IOREGSEL provides eight bits and each route uses two registers.
+    if (pins > (256 - 0x10) / 2)
+        panic("unsupported I/O APIC redirection table");
+    for (const auto &route : topology.isa)
+        if (route.pin >= pins)
+            panic("ISA route outside primary I/O APIC");
+    return pins;
 }
 
 void io_write(u32 index, u32 value) {
@@ -128,16 +154,8 @@ void configure(unsigned index) {
     // all processors have reported support.
     cr4 = (cr4 & ~((1ull << 18) | (1ull << 16) | (1ull << 17))) | 0x600;
     asm volatile("mov %0, %%cr0; mov %1, %%cr4; fninit" ::"r"(cr0), "r"(cr4) : "memory");
-    switch_root(kernel_table);
-    const u64 base_msr = read_msr(0x1b);
-    if (base_msr & (1u << 10))
-        panic("x2APIC mode unsupported");
-    write_msr(0x1b, base_msr | (1u << 11));
-    // One logical xAPIC destination bit per online CPU. Keep physical
-    // IDs for bootstrap messages and external interrupts.
-    static_assert(max_cpus <= 8);
     lapic(0xe0) = 0xffffffff;
-    lapic(0xd0) = (1u << index) << 24;
+    lapic(0xd0) = xapic::logical_id(index, topology.count);
     lapic(0xf0) = 0x1ff;
     lapic(0x80) = 0;
     lapic(0x350) = mask;
@@ -159,17 +177,14 @@ void configure(unsigned index) {
     enter_scheduler();
 }
 
-extern "C" [[noreturn]] void ap_main() {
-    u32 id = lapic(0x20) >> 24;
-    for (unsigned i = 1; i < topology.count; ++i) {
-        if (topology.ids[i] != id)
-            continue;
-        configure(i);
-        while (!__atomic_load_n(&ready, __ATOMIC_ACQUIRE))
-            relax();
-        launch();
-    }
-    panic("unexpected AP");
+extern "C" [[noreturn]] void ap_main(unsigned index) {
+    enable_apic();
+    if (!index || index >= topology.count || (lapic(0x20) >> 24) != topology.ids[index])
+        panic("unexpected AP");
+    configure(index);
+    while (!__atomic_load_n(&ready, __ATOMIC_ACQUIRE))
+        relax();
+    launch();
 }
 
 void bring_up(const boot::Info &info, unsigned index) {
@@ -177,8 +192,13 @@ void bring_up(const boot::Info &info, unsigned index) {
         u32 table, target;
         u16 selector, limit;
         u32 gdt;
-        u64 stack, entry;
+        u64 stack, entry, root;
+        u32 cpu;
     };
+
+    static_assert(offsetof(Params, stack) == 16 && offsetof(Params, entry) == 24 &&
+                  offsetof(Params, root) == 32 && offsetof(Params, cpu) == 40 &&
+                  sizeof(Params) == 48);
 
     const auto size = reinterpret_cast<usize>(ap_end) - reinterpret_cast<usize>(ap_start);
     if (size > page_size)
@@ -194,7 +214,9 @@ void bring_up(const boot::Info &info, unsigned index) {
     params.gdt = info.trampoline + offset(ap_gdt);
     auto &local = locals[index];
     params.stack = reinterpret_cast<u64>(local.stack + sizeof(local.stack));
-    params.entry = reinterpret_cast<u64>(ap_main);
+    params.entry = reinterpret_cast<u64>(ap_enter);
+    params.root = kernel_table;
+    params.cpu = index;
     asm volatile("mfence" ::: "memory");
     auto id = topology.ids[index];
     send(id, 0xc500); // INIT, assert
@@ -253,19 +275,12 @@ void select_io(IoRange range) {
     local.io = range;
 }
 
-unsigned notify_peers(u32 targets, unsigned vector) {
+unsigned notify_peers(u64 targets, unsigned vector, unsigned base) {
     if (!targets)
         return 0;
-    // Order publications, including PTE edits, before the APIC write.
+    // Order publications, including PTE edits, before the first APIC write.
     asm volatile("mfence" ::: "memory");
-    constexpr u32 logical = 1u << 11;
-    if (targets == (((1u << topology.count) - 1) & ~(1u << cpu())))
-        send(0, (3u << 18) | vector);
-    else if (targets & (targets - 1))
-        send(targets, logical | vector);
-    else
-        send(topology.ids[__builtin_ctz(targets)], vector);
-    return 1;
+    return xapic::notify(topology, cpu(), targets, base, vector, send);
 }
 
 void end_interrupt() {
@@ -282,8 +297,13 @@ void shutdown() {
 }
 
 void initialize(const boot::Info &info, u64 root) {
-    topology = discover(info.rsdp);
+    // Frame allocation cannot consult GS until the BSP is configured.
+    // Keep cpu_count() at zero throughout early storage reservation.
+    const auto found = discover(info.rsdp);
+    locals.initialize(found.count);
+    topology = found;
     kernel_table = root;
+    enable_apic();
     u32 bsp = lapic(0x20) >> 24;
     for (unsigned i = 0; i < topology.count; ++i)
         if (topology.ids[i] == bsp) {
@@ -301,7 +321,8 @@ void initialize(const boot::Info &info, u64 root) {
     out8(0xa1, 0xff);
     configure(0);
     apic_live = true;
-    for (unsigned pin = 0; pin < max_pins; ++pin) {
+    const auto pins = pin_count();
+    for (unsigned pin = 0; pin < pins; ++pin) {
         io_write(0x10 + 2 * pin, mask);
         io_write(0x11 + 2 * pin, bsp << 24);
     }

@@ -12,7 +12,6 @@ namespace {
 using Devices = vm::MetadataPool<Device>;
 constinit Devices::LocalPool objects;
 Device *lines[arch::irq_count];
-u32 pins;
 u64 ports[65536 / 64];
 
 template <class F> bool visit_ports(const Resource &range, F fn) {
@@ -29,10 +28,13 @@ template <class F> bool visit_ports(const Resource &range, F fn) {
 
 bool reserve(const Resource &range) {
     if (range.kind == Object::interrupt) {
-        const auto mask = 1u << arch::irq_pin(range.first);
-        if (pins & mask)
-            return false;
-        pins |= mask;
+        // ISA aliases share one physical pin. The ordered writer
+        // serializes this check with publication after a successful grant.
+        // Only the fixed ISA line domain is involved, even for high pins.
+        const auto pin = arch::irq_pin(range.first);
+        for (unsigned line = 0; line < arch::irq_count; ++line)
+            if (lines[line] && arch::irq_pin(line) == pin)
+                return false;
         return true;
     }
     if (!visit_ports(range, [](u64 word, u64 mask) { return !(word & mask); }))
@@ -45,7 +47,6 @@ bool reserve(const Resource &range) {
 
 void relinquish(const Resource &range) {
     if (range.kind == Object::interrupt) {
-        pins &= ~(1u << arch::irq_pin(range.first));
         lines[range.first] = nullptr;
     } else {
         visit_ports(range, [](u64 &word, u64 mask) {
@@ -58,8 +59,7 @@ void relinquish(const Resource &range) {
 
 Result<Handle> Process::claim(const Resource &range) {
     if (range.kind == Object::interrupt) {
-        if (range.count != 1 || range.first >= arch::irq_count ||
-            arch::irq_pin(range.first) >= arch::max_pins)
+        if (range.count != 1 || range.first >= arch::irq_count)
             return std::unexpected(Status::invalid);
     } else if (range.kind != Object::io_ports || !range.count || range.first >= 65536 ||
                range.count > 65536 - range.first) {

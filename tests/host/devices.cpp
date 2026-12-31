@@ -137,6 +137,8 @@ void leases() {
     drop(owner, source, state);
     check(owner.claim(alias) == std::unexpected(Status::conflict),
           "duplicate reservation through a pin alias");
+    // Pins 95 and 31 are distinct even though they share their low five bits.
+    drop(owner, issued(owner.claim({Object::interrupt, 1, 1})), state);
 
     interrupt(line.first, state);
     Event event{};
@@ -155,7 +157,11 @@ void leases() {
 } // namespace
 
 u32 arch::irq_pin(unsigned line) {
-    return line == 2 ? 0 : line;
+    if (!line || line == 2)
+        return 95;
+    if (line == 1)
+        return 31;
+    return line == 4 ? 119 : line;
 }
 
 void arch::route_interrupt(unsigned line, bool enable) {

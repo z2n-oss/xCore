@@ -18,11 +18,17 @@ enum class Op : u32 {
     page
 };
 
+// A trace source is an opaque address-space key. Use the spare opcode
+// bits to keep a complete physical page number and the existing record
+// stride. Earlier traces place their key in the high 32 bits of this word,
+// which remains unique when those recordings are replayed.
 struct Record {
-    Op op;
-    u32 source;
+    Op op : 8;
+    u64 source : 56;
     u64 a, b, c, d;
 };
+
+static_assert(sizeof(Record) == 40 && u32(Op::page) < 256);
 
 struct Header {
     char signature[8];
@@ -69,7 +75,7 @@ void append(Record record);
 void dump();
 
 inline void record(Op op, u64 root, u64 a = 0, u64 b = 0, u64 c = 0, u64 d = 0) {
-    append({op, u32(root / page_size), a, b, c, d});
+    append({op, root / page_size, a, b, c, d});
 }
 #else
 inline void record(Op, u64, u64 = 0, u64 = 0, u64 = 0, u64 = 0) {}

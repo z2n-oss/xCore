@@ -1,5 +1,7 @@
 #pragma once
+#include "boot.hpp"
 #include "sync.hpp"
+#include "arch/per_cpu.hpp"
 #include "arch/x86_64/platform.hpp"
 #include <xc/boot/protocol.hpp>
 #include <xc/ownership.hpp>
@@ -18,14 +20,14 @@ template <class T = u8> T *direct(u64 pa) {
 // sees one, all other owners have surrendered their rights to retain it.
 // Only publication into the free map can make the frame reachable again.
 class FrameReferences {
-    u32 count_;
+    u64 count_;
 
   public:
     void open() { __atomic_store_n(&count_, 1, __ATOMIC_RELAXED); }
 
     void retain() {
         const auto before = __atomic_fetch_add(&count_, 1, __ATOMIC_RELAXED);
-        if (!before || before == ~u32{})
+        if (!before || before == ~u64{})
             panic("frame reference overflow");
     }
 
@@ -43,11 +45,12 @@ class FrameReferences {
     }
 };
 
-static_assert(sizeof(FrameReferences) == sizeof(u32) &&
+static_assert(sizeof(FrameReferences) == sizeof(u64) &&
               std::is_trivially_copyable_v<FrameReferences> &&
               std::is_trivially_default_constructible_v<FrameReferences>);
 
 void initialize(const boot::Info &info);
+void initialize_frame_arenas(unsigned count);
 u64 kernel_root();
 u64 allocate();
 u64 duplicate(u64 source);
@@ -210,7 +213,7 @@ class Pool {
         }
     };
 
-    static inline constinit Arena arenas_[arch::max_cpus]{};
+    static inline constinit arch::PerCpu<Arena> arenas_;
 
     static Slab *slab_of(T *value) {
         return reinterpret_cast<Slab *>(align_down(reinterpret_cast<u64>(value)));
@@ -238,12 +241,18 @@ class Pool {
     }
 
   public:
+    static void initialize(unsigned count)
+        requires(!private_space)
+    {
+        arenas_.initialize(count);
+    }
+
     // A live slot pins its slab and the owner is immutable, even if a
     // remote CPU borrowed the slot under memory pressure.
     static unsigned owner(T *value)
         requires(!private_space)
     {
-        return unsigned(slab_of(value)->owner - arenas_);
+        return unsigned(slab_of(value)->owner - arenas_.begin());
     }
 
     static void put(T *value) {

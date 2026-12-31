@@ -19,6 +19,9 @@ extern "C" [[noreturn]] void kernel_main(const xc::boot::Info *info) {
     log("\n");
     vm::initialize(*info);
     arch::initialize(*info, vm::kernel_root());
+    if (arch::cpu_count() > arch::max_cpus)
+        panic("CPU topology exceeds scheduler capacity");
+    vm::initialize_cpus(arch::cpu_count());
     contention::begin();
     bootstrap(*info);
     arch::start();

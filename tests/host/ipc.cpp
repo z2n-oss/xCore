@@ -63,6 +63,7 @@ u64 waits[fixture_threads];
 std::latch mapping_pinned(1), resume_mapping(1);
 std::atomic<unsigned> metadata_pages{};
 thread_local unsigned remaining_pages = ~0u;
+constexpr unsigned fixture_cpus = 8;
 thread_local unsigned host_cpu;
 thread_local std::latch *on_drain;
 thread_local const char *forbidden_wait;
@@ -2608,7 +2609,7 @@ void concurrent_port_filter() {
 void concurrent_routes() {
     constexpr unsigned lanes = 4, rounds = 128;
     constexpr u32 badge = 0x716200;
-    static_assert(lanes < arch::max_cpus);
+    static_assert(lanes < fixture_cpus);
     const auto before = collect_stats();
     FixtureProcess clients[lanes]{}, servers[lanes]{};
     Handle listeners[lanes]{}, direct[lanes]{}, shared[lanes]{}, memory[lanes]{};
@@ -2786,6 +2787,7 @@ void concurrent_routes() {
 } // namespace
 
 int main() {
+    kernel::vm::Region::initialize(fixture_cpus);
     kernel::check_devices(remaining_pages, metadata_pages);
     reuse_submissions();
     outbox_lifetime();

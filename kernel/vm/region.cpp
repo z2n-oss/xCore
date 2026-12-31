@@ -12,8 +12,13 @@ struct alignas(64) LiveRegions {
     usize count;
 };
 
-constinit LiveRegions objects[arch::max_cpus]{};
+constinit arch::PerCpu<LiveRegions> objects;
 } // namespace
+
+void Region::initialize(unsigned count) {
+    objects.initialize(count);
+    Regions::initialize(count);
+}
 
 RegionRef Region::create(u64 bytes) {
     if (!bytes || bytes > user_end || bytes % page_size)

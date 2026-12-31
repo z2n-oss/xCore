@@ -89,6 +89,8 @@
 
 ### Changed
 
+- The xAPIC backend discovers enabled physical IDs, validates ISA routes and sizes boot storage per machine. Active page tables support multiple CPU words. Frame references and profiling keys preserve high bits.
+
 - `cpu_count()` reads the boot-time topology on the clock page. `cpu_statistics(i)` samples one processor through registers without requesting an aggregate scheduler snapshot.
 
 - The XCA2 boot archive has a sorted, variable-length directory. The kernel, native linker and tmpfs resolve entries by full image ID. Loaded libraries use an iterative dependency walk and share only the reachable runtime metadata.

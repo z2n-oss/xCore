@@ -86,25 +86,23 @@ u32 peak_users() {
 
 void vm::Residency::revoke() {
     advance();
-    auto pending = readers();
-    if (!pending)
-        return;
     auto &local = sched::Cpu::local();
-    if (pending & (1u << local.id())) {
+    if (local.active == this)
         deactivate(local);
-        pending &= ~(1u << local.id());
-    }
-    if (!pending)
+    if (!readers())
         return;
-    auto &events = counters.local();
-    events.drains.add();
-    events.drain_targets.add(__builtin_popcount(pending));
     __atomic_store_n(&evict_, 1, __ATOMIC_RELEASE);
-    arch::notify_peers(pending, arch::tlb_vector);
-    // Re-entry needs the VM lock held by the caller. Departing CPUs
-    // release their bits before waiting for that lock or the scheduler.
-    while (readers())
-        arch::relax();
+    const auto sent = request_.evict(
+        [](u64 targets, unsigned base) { arch::notify_peers(targets, arch::tlb_vector, base); });
+    if (sent) {
+        auto &events = counters.local();
+        events.drains.add();
+        events.drain_targets.add(sent);
+        // Re-entry needs the VM lock held by the caller. Departing CPUs
+        // release their bits before waiting for that lock or the scheduler.
+        while (readers())
+            arch::relax();
+    }
     __atomic_store_n(&evict_, 0, __ATOMIC_RELEASE);
 }
 

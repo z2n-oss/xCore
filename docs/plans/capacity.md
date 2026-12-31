@@ -143,6 +143,8 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.5 workload sizing** Private buffers grow with participating threads. Forked peers use offsets relative to each shared column, so aliases need no fixups. Counted phase gates check excess arrivals and wake on the last arrival or cancellation. Single-page probes preserve each pair of related values. KVM SMP and volume passed on the same build as the scaling driver.
 
+**P0.5 platform and VM** The xAPIC adapter validates destination and redirection widths. APs enter their final root before touching the boot-allocated stack. Frame arenas, VM pools and counters follow discovery. Host fixtures exercise 257 CPU owners and 513 shootdown participants, sparse target words and late acknowledgements. Six host suites, 5 GiB KVM and 8-CPU KVM passed. Ownership and shootdown passed TSan, ASan, UBSan and leak detection. Profile, index and page drivers built with wide trace keys. Boot still checks the scheduler's previous limit before dispatch.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -151,4 +153,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes migrating machine and VM storage, scheduler state and affinity.
+Next work includes replacing fixed scheduler, capability, IPC and diagnostic rows and the affinity API.

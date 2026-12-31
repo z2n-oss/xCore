@@ -28,9 +28,12 @@ ap_long:
     movw %ax, %ds
     movw %ax, %es
     movq ap_params+16(%rip), %rsp
+    movq ap_params+32(%rip), %rax
+    movl ap_params+40(%rip), %edi
     xorq %rbp, %rbp
-    call *ap_params+24(%rip)
-    ud2
+    # The high entry is present in both roots. Do not touch the
+    # per-CPU stack until its permanent mapping becomes visible.
+    jmp *ap_params+24(%rip)
 .balign 8
 ap_gdt:
     .quad 0
@@ -43,5 +46,15 @@ ap_params:
     .word 23
     .long 0    # GDT
     .quad 0    # stack top
-    .quad 0    # AP function
+    .quad 0    # high-half entry
+    .quad 0    # supervisor PML4
+    .long 0    # logical CPU index
+    .long 0
 ap_end:
+
+.text
+.globl ap_enter
+ap_enter:
+    movq %rax, %cr3
+    call ap_main
+    ud2

@@ -295,11 +295,17 @@ the final comparison under the bucket. See the
 The VM lock excludes new residents and serializes writers. A CPU records
 its departure only after changing CR3. A writer updates the PTEs, publishes
 one [command](../../kernel/vm/tlb.hpp) with release ordering and sends an
-interrupt to the other residents. Map each logical CPU to its own bit in the flat xAPIC logical
-destination register. Use the physical ID for one recipient and a logical
-mask for an arbitrary subset. Keep the all-excluding-self shorthand
-for a full set of peers. Wakeups use the same routing. The current
-platform supports up to eight CPUs. See the [Intel system programming
+interrupt to the other residents. Each root has an inline 64-CPU word.
+Allocate additional residency and acknowledgement words as needed before
+publishing the root. The words are stable until the last resident leaves.
+Each recipient acquires its bit before consuming the shared range.
+
+Both wakeups and invalidations send words with a CPU base. Use a physical
+destination for one recipient. A subset can use flat logical delivery if
+every processor has a distinct hardware bit. Larger machines use the
+discovered physical IDs. Use all-excluding-self only when one word covers
+every peer. The xAPIC adapter rejects the broadcast ID and processors
+requiring x2APIC. See the [Intel system programming
 guide, section 12.6.2.2](https://cdrdv2-public.intel.com/835754/253668-sdm-vol-3a.pdf#page=415)
 and the [KVM target sweep](../benchmarks/README.md#interrupt-destinations). Each peer acquires the command,
 invalidates its translations and clears its own bit with release ordering.

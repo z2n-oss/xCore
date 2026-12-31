@@ -15,7 +15,7 @@ struct Counters {
         LocalCount drains, drain_targets;
     };
 
-    Events per_cpu[abi::max_cpus];
+    arch::PerCpu<Events> per_cpu;
     Events &local();
 
     u32 active_snapshots, snapshot_peak;
@@ -26,10 +26,9 @@ extern Counters counters;
 // A process holds its VM lock when publishing or revoking translations.
 // CPUs can retire their own bit without waiting for any lock.
 class Residency {
-    u32 mask_{};
-    u32 evict_{};
+    friend class PageTable;
+    u32 evict_{}, targets_{};
     Shootdown request_;
-    u32 targets_{};
     u64 revision_{};
 
     // Only a VM writer advances this generation. Invalidate even with
@@ -43,11 +42,11 @@ class Residency {
   public:
     u64 revision() const { return __atomic_load_n(&revision_, __ATOMIC_ACQUIRE); }
 
-    void enter(unsigned cpu) { __atomic_fetch_or(&mask_, 1u << cpu, __ATOMIC_RELEASE); }
+    void enter(unsigned cpu) { request_.enter(cpu); }
 
-    void leave(unsigned cpu) { __atomic_fetch_and(&mask_, ~(1u << cpu), __ATOMIC_RELEASE); }
+    void leave(unsigned cpu) { request_.leave(cpu); }
 
-    [[nodiscard]] u32 readers() const { return __atomic_load_n(&mask_, __ATOMIC_ACQUIRE); }
+    [[nodiscard]] bool readers() const { return request_.readers(); }
 
     // The CPU may have interrupts masked while waiting for another
     // lock. Poll the same request at each such wait point.

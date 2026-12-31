@@ -1,5 +1,6 @@
 #pragma once
 #include "../sync.hpp"
+#include "../arch/per_cpu.hpp"
 
 namespace kernel::index {
 // Each nonempty band belongs to one allocator shard. The availability
@@ -10,12 +11,12 @@ struct alignas(64) FrameBand {
     u64 available;
     FrameBand *next;
     u64 first;
+    unsigned owner;
 };
 
 // The backend maps a band number to permanent storage. Page zero is the
 // allocation failure sentinel. Boot supplies only trusted nonzero PFNs.
-template <class Storage, unsigned Shards> class FrameBands {
-    static_assert(Shards && Shards <= 64);
+template <class Storage> class FrameBands {
     static constexpr unsigned width = FrameBand::width;
 
     struct alignas(64) Arena {
@@ -28,12 +29,10 @@ template <class Storage, unsigned Shards> class FrameBands {
         void set_size(usize n) { __atomic_store_n(&count, n, __ATOMIC_RELAXED); }
 
         // The owner holds the arena or is initializing it before SMP.
-        void push(u64 index, u64 returned) {
-            auto &band = Storage::band(index);
+        void push(FrameBand &band, u64 returned) {
             if (band.available & returned)
                 panic("double frame release");
             if (!band.available) {
-                band.first = index * width;
                 band.next = first;
                 first = &band;
             }
@@ -50,36 +49,47 @@ template <class Storage, unsigned Shards> class FrameBands {
         }
     };
 
-    Arena arenas_[Shards]{};
+    arch::PerCpu<Arena> arenas_;
 
-    static constexpr unsigned owner(u64 page) { return page / width % Shards; }
+    static unsigned owner(u64 page) { return Storage::band(page / width).owner; }
 
-    static void push(Arena &arena, u64 page) { arena.push(page / width, u64{1} << (page % width)); }
+    static void push(Arena &arena, u64 page) {
+        arena.push(Storage::band(page / width), u64{1} << (page % width));
+    }
 
-    // A batch contains up to one word of positions. Record only owners
-    // present in this batch, then take each corresponding lock once.
+    // Positions in a batch fit in one word. Process only the CPU words
+    // represented in the batch, taking each affected lock once. Temporary
+    // storage stays bounded even as the number of CPU arenas grows.
     [[gnu::noinline]] void mixed(const u64 *frames, unsigned count) {
         while (count) {
-            const auto chunk = count > 64 ? 64 : count;
-            u64 pending[Shards]{};
-            u64 owners = 0;
-            for (unsigned i = 0; i < chunk; ++i) {
-                const auto home = owner(frames[i]);
-                owners |= u64{1} << home;
-                pending[home] |= u64{1} << i;
-            }
-            while (owners) {
-                const auto home = __builtin_ctzll(owners);
-                owners &= owners - 1;
-                auto &arena = arenas_[home];
-                auto mask = pending[home];
-                BlockingGuard guard(arena.lock);
-                const auto amount = __builtin_popcountll(mask);
-                do {
-                    push(arena, frames[__builtin_ctzll(mask)]);
-                    mask &= mask - 1;
-                } while (mask);
-                arena.set_size(arena.size() + amount);
+            const auto chunk = min(count, width);
+            u64 remaining = ~u64{} >> (width - chunk);
+            while (remaining) {
+                const auto base = owner(frames[__builtin_ctzll(remaining)]) / width * width;
+                u64 pending[width], owners = 0;
+                for (auto scan = remaining; scan; scan &= scan - 1) {
+                    const auto index = __builtin_ctzll(scan);
+                    const auto lane = owner(frames[index]) - base;
+                    if (lane >= width)
+                        continue;
+                    const auto flag = u64{1} << lane;
+                    const auto bit = u64{1} << index;
+                    pending[lane] = (owners & flag ? pending[lane] : 0) | bit;
+                    owners |= flag;
+                    remaining &= ~bit;
+                }
+                for (; owners; owners &= owners - 1) {
+                    const auto lane = __builtin_ctzll(owners);
+                    auto &arena = arenas_[base + lane];
+                    auto mask = pending[lane];
+                    BlockingGuard guard(arena.lock);
+                    const auto amount = __builtin_popcountll(mask);
+                    do {
+                        push(arena, frames[__builtin_ctzll(mask)]);
+                        mask &= mask - 1;
+                    } while (mask);
+                    arena.set_size(arena.size() + amount);
+                }
             }
             count -= chunk;
             frames += chunk;
@@ -87,13 +97,23 @@ template <class Storage, unsigned Shards> class FrameBands {
     }
 
   public:
+    void initialize(unsigned count) { arenas_.initialize(count); }
+
     void seed(u64 first, u64 end) {
+        auto home = unsigned(first / width % arenas_.size());
         while (first < end) {
             const auto bit = first % width;
             const auto n = min(width - bit, end - first);
-            auto &arena = arenas_[owner(first)];
-            arena.push(first / width, (~u64{} >> (width - n)) << bit);
+            auto &band = Storage::band(first / width);
+            // The CPU owner and first PFN remain immutable, including
+            // when all pages are in use and the band is off its list.
+            band.first = first - bit;
+            band.owner = home;
+            auto &arena = arenas_[home];
+            arena.push(band, (~u64{} >> (width - n)) << bit);
             arena.set_size(arena.size() + n);
+            if (++home == arenas_.size())
+                home = 0;
             first += n;
         }
     }
@@ -120,8 +140,8 @@ template <class Storage, unsigned Shards> class FrameBands {
     }
 
     [[nodiscard]] u64 take(unsigned preferred) {
-        auto index = preferred % Shards;
-        for (unsigned n = 0; n < Shards; ++n) {
+        auto index = preferred;
+        for (unsigned n = 0; n < arenas_.size(); ++n) {
             auto &arena = arenas_[index];
             if (arena.size()) {
                 BlockingGuard guard(arena.lock);
@@ -130,14 +150,14 @@ template <class Storage, unsigned Shards> class FrameBands {
                     return arena.pop();
                 }
             }
-            if (++index == Shards)
+            if (++index == arenas_.size())
                 index = 0;
         }
         return 0;
     }
 
     bool under_pressure(unsigned preferred, usize reserve) const {
-        return arenas_[preferred % Shards].size() <= reserve && size() <= reserve;
+        return arenas_[preferred].size() <= reserve && size() <= reserve;
     }
 
     usize size() const {

@@ -269,6 +269,8 @@ void pin() {
 }
 
 void publication() {
+    constexpr Record high{Op::open, u64{1} << 33, 0, 0, 0, 0};
+    static_assert(high.source == u64{1} << 33);
     constexpr unsigned writers = 8, per_cpu = 512, limit = writers * per_cpu;
     kernel::trace::Buffer<limit> buffer;
     std::barrier start(writers + 1);

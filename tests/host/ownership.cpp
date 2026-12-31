@@ -2,6 +2,7 @@
 #include "../../kernel/index/frames.hpp"
 #include "../../kernel/index/frame_bands.hpp"
 #include <barrier>
+#include <bit>
 #include <thread>
 #include <mutex>
 #include "../../kernel/log.hpp"
@@ -25,6 +26,8 @@ constexpr unsigned frame_count = 640;
 Page pages[frame_count]{};
 u32 references[frame_count]{};
 int budget = -1;
+constexpr unsigned workers_per_test = 8, fixture_cpus = 257;
+unsigned online = workers_per_test;
 std::mutex frame_guard;
 thread_local unsigned owner_cpu{};
 bool simulate_remote, pending;
@@ -52,7 +55,11 @@ u32 &refs(u64 pa) {
 }
 
 void reference_drops() {
-    constexpr unsigned cpus = kernel::arch::max_cpus;
+    // Cross the old width without constructing billions of page aliases.
+    auto many = std::bit_cast<FrameReferences>(u64{~u32{}});
+    many.retain();
+    require(!many.unique() && !many.drop(), "wide frame references");
+    constexpr unsigned cpus = workers_per_test;
     FrameReferences count{};
     std::barrier phase(cpus);
     bool final[cpus]{};
@@ -106,11 +113,13 @@ void frame_bands() {
     constexpr auto high = SparseMetadata::high;
     constexpr unsigned workers = 5;
     constexpr unsigned frames = 4000;
-    kernel::index::FrameBands<SparseMetadata, 3> map;
+    constexpr unsigned cpus = 3;
+    kernel::index::FrameBands<SparseMetadata> map;
+    map.initialize(cpus);
     map.seed(1, 13);
     map.seed(16, 2004);
     map.seed(high + 1, high + 2001);
-    require(map.size() == frames && !map.under_pressure(4, frames - 1), "sparse frame seed");
+    require(map.size() == frames && !map.under_pressure(1, frames - 1), "sparse frame seed");
     u64 held[workers][frames / workers];
     std::barrier phase(workers);
     std::jthread group[workers];
@@ -118,13 +127,13 @@ void frame_bands() {
         group[cpu] = std::jthread([&, cpu] {
             for (unsigned round = 0; round < 12; ++round) {
                 for (auto &frame : held[cpu]) {
-                    frame = map.take(round % 2 ? cpu : 0);
+                    frame = map.take(round % 2 ? cpu % cpus : 0);
                     require((frame && frame < 13) || (frame >= 16 && frame < 2004) ||
                                 (frame > high && frame <= high + 2000),
                             "frame allocation in a hole");
                 }
                 phase.arrive_and_wait();
-                require(!map.take(cpu) && !map.size(), "sparse exhaustion");
+                require(!map.take(cpu % cpus) && !map.size(), "sparse exhaustion");
                 phase.arrive_and_wait();
                 auto &remote = held[(cpu + 1) % workers];
                 if (round % 3)
@@ -133,12 +142,36 @@ void frame_bands() {
                     for (auto frame : remote)
                         map.give(frame);
                 phase.arrive_and_wait();
-                require(map.size() == frames && map.under_pressure(cpu, frames),
+                require(map.size() == frames && map.under_pressure(cpu % cpus, frames),
                         "sparse ownership restored");
                 phase.arrive_and_wait();
             }
         });
     }
+}
+
+struct DenseMetadata {
+    static inline kernel::index::FrameBand bands[fixture_cpus + 1]{};
+
+    static auto &band(u64 group) { return bands[group]; }
+};
+
+void many_arenas() {
+    constexpr unsigned width = kernel::index::FrameBand::width;
+    kernel::index::FrameBands<DenseMetadata> map;
+    map.initialize(fixture_cpus);
+    map.seed(width, width * (fixture_cpus + 1));
+    u64 held[fixture_cpus]{};
+    for (unsigned i = 0; i < fixture_cpus; ++i) {
+        // Spread one mixed batch across several CPU words.
+        const auto cpu = i * 64 % fixture_cpus;
+        held[i] = map.take(cpu);
+        require(held[i] && held[i] / width % fixture_cpus == cpu, "wrong arena ownership");
+    }
+    map.give_many(held, fixture_cpus);
+    require(map.size() == width * fixture_cpus, "mixed arena count");
+    for (unsigned i = 0; i < fixture_cpus; ++i)
+        require(map.take(i * 64 % fixture_cpus) == held[i], "frame returned to wrong arena");
 }
 
 void frame_map() {
@@ -278,6 +311,33 @@ bool install(int limit) {
     return ok;
 }
 
+void residency_storage() {
+    const auto before = free_count();
+    const auto saved = online;
+    ScopeExit restore{[&] {
+        online = saved;
+        budget = -1;
+    }};
+    PageTable table;
+    online = 64;
+    budget = 1;
+    require(table.create() && free_count() + 1 == before, "inline residency allocation");
+    table.destroy();
+    for (unsigned count : {65u, 128u, 255u, 257u}) {
+        online = count;
+        budget = 1;
+        require(!table.create() && !table.root() && free_count() == before,
+                "failed residency growth kept its root");
+        budget = 2;
+        require(table.create() && free_count() + 2 == before, "residency segment allocation");
+        table.residents.enter(count - 1);
+        require(table.residents.readers(), "lost high CPU residency");
+        table.residents.leave(count - 1);
+        table.destroy();
+        require(free_count() == before, "residency segment leak");
+    }
+}
+
 void split() {
     Space space;
     require(space.create(false), "space creation");
@@ -348,9 +408,21 @@ void independent() {
             "independent unmap under pressure");
 }
 
+void distant_owner() {
+    owner_cpu = fixture_cpus - 1;
+    auto region = Region::create(page_size);
+    auto item = Pool<Area>::take();
+    require(region && Region::count() == 1 && item && Pool<Area>::owner(item.get()) == owner_cpu,
+            "high CPU slab ownership");
+    auto &events = counters.local();
+    owner_cpu = 0;
+    require(&counters.local() != &events, "aliased CPU counters");
+    // Both objects return to the original arena from a remote CPU.
+}
+
 void pools() {
     using Areas = Pool<Area>;
-    constexpr auto cpus = kernel::arch::max_cpus;
+    constexpr auto cpus = workers_per_test;
     const auto before = free_count();
     {
         auto local = Areas::take();
@@ -399,7 +471,7 @@ void pools() {
 }
 
 void shared_publication() {
-    constexpr unsigned cpus = kernel::arch::max_cpus;
+    constexpr unsigned cpus = workers_per_test;
     // Cover the inline, direct, multi-level and sparse representations,
     // including the last valid page and missing sibling subtrees.
     constexpr u64 lengths[] = {1, 2, 512, 513, 1024, 1025, 524288, 524289, 1ull << 34};
@@ -487,7 +559,7 @@ void sparse_rollback() {
     empty();
     region = Region::create(user_end);
     require(bool(region), "sparse race");
-    constexpr auto cpus = kernel::arch::max_cpus;
+    constexpr auto cpus = workers_per_test;
     std::barrier gate(cpus);
     std::jthread threads[cpus];
     for (unsigned cpu = 0; cpu < cpus; ++cpu) {
@@ -724,7 +796,7 @@ bool snapshot(int limit) {
 
 namespace kernel {
 unsigned arch::cpu_count() {
-    return arch::max_cpus;
+    return online;
 }
 
 unsigned arch::cpu() {
@@ -738,6 +810,8 @@ unsigned arch::cpu() {
 } // namespace kernel
 
 namespace kernel::vm {
+void initialize_frame_arenas(unsigned) {}
+
 u64 kernel_root() {
     return address(0);
 }
@@ -823,9 +897,15 @@ bool unique(u64 pa) {
 } // namespace kernel::vm
 
 int main() {
+    initialize_cpus(fixture_cpus);
+    Pool<Area>::initialize(fixture_cpus);
+    distant_owner();
+    empty();
+    residency_storage();
     reference_drops();
     frame_map();
     frame_bands();
+    many_arenas();
     owners();
     empty();
     split();

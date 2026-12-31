@@ -6,6 +6,8 @@
 #include <xc/result.hpp>
 
 namespace kernel::vm {
+void initialize_cpus(unsigned count);
+
 // An explicitly shared object owns its resident frames. Its lifetime is the
 // union of its open capabilities and its mappings, including split ranges.
 class RegionRef;
@@ -32,6 +34,7 @@ struct Region {
     bool release_ref();
 
   public:
+    static void initialize(unsigned count);
     [[nodiscard]] static RegionRef create(u64 bytes);
     static usize count();
     void retain(usize count = 1);

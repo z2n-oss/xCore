@@ -70,16 +70,16 @@ void Retirement::publish(Residency &residents, u64 first, usize pages) {
 bool PageTable::create() {
     if (root_)
         return false;
-    root_ = allocate();
-    if (!root_)
+    OwnedFrame root{allocate()};
+    if (!root || !residents.request_.prepare(arch::cpu_count()))
         return false;
+    root_ = root.release();
     memcpy(direct<u64>(root_) + 256, direct<u64>(kernel_root()) + 256, 2048);
     return true;
 }
 
 void PageTable::destroy() {
-    if (residents.readers())
-        panic("resident page table destroyed");
+    residents.request_.reset();
     if (root_) {
         FrameBatch frames;
         free_tree(root_, 4, frames);
