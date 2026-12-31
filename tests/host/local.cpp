@@ -142,27 +142,19 @@ void queues() {
 }
 
 void loads() {
-    Loads<cpus> sums{};
-    constexpr unsigned rounds = 512;
-    std::jthread senders[cpus];
-    for (unsigned i = 0; i < cpus; ++i) {
-        senders[i] = std::jthread([&, i] {
-            // Deposit one assignment at the next CPU, then circulate
-            // it. The local departure count wraps on its very first use.
-            sums.arrive((i + 1) % cpus, i);
-            for (unsigned n = 0; n < rounds; ++n) {
-                sums.depart(i);
-                sums.arrive((i + n + 1) % cpus, i);
-            }
-        });
-    }
-    for (auto &sender : senders)
-        sender.join();
-    for (unsigned i = 0; i < cpus; ++i) {
-        require(sums.count(i) == 1, "incorrect distributed load");
-        sums.depart(i);
-        require(!sums.count(i), "stale distributed load");
-    }
+    Pressure<slots> owner;
+    Signals<slots> posted;
+    require(!owner.depart() && !owner.hint(posted), "empty assignment underflow");
+    for (unsigned i = 0; i < slots; ++i)
+        require(posted.post(i), "fresh remote slot");
+    require(owner.hint(posted) == slots && !owner.depart(), "departed unaccepted post");
+    unsigned accepted = 0;
+    posted.drain([&](unsigned) { ++accepted; });
+    require(owner.arrive(accepted) && !owner.arrive(), "assignment overflow");
+    require(owner.hint(posted) == slots, "lost assignment on admission");
+    for (unsigned i = slots; i; --i)
+        require(owner.depart() && owner.hint(posted) == i - 1, "wrong owner departure");
+    require(!owner.depart(), "empty owner accepted departure");
 }
 
 void signals() {
@@ -269,12 +261,16 @@ void parking() {
     constexpr unsigned control = owners + senders;
     static_assert(first + senders <= slots && cpus > control + 1);
     constexpr unsigned unrelated = 1u << (cpus - 1);
-    Parking placement;
-    placement.set_idle(unrelated | 3u, true);
-    placement.set_idle(3u, false);
+    Parking<cpus> placement;
+    require(placement.park(cpus - 1, [] { return true; }), "unrelated park");
+    for (unsigned cpu = 0; cpu < owners; ++cpu) {
+        require(placement.park(cpu, [] { return true; }), "initial park");
+        placement.activate(cpu);
+    }
     require(placement.idle() == unrelated, "control path changed a parked peer");
 
     Signals<slots> posted[owners];
+    Pressure<slots> pressure[owners];
     unsigned wakes[senders]{};
     Payload messages[senders];
     std::barrier phase(control + 1);
@@ -288,9 +284,11 @@ void parking() {
                 // final rescan even while holding scheduler state.
                 if (cpu == control) {
                     phase.arrive_and_wait();
-                    placement.set_idle(mask, true);
+                    for (unsigned i = 0; i < owners; ++i)
+                        require(pressure[i].hint(posted[i]) <= slots, "unbounded placement hint");
+                    require(placement.park(cpu, [] { return true; }), "control park");
                     require(placement.idle() & mask, "lost unrelated park");
-                    placement.set_idle(mask, false);
+                    placement.activate(cpu);
                     phase.arrive_and_wait();
                     require(!(placement.idle() & mask), "restored a cleared idle bit");
                     phase.arrive_and_wait();
@@ -306,13 +304,14 @@ void parking() {
                     phase.arrive_and_wait();
                     messages[sender] = payload(round, cpu, slot);
                     require(posted[dest].post(slot), "duplicate handoff");
-                    wakes[sender] = placement.claim(1u << dest);
+                    wakes[sender] = placement.claim(dest);
                     phase.arrive_and_wait();
                     phase.arrive_and_wait();
                     continue;
                 }
 
                 const auto admit = [&] {
+                    const auto before = ready.count();
                     posted[cpu].drain([&](unsigned slot) {
                         const auto sender = slot - first;
                         require(sender < senders && target(sender) == cpu && ready.push(slot),
@@ -320,12 +319,13 @@ void parking() {
                         require(messages[sender] == payload(round, sender + owners, slot),
                                 "incomplete handoff");
                     });
+                    require(pressure[cpu].arrive(ready.count() - before), "admission overflow");
                 };
                 const auto park = [&] {
-                    placement.park(mask);
-                    admit();
-                    if (ready.count())
-                        (void)placement.claim(mask);
+                    (void)placement.park(cpu, [&] {
+                        admit();
+                        return !ready.count();
+                    });
                 };
 
                 // Force both orders, then race the sender with the same
@@ -355,11 +355,15 @@ void parking() {
                 require(order != 0 || notifications == 1, "parked owner missed wake");
                 require(order != 1 || !notifications, "wake before park");
                 require((placement.idle() & (mask | unrelated)) == unrelated, "stale idle bit");
+                require(pressure[cpu].hint(posted[cpu]) == senders / owners, "wrong total");
                 admit();
                 require(ready.count() == senders / owners && !posted[cpu].pending(),
                         "missing handoff");
-                while (ready.count())
+                while (ready.count()) {
                     require(ready.take() != slots, "undispatched handoff");
+                    require(pressure[cpu].depart(), "departure underflow");
+                }
+                require(!pressure[cpu].hint(posted[cpu]), "stale assignment");
                 phase.arrive_and_wait();
             }
         });

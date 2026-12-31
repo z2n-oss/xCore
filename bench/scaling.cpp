@@ -1,5 +1,6 @@
 #include "../tests/qemu/contention.hpp"
 #include "../tests/qemu/interference.hpp"
+#include "../tests/qemu/threadlife.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdlib>
@@ -47,6 +48,8 @@ int main(int argc, char **argv) try {
             }
         return columns;
     };
+    constexpr std::array tls_groups{"empty", "get", "cq", "id"};
+    const auto tls_fields = fields(tls_groups);
     const auto alias_fields = fields(alias_groups);
     const auto sparse_fields = fields(sparse_groups);
     const auto handle_fields = fields(handle_groups);
@@ -60,6 +63,8 @@ int main(int argc, char **argv) try {
             target_columns += "targets" + std::to_string(n) + "_" + key;
         }
     const Scenario scenarios[] = {
+        {"threadlife", "sysbench threadlife", "THREADLIFE", threadlife_fields},
+        {"thread_remote", "sysbench thread_remote", "THREADLIFE", threadlife_fields},
         {"solo", "interference solo", "INTERFERENCE", interference_fields},
         {"interference", "interference", "INTERFERENCE", interference_fields},
         {"fanin", "channels fanin", "FANIN", "rpc_per_gtsc,p50,p95,p99"},
@@ -87,6 +92,9 @@ int main(int argc, char **argv) try {
          "snapshot_p50,snapshot_p95,snapshot_p99,snapshot_batches,snapshot_drains,"
          "unmap_p50,unmap_p95,unmap_p99,unmap_batches,unmap_drains"},
         {"deadlines", "deadlines", "DEADLINES", "p50_ms,p95_ms,p99_ms"},
+        {"tls", "tls", "TLS", tls_fields.c_str()},
+        {"base", "sysbench base", "BASE",
+         "same_p50,same_p95,same_p99,changed_p50,changed_p95,changed_p99,same_tsc"},
         {"dispatch", "dispatch", "DISPATCH", "p50,p95,p99"},
         {"shoot", "vmparallel shoot", "SHOOT", "p50,p95,p99"}};
     const auto *scenario = std::ranges::find(scenarios, workload, &Scenario::name);
@@ -111,6 +119,10 @@ int main(int argc, char **argv) try {
         samples[i] = field(text, "elapsed_tsc=");
         require(samples[i], "no elapsed ticks");
         std::cout << config.accelerator << ',' << cpus << ',' << i + 1 << ',' << samples[i] << ',';
+        if (workload == "threadlife" || workload == "thread_remote") {
+            emit(threadlife_sample(text, cpus, workload == "thread_remote"));
+            continue;
+        }
         if (workload == "solo" || workload == "interference") {
             emit(interference_sample(text, cpus, workload == "interference"));
             continue;
@@ -129,6 +141,33 @@ int main(int argc, char **argv) try {
         }
         if (workload == "reclaim") {
             emit(reclaim_sample(text, cpus));
+            continue;
+        }
+        if (workload == "tls") {
+            require(field(text, "samples=") == 512 && field(text, "batch=") == 64,
+                    "incomplete TLS batch");
+            std::array<uint64_t, tls_groups.size() * 3> values{};
+            unsigned pos = 0;
+            for (auto group : tls_groups)
+                for (auto suffix : {"_p50=", "_p95=", "_p99="}) {
+                    const auto value = field(text, std::string(group) + suffix);
+                    require(value && (pos % 3 == 0 || values[pos - 1] <= value),
+                            "invalid TLS latency");
+                    values[pos++] = value;
+                }
+            emit(values);
+            continue;
+        }
+        if (workload == "base") {
+            std::array row{field(text, "same_p50="),    field(text, "same_p95="),
+                           field(text, "same_p99="),    field(text, "changed_p50="),
+                           field(text, "changed_p95="), field(text, "changed_p99="),
+                           field(text, "same_tsc=")};
+            require(field(text, "samples=") == 1024 && field(text, "loops=") == 4096 && row[0] &&
+                        row[0] <= row[1] && row[1] <= row[2] && row[3] && row[3] <= row[4] &&
+                        row[4] <= row[5] && row[6],
+                    "invalid thread base measurements");
+            emit(row);
             continue;
         }
         if (workload == "relays") {

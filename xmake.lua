@@ -263,6 +263,7 @@ elf("dynamic")
 target_end()
 
 program("bench/ipc/interference", "pie")
+program("bench/tls", "pie")
 
 target("services")
     set_default(false)

@@ -30,27 +30,47 @@ and FS base. An idle CPU has no current assignment.
 
 Other CPUs post complete thread slots through a bitmap. A second bitmap
 requests an owner check after a stop or an affinity change. Repeated
-signals coalesce. Only the owner edits its FIFO. A sender publishes work
-before atomically clearing the destination's idle bit. The owner atomically
-sets the bit before a last drain. Both operations use acquire/release
-ordering on the same word. Either the last drain observes the post or
-the sender sees the bit and owes a wakeup. Unrelated bit operations
-preserve this order. The sender notifies peers after releasing all claims.
+signals coalesce. A sender publishes the slot before checking the idle
+flag in the destination CPU's cache line. A busy target needs no write.
+A parked target needs one successful clear and one wake. Every owner,
+including one leaving ordered control, marks itself idle before its last
+drain and control check. Use sequential consistency for publication, the
+idle check and change, and the final drain. If the sender observes busy
+before that park, the final drain must observe its work or a previous
+drain has already consumed it. A clear after that park either cancelled
+idle at the owner or incurred a wake obligation. Notify after releasing
+all claims. A committed wait that discovers a control change leaves
+admission before handling that change. It never repeats the operation.
 A CPU without local work after a handoff can poll briefly before parking.
 The poll retains only residency. It holds no thread, admission flag or
 lock, services translation requests and leaves the root before halting,
 waiting on control state or entering a different root. A post for the
-same root can reuse its translations and I/O bitmap. A stopping process
+same root can reuse its translations and I/O bitmap.
+
+A poll starts after saving the full user state. A blocking address
+wait puts the non-recycled thread ID in the poll continuation before
+releasing the assignment. An IPC wait and a control retry use zero to
+require ordinary restoration. Each outgoing register save
+also records its CPU. The kernel uses only general-purpose registers
+during an uninterrupted poll. With the same resident root and no pending
+control change, the incoming owner may reuse FS and the FPU when both
+the non-recycled ID and the last save CPU match. Another CPU running
+that thread would have to save it again before publication. A recycled
+slot would have a different ID. No pointer to the old thread is needed.
+Every real switch restores the incoming thread pointer. The only other
+writer is an explicit pointer change on the running thread.
+
+A stopping process
 drains any remaining pollers outside the scheduler lock before releasing
 devices or page tables.
 A busy CPU can donate one eligible thread at the next timer tick.
 
-Charge arrivals to the sending CPU's row and departures to the local
-row. A sender never has to write a load counter on the receiver's cache
-line. Only ordered placement reads the totals. It sums the rows modulo
-2^32 after all transfers have left admission. Any individual row can
-wrap. The sum is the exact number of assigned threads, bounded by the
-size of the thread table.
+Each CPU owns its count of accepted assignments. Local creation and
+admission of a remote post add one. A departure removes one. Rotation
+and direct local replacement leave the count unchanged. For placement
+only, estimate another CPU's load by adding its published count and
+pending posts, bounded by the thread table size. A concurrent admission
+may be counted twice or missed. No lifetime decision uses this hint.
 
 Each CPU owns a deadline tree. Publish the wait reason and timer owner
 in a single atomic word. Only the owner can arm a deadline with its own

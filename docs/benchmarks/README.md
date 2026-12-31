@@ -6,7 +6,9 @@ service lanes and the costs of constructing requests and responses.
 The [stabilization experiments](stabilization/README.md) describe the
 paired KVM workflow and compare the kernel before and after the module split.
 The [scheduling study](coordination/README.md) measures interference
-between independent IPC and task retirement.
+between independent IPC and task retirement. The [thread context
+experiments](coordination/thread.md) isolate real pointer writes,
+switching, user TLS and worker lifetime.
 
 ## Address ranges
 

@@ -2,28 +2,43 @@
 #include <xc/base.hpp>
 
 namespace kernel::index {
-// A sender publishes runnable slots before clearing the destination bit.
-// A CPU sets its own bit before the final drain. Atomic read-modify-write
-// ordering ensures the CPU sees the post or the sender sees the bit.
-class alignas(64) Parking {
-    xc::u32 idle_{};
+// Sender posts before the idle check. Owner parks before its last drain.
+// Both pairs are sequentially consistent. A busy observation precedes
+// that park, so the drain sees the post, or someone has consumed it.
+// The first claim after a park owes a wake unless the owner cancelled it.
+template <unsigned N> class Parking {
+    static_assert(N && N <= 32);
+
+    struct alignas(64) Cell {
+        xc::u32 idle{};
+    } cells_[N];
 
   public:
-    xc::u32 idle() const { return __atomic_load_n(&idle_, __ATOMIC_RELAXED); }
+    bool parked(unsigned cpu) const { return __atomic_load_n(&cells_[cpu].idle, __ATOMIC_SEQ_CST); }
 
-    void park(xc::u32 mask) { __atomic_fetch_or(&idle_, mask, __ATOMIC_ACQ_REL); }
-
-    [[nodiscard]] xc::u32 claim(xc::u32 mask) {
-        return __atomic_fetch_and(&idle_, ~mask, __ATOMIC_ACQ_REL) & mask;
+    // Advisory only. A sender owes an IPI based solely on claim().
+    xc::u32 idle() const {
+        xc::u32 mask = 0;
+        for (unsigned i = 0; i < N; ++i)
+            mask |= xc::u32(parked(i)) << i;
+        return mask;
     }
 
-    // Only this CPU parks itself. A post can race with a parking CPU
-    // even when the sender holds exclusive scheduling state.
-    void set_idle(xc::u32 mask, bool parked) {
-        if (parked)
-            park(mask);
-        else if (idle() & mask)
-            (void)claim(mask);
+    [[nodiscard]] xc::u32 claim(unsigned target) {
+        if (!parked(target))
+            return 0;
+        return __atomic_exchange_n(&cells_[target].idle, 0, __ATOMIC_SEQ_CST) ? 1u << target : 0;
+    }
+
+    // Called by the owner before handling work. No other CPU can set it.
+    void activate(unsigned cpu) { (void)claim(cpu); }
+
+    [[nodiscard]] bool park(unsigned cpu, auto still_empty) {
+        __atomic_exchange_n(&cells_[cpu].idle, 1, __ATOMIC_SEQ_CST);
+        if (still_empty())
+            return true;
+        (void)claim(cpu);
+        return false;
     }
 };
 } // namespace kernel::index

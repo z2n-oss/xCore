@@ -13,7 +13,6 @@ namespace kernel::sched {
 struct alignas(64) Cpu {
     Thread *current{};
     vm::Residency *active{};
-    u64 fs_base{};
     LocalCount switches{}, ticks{}, preemptions{};
     LocalCount local_wakes{}, remote_wakes{}, polls{}, hits{}, root_reuses{};
     LocalCount word_cached{}, word_resolved{}, word_ordered{}, word_early{};
@@ -21,6 +20,7 @@ struct alignas(64) Cpu {
 
   private:
     unsigned index_{};
+    index::Pressure<max_threads> pressure_;
     static Cpu owners_[arch::max_cpus];
     constexpr Cpu() = default;
 
@@ -36,6 +36,21 @@ struct alignas(64) Cpu {
 
     static unsigned active_count();
     static void sample(abi::Statistics &out);
+
+    static unsigned load_hint(unsigned cpu) {
+        const auto &owner = owners_[cpu];
+        return owner.pressure_.hint(owner.posted);
+    }
+
+    void arrive(unsigned count = 1) {
+        if (!pressure_.arrive(count))
+            panic("too many CPU assignments");
+    }
+
+    void depart() {
+        if (!pressure_.depart())
+            panic("missing CPU assignment");
+    }
 
     // A remote sender may publish an assignment or request a recheck.
     // It has no access to the receiving CPU's FIFO or live registers.
@@ -69,7 +84,10 @@ struct alignas(64) Cpu {
     }
 
     void admit() {
+        const auto before = ready.count();
         posted.drain([&](unsigned slot) { enqueue(slot); });
+        if (const auto accepted = ready.count() - before)
+            arrive(accepted);
     }
 
     Thread *take() {

@@ -1,6 +1,7 @@
 #include "../kernel/diag/contention.hpp"
 #include "../tests/qemu/contention.hpp"
 #include "../tests/qemu/interference.hpp"
+#include "../tests/qemu/threadlife.hpp"
 #include <cstring>
 #include <cstdlib>
 
@@ -58,6 +59,12 @@ int main(int argc, char **argv) try {
     const auto *selected = std::getenv("XCORE_WORKLOAD");
     const std::string workload = selected ? selected : "mixed";
     for (unsigned round = 0; round < 3; ++round) {
+        if (workload == "threadlife" || workload == "thread_remote") {
+            threadlife_sample(
+                guest.expect("sysbench " + workload, "THREADLIFE PASS cpus=" + config.cpus),
+                std::stoul(config.cpus), workload == "thread_remote");
+            continue;
+        }
         if (workload == "solo" || workload == "interference") {
             const auto churn = workload == "interference";
             const auto command = churn ? "interference" : "interference solo";

@@ -34,18 +34,15 @@ void select_root(Process &p, Cpu &local) {
     }
 }
 
-void restore_thread(Thread &thread, Cpu &local, Registers registers) {
-    if (registers == Registers::saved)
-        thread.fpu.load();
-    if (registers == Registers::saved || local.fs_base != thread.thread_pointer) {
-        local.fs_base = thread.thread_pointer;
-        arch::write_msr(0xc0000100, local.fs_base);
-    }
+void restore_thread(Thread &thread) {
+    thread.fpu.load();
+    arch::set_thread_pointer(thread.thread_pointer);
 }
 
 void activate(Thread &thread, Cpu &local, Registers registers) {
     auto &p = *thread.process;
-    restore_thread(thread, local, registers);
+    if (registers == Registers::saved)
+        restore_thread(thread);
     arch::select_io(p.devices.io);
     select_root(p, local);
 }

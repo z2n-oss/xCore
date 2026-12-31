@@ -12,6 +12,7 @@ struct Thread {
     bool assigned; // Live registers, a FIFO entry or a pending CPU post.
     Process *process;
     u32 id;
+    u32 saved_on;
     u64 stack_base;
     u64 queue_base;
     Process *waiting_for;

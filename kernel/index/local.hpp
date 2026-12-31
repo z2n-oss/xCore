@@ -4,28 +4,6 @@
 namespace kernel::index {
 using namespace xc;
 
-// Each CPU writes only its own row. Transfers can increment a remote
-// destination without touching the destination's counters. Sum modulo
-// 2^32 under exclusive admission, when at most N CPUs have contributed
-// and the exact total is bounded by the size of the thread table.
-template <unsigned N> class Loads {
-    struct alignas(64) Row {
-        u32 incoming[N]{};
-    } rows_[N];
-
-  public:
-    void depart(unsigned cpu) { --rows_[cpu].incoming[cpu]; }
-
-    void arrive(unsigned cpu, unsigned sender) { ++rows_[sender].incoming[cpu]; }
-
-    u32 count(unsigned cpu) const {
-        u32 live = 0;
-        for (const auto &row : rows_)
-            live += row.incoming[cpu];
-        return live;
-    }
-};
-
 // Multiple senders can notify one owner. The caller holds a reference to
 // a posted slot until its owner consumes it. A repeated signal coalesces.
 // A concurrent post belongs either to this exchange or to the next drain.
@@ -36,7 +14,7 @@ template <unsigned N> class alignas(64) Signals {
   public:
     bool post(unsigned slot) {
         const u64 mask = 1ull << (slot % 64);
-        return !(__atomic_fetch_or(&bits_[slot / 64], mask, __ATOMIC_RELEASE) & mask);
+        return !(__atomic_fetch_or(&bits_[slot / 64], mask, __ATOMIC_SEQ_CST) & mask);
     }
 
     bool erase(unsigned slot) {
@@ -63,16 +41,56 @@ template <unsigned N> class alignas(64) Signals {
         return false;
     }
 
+    unsigned count_hint() const {
+        unsigned count = 0;
+        for (const auto &word : bits_)
+            count += __builtin_popcountll(__atomic_load_n(&word, __ATOMIC_RELAXED));
+        return count;
+    }
+
     template <class F> void drain(F take) {
         unsigned base = 0;
         for (auto &word : bits_) {
-            if (__atomic_load_n(&word, __ATOMIC_RELAXED)) {
-                auto bits = __atomic_exchange_n(&word, 0, __ATOMIC_ACQUIRE);
+            if (__atomic_load_n(&word, __ATOMIC_SEQ_CST)) {
+                auto bits = __atomic_exchange_n(&word, 0, __ATOMIC_SEQ_CST);
                 for (; bits; bits &= bits - 1)
                     take(base + unsigned(__builtin_ctzll(bits)));
             }
             base += 64;
         }
+    }
+};
+
+// The owner alone writes this count. A remote assignment is charged
+// when the owner accepts it. Rotation and local replacement preserve it.
+template <unsigned N> class alignas(64) Pressure {
+    static_assert(N && N <= 255);
+    u32 owned_{};
+
+    u32 owned() const { return __atomic_load_n(&owned_, __ATOMIC_RELAXED); }
+
+  public:
+    [[nodiscard]] bool arrive(unsigned count = 1) {
+        const auto before = owned();
+        if (count > N - before)
+            return false;
+        __atomic_store_n(&owned_, before + count, __ATOMIC_RELAXED);
+        return true;
+    }
+
+    [[nodiscard]] bool depart() {
+        const auto before = owned();
+        if (!before)
+            return false;
+        __atomic_store_n(&owned_, before - 1, __ATOMIC_RELAXED);
+        return true;
+    }
+
+    // Only for placement. A racing admission can appear on either side
+    // of the snapshot, both or neither. Never use this to retire a slot.
+    unsigned hint(const Signals<N> &posted) const {
+        const auto local = owned();
+        return min(N, local + posted.count_hint());
     }
 };
 

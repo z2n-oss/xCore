@@ -6,13 +6,14 @@ namespace kernel::sched {
 enum class Registers : u8 { live, saved };
 
 inline void save(Thread &thread, const arch::Frame &frame) {
+    thread.saved_on = thread.cpu;
     thread.frame = frame;
     thread.fpu.save();
 }
 
 void deactivate(Cpu &local);
 void select_root(Process &process, Cpu &local);
-void restore_thread(Thread &thread, Cpu &local, Registers registers);
+void restore_thread(Thread &thread);
 void activate(Thread &thread, Cpu &local, Registers registers = Registers::live);
 void cooperate(Cpu &local);
 
@@ -21,7 +22,11 @@ void cooperate(Cpu &local);
 class [[nodiscard]] Resume {
     enum class Action : u32 { ready, reenter, switch_thread, idle, poll };
 
-    arch::Frame *frame_;
+    union {
+        arch::Frame *frame_;
+        u32 live_id_;
+    };
+
     Action action_;
     u32 wakes_;
 
@@ -43,12 +48,18 @@ class [[nodiscard]] Resume {
 
     static Resume idle(u32 wakes = 0) { return {nullptr, Action::idle, wakes}; }
 
-    static Resume poll(u32 wakes) { return {nullptr, Action::poll, wakes}; }
+    static Resume poll(u32 wakes, u32 live_id = 0) {
+        Resume pending{nullptr, Action::poll, wakes};
+        pending.live_id_ = live_id;
+        return pending;
+    }
 
     // A protected early activation has already loaded this assignment.
     Resume activated() const { return ready(*frame_, wakes_); }
 
     bool polling() const { return action_ == Action::poll; }
+
+    u32 live_id() const { return polling() ? live_id_ : 0; }
 
     void notify() const {
         if (wakes_)

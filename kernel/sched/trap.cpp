@@ -35,7 +35,7 @@ Resume system_call(Cpu &local, arch::Frame &frame) {
         }
         if (thread.thread_pointer != frame.rdi) {
             thread.thread_pointer = frame.rdi;
-            restore_thread(thread, local, Registers::live);
+            arch::set_thread_pointer(thread.thread_pointer);
         }
         frame.rax = 0;
         return Resume::ready(frame);
@@ -58,6 +58,10 @@ Resume system_call(Cpu &local, arch::Frame &frame) {
         [[fallthrough]];
     case Call::yield:
         frame.rax = 0;
+        // A yield can return here only if there is no competitor. Observe
+        // remote posts before checking for cancellation or migration.
+        if (!local.ready.count() && !local.posted.pending() && !local.changes.pending())
+            return Resume::ready(frame);
         return end_slice(local, frame, SliceEnd::yield);
     default:
         break;
@@ -155,7 +159,7 @@ extern "C" [[noreturn]] void handle_trap(arch::Frame *frame) {
     auto result = transition(local, *frame);
     if (result.polling()) {
         result.notify();
-        result = await_post(local);
+        result = await_post(local, result.live_id());
     }
     result.resume(local);
 }

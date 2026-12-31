@@ -12,7 +12,7 @@ GS for CPU-local kernel entry. Keep the user ABI private.
 
 ## Sequence and acceptance
 
-- [ ] **T1 during C2, live registers.** Separate a no-competitor yield,
+- [x] **T1 during C2, live registers.** Separate a no-competitor yield,
   removal of the second FS cache and reuse of live registers after a
   short poll. Prove continuity before suppressing a restore. Always
   publish complete state before another CPU can take it. Validate
@@ -57,3 +57,18 @@ and CPU placement. Report per-call distributions separately from tight
 loops, switch batches and end-to-end IPC or lifecycle rates. Keep layout
 controls when a result varies by boot. Archive both selected and rejected
 candidates, their inputs, and any unresolved losses.
+
+## Verification for coding agents
+
+- T1. [Yield, reuse and placement](../benchmarks/coordination/README.md)
+  and [the return token](../benchmarks/coordination/thread.md) isolate
+  the notification line and mixed IPC regressions. Restrict register
+  reuse to address waits. New KVM checks exercise 512 mandatory waits.
+  The local scheduler passed release, TSan and ASan with UBSan and leak
+  checks. Two- and eight-CPU system checks passed on the selected
+  placement protocol. The by-value token passed eight-CPU SMP.
+- T2 screening. The [hardware trials](../benchmarks/coordination/thread.md)
+  used one archive per comparison. Both experimental GS paths passed
+  direct FS and GS manipulation across eight-CPU KVM scheduling and fork.
+  The masked two-CPU KVM control passed with the instructions disabled.
+  Keep the decision separate from the user TCB experiment.

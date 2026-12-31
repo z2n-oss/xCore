@@ -78,10 +78,13 @@ Result<Resume> try_word(const Operation &op, arch::Frame &frame, Cpu &local, Gua
             word, key, caller, [&] { save(caller, frame); },
             [&](Thread &peer) { resume_peer(peer, local, Assignment::additional); });
         if (rc && op.waiting()) {
+            // No old slot access after releasing the bucket. Only the ID
+            // can cross the brief poll to identify a live register file.
+            const u32 live_id = caller.id;
             caller.assigned = false;
             claim.reset();
             memory.reset();
-            return after_block(local, Assignment::additional, Idle::poll);
+            return after_block(local, Assignment::additional, Idle::poll, live_id);
         }
         frame.rax = encode(rc);
         return Resume::resume_current(local, frame, local.collect_wakes());

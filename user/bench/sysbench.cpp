@@ -1,4 +1,6 @@
 #include "measure.hpp"
+#include "sched/thread_base.hpp"
+#include "sched/threadlife.hpp"
 #include "client/console.hpp"
 #include "protocol/echo.hpp"
 #include <xc/objects.hpp>
@@ -127,7 +129,8 @@ bool run() {
         !series.measure(
             "affinity", [] { return invoke(Call::affinity, 0, 0); },
             [](i64 v) { return v == 1; }) ||
-        set_thread_pointer(~u64{}) != Status::invalid || thread_pointer() != tp)
+        set_thread_pointer(~u64{}) != Status::invalid || thread_pointer() != tp ||
+        u64(invoke(Call::get_thread_pointer)) != tp)
         return false;
 
     if (!series.measure(
@@ -215,7 +218,11 @@ bool pinned(u64 previous) {
 }
 } // namespace
 
-int app_main(const abi::Startup &) {
+int app_main(const abi::Startup &startup) {
+    if (equal(startup.args, "threadlife") || equal(startup.args, "thread_remote"))
+        return benchmark::threadlife::measure(equal(startup.args, "thread_remote"));
+    if (equal(startup.args, "base"))
+        return benchmark::bases::run();
     const auto original = affinity();
     if (!pinned(original) || affinity() != original) {
         line("SYSBENCH FAIL");

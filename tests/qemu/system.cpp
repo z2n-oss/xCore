@@ -100,7 +100,7 @@ void applications(Guest &guest) {
     contains(forked, "PASS fork excludes mailbox grants");
     contains(forked, "PASS exit inside callback");
     guest.expect("waittest", "WAITTEST PASS");
-    guest.expect("cpustate", "CPUSTATE PASS peers=2 rounds=4 migrations=16 fork=1");
+    guest.expect("cpustate", "CPUSTATE PASS peers=2 rounds=4 migrations=16 fork=1 blocked=512");
     const auto output = guest.expect("dynamic", "DYNAMIC PASS");
     contains(output, "DYNAMIC FINI PASS");
     contains(output, "DYNAMIC LATE TLS PASS");

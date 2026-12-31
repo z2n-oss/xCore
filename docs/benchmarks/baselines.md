@@ -49,7 +49,9 @@ separate targets. They may never have occurred together.
 Run from the repository root. No VM or third-party Python package is
 required. The [stage registry](history/stages.csv) identifies the
 source table, selected variant, revision, local capture, release volume
-and driver for each entry. Keep rows in measurement order. The
+and driver for each entry. For an experimental build the revision can
+pair the source commit with the short SHA-256 of its archived patch.
+Keep rows in measurement order. The
 [earlier inventory](history/early.csv) includes older single boots,
 controls, profiles, repeated data and differences in placement.
 

@@ -7,6 +7,7 @@ using namespace services;
 using abi::Call;
 constexpr u32 rounds = 4;
 constexpr u32 migrations = 8;
+constexpr u32 waits_per_cpu = 32;
 constinit thread_local volatile u64 marker = 0;
 
 // The architected FXSAVE64 offsets. Ignore reserved bytes, the instruction
@@ -50,7 +51,7 @@ class Pattern {
     // pattern, crosses the selected boundary, captures the live registers and
     // restores the caller's state. No C++ call may touch the sentinels.
     template <bool Handoff = false>
-    [[gnu::noinline]] Observation observe(Call call, u64 a = 0, u64 b = 0) const {
+    [[gnu::noinline]] Observation observe(Call call, u64 a = 0, u64 b = 0, u64 c = 0) const {
         Image saved{}, actual{};
         u64 integer, fs;
         i64 result = i64(call);
@@ -80,7 +81,7 @@ class Pattern {
                      : "+a"(result), [saved] "+m"(saved), [actual] "+m"(actual),
                        [output] "=m"(integer), [fs] "=m"(fs)
                      : [pattern] "m"(image_), [input] "m"(integer_), [handoff] "i"(Handoff),
-                       [count] "i"(rounds), "D"(a), "S"(b), "d"(u64{})
+                       [count] "i"(rounds), "D"(a), "S"(b), "d"(c)
                      : "rcx", "r11", "cc", "memory");
         const bool ok = fs == tp_ && integer == integer_ && marker == integer_ &&
                         actual.control == image_.control && actual.mxcsr == image_.mxcsr &&
@@ -152,6 +153,72 @@ bool peers() {
            after.timer_irqs[0] > before.timer_irqs[0];
 }
 
+// Each normal wait has to block. A changed word means a peer failed.
+// Exchange CPU assignments between bursts while keeping different live
+// TLS, x87 and SSE patterns in the two threads.
+struct Exchange {
+    u32 words[2]{};
+
+    void cancel() {
+        for (auto &word : words) {
+            __atomic_store_n(&word, 1, __ATOMIC_RELEASE);
+            wake_word(word);
+        }
+    }
+
+    bool run(unsigned id) {
+        Pattern state(4 + id);
+        auto &word = words[id];
+        const auto send = [&] {
+            const auto start = clock_ms();
+            for (unsigned i = 0; !__atomic_load_n(&word, __ATOMIC_ACQUIRE); ++i) {
+                const auto woke = wake_word(words[1 - id]);
+                if (woke == 1)
+                    return true;
+                if (woke < 0 || clock_ms() - start > 2000)
+                    return false;
+                if (!(i % 32))
+                    yield();
+                else
+                    asm volatile("pause");
+            }
+            return false;
+        };
+        for (unsigned epoch = 0; epoch < migrations; ++epoch) {
+            const auto target = id ^ (epoch % 2);
+            if (!state.observe(Call::affinity, 0, 1u << target).matches(0))
+                return false;
+            for (unsigned i = 0; i < waits_per_cpu; ++i) {
+                if ((!id && !send()) ||
+                    !state.observe(Call::wait_word, detail::address(&word), 0, 2000).matches(0) ||
+                    cpu() != target || !state.current() || (id && !send()))
+                    return false;
+            }
+        }
+        return true;
+    }
+};
+
+bool blocked_peers() {
+    Exchange exchange;
+    Thread peer;
+    if (peer.start(
+            [](void *argument) -> i32 {
+                auto &pair = *static_cast<Exchange *>(argument);
+                if (pair.run(0))
+                    return 0;
+                pair.cancel();
+                return 1;
+            },
+            &exchange, 1) != Status::ok)
+        return false;
+    const bool ok = exchange.run(1);
+    if (!ok)
+        exchange.cancel();
+    auto status = peer.join();
+    return ok && status && !*status;
+}
+
 bool fork_state() {
     const auto pid = environment().pid;
     const auto before = clock_ms();
@@ -180,6 +247,10 @@ bool exercise(u64 mask) {
         line("FAIL cpustate peers");
         return false;
     }
+    if (!blocked_peers()) {
+        line("FAIL cpustate blocked peers");
+        return false;
+    }
     if (!fork_state()) {
         line("FAIL cpustate fork");
         return false;
@@ -199,7 +270,8 @@ int app_main(const abi::Startup &) {
              .decimal(rounds)
              .append(" migrations=")
              .decimal(2 * migrations)
-             .append(" fork=1")
+             .append(" fork=1 blocked=")
+             .decimal(2 * migrations * waits_per_cpu)
              .c_str());
     return 0;
 }

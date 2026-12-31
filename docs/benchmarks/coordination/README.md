@@ -101,3 +101,125 @@ the delayed lane separately. The [checks](../../../bench/admission/check.cpp)
 verify progress while one matching participant stays suspended. Try
 both representations on the real kernel with process lifetime protected
 before changing writer serialization.
+
+## Replaying older baselines
+
+After the [U9 fixes](../regressions/README.md) the [mainline
+comparison](recovery/interference.csv) raised the eight-CPU interference
+rate from 2,946,578 to 4,195,546 RPCs per billion guest TSC ticks and
+lowered p99 from 22,714 to 16,001. Two-CPU yield and wake p99 were
+still slightly higher than C1.
+
+[Four-CPU cross](legacy/channels.csv) needed a longer comparison. The
+original three-boot parking result was 4,557,904. Recovered the original
+volume from the capability archive and ran eight boots each of that
+image, the U9 fix and the corresponding mainline image, alternating the
+order on the same pinned host CPUs. The old image reached four million
+in two boots. The other six were below three million. The combined
+rates were 2,992,514, 3,755,451 and 3,638,573 respectively. The original
+peak remains in the ledger. A stable disadvantage of mainline relative
+to that image did not reproduce.
+
+## Separating yield and wake
+
+The [first 64 boots](tails/contend.csv) compare ordinary slice selection,
+a no-competitor yield, a negative private wake check and both changes.
+When no work is ready, check posted work before pending control changes.
+Return immediately only when both are clear. This lowered the p99 of
+16 yields from 2,482 to 2,253 at two CPUs and from 3,229 to 2,928 at
+eight. The private wake check required checking the bucket before the
+process waiter map. It moved wake p99 by only 13 and 17 ticks, added
+a second exclusion protocol and failed to improve the mandatory wake
+case. Keep the claim.
+
+Two-CPU [obligatory relays](tails/relays.csv) took 1.94 million ticks on
+the control and 2.34 million on the yield build. The workload retries
+early sends. Every successful receive must block. This exposed sensitivity
+to when the waiter returns and registers again. A [72-boot follow-up](registers/relays.csv)
+tested reuse of live registers during the short poll with and without
+each branch. Reuse with the yield change took 0.76 million ticks on two
+CPUs, down from 1.91 million. The eight-CPU p99 went the other way.
+Further controls below isolate the work removed.
+
+## FS and FPU reuse
+
+[160 release boots](fastreturn/dispatch.csv) separated cache removal
+(`fsonly`), adding the uncontested yield (`fsyield`), then reusing the
+registers on a proven return (`native`). `reloadcache` retained the
+extra FS cache but included both other changes. `contextbase` used
+the original scheduler. Each variant used the recovered archive and
+the same scaling driver.
+
+| CPUs | Variant | 16 yields p99 | Dispatch p99 | Forced relay elapsed / p99 | Cross rate / p99 |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 2 | contextbase | 2,492 | 1,054 | 1,939,394 / 12,728 | 2,550,638 / 16,380 |
+| 2 | native | 2,270 | 1,050 | 1,491,633 / 11,692 | 2,655,689 / 12,909 |
+| 8 | contextbase | 3,196 | 1,310 | 2,181,286 / 12,540 | 7,428,324 / 22,186 |
+| 8 | native | 2,917 | 1,304 | 2,354,785 / 16,448 | 7,557,554 / 21,199 |
+
+The [CPU rotation](fastreturn/dispatch.csv) still saves and restores
+on every real switch. The no-competitor branch only affects
+[voluntary yields](fastreturn/contend.csv) without another runnable
+thread. A [blocked token](fastreturn/relays.csv) often comes back on
+the original processor. Across the two-CPU runs about 513 of 515
+short polls per invocation hit and reused the root. Eight CPUs saw
+2,052 such hits in about 2,070 polls. Root reuse is necessary but does
+not prove identity. See the [additional conditions](../../adrs/0005-smp-transitions.md).
+The [IPC comparison](fastreturn/channels.csv) includes queues that send
+a different thread through the ordinary path.
+
+Another [120 boots](reloads/relays.csv) on two, four and eight CPUs
+kept the identity bookkeeping and changed only what was restored.
+`prior` is the original control, `plainrestore` reloads both,
+`keepfs` reloads only the FPU, `keepfpu` rewrites only FS and
+`skiprestore` retains both on a match. At eight CPUs the latter cut
+median round-trip ticks from 8,720 to 7,287 and p95 from 10,309 to
+9,435. Its p99 rose from 12,781 to 15,832 in four out of four pairs.
+The median retry count went from 12 to 30. A receive cannot be skipped
+and the sender pauses sixteen times on a miss. Test the interaction with
+sender and receiver cache traffic before accepting the return path.
+The [paired IPC controls](reloads/channels.csv) had multiple timing
+modes. The two-CPU overall rate fell even though three of four individual
+boot pairs improved.
+
+## Idle notifications and CPU ownership
+
+A sender performed a locked clear on the same idle bitmap after every
+remote publication, including posts to a busy CPU. Test placement and
+idle notification separately. The [144-boot series](placement/relays.csv)
+compares the original protocol, live returns, then a two by two comparison.
+`owner` charges the destination when it consumes its mailbox and uses
+pending bits only as a hint. `rows` adds atomic per-sender contributions
+with bounded modular estimates. `pad` isolates idle flags. `compact`
+packs them into one word. Both flags use a write on every post.
+Every variant keeps the acquired assignment until the local owner releases
+it. See [dispatch](placement/dispatch.csv), [unrelated churn](placement/interference.csv)
+and [many-to-one IPC](placement/fanin.csv).
+
+| Eight CPUs | Relay elapsed | Early retries | Relay p99 | [Cross rate](placement/channels.csv) | [Wake p99](placement/contend.csv) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original | 2,644,215 | 12 | 12,571 | 7,633,647 | 874 |
+| Live return | 2,546,807 | 28 | 16,324 | 7,844,192 | 893 |
+| Owner, separate | 2,251,461 | 14 | 10,686 | 8,135,706 | 810 |
+| Owner, compact | 2,483,391 | 44 | 17,119 | 7,869,552 | 873 |
+| Rows, separate | 2,106,625 | 12 | 12,369 | 8,012,510 | 828 |
+| Rows, compact | 2,310,060 | 28 | 16,168 | 8,080,406 | 852 |
+
+The compact flag reproduced the retry and p99 increase with both
+accounting schemes. The separate flags removed it. This isolates
+the shared update on the wake path. It does not measure individual
+cache transfers. The new return path lets the peer reach its next send
+earlier while the old sender is still finishing the previous wake.
+
+The [150-boot comparison](busypolicy/relays.csv) replaces the unconditional
+write with a check ordered after the post. A busy receiver only requires
+a load. The [idle handshake](../../adrs/0005-smp-transitions.md) also
+applies to control paths that previously relied on global exclusion.
+The separate flag with a busy check (`readpad`) cut relay p99 from
+17,126 to 8,687, 18,052 to 5,325 and 13,891 to 10,911 at two, four and
+eight CPUs respectively. It also improved [eight-CPU cross](busypolicy/channels.csv)
+and [unrelated churn](busypolicy/interference.csv). The four-CPU cross
+rate varied by mode again. Compare [fan-in](busypolicy/fanin.csv) and
+[mixed waits](busypolicy/contend.csv) alongside those rates.
+The separated flags cost 512 bytes across eight CPUs instead of 64.
+Select owner counts to remove the all-sender scan from placement.
