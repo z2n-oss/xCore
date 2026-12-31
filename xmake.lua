@@ -179,7 +179,8 @@ target_end()
 
 freestanding("runtime", "x86_64-unknown-none-elf")
     set_kind("object")
-    add_files("common/memory.cpp", "user/runtime/runtime.cpp", "user/runtime/heap.cpp")
+    add_files("common/memory.cpp", "user/runtime/runtime.cpp", "user/runtime/tls.cpp",
+              "user/runtime/callbacks.cpp", "user/runtime/heap.cpp", "user/runtime/operators.cpp")
     add_cxxflags("-fpie", "-ftls-model=local-exec", {force = true})
 target_end()
 

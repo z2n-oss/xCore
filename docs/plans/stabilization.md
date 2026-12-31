@@ -102,7 +102,7 @@ local and preserve raw control images independently of the working tree.
 - [x] **U7.** Separate tmpfs storage and reattachment from path operations
   and message handling. Check exhaustion, read-only boot content,
   replacement after acknowledged writes and empty state after a reboot.
-- [ ] **U8.** Separate CRT entry, TLS and exit responsibilities. Split
+- [x] **U8.** Separate CRT entry, TLS and exit responsibilities. Split
   allocator page ownership from block selection and synchronization.
   Exercise constructors, destructors, thread teardown, fork, alignment,
   allocation failure, repeated reuse and page return.
@@ -158,6 +158,23 @@ bytes. Model interrupted format, overwrite, append, deletion and slot
 reuse. Check malformed and remapped images, all name and capacity limits,
 real service restart and reboot. Preserve the direct-array VM benchmark's
 original 144-page workload independently of the new layout.
+
+### CRT and allocation boundaries
+
+Entry owns startup sequencing and constructor order. TLS owns the immutable
+module view and a per-thread mapping. Move that mapping to the stack before
+clearing FS.base and releasing it. The callback lists detach a value and
+release the node before calling application code. An explicit finalize can
+recurse. Only the last process drain closes new registration when it observes
+an empty list under the same lock. Exercise both a module finalizer and its
+late TLS callback. Check a fork during a detached callback and workers
+exiting from callbacks, including exact page recovery after warming.
+
+The callback guard precedes the allocator guard through fork. Keep this
+order while separating size selection, mapped slab ownership and C++ entry
+points. Check alignment, overflow, VM rejection, refill and retirement at
+every class boundary. Compare exported symbols before and after the split.
+The concurrency phase measures alternatives to the allocator guard.
 
 ### Follow-through after stabilization
 
@@ -260,7 +277,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | U6 | The supervisor now tracks opaque PIDs, shell-owned jobs and active control waits independently of service state. Service contracts and the KVM recovery scenario passed 2/2. The serial and service models passed TSan, ASan, UBSan and leak detection. Tests cover failed readiness publication, deadline wrap, stale commands and slot reuse. |
 | U5 | Seven deterministic foreground event orders passed. The service model and KVM service replacement passed. Four-CPU KVM requests and two-CPU KVM volume passed, including two ETX timings, queued commands, background survival, shell replacement, faults and reboot. A debug probe traced the first extra page to a shell stack write at 0x102ff0 next to RSP 0x102fe0. The probe was removed. After first use all six resource counts match exactly. The result now carries only exit fields. All 102 headers compiled and 297 links resolved. |
 | U7 | Separated tmpfs wire handling, namespace lookup and atomic record publication. The host contract and ASan, UBSan and leak checks passed, including remapping, interrupted mutations and all 64 slots. The two-CPU KVM volume showed an acknowledged write across a crash and append across a manual restart, then a clean reboot. Updated the expected tmpfs restart count to two. All 104 headers passed the dependency check. |
+| U8 | Separated startup, TLS, registration, slabs and C++ operators. All 38 defined dynamic symbols remain unchanged. The four-CPU standalone KVM scenario passed, including a fork during finalization, 64 immediate exits per pass, recursive and filtered callbacks, late TLS, alignment, exhaustion and exact page recovery. All 105 headers compiled in isolation and 303 links resolved. |
 
 ## Agent handoff
 
-Split CRT startup, TLS, callback ownership and heap. Keep the process callback lock ahead of the heap lock across fork. Verify registration during finalization, early thread exit, alignment, failure and page reuse.
+Complete U9 with the remaining changed KVM scenarios, lint and pinned comparisons. Preserve the archived K6 kernel and boot archive together across the private ABI change.

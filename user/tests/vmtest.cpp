@@ -299,6 +299,37 @@ bool tables() {
     return !row.truncated() && print(row.c_str()) == Status::ok;
 }
 
+[[gnu::noinline]] bool heap_pass(bool measured) {
+    using Allocation = UniqueResource<u8 *, free_bytes>;
+    const auto before = statistics().free_pages;
+    // Cross every payload boundary and fill more than two slabs. Returning
+    // alternate blocks must preserve all survivors across the next refill.
+    constexpr usize header = 16;
+    for (usize stride = 64; stride <= page_size / 2; stride *= 2) {
+        const usize count = 2 * page_size / stride + 1;
+        for (usize bytes : {stride - header, stride - header + 1}) {
+            Allocation blocks[2 * page_size / 64 + 1];
+            for (unsigned pass = 0; pass < 2; ++pass) {
+                for (usize i = 0; i < count; ++i) {
+                    if (blocks[i])
+                        continue;
+                    blocks[i].reset(static_cast<u8 *>(allocate_bytes(bytes)));
+                    if (!blocks[i] || detail::address(blocks[i].get()) % alignof(max_align_t))
+                        return false;
+                    memset(blocks[i].get(), int(i + 1), bytes);
+                }
+                for (usize i = 0; i < count; ++i)
+                    if (*blocks[i] != i + 1 || blocks[i].get()[bytes - 1] != i + 1)
+                        return false;
+                for (usize i = 0; i < count; i += 2)
+                    blocks[i].reset();
+            }
+        }
+    }
+    const auto after = statistics().free_pages;
+    return !measured || before == after;
+}
+
 bool heap() {
     struct alignas(8192) Large {
         u64 value;
@@ -312,26 +343,28 @@ bool heap() {
         ~Small() { --counter; }
     };
 
-    auto *large = new Large{117};
-    if (detail::address(large) % alignof(Large) || large->value != 117)
-        return false;
-    delete large;
-    u32 count{};
-    Small *objects[150];
-    for (auto &item : objects)
-        item = new Small(count);
-    if (count != 150)
-        return false;
-    for (auto *item : objects)
-        delete item;
-    for (usize size = 1; size < 8192; size *= 2) {
-        auto *bytes = new u8[size];
-        memset(bytes, 17, size);
-        if (bytes[size - 1] != 17)
+    {
+        UniqueResource<Large *, [](Large *item) { delete item; }> large{new Large{117}};
+        if (detail::address(large.get()) % alignof(Large) || large->value != 117)
             return false;
-        delete[] bytes;
     }
-    return !count && !allocate_bytes(~usize{}) && !allocate_bytes(3, 7);
+    u32 count{};
+    {
+        UniqueResource<Small *, [](Small *item) { delete item; }> objects[150];
+        for (auto &item : objects)
+            item.reset(new Small(count));
+        if (count != 150)
+            return false;
+    }
+    for (usize size = 1; size < 8192; size *= 2) {
+        UniqueResource<u8 *, [](u8 *data) { delete[] data; }> bytes{new u8[size]};
+        memset(bytes.get(), 17, size);
+        if (bytes.get()[size - 1] != 17)
+            return false;
+    }
+    // Force both arithmetic rejection and a range the VM cannot place.
+    return !count && !allocate_bytes(~usize{}) && !allocate_bytes(3, 7) &&
+           !allocate_bytes(usize{1} << 63) && heap_pass(false) && heap_pass(true);
 }
 } // namespace
 

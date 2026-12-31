@@ -1,0 +1,20 @@
+#pragma once
+#include <xc/thread.hpp>
+
+namespace xc {
+namespace link {
+struct Context;
+}
+
+namespace [[gnu::visibility("hidden")]] crt {
+[[nodiscard]] Status prepare_tls(const abi::TlsImage &main, const link::Context *graph);
+[[nodiscard]] Status install_tls(Rings rings);
+void release_tls();
+void drain_thread_callbacks();
+void finish_process_callbacks();
+
+// Fork must hold both guards in this order through the snapshot.
+[[nodiscard]] LockGuard lock_callbacks();
+[[nodiscard]] LockGuard lock_heap();
+} // namespace crt
+} // namespace xc

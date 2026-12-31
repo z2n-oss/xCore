@@ -23,6 +23,13 @@ record and both ring addresses in registers. Let the runtime install its own
 thread pointer in FS.base. Provide alignment, load bias and program-header
 information so another runtime can construct its own metadata.
 
+Only normal return through the process entry point can close the process
+callback list. Close it together with the last empty check so concurrent
+registration either publishes an entry or observes failure. Keep TLS active
+through module finalization. Give callbacks a detached function and argument
+after freeing the registration record. This lets a worker exit from a
+callback without requiring stack unwinding.
+
 ## Alternatives
 
 A fixed user linker script would couple each executable to a particular

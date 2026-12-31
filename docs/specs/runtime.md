@@ -96,6 +96,10 @@ object allocator in that order. Both return paths drop their guards. This
 keeps the child from inheriting an internal lock owned by a missing thread.
 Applications must arrange their own fork boundary for application locks,
 constructors in flight and any libraries with mutable global state.
+Sibling stacks and TLS remain in the child's address-space snapshot.
+Only the caller has a live thread there. No sibling TLS destructor runs
+in that child. Storage still referenced by the program can survive until
+process teardown, including records private to absent threads.
 
 ### Reading execution state
 
@@ -148,15 +152,34 @@ Symbol versioning, IFUNC, COPY, text relocations and late loading are outside
 the current profile.
 
 The [CRT](../../user/runtime/runtime.cpp) uses x86-64 variant II
-[TLS](https://uclibc.org/docs/tls.pdf). Each thread has its own mapping.
-Static TLS blocks precede an aligned thread pointer. Module IDs start at one
-and include the main executable. The CRT calls preinitializers, then runs
-initializers in dependency order. Normal termination drains thread and C++
-exit callbacks and runs finalizers in reverse order. A direct exit syscall
-skips language cleanup. The [allocator](../../user/runtime/heap.cpp) provides new and
-delete including sized and aligned forms. The fallible allocate_bytes returns
-null on failure. With exceptions disabled, a failed new exits with code 125.
-Link or startup failure uses code 126.
+[TLS](https://uclibc.org/docs/tls.pdf). The [thread control block](../../user/runtime/tls.cpp)
+owns its mapping. Static TLS blocks precede the aligned thread pointer.
+Module IDs start at one and include the main executable. The CRT installs
+TLS before preinitializers, then runs initializers in dependency order.
+
+### Returning from C++ code
+
+Returning from the main function drains thread callbacks and then process
+callbacks. Each [list](../../user/runtime/callbacks.cpp) selects the most
+recent matching entry and frees its storage before invoking the function.
+Application code runs outside the lock and can register other callbacks
+or call `__cxa_finalize(dso)` recursively. Manual finalization leaves
+registration open. Threads executing callbacks concurrently can finish
+in any order. Join workers before returning from the main function.
+
+The final empty check closes process registration under the process list
+lock. A later `__cxa_atexit` reports failure. Both registration functions
+also report allocation failure. Module finalizers run in reverse order.
+The main thread drains any new TLS callbacks before clearing FS.base and
+releasing its mapping from the stack. Worker return and `exit_thread`
+perform the same thread cleanup. A direct process exit skips these steps.
+
+The [allocator](../../user/runtime/heap.cpp) uses [page-sized slabs](../../user/runtime/slab.hpp)
+for up to 2,032 bytes at ordinary alignment. It unmaps a slab when the last
+block returns. Larger or over-aligned requests own individual mappings.
+`allocate_bytes` returns null on failure. The [C++ operators](../../user/runtime/operators.cpp)
+include sized and aligned forms. With exceptions disabled, a failed
+allocating new exits with code 125. A bad load description uses code 126.
 
 ## C++ results and error handling
 

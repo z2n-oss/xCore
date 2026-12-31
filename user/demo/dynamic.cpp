@@ -12,6 +12,8 @@ extern "C" {
 int combine(int input);
 extern int *seed_pointer;
 [[gnu::weak]] int optional_extension();
+int __cxa_atexit(void (*fn)(void *), void *, void *);
+int __cxa_thread_atexit(void (*fn)(void *), void *, void *);
 
 void trace_step(unsigned step) {
     trace = 10 * trace + step;
@@ -30,6 +32,12 @@ Lifetime lifetime;
 
 [[gnu::destructor]] void finish() {
     trace_step(5);
+    auto late = [](void *) {
+        if (trace == 1234567 && own_tls == 13 && __cxa_atexit([](void *) {}, nullptr, nullptr))
+            line("DYNAMIC LATE TLS PASS");
+    };
+    if (!__cxa_atexit(late, nullptr, nullptr) || __cxa_thread_atexit(late, nullptr, nullptr))
+        trace = 0;
 }
 
 int (*volatile linked_call)(int) = combine;

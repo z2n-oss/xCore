@@ -156,25 +156,33 @@ bool late_wait() {
     return child && child->vector == 14 && child->code == -1;
 }
 
+extern "C" int __cxa_atexit(void (*fn)(void *), void *arg, void *dso);
+extern "C" void __cxa_finalize(void *dso);
+
 struct Sync {
     u32 waiting;
     u32 word;
 };
 
-i32 await(void *ptr) {
+void await(void *ptr) {
     auto &sync = *static_cast<Sync *>(ptr);
     __atomic_store_n(&sync.waiting, 1, __ATOMIC_RELEASE);
     auto rc = wait_word(sync.word, 0, 2000);
-    return rc == Status::ok || rc == Status::conflict ? 0 : 1;
+    exit_thread(rc == Status::ok || rc == Status::conflict ? 0 : 1);
 }
 
 bool multithreaded() {
     Sync sync{};
     Thread thread;
-    if (thread.start(await, &sync, 2) != Status::ok)
+    auto finalize = [](void *ptr) {
+        if (!__cxa_atexit(await, ptr, ptr))
+            __cxa_finalize(ptr);
+        return 1;
+    };
+    if (thread.start(finalize, &sync, 2) != Status::ok)
         return false;
-    while (!__atomic_load_n(&sync.waiting, __ATOMIC_ACQUIRE))
-        yield();
+    if (!forkstress::eventually([&] { return __atomic_load_n(&sync.waiting, __ATOMIC_ACQUIRE); }))
+        return false;
     sleep_ms(10);
     auto forked = fork_process();
     if (!forked)
@@ -183,6 +191,8 @@ bool multithreaded() {
         // The parent's other thread is not a member of this process.
         if (thread.join() != std::unexpected(Status::invalid))
             exit_process(1);
+        // The worker owns the detached action only in the parent.
+        __cxa_finalize(&sync);
         __atomic_store_n(&sync.word, 1, __ATOMIC_RELEASE);
         if (wake_word(sync.word) != 0)
             exit_process(2);
@@ -196,8 +206,46 @@ bool multithreaded() {
            __atomic_load_n(&sync.word, __ATOMIC_ACQUIRE) == 2;
 }
 
-extern "C" int __cxa_atexit(void (*fn)(void *), void *arg, void *dso);
-extern "C" void __cxa_finalize(void *dso);
+bool callback_exit() {
+    auto finalize = [](void *tag) {
+        if (!__cxa_atexit([](void *) { exit_thread(42); }, nullptr, tag))
+            __cxa_finalize(tag);
+        return 1;
+    };
+    // The preceding fork has warmed thread creation and callback storage.
+    // One lost small slot per exit would fill an entire 63-slot page.
+    const auto before = statistics().free_pages;
+    for (unsigned i = 0; i < 64; ++i) {
+        Thread worker;
+        if (worker.start(finalize, &worker, 2) != Status::ok || worker.join() != 42)
+            return false;
+    }
+    return before == statistics().free_pages;
+}
+
+template <u32 digit> void record(void *argument) {
+    auto &trace = *static_cast<u32 *>(argument);
+    trace = trace * 10 + digit;
+}
+
+bool callback_order() {
+    u32 trace{}, other{};
+    auto nested = [](void *argument) {
+        record<1>(argument);
+        if (__cxa_atexit(record<2>, argument, argument))
+            return;
+        __cxa_finalize(argument);
+        record<4>(argument);
+    };
+    const bool registered = !__cxa_atexit(record<3>, &trace, &trace) &&
+                            !__cxa_atexit(record<5>, &trace, &other) &&
+                            !__cxa_atexit(nested, &trace, &trace);
+    __cxa_finalize(&trace);
+    __cxa_finalize(&trace);
+    const auto first = trace;
+    __cxa_finalize(&other);
+    return registered && first == 1234 && trace == 12345;
+}
 
 // Registering a callback allocates a node under the runtime's cleanup lock.
 // Use a private DSO tag so each cycle frees exactly its own allocation.
@@ -280,7 +328,7 @@ int runtime_fork() {
             if (cleanup.watchdog.start(expire) != Status::ok)
                 return 6;
             u32 count{};
-            return callback_cycle(count) ? 0 : 6;
+            return callback_cycle(count) && callback_order() ? 0 : 6;
         }
         auto child = wait_process(*pid);
         if (!child || child->vector != -1 || child->code || *report->data<volatile u32>() != pass ||
@@ -316,6 +364,9 @@ int app_main(const abi::Startup &startup) {
     if (!multithreaded())
         return 4;
     line("PASS fork calling thread and private wait");
+    if (!callback_exit())
+        return 8;
+    line("PASS exit inside callback");
     for (unsigned i = 0; i < 32; ++i)
         if (!isolated())
             return 5;

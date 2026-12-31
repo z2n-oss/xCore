@@ -98,10 +98,12 @@ void applications(Guest &guest) {
     const auto forked = guest.expect("forktest", "FORK PASS");
     contains(forked, "PASS fork runtime locks and TLS cleanup");
     contains(forked, "PASS fork excludes mailbox grants");
+    contains(forked, "PASS exit inside callback");
     guest.expect("waittest", "WAITTEST PASS");
     guest.expect("cpustate", "CPUSTATE PASS peers=2 rounds=4 migrations=16 fork=1");
     const auto output = guest.expect("dynamic", "DYNAMIC PASS");
     contains(output, "DYNAMIC FINI PASS");
+    contains(output, "DYNAMIC LATE TLS PASS");
 }
 
 void stress(Guest &guest, const Config &config) {
