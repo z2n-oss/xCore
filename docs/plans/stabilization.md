@@ -197,7 +197,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | K6 measurements | Verified 390 paired KVM boots, then 168 with two compilation alternatives. Counter and timing corruption of disposable inputs were both rejected by the host verifier. See the [comparison and controls](../benchmarks/stabilization/README.md). |
 | K6 | Across 1,092 pinned KVM boots, retained 16 cached private checks. [Results and trade-offs](../benchmarks/stabilization/README.md#private-wait-probes) include rejected compilation and polling variants. Both kernel binaries, volume and archive reproduced the selected build. KVM and TCG passed 18/18 each. The five host models passed ASan, UBSan, leak and TSan checks with IPC repeated five times. The 4,511 files in artifacts/benchmarks/stabilization/k6.sha256 verified. |
 | U1 | Serial and shell form the recovery console. A cold boot with no optional daemons retained three processes and zero memory regions. The same shell observed probe exit codes 1 and 2, started both services and completed the probe. Backing survived replacement with no handle growth. KVM and TCG passed 18/18 each. Both serial and supervision models passed TSan and ASan, UBSan and leak checks. |
+| U2 programs | Grouped user programs by role, split host and QEMU tests and moved 51 datasets by domain. A CRT basename change affected the ELF symbol table. Keeping its original name restored byte identity of both boot images, the kernel, archive and manifest. KVM passed 18/18 after each build. |
 
 ## Agent handoff
 
-Group the source and data trees in U2. Compare the release archive and both firmware transports against artifacts/benchmarks/stabilization/u1 before editing protocols.
+Group public boot and ELF headers, recheck the graph and compare a fresh build with U1. Keep protocol changes separate.

@@ -1,5 +1,5 @@
 #include "../kernel/diag/trace.hpp"
-#include "../tests/guest.hpp"
+#include "../tests/qemu/guest.hpp"
 #include <cstring>
 
 int main(int argc, char **argv) try {

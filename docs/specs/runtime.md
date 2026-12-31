@@ -147,13 +147,13 @@ The linker seals library segments and GNU_RELRO before entering program code.
 Symbol versioning, IFUNC, COPY, text relocations and late loading are outside
 the current profile.
 
-The [CRT](../../user/runtime.cpp) uses x86-64 variant II
+The [CRT](../../user/runtime/runtime.cpp) uses x86-64 variant II
 [TLS](https://uclibc.org/docs/tls.pdf). Each thread has its own mapping.
 Static TLS blocks precede an aligned thread pointer. Module IDs start at one
 and include the main executable. The CRT calls preinitializers, then runs
 initializers in dependency order. Normal termination drains thread and C++
 exit callbacks and runs finalizers in reverse order. A direct exit syscall
-skips language cleanup. The [allocator](../../user/heap.cpp) provides new and
+skips language cleanup. The [allocator](../../user/runtime/heap.cpp) provides new and
 delete including sized and aligned forms. The fallible allocate_bytes returns
 null on failure. With exceptions disabled, a failed new exits with code 125.
 Link or startup failure uses code 126.

@@ -22,11 +22,11 @@ path crosses most of the system.
 | --- | --- | --- |
 | Firmware adapter | Read separate files or embedded sections, establish CPU state and hand off XCBP | [UEFI](../boot/uefi/main.cpp) |
 | Microkernel | Address spaces, threads, preemption, interrupts, capabilities, IPC and initial ELF mappings | [Kernel](../kernel/) |
-| Supervisor | Launch policy, capability grants, service replacement and tmpfs backing memory | [init](../user/init.cpp) |
-| Serial service | COM1 register access, interrupt acknowledgement and terminal I/O | [serial](../user/serial.cpp) |
-| File service | Directory lookup, file operations, read-only archive and RAM tree | [tmpfs](../user/tmpfs.hpp) |
-| Shell | Command parsing and current working directory | [shell](../user/shell.cpp) |
-| Runtime | Symbol resolution, TLS, C++ lifetime and dynamic allocation | [linker](../user/linker/), [CRT](../user/runtime.cpp), [heap](../user/heap.cpp) |
+| Supervisor | Launch policy, capability grants, service replacement and tmpfs backing memory | [init](../user/supervisor/init.cpp) |
+| Serial service | COM1 register access, interrupt acknowledgement and terminal I/O | [serial](../user/services/serial/serial.cpp) |
+| File service | Directory lookup, file operations, read-only archive and RAM tree | [tmpfs](../user/services/tmpfs/tmpfs.hpp) |
+| Shell | Command parsing and current working directory | [shell](../user/shell/shell.cpp) |
+| Runtime | Symbol resolution, TLS, C++ lifetime and dynamic allocation | [linker](../user/linker/), [CRT](../user/runtime/runtime.cpp), [heap](../user/runtime/heap.cpp) |
 
 ### Inside a process
 
@@ -64,7 +64,7 @@ should check the result before repeating an append. See the
 
 ## How the terminal keeps responding
 
-The [serial service](../user/serial.cpp) owns a queue for 16 writes.
+The [serial service](../user/services/serial/serial.cpp) owns a queue for 16 writes.
 Each event can hand at most 64 bytes to the device. The driver checks
 whether the FIFO is enabled and uses the [QEMU UART's FIFO size](https://github.com/qemu/qemu/blob/master/include/hw/char/serial.h).
 If output stalls, the driver arms a transmit interrupt and returns to its
@@ -76,7 +76,7 @@ A restarted shell can replace a pending reader. Input stays buffered until
 the reply succeeds. On an interrupt the driver disables both sources,
 services the device and acknowledges the route before reenabling the
 sources it still needs. See [QEMU's interrupt handling](https://github.com/qemu/qemu/blob/master/hw/char/serial.c)
-and the [hosted FIFO tests](../tests/serial.cpp).
+and the [hosted FIFO tests](../tests/host/serial.cpp).
 
 ## When two threads run together
 
@@ -133,7 +133,7 @@ completion page. Otherwise the sender supplies a stable slot in the
 service inbox. The inbox admits up to 128 queued requests. A server can
 queue replies with `post_reply`, then submit them with the next `flush` or
 kernel wait. Only rejected replies return events to the server.
-The [service loop](../user/service_loop.hpp) drains a full submission
+The [service loop](../user/services/service_loop.hpp) drains a full submission
 prefix and retries once. If there is still no space, it replies directly
 to the one unqueued token. A revoked token ends that client's operation.
 Discarding such an event preserves the original wait deadline. Readiness,

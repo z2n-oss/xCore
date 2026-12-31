@@ -96,11 +96,11 @@ when to submit fresh work. Only a new activation rechecks the dependencies.
 An unmet condition is visible as `waiting_for`. A periodic job never overlaps
 an earlier instance. Long jobs do not accumulate missed runs.
 
-The [supervisor](../../user/init.cpp) owns all policy transitions in one
+The [supervisor](../../user/supervisor/init.cpp) owns all policy transitions in one
 event loop. It blocks until an event or the earliest pending deadline.
 Independent services can start in parallel. A service calls
 `announce_ready()` after initialization and handles `stopping(event)` in
-its event loop. The [serial service](../../user/serial.cpp) shows how to
+its event loop. The [serial service](../../user/services/serial/serial.cpp) shows how to
 combine this with interrupt delivery. Resource cleanup runs through normal
 C++ returns on a cooperative stop. A job can finish with a normal exit code.
 

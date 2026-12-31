@@ -1,5 +1,5 @@
 #include "../kernel/diag/contention.hpp"
-#include "../tests/contention.hpp"
+#include "../tests/qemu/contention.hpp"
 #include <cstring>
 #include <cstdlib>
 

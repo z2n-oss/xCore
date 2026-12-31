@@ -49,7 +49,7 @@ has made both workers runnable. KVM tests require an observed overlap
 and work best on a host with at least two available CPUs. Host contract
 tests can run in parallel with a guest.
 
-Each guest test runs in a headless QEMU process. The [driver](../tests/guest.hpp)
+Each guest test runs in a headless QEMU process. The [driver](../tests/qemu/guest.hpp)
 sends serial commands, checks their echo and reads to the next prompt with a
 deadline. The guest powers off through the supervisor. Look in
 `build/<mode>/checks/` for the serial transcript and kernel log. For example,
@@ -84,7 +84,7 @@ xmake
 XCORE_ACCEL=kvm xmake test system/volume
 ```
 
-The [benchmark](../user/bench.cpp) pins its client to CPU 0. It performs 64
+The [benchmark](../user/bench/bench.cpp) pins its client to CPU 0. It performs 64
 warm-up calls, measures 1,024 echo round trips with fenced TSC reads and
 reports nearest-rank percentiles. It then submits groups of 1 and 16 requests,
 draining each group before submitting another. Throughput counts successful

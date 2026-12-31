@@ -21,7 +21,7 @@ Use eight CPUs, `index-8.trace` and seed 97531 for the second run. Keep each
 trace with its own boot archive. Set `XCORE_BENCH_CPU` to pin the replay to
 a particular allowed host CPU. The default pins the calling CPU.
 
-The [four-CPU recording](ranges-4.csv) and [eight-CPU recording](ranges-8.csv)
+The [four-CPU recording](structures/ranges-4.csv) and [eight-CPU recording](structures/ranges-8.csv)
 came from the pre-index system. Replay grouped operations by address space,
 preserved their order within each space, folded consecutive insertion searches
 and modeled teardown as individual erases. The production kernel can discard
@@ -83,7 +83,7 @@ XCORE_BENCH_CPU=5 build/release/scheduler-bench four.trace eight.trace 3391 > sc
 
 Use the two profile outputs above for `four.trace` and `eight.trace`. Each
 scheduling decision records the requesting CPU, number of runnable threads
-and number eligible. [Replay](scheduler.csv) reconstructs two possible
+and number eligible. [Replay](structures/scheduler.csv) reconstructs two possible
 affinity distributions. Thread identities and queue history are synthetic.
 Medians below are host nanoseconds per operation, including changes to the
 ready set. None of the host timings include a real context switch.
@@ -125,11 +125,11 @@ XCORE_ACCEL=kvm XCORE_CPUS=8 XCORE_WORKLOAD=contend xmake run scaling
 XCORE_ACCEL=kvm XCORE_CPUS=8 xmake run locks
 ```
 
-[Dispatch](../../user/dispatch.cpp) runs two threads per CPU. They alternate
+[Dispatch](../../user/bench/sched/dispatch.cpp) runs two threads per CPU. They alternate
 1,024 times each, verify the peer's sequence after each yield, and check
 their thread IDs and TLS on every return. Elapsed time covers all pairs
 together. The latency column measures a thread's time to yield and
-observe the peer's acknowledgement. Both use TSC ticks. The [raw runs](handoffs.csv)
+observe the peer's acknowledgement. Both use TSC ticks. The [raw runs](ipc/handoffs.csv)
 give nine samples per configuration. Each column below is a median.
 The shared scheduler is the control at `81eb8cf`.
 
@@ -146,16 +146,16 @@ in slot order. A timer can move work to an eligible idle CPU. The separate
 and requires progress on every CPU. It also moves active threads between
 timer trees and then runs them with unrestricted affinity.
 
-[Contend](../../user/contend.cpp) runs one client per CPU in one address
+[Contend](../../user/bench/ipc/contend.cpp) runs one client per CPU in one address
 space. Each client sends 128 batches of 16 echo requests, yields 2,048
 times and participates in 256 word handoffs. It checks every cookie,
-response and payload. The [measurements](contention.csv) include nearest-rank
+response and payload. The [measurements](system/contention.csv) include nearest-rank
 p50, p95 and p99 for a batch including retries, groups of 16 yields and
 one handoff iteration. On eight CPUs median total time fell from 27.36
 million ticks to 19.22 million. The benefit was concentrated in yields.
 Echo and wake time rose in this run.
 
-The earlier [mailbox sweep](mailbox.csv) exposed a regression when
+The earlier [mailbox sweep](ipc/mailbox.csv) exposed a regression when
 clients stopped taking the VM lock. On eight CPUs the baseline IPC batch
 p99 of 177,142 ticks rose to 1,125,220 when callers left the root on every
 contested scheduler entry. Polling for revocation during the wait reduced
@@ -168,7 +168,7 @@ retries at any depth.
 ### Reading the lock report
 
 The [instrumented image](../../bench/locks.cpp) runs three rounds of
-`contend`, `parallel`, `streams` and `vmparallel`. Its [report](locks.csv)
+`contend`, `parallel`, `streams` and `vmparallel`. Its [report](system/locks.csv)
 includes boot and shutdown. Each CPU counts lock acquisitions, unsuccessful
 try-locks and blocking acquisitions that had to wait. Wait time starts
 when the owner first observes contention. Held time ends before unlock.
@@ -190,7 +190,7 @@ XCORE_BENCH_CPU=7 build/release/pages-bench four.trace 42 > pages-4.csv
 XCORE_BENCH_CPU=7 build/release/pages-bench eight.trace 97531 > pages-8.csv
 ```
 
-The [first replay](pages-4.csv) and [second replay](pages-8.csv) use recorded
+The [first replay](structures/pages-4.csv) and [second replay](structures/pages-8.csv) use recorded
 handle slot numbers to model occupancy and group shared page accesses by
 object size. New traces record the offset and capacity of the selected
 bank. The replay accepts these and the earlier 48-slot traces. Neither
@@ -234,7 +234,7 @@ It is a high-water mark over the boot.
 | Per-process VM locks | 14,447,224 | 19,111,100 | 31,674,224 |
 | Plus single-page local invalidation | 12,555,846 | 16,610,030 | 31,127,940 |
 
-[Raw samples](scaling.csv) include the intermediate build. The original
+[Raw samples](system/scaling.csv) include the intermediate build. The original
 image lacked the overlap counter. An instrumented control peaked at one
 on two and four CPUs. The final variant reached 2, 4 and 8 respectively.
 The host allowed QEMU on CPUs 0,2,4,6,8,10 for two and four workers, and
@@ -246,7 +246,7 @@ these results and the workload includes IPC, page copying and barriers.
 
 We repeated the snapshot workload after the IPC changes in `2a5acb1`.
 Each row reports the median of nine runs in guest TSC ticks. The same
-QEMU settings and host CPU sets apply. The [sample file](frames.csv)
+QEMU settings and host CPU sets apply. The [sample file](structures/frames.csv)
 also records the peak number of overlapping snapshot walks.
 
 | Frames per band | 2 workers | 4 workers | 8 workers |
@@ -274,7 +274,7 @@ global and 64-page builds with the other experiments.
 Counts are exact at rest. A statistics call during allocation samples
 eight counters independently. The pressure check first checks whether
 the local count alone exceeds the system reserve. The
-[host test](../../tests/ownership.cpp) exhausts a sparse map and races
+[host test](../../tests/host/ownership.cpp) exhausts a sparse map and races
 eight threads through local allocation, a shared preferred arena and
 cross-thread releases.
 
@@ -298,7 +298,7 @@ on CPU 0. Each run covers 65,536 completed calls across both services.
 | Publish one completion cursor per prefix | 15,853,352 | 16,928,724 | 16,430,644 |
 | Share capability checks with single submissions | 14,919,390 | 16,307,694 | 16,912,520 |
 
-These [nine-sample medians](streams.csv) use guest TSC ticks and the same
+These [nine-sample medians](ipc/streams.csv) use guest TSC ticks and the same
 host affinity sets as the snapshot test. The sender often parks immediately.
 The local CPU can then pick the receiver. Deferring the idle wake avoids
 sending a cross-CPU interrupt for work that has already been taken.
@@ -324,14 +324,14 @@ one permission check implementation also reduces the cost of reviewing it.
 ## Page-table reclamation
 
 Run `XCORE_ACCEL=kvm XCORE_CPUS=4 XCORE_WORKLOAD=tables xmake run scaling`.
-The [guest](../../user/vmtest.cpp) pins one client to CPU 0. It creates,
+The [guest](../../user/tests/vmtest.cpp) pins one client to CPU 0. It creates,
 writes, verifies and releases 512 one-page mappings, first in one leaf
 table and then in 512 different tables. The sparse offset cycles through
 all 512 slots. A separate loop creates and releases 32 COW snapshots of
 512 populated pages, checking one byte of each snapshot without forcing
 a copy. The measurements include address-space operations and traps.
 
-The [162 samples](tables.csv) cover nine iterations of each build with
+The [162 samples](vm/tables.csv) cover nine iterations of each build with
 two, four and eight KVM CPUs. These are median TSC ticks for the full
 loops on two CPUs. Each column uses its own median.
 
@@ -389,7 +389,7 @@ process can have a smaller resident set.
 | Selected | 4,988 / 5,168 | 6,232 / 11,928 | 7,016 / 7,450 |
 | Selected, repeat boot | 5,046 / 5,190 | 6,164 / 9,080 | 7,334 / 8,458 |
 
-The [single-page data](shootdown.csv) also cover deferred retirement,
+The [single-page data](vm/shootdown.csv) also cover deferred retirement,
 per-CPU counters and the compact IPI path. The shorthand applies only
 when the target set is exactly all other online CPUs. A subset uses
 directed messages. The compact path skips writing a destination field
@@ -402,7 +402,7 @@ The four-CPU p99 varied and was lowest in the earlier shorthand build.
 writer measures the operation itself. The readers column ends after all
 participants have verified a peer's data and crossed a barrier. Snapshot
 readers check both views. The last column sums the reader intervals across
-all ten cases. The [full sweep](invalidation.csv) includes all sizes and
+all ten cases. The [full sweep](vm/invalidation.csv) includes all sizes and
 topologies. These are the eight-CPU medians.
 
 | Variant | Protect 64 writer p50 | Protect 64 readers p50 / p99 | Snapshot 32 readers p50 | Total |
@@ -420,7 +420,7 @@ topologies. These are the eight-CPU medians.
 Changing only permissions had cleared the accessed and dirty bits. The
 first readers then incurred page-table writes. Preserving those bits
 eliminated most of the cost. Presetting them also helped first touches
-in the [parallel COW workload](vm-cow.csv). On eight CPUs its median
+in the [parallel COW workload](vm/vm-cow.csv). On eight CPUs its median
 fell from 12,475,844 ticks with compact IPIs to 9,174,706 with preset
 bits. The selected build sets accessed on present entries and dirty on
 writable leaves, publishes after sharing, and invalidates up to four
@@ -448,7 +448,7 @@ xmake test frames-bench/frames
 build/release/frames-bench bench 42 > frames-42.csv
 ```
 
-Repeat with 17 and 93. The [host samples](frame-ownership.csv) used
+Repeat with 17 and 93. The [host samples](structures/frame-ownership.csv) used
 Clang with C++26 and `-O2`. The worker set prefers distinct physical
 cores. Each candidate runs once to warm up and nine times in randomized
 order. Numbers are median elapsed nanoseconds per operation across all
@@ -466,7 +466,7 @@ data movement in the allocation phase.
 | Zero | 14.39 | 15.17 | 15.17 | 13.50 | 12.56 |
 | Copy | 25.24 | 25.91 | 25.97 | 24.35 | 23.78 |
 
-The [guest trials](frame-guests.csv) replaced only the physical frame
+The [guest trials](structures/frame-guests.csv) replaced only the physical frame
 map and passed the CPU number to cache returns, with no owner during boot.
 They ran KVM with the CPU sets above, first in the order shown and again
 in reverse order. Each cell is the median of 18 guest elapsed times in
@@ -501,12 +501,12 @@ XCORE_ACCEL=kvm XCORE_CPUS=8 XCORE_WORKLOAD=aliases xmake run scaling
 XCORE_ACCEL=kvm XCORE_CPUS=8 XCORE_WORKLOAD=aliases xmake run locks
 ```
 
-[Aliases](../../user/aliases.cpp) forks a process per CPU. Each process
+[Aliases](../../user/bench/vm/aliases.cpp) forks a process per CPU. Each process
 creates and drops 768 one-page mappings. The first pass faults 384 new
 offsets across tiny, direct, radix and sparse objects. The second revisits
 them, including old keys after the original index split a leaf. Processes check initial
 zeros and observe each other's writes on separate cache lines. The elapsed
-column includes synchronization. The [timing file](aliases.csv) includes
+column includes synchronization. The [timing file](vm/aliases.csv) includes
 nine iterations per build with two, four and eight CPUs. These are
 eight-CPU medians of guest TSC ticks.
 
@@ -533,7 +533,7 @@ peers visit the same offsets. Independent offsets can still contend.
 Area records belong to exactly one address space. Its existing VM lock
 protects a private slab list. This avoids allocating a slab every time a
 migrated thread creates a temporary mapping on a CPU with no prior slab.
-The separate [lock profile](alias-locks.csv) covers boot, three workload
+The separate [lock profile](vm/alias-locks.csv) covers boot, three workload
 runs and shutdown. At eight CPUs, queued pool acquisitions went from
 34,393 to zero, queued region acquisitions from 16,138 to 2,483, and
 scheduler acquisitions from 19,986 to 1,553. The initial two builds had
@@ -547,7 +547,7 @@ requests. Servers reply in reverse order. Clients check every cookie. Rates
 use completed calls per **billion guest TSC ticks**. Latencies cover a whole
 batch, including the user loop. The host has six physical cores and SMT.
 As with the other guest comparisons, these are medians over nine runs at
-each CPU count. The [raw samples](admission.csv) include all attempts.
+each CPU count. The [raw samples](ipc/admission.csv) include all attempts.
 
 | Admission policy | 2 CPU rate | 4 CPU rate | 8 CPU rate | 8 CPU p99 |
 | --- | ---: | ---: | ---: | ---: |
@@ -579,7 +579,7 @@ XCORE_ACCEL=kvm XCORE_CPUS=4 XCORE_VCPU_MAP=0,2,4,6 XCORE_WORKLOAD=cross xmake r
 XCORE_ACCEL=kvm XCORE_CPUS=4 XCORE_VCPU_MAP=0,2,4,6 XCORE_WORKLOAD=cross xmake run locks
 ```
 
-The [702 observations](parking.csv) use the first 2, 4 or 8 entries of
+The [702 observations](scheduler/parking.csv) use the first 2, 4 or 8 entries of
 `0,2,4,6,8,10,1,3` on this six-core host. vCPUs 6 and 7 share physical
 cores with vCPUs 0 and 1. Each configuration has nine measured trials
 per boot. The three-boot rows below pool all 27 observations per CPU
@@ -614,7 +614,7 @@ revisited the count layout under a different load.
 
 `contend` uses one echo thread for all clients. Each client has its own
 ring and pins itself to one CPU. Its timed IPC phase submits 128 batches
-per CPU, with 16 messages each. The [fan-in trials](fan-in.csv) cover
+per CPU, with 16 messages each. The [fan-in trials](ipc/fan-in.csv) cover
 21 builds at the same vCPU mapping as the parking comparison. The table
 gives the median of nine batch p99 values in guest ticks. One service
 thread still processes every message.
@@ -638,7 +638,7 @@ In the counted build the eight-CPU IPC phase took 9,951,054 ticks for
 16,384 calls, down from 11,510,430. Prioritize a bounded retry budget
 over a small gain on one topology.
 
-The [separate profiles](ipc-locks.csv) count boot, three runs and
+The [separate profiles](ipc/ipc-locks.csv) count boot, three runs and
 shutdown. Ordered and immediate-park builds used a host CPU mask.
 Ticket and claimed builds used individual vCPU affinities. Each number
 below is a count over one eight-CPU profile, so it includes unrelated
@@ -664,8 +664,8 @@ Each CPU runs a busy thread and a timed thread. The timed threads sleep
 affinity midway and return home. Each sample checks 1, 5 and 6 ms waits
 against the guest clock. No early completion is allowed.
 
-The [timing runs](timers.csv) report total TSC and excess delay in
-guest milliseconds. The [lock profiles](timer-locks.csv) include boot,
+The [timing runs](scheduler/timers.csv) report total TSC and excess delay in
+guest milliseconds. The [lock profiles](scheduler/timer-locks.csv) include boot,
 three runs and shutdown. Each row below is one eight-CPU profile.
 
 | Policy | Scheduler acquisitions | Queued | Mailbox claim misses |
@@ -694,7 +694,7 @@ proves that the lock is free. Compare and acquire both numbers with one
 a read-modify-write. Blocking-only locks on regions, slabs and free
 frames keep two counters and release with a single store.
 
-[Repeated KVM measurements](ticket-locks.csv) use two runs in opposite
+[Repeated KVM measurements](system/ticket-locks.csv) use two runs in opposite
 orders. Each workload has 18 timing samples per policy and CPU count.
 The split column is the old conditional acquisition. Packed uses one
 word everywhere. Mixed uses it for conditional acquisition only. The
@@ -713,7 +713,7 @@ Mixed avoids an extra atomic operation on each physical allocation.
 It improved the page table samples at all three CPU counts relative
 to packing every lock. Other differences were small or variable. Keep
 the conditional acquisition check despite the residual cost. The
-[host test](../../tests/local.cpp) queues a real contender across both
+[host test](../../tests/host/local.cpp) queues a real contender across both
 counter boundaries and checks concurrent conditional and ordinary entry.
 
 ## Address waits
@@ -723,7 +723,7 @@ avoid it. Use `XCORE_WORKLOAD=relays` or `XCORE_WORKLOAD=contend` with
 `xmake run scaling` for timings and `xmake run locks` for the independent
 contention profiles. Use the [vCPU mapping](#cross-cpu-posting-and-parking) for repeats.
 
-In [relays](../../user/relays.cpp) each vCPU runs its own process.
+In [relays](../../user/bench/sched/relays.cpp) each vCPU runs its own process.
 Adjacent pairs pass a token 256 times around a ring. With an odd number
 of CPUs, the last ring has three members. Each receiver first exercises
 expiry on its own word. In the measured phase, every receive must block
@@ -733,7 +733,7 @@ a full circuit, including retries. Latencies are TSC ticks.
 
 ### From ordered delivery to a local handoff
 
-The [raw relay data](relays.csv) and [private handoffs](private-waits.csv)
+The [raw relay data](scheduler/relays.csv) and [private handoffs](scheduler/private-waits.csv)
 use nine timed runs per row and CPU count, after a warmup. The table
 shows separate medians of elapsed time and the per-run circuit p99.
 Every column below uses eight CPUs.
@@ -750,7 +750,7 @@ Every column below uses eight CPUs.
 | Keep residency during the poll | 2,905,808 | 18,658 | 970,940 |
 | Sender accounting and eight private probes | 3,221,174 | 14,560 | 206,062 |
 
-The [lock profiles](word-locks.csv) include boot, three runs and shutdown.
+The [lock profiles](scheduler/word-locks.csv) include boot, three runs and shutdown.
 With eight CPUs, the number of queued scheduler tickets during relays
 fell from 8,621 to 75. VM lock acquisitions fell from 19,466 to 917.
 The selected implementation also took 12,520 word claims and encountered
@@ -765,13 +765,13 @@ separation per destination and per-sender contributions. The idle-hint
 variant reads the idle mask before attempting to clear a bit and uses
 sequentially consistent posting, parking and final observation.
 Two boots in different orders are marked by the optional `-repeat`
-suffix. [IPC batches](placement.csv) serve as a control. At eight CPUs
+suffix. [IPC batches](ipc/placement.csv) serve as a control. At eight CPUs
 the two per-sender runs gave private p99 values of 3,604 and 3,588 ticks,
 compared with 3,998 and 4,000 for the shared array. Aggregation moves
 to infrequent placement decisions. The idle hint gave inconsistent
 results on relays. Retain the unconditional parking interlock.
 
-[Seven private polling budgets](priv-spin.csv) test the opportunity to
+[Seven private polling budgets](scheduler/priv-spin.csv) test the opportunity to
 avoid a block. In `contend` each participant makes 256 wake attempts.
 The value may already have changed. The `awakened` field counts the
 attempts that actually found a waiting partner. With eight CPUs and
@@ -784,14 +784,14 @@ suspension and wake cost.
 ## Interrupt destinations
 
 Use `XCORE_ACCEL=kvm XCORE_CPUS=8 XCORE_WORKLOAD=targets xmake run scaling`.
-For each target count, [the guest](../../user/targets.cpp) warms 16 rounds,
+For each target count, [the guest](../../user/bench/vm/targets.cpp) warms 16 rounds,
 then revokes and restores write access 128 times on a shared root. Time
 only the downgrade. The IPI and acknowledgement counts include restoration.
 Each unrelated CPU runs a separate process. For each downgrade it reports
 the largest TSC interval between checks after 128 dependent additions.
 That interval includes timer, host and synchronization noise.
 
-The [records](multicast.csv) contain nine samples for each topology and
+The [records](vm/multicast.csv) contain nine samples for each topology and
 target set. The four prototypes cover four, six and eight CPUs. Selected
 covers every CPU count from two through eight. The table shows medians
 of the p99 values with eight CPUs and six targets. Each trial has one
@@ -828,7 +828,7 @@ The table gives median per-run p99 TSC at eight CPUs.
 | Snapshot a page with an existing COW view | 7,424 | 858 | 128 batches | 0 |
 | Unmap 128 untouched pages | 10,070 | 636 | 128 drains | 0 |
 
-See the [54 samples](unchanged.csv) and [270 control measurements](change-control.csv).
+See the [54 samples](vm/unchanged.csv) and [270 control measurements](vm/change-control.csv).
 Median total time for all 384 calls on eight CPUs changed from 2,980,364
 to 223,260. These savings apply when there is no permission to revoke.
 The ordinary shootdown workload still changes permissions. Its median
@@ -836,7 +836,7 @@ elapsed time was 1,776,744 before and 1,807,636 after. The runtime now
 reports full-root evictions of remote residents in `tlb_drains` separately
 from invalidation commands with per-target acknowledgements.
 
-The [host checks](../../tests/ownership.cpp) independently assert no
+The [host checks](../../tests/host/ownership.cpp) independently assert no
 notifications for unchanged mappings. They also force a failed snapshot
 across a page-table boundary. It must invalidate precisely the leaf
 already downgraded before rollback can release the partial view.
@@ -845,7 +845,7 @@ already downgraded before rollback can release the partial view.
 
 Run `XCORE_ACCEL=kvm XCORE_CPUS=8 XCORE_WORKLOAD=sparse xmake run scaling`.
 Repeat with `stride` and `aliases`, then replace `scaling` with `locks` for
-the instrumented builds. Each process in [sparse](../../user/sparse.cpp)
+the instrumented builds. Each process in [sparse](../../user/bench/vm/sparse.cpp)
 pins itself, faults 256 distinct pages in a 32 TiB object and checks every
 word for zero. A different process remaps these keys in another order,
 checks the producer's marks and returns a receipt. The producer remaps one
@@ -853,7 +853,7 @@ hot key 256 times. Each load needs a new translation. The immediate second
 load measures the cost of a hit. `sparse stride` places keys 2 MiB apart
 so the same low nine bits occur in every page number.
 
-The [eight-CPU trials](sparse-trials.csv) separate these design choices.
+The [eight-CPU trials](vm/sparse-trials.csv) separate these design choices.
 
 - `single` and `cache` store one or several recently used keys above the
   original tree. More slots help repeated accesses. First faults still queue.
@@ -872,9 +872,9 @@ The [eight-CPU trials](sparse-trials.csv) separate these design choices.
   `rechecks` bounds retries before joining the writer queue. A blank
   remap column means the alias workload had no separate handoff phase.
 
-The [host experiments](sparse-host.csv) vary the filter size. The second
+The [host experiments](structures/sparse-host.csv) vary the filter size. The second
 number in `p16x12d1` is inline capacity and the last is branch width.
-The [final replay](published-host.csv) includes the selected 16-way layout
+The [final replay](structures/published-host.csv) includes the selected 16-way layout
 with binary overflow. It used 196 KiB for 4,096 clustered pages. Four-way
 overflow used 324 KiB and reduced lookup time from 9.79 to 7.99 ns. The
 original single-writer index needed 292 KiB and 6.07 ns without concurrent
@@ -883,7 +883,7 @@ readers. For 768 scattered pages the new directory used 68 KiB against
 frames. These trade-offs favor the parallel remap path and cap the number
 of new metadata frames per fault at one.
 
-The [two–eight CPU samples](sparse.csv) and [same-page control](sparse-alias.csv)
+The [two–eight CPU samples](vm/sparse.csv) and [same-page control](vm/sparse-alias.csv)
 compare the previous kernel with the selected index. Each value below is
 the median across nine runs on eight vCPUs. Event costs are TSC ticks.
 
@@ -893,11 +893,11 @@ the median across nine runs on eight vCPUs. Event costs are TSC ticks.
 | 2 MiB stride | 4,382,528 → 3,298,690 | 13,028 → 2,708 | 3,820 → 1,786 | 3,560 → 1,622 |
 | Same page | 5,510,082 → 5,455,192 | 4,918 → 4,116 | — | 3,446 → 1,562 |
 
-In the [lock build](sparse-locks.csv), region acquisitions queued 9,559
+In the [lock build](vm/sparse-locks.csv), region acquisitions queued 9,559
 and 83 times respectively on the scattered workload. For the same-page
 control they queued 2,991 and 2,305 times. Counts include boot and three
 runs. At two CPUs a first pass showed a 5.6% elapsed regression. Across
-[four more boots per kernel](sparse-dual.csv), alternating the order,
+[four more boots per kernel](vm/sparse-dual.csv), alternating the order,
 the medians were 2,103,501 and 2,105,486 ticks. First-fault p99 still
 rose from 1,846 to 2,206. The advantage grows with writer concurrency.
 
@@ -916,7 +916,7 @@ also covers faults, affinity changes and synchronization.
 - **Shared** drops the last mapping of a 256-page shared object. The
   handle has already been closed.
 
-[Unmap measurements](reclaim.csv) and [parallel snapshot controls](reclaim-parallel.csv)
+[Unmap measurements](vm/reclaim.csv) and [parallel snapshot controls](vm/reclaim-parallel.csv)
 cover nine iterations at each CPU count. The table shows median per-run p99
 TSC ticks before and after batching.
 
@@ -926,7 +926,7 @@ TSC ticks before and after batching.
 | 4 | 4,572 → 3,026 | 11,034 → 7,254 | 57,910 → 9,126 | 15,986 → 9,180 |
 | 8 | 6,146 → 4,186 | 19,596 → 11,734 | 72,536 → 13,910 | 23,096 → 14,618 |
 
-The [separate lock build](reclaim-locks.csv) counted 2,571,591 frame lock
+The [separate lock build](vm/reclaim-locks.csv) counted 2,571,591 frame lock
 acquisitions and 133,712 queued turns in three eight-CPU rounds including
 boot. The final design recorded 1,319,540 and 2,180. Most of the remaining
 acquisitions are allocations. Including all the work between releases,
@@ -961,7 +961,7 @@ XCORE_ACCEL=kvm XCORE_CPUS=4 XCORE_VCPU_MAP=0,2,4,6 XCORE_WORKLOAD=handles xmake
 XCORE_ACCEL=kvm XCORE_CPUS=4 XCORE_VCPU_MAP=0,2,4,6 XCORE_WORKLOAD=handles xmake run locks
 ```
 
-[Handles](../../user/parallel.cpp) pins a separate process to each CPU.
+[Handles](../../user/bench/vm/parallel.cpp) pins a separate process to each CPU.
 Each process creates 16 private handles to one-, two- and three-page shared
 objects, checks authority and stale generations, then closes the handles in
 a permuted order. Repeat 128 times without touching the data pages. The
@@ -973,7 +973,7 @@ at once and repeats 512 times. Both tests measure 2,048 creates and closes
 per worker. Compare kernels within one workload. The number of generation
 checks and the amount of shared state differ between the two workloads.
 
-[Grants](../../user/channels.cpp) adds a read-only region to every request
+[Grants](../../user/bench/ipc/channels.cpp) adds a read-only region to every request
 in the cross-CPU channel test. Each server inspects and closes every grant.
 It maps one per batch and verifies the data. During warmup it also checks
 that write access is denied. An early direct delivery can precede the
@@ -994,9 +994,9 @@ guest TSC ticks.
 | 4 | 2,760 | 2,788 | 788,729 | 92,366 | 4,357,905 |
 | 8 | 6,184 | 6,266 | 797,479 | 197,024 | 6,551,825 |
 
-The [handle runs](capability-handles.csv) and [channel runs](capability-channels.csv)
+The [handle runs](capability/handles.csv) and [channel runs](capability/channels.csv)
 check process, thread, free page, region, handle and outstanding request
-counts against the warmed guest. The [lock profiles](capability-locks.csv)
+counts against the warmed guest. The [lock profiles](capability/locks.csv)
 include boot, three runs and shutdown. At eight CPUs, 98,371 of 98,701
 scheduler acquisitions queued during handles, while none of the 107,636
 table acquisitions queued. Grants queued 105,451 of 105,977 scheduler
@@ -1060,7 +1060,7 @@ starting point for measuring transfer inside a route claim.
 
 ### Grant transfer
 
-`grants` measures one client per server. The [shared-server runs](capability-fanin.csv)
+`grants` measures one client per server. The [shared-server runs](capability/fanin.csv)
 also drive a single receiver on CPU 0. Each other CPU runs a client with
 four outstanding calls and waits for all four replies before sending the
 next batch. This bounds live attachments at 28 on eight CPUs. A warmup
@@ -1099,7 +1099,7 @@ common statistics prefix and the new trailing grant count remains zero.
 
 The `-h` and `-i` runs reverse the order of the three kernels on the
 same pinned CPU sets. Five more boots per cell (`-j` through `-n`)
-repeat the independent pairs and [shared echo](capability-contend.csv)
+repeat the independent pairs and [shared echo](capability/contend.csv)
 control. These are medians of run statistics, with 63 observations per
 independent cell and 18 per shared-server cell. Each p99 measures a
 batch in guest TSC ticks. Rates count completed RPCs per billion ticks.
@@ -1130,7 +1130,7 @@ It also gave the higher grant rates on two and four CPUs.
 
 Ordinary traffic has mixed results. On eight CPUs `cross` lost 1.5% in
 rate, ordinary shared-server traffic went from 615,205 to 617,212 and
-[service streams](capability-streams.csv) took 17,312,759 ticks versus
+[service streams](capability/streams.csv) took 17,312,759 ticks versus
 17,185,546. Shared echo elapsed ticks went from 2,332,144 to 2,679,904
 on two CPUs and from 10,869,492 to 10,842,256 on eight. Keep these
 controls alongside the grant results when changing dispatch or layout.

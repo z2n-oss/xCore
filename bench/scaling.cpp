@@ -1,4 +1,4 @@
-#include "../tests/contention.hpp"
+#include "../tests/qemu/contention.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdlib>
