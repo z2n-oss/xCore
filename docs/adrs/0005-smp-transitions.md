@@ -57,8 +57,17 @@ control change, the incoming owner may reuse FS and the FPU when both
 the non-recycled ID and the last save CPU match. Another CPU running
 that thread would have to save it again before publication. A recycled
 slot would have a different ID. No pointer to the old thread is needed.
-Every real switch restores the incoming thread pointer. The only other
-writer is an explicit pointer change on the running thread.
+Every real switch restores the incoming thread pointer. Select one mode
+for all CPUs before launch. With FSGSBASE, the running thread can
+change both user bases. Sample both registers at save and fork. A live
+getter reads the hardware directly. Trap entry has already exchanged
+GS, so access the user value within a pair of SWAPGS instructions
+surrounding a single register-only instruction. Interrupts stay masked
+and the non-maskable trap halts without accessing CPU-local GS. No
+other kernel operation may run with user GS active. With the MSR
+fallback, the kernel records the pointer on an explicit change and
+restores that record on a real switch. No hardware read is required
+at save. See the [paired measurements](../benchmarks/coordination/thread.md).
 
 A stopping process
 drains any remaining pollers outside the scheduler lock before releasing

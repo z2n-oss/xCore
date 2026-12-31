@@ -28,6 +28,7 @@ boot::Range volume;
 [[clang::no_destroy]] constinit vm::OwnedFrame clock_page;
 
 bool publish(Process &process, Startup &start) {
+    start.fsgsbase = arch::fsgsbase;
     auto &space = process.space;
     if (!start.clock_address) {
         auto address = space.expose({clock_page.get(), page_size});
@@ -392,7 +393,8 @@ Result<u32> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
     child.inherit_handles(parent);
     t->affinity = caller.affinity;
     t->stack_base = caller.stack_base;
-    t->thread_pointer = caller.thread_pointer;
+    caller.bases.save();
+    t->bases = caller.bases;
     // The live parent still owns the hardware registers.
     t->fpu.save();
     t->frame = frame;

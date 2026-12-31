@@ -1,4 +1,5 @@
 #pragma once
+#include "arch/x86_64/thread_bases.hpp"
 #include "ipc/state.hpp"
 #include "limits.hpp"
 #include "lock.hpp"
@@ -22,7 +23,7 @@ struct Thread {
     u64 affinity;
     u64 word_pa;
     u64 word_va;
-    u64 thread_pointer;
+    arch::ThreadBases bases;
     Thread *joiner;
     i32 exit_status;
     arch::Frame frame;

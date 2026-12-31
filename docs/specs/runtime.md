@@ -118,6 +118,16 @@ available as the thread pointer. Early runtime code can use the raw
 `clock`, `self`, `core` and `affinity` calls. The kernel retains authority
 over scheduling and never trusts the application to supply its own state.
 
+On x86-64, `Startup::fsgsbase` reports whether all online CPUs support
+direct FS and GS access and xCore enabled it. Check that field before
+using those instructions. A new thread begins with zeroed bases. A
+forked thread inherits both live values. User code that borrows FS must
+restore it before any C++ TLS access. The raw getter returns the live
+thread pointer even if user code changed the base directly. The kernel
+never follows this address or inspects a TCB field. Keep FS and GS
+selectors unchanged. In MSR mode only `set_thread_pointer` changes the
+saved pointer.
+
 The [reserved pager records](../../include/xc/pager.hpp) identify a request,
 mapping generation, byte offset and access. A future supply operation must
 bind the response to that live request, consume it once and check the attached

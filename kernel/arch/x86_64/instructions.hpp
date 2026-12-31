@@ -29,10 +29,6 @@ inline void write_msr(u32 index, u64 value) {
     asm volatile("wrmsr" ::"c"(index), "a"(u32(value)), "d"(u32(value >> 32)) : "memory");
 }
 
-inline void set_thread_pointer(u64 address) {
-    write_msr(0xc0000100, address); // IA32_FS_BASE
-}
-
 inline void switch_root(u64 root) {
     asm volatile("mov %0, %%cr3" ::"r"(root) : "memory");
 }

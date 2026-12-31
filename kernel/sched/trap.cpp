@@ -26,17 +26,14 @@ Resume system_call(Cpu &local, arch::Frame &frame) {
         frame.rax = now();
         return Resume::ready(frame);
     case Call::get_thread_pointer:
-        frame.rax = thread.thread_pointer;
+        frame.rax = thread.bases.pointer();
         return Resume::ready(frame);
     case Call::set_thread_pointer:
         if (frame.rdi >= vm::user_end) {
             frame.rax = result(Status::invalid);
             return Resume::ready(frame);
         }
-        if (thread.thread_pointer != frame.rdi) {
-            thread.thread_pointer = frame.rdi;
-            arch::set_thread_pointer(thread.thread_pointer);
-        }
+        thread.bases.set_pointer(frame.rdi);
         frame.rax = 0;
         return Resume::ready(frame);
     case Call::affinity:

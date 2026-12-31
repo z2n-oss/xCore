@@ -120,3 +120,31 @@ to 1.58 million ticks. Four CPUs still show variable modes, including
 a long p99 for mixed yields. Keep both paths as controls when changing
 the admission protocol. No linked program is allowed to assume that
 the host's CPU feature bits alone imply that the OS enabled the feature.
+
+## Selected CPU policy
+
+The next [144 boots](bases/base.csv) use the by-value ID throughout.
+`t1base` is the original MSR kernel. `maskedbases` and `nativebases` use
+the same volume and driver. The sole change in that pair is QEMU's
+`-cpu host,-fsgsbase` versus `-cpu host`. Check the reported
+`user_bases` value in the separate KVM SMP scenario. The flag means
+that **every** online processor agreed on the mode before any user
+thread could start. Each number below is a median of 18 observations
+from two opposite-order boots. Times are in guest TSC ticks.
+
+| CPUs | Unchanged pair p50, masked / enabled | Changed p50 | Changed p99 | [Dispatch p99](bases/dispatch.csv) | [Local lifetime p50](bases/threadlife.csv) | [Remote lifetime p99](bases/thread_remote.csv) |
+| ---: | --- | --- | --- | --- | --- | --- |
+| 2 | 344 / 350 | 626 / 362 | 652 / 384 | 1,076 / 926 | 8,303 / 7,785 | 29,387 / 29,068 |
+| 4 | 344 / 352 | 626 / 362 | 651 / 382 | 1,073 / 934 | 8,306 / 7,828 | 31,550 / 28,759 |
+| 8 | 344 / 352 | 624 / 362 | 651 / 382 | 1,316 / 1,128 | 8,045 / 7,544 | 32,683 / 29,599 |
+
+At eight CPUs the changed and unchanged loops imply about 141 extra
+ticks per write with the MSR fallback and 3 with direct access. The
+two live hardware reads on a pair that sets the same value still have a
+cost. [Echo and tmpfs](bases/streams.csv) used 2.7%, 6.3% and 3.6%
+less time with direct access. The [independent IPC rate](bases/channels.csv)
+moved by +2.2%, +3.6% and −1.4%. The [mixed IPC phase](bases/contend.csv)
+varied in both directions. A [mandatory shared wake](bases/relays.csv)
+took longer with direct bases on five of six boot pairs. That case
+saves registers even when it can subsequently reuse them. Test its
+ownership and cache layout separately.

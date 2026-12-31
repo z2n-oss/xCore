@@ -36,7 +36,7 @@ void select_root(Process &p, Cpu &local) {
 
 void restore_thread(Thread &thread) {
     thread.fpu.load();
-    arch::set_thread_pointer(thread.thread_pointer);
+    thread.bases.load();
 }
 
 void activate(Thread &thread, Cpu &local, Registers registers) {

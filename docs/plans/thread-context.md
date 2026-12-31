@@ -19,7 +19,7 @@ GS for CPU-local kernel entry. Keep the user ABI private.
   sentinel GPRs, x87, MXCSR, XMM, FS and TLS across mandatory waits,
   migration, preemption, fork, stop and slot reuse. Watch shared wake
   retries and tail latency alongside throughput.
-- [ ] **T2 alongside the scheduling experiments, hardware cost.** Compare
+- [x] **T2 alongside the scheduling experiments, hardware cost.** Compare
   unchanged and changed pointers through equal pairs of syscalls. Read
   FS:0 at the midpoint and again after restoring the real pointer, with
   no compiler TLS access between. Compare WRMSR against a correctly
@@ -72,3 +72,8 @@ candidates, their inputs, and any unresolved losses.
   direct FS and GS manipulation across eight-CPU KVM scheduling and fork.
   The masked two-CPU KVM control passed with the instructions disabled.
   Keep the decision separate from the user TCB experiment.
+
+- T2 selection. [144 paired boots](../benchmarks/coordination/thread.md#selected-cpu-policy)
+  use the selected by-value ID. Keep FSGSBASE on capable systems.
+  Both feature modes passed KVM SMP. Preserve the masked image and
+  isolate the remaining overhead of forced shared wakes in C2.

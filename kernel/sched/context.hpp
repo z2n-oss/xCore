@@ -6,6 +6,7 @@ namespace kernel::sched {
 enum class Registers : u8 { live, saved };
 
 inline void save(Thread &thread, const arch::Frame &frame) {
+    thread.bases.save();
     thread.saved_on = thread.cpu;
     thread.frame = frame;
     thread.fpu.save();

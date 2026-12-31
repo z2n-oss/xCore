@@ -34,6 +34,7 @@ class Pattern {
     Image image_{};
     u64 integer_;
     u64 tp_;
+    const bool direct_{environment().fsgsbase};
 
   public:
     explicit Pattern(u32 tag) : integer_(0x11223344550000ull + tag), tp_(thread_pointer()) {
@@ -43,7 +44,11 @@ class Pattern {
         for (usize i = 0; i < 32; ++i)
             image_.xmm[i] = integer_ ^ ((i + 1) * 0x9e3779b97f4a7c15ull);
         marker = integer_;
+        if (direct_)
+            asm volatile("wrgsbase %0" ::"r"(detail::address(&tp_)) : "memory");
     }
+
+    u64 alternate() const { return direct_ ? detail::address(&tp_) : tp_; }
 
     bool current() const { return tp_ && tp_ == thread_pointer() && marker == integer_; }
 
@@ -53,11 +58,15 @@ class Pattern {
     template <bool Handoff = false>
     [[gnu::noinline]] Observation observe(Call call, u64 a = 0, u64 b = 0, u64 c = 0) const {
         Image saved{}, actual{};
-        u64 integer, fs;
+        u64 integer, fs, live{}, gs{};
         i64 result = i64(call);
         asm volatile("fxsave64 %[saved]\n"
                      "fxrstor64 %[pattern]\n"
                      "fildq %[input]\n"
+                     "cmpb $0, %[direct]\n"
+                     "je 3f\n"
+                     "wrfsbase %[probe]\n"
+                     "3:\n"
                      ".if %c[handoff]\n"
                      // Peers pinned to the same CPU can only make progress here if
                      // the kernel preempts them. Each owns one aligned progress word.
@@ -73,17 +82,27 @@ class Pattern {
                      ".else\n"
                      "syscall\n"
                      ".endif\n"
+                     "cmpb $0, %[direct]\n"
+                     "je 4f\n"
+                     "rdfsbase %%r11\n"
+                     "movq %%r11, %[live]\n"
+                     "wrfsbase %[home]\n"
+                     "rdgsbase %%r11\n"
+                     "movq %%r11, %[gs]\n"
+                     "4:\n"
                      "fxsave64 %[actual]\n"
                      "fistpq %[output]\n"
                      "movq %%fs:0, %%r11\n"
                      "movq %%r11, %[fs]\n"
                      "fxrstor64 %[saved]"
-                     : "+a"(result), [saved] "+m"(saved), [actual] "+m"(actual),
-                       [output] "=m"(integer), [fs] "=m"(fs)
-                     : [pattern] "m"(image_), [input] "m"(integer_), [handoff] "i"(Handoff),
+                     : "+&a"(result), [saved] "+m"(saved), [actual] "+m"(actual),
+                       [output] "=m"(integer), [fs] "=m"(fs), [live] "+m"(live), [gs] "+m"(gs)
+                     : [direct] "m"(direct_), [probe] "r"(alternate()), [home] "r"(tp_),
+                       [pattern] "m"(image_), [input] "m"(integer_), [handoff] "i"(Handoff),
                        [count] "i"(rounds), "D"(a), "S"(b), "d"(c)
                      : "rcx", "r11", "cc", "memory");
-        const bool ok = fs == tp_ && integer == integer_ && marker == integer_ &&
+        const bool ok = (!direct_ || (live == alternate() && gs == alternate())) && fs == tp_ &&
+                        integer == integer_ && marker == integer_ &&
                         actual.control == image_.control && actual.mxcsr == image_.mxcsr &&
                         !memcmp(actual.xmm, image_.xmm, sizeof(actual.xmm));
         return {result, ok};
@@ -99,6 +118,11 @@ struct Lane {
 i32 worker(void *argument) {
     auto &mine = *static_cast<Lane *>(argument);
     mine.tp = thread_pointer();
+    u64 initial{};
+    if (environment().fsgsbase)
+        asm volatile("rdgsbase %0" : "=r"(initial));
+    if (initial)
+        __builtin_trap();
     Pattern state(mine.index);
     const auto held = state.observe<true>(Call::yield, detail::address(&mine.progress[mine.index]),
                                           detail::address(&mine.progress[1 - mine.index]));
@@ -115,7 +139,7 @@ i32 worker(void *argument) {
             !state.observe(Call::affinity).matches(mask))
             return 2;
         if (!state.observe(Call::self).matches(tid) ||
-            !state.observe(Call::get_thread_pointer).matches(i64(mine.tp)))
+            !state.observe(Call::get_thread_pointer).matches(i64(state.alternate())))
             return 3;
         const auto now = state.observe(Call::clock);
         if (!now.intact || now.result < i64(before) || i64(clock_ms()) < now.result ||
@@ -272,6 +296,7 @@ int app_main(const abi::Startup &) {
              .decimal(2 * migrations)
              .append(" fork=1 blocked=")
              .decimal(2 * migrations * waits_per_cpu)
+             .append(environment().fsgsbase ? " user_bases=1" : " user_bases=0")
              .c_str());
     return 0;
 }

@@ -197,6 +197,7 @@ struct Startup {
     Handle authority;
     Handle handles[grant_count];
     char args[max_args];
+    bool fsgsbase;
 };
 
 struct Message {

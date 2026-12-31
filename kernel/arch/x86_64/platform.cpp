@@ -2,6 +2,8 @@
 #include "acpi.hpp"
 #include "instructions.hpp"
 #include "log.hpp"
+#include "thread_bases.hpp"
+#include <cpuid.h>
 #include <xc/memory.hpp>
 
 namespace kernel::arch {
@@ -33,6 +35,7 @@ struct alignas(64) Local {
     u64 user_stack;
     u32 id;
     bool online;
+    bool supports_bases;
     u64 gdt[7];
     TaskState tss;
     IoRange io;
@@ -92,6 +95,8 @@ void delay(u16 count) {
 void configure(unsigned index) {
     auto &state = locals[index];
     state.id = index;
+    u32 a, b, c, d;
+    state.supports_bases = __get_cpuid_count(7, 0, &a, &b, &c, &d) && (b & bit_FSGSBASE);
     state.stack_top = reinterpret_cast<u64>(state.stack + sizeof(state.stack));
     auto &tss = state.tss;
     tss.rsp[0] = state.stack_top;
@@ -119,8 +124,8 @@ void configure(unsigned index) {
     u64 cr0, cr4;
     asm volatile("mov %%cr0, %0; mov %%cr4, %1" : "=r"(cr0), "=r"(cr4));
     cr0 = (cr0 & ~12ull) | 0x10022;
-    // Use FXSAVE for the exposed x87/SSE state. Do not expose AVX or
-    // user changes to GS base until a matching save/restore path exists.
+    // Keep AVX disabled. Enable user segment base writes only after
+    // all processors have reported support.
     cr4 = (cr4 & ~((1ull << 18) | (1ull << 16) | (1ull << 17))) | 0x600;
     asm volatile("mov %0, %%cr0; mov %1, %%cr4; fninit" ::"r"(cr0), "r"(cr4) : "memory");
     switch_root(kernel_table);
@@ -144,6 +149,11 @@ void configure(unsigned index) {
 }
 
 [[noreturn]] void launch() {
+    if (fsgsbase) {
+        u64 cr4;
+        asm volatile("mov %%cr4, %0" : "=r"(cr4));
+        asm volatile("mov %0, %%cr4" ::"r"(cr4 | (1ull << 16)) : "memory");
+    }
     lapic(0x320) = (1 << 17) | timer_vector;
     lapic(0x380) = timer_count;
     enter_scheduler();
@@ -302,6 +312,9 @@ void initialize(const boot::Info &info, u64 root) {
         panic("APIC timer calibration");
     for (unsigned i = 1; i < topology.count; ++i)
         bring_up(info, i);
+    fsgsbase = true;
+    for (unsigned i = 0; i < topology.count; ++i)
+        fsgsbase &= locals[i].supports_bases;
     log("xCore: CPUs online=");
     hex(topology.count);
     log("\n");
