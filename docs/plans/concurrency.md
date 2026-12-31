@@ -31,6 +31,38 @@ all development runs and reuse results for byte-identical builds with
 unchanged inputs. Keep the tracked CSVs, command lines and summary
 sufficient to inspect a decision without the chat.
 
+## Performance acceptance
+
+Keep a [baseline ledger](../benchmarks/baselines.md) across stages. Record
+the source, binaries, test inputs and host placement before changing the
+next mechanism. Compare against the previous checkpoint and the strongest
+reproducible earlier result for each workload, CPU count and metric.
+Preserve negative results. Never merge best throughput and best latency
+from different runs into a fictitious system. Reuse unchanged inputs.
+
+When a loss recurs in paired runs, isolate the first changed component,
+identify the added work and try a smaller implementation. Measure again
+against both controls. Keep a regression open until the fix has been
+verified or an explicit trade-off has been justified with a measured
+benefit, its cost and the alternatives tried. Keep timing and instrumented
+builds separate. Document cases where different ABIs or workloads prevent
+an exact comparison.
+
+### U9 investigation before replacing the scheduler gate
+
+1. Preserve the K6 and U9 volumes, the early C1 profile and the selected
+   capability builds. Rebuild U9 in isolation and check the bytes.
+2. Bisect the service loss through ABI-compatible checkpoints. Time both
+   client lanes separately outside the hot loop. Compare kernel changes
+   only with a matching archive. Vary one service or copy path at a time.
+   Keep the original end-to-end client as the acceptance workload.
+3. Retest on 2, 4 and 8 vCPUs. Include four-CPU cross and grant traffic,
+   shared receivers, word wake and echo tails. Check the kernel and user
+   code independently for redundant copying, extra branches and queue
+   work. Avoid tuning around a specific pathname or benchmark.
+4. Carry verified improvements through the remaining experiments. A new
+   accepted checkpoint can advance only the metrics it actually improved.
+
 ## Steps
 
 A step can take several commits. Give every candidate a separate build
@@ -164,7 +196,8 @@ drift. Use the exact same guest workload for C2.
 | C1 | Recorded the entry inventory. The quiescence model passed. Ordinary kernel loadable bytes match U9. Verified 30 [KVM boots](../benchmarks/coordination/README.md) and 130 files in `artifacts/benchmarks/concurrency/c1.sha256`. Eight-CPU lifecycle interference spent 9.92 million TSC ticks closing admission out of 12.88 million held. The control saw only four occupied slots. |
 | C2 identities | Published listener destinations and thread owners are independent of changing task payloads. Draft reservations roll back before slot reuse. The IPC model, two-CPU KVM service recovery and eight-CPU KVM SMP passed 3/3. The model covers a second bind, withdrawal, rebinding and thread slot reuse. |
 | C2 models | All 336 [host lanes](../benchmarks/coordination/layouts.csv) completed their in-window work. Both scoped layouts avoided refusal on disjoint pairs. Delayed-reader, extension, reuse and bounded fallback checks passed 2,048 rounds per lane and layout in release, TSan and ASan with UBSan and leak detection. The host model has no VM or IRQ work. |
+| U9 isolation | The rebuilt U9 release matched all three archived artifacts. [44 diagnostic boots](../benchmarks/regressions/README.md) separated the service and kernel costs. The tmpfs change alone restores its own lane. The earlier Echo loss remains a separate comparison. |
 
 ## Agent handoff
 
-Integrate the scoped guard and guarded wait protocols in the kernel, then compare with the C1 control.
+Check the combined implementation against historical controls, including tails, before resuming scoped admission.

@@ -1,5 +1,8 @@
 # Kernel benchmarks
 
+The [baseline ledger](baselines.md) keeps comparable results across
+stages. The [U9 investigation](regressions/README.md) separates the two
+service lanes and the costs of constructing requests and responses.
 The [stabilization experiments](stabilization/README.md) describe the
 paired KVM workflow and compare the kernel before and after the module split.
 The [scheduling study](coordination/README.md) measures interference

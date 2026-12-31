@@ -75,8 +75,15 @@ def verify(path):
     if driver == "scaling":
         require(columns[2:4] == ["iteration", "elapsed_tsc"], "invalid timing header")
         samples = measurements(serial)
+        if workload == "streams" and "echo_tsc" in samples[0] and "echo_tsc" not in columns:
+            columns.extend(("echo_tsc", "tmpfs_tsc"))
+            for sample, row in zip(samples, rows, strict=True):
+                row.extend((sample["echo_tsc"], sample["tmpfs_tsc"]))
         for i, (sample, row) in enumerate(zip(samples, rows, strict=True), 1):
             require(row[2] == str(i), "unexpected iteration")
+            if workload == "streams" and "echo_tsc" in columns:
+                require(all(0 < int(sample[lane]) <= int(sample["elapsed_tsc"])
+                            for lane in ("echo_tsc", "tmpfs_tsc")), "invalid stream interval")
             for key, value in zip(columns[3:], row[3:]):
                 require(value == sample[key], f"iteration {i} disagrees on {key}")
         if workload == "contend" and "awakened" not in columns:

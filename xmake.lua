@@ -156,7 +156,7 @@ end
 -- Both adapters link the same freestanding code with different resource objects.
 freestanding("adapter", "x86_64-pc-windows-msvc")
     set_kind("object")
-    add_files("common/memory.cpp", "boot/uefi/*.cpp", "boot/uefi/*.S")
+    add_files("common/memory.cpp", "boot/uefi/main.cpp", "boot/uefi/enter.S")
     add_cxxflags("-mno-stack-arg-probe", "-mgeneral-regs-only", {force = true})
 target_end()
 
@@ -229,7 +229,8 @@ program("bench/ipc/channels", "pie")
 
 table.insert(programs, "ld-xcore")
 elf("ld-xcore")
-    add_files("common/memory.cpp", "user/linker/*.cpp")
+    add_files("common/memory.cpp", "user/linker/relocate.cpp", "user/linker/object.cpp",
+              "user/linker/main.cpp")
     add_cxxflags("-fpie", {force = true})
     add_ldflags("-pie", "--no-dynamic-linker", {force = true})
 target_end()

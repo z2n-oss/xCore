@@ -18,6 +18,11 @@ image, driver and inputs match a verified build byte for byte, reuse that
 result. The explicit setting fails if KVM is unavailable. TCG remains a
 software fallback for hosts without hardware acceleration.
 
+Before a performance-sensitive change, preserve the current image and
+driver. Follow the [paired KVM workflow](benchmarks/stabilization/README.md)
+and compare with the [historical baselines](benchmarks/baselines.md).
+Recheck recurring losses in isolation before widening the change.
+
 For a source move, run `python3 scripts/check_layout.py --compile`.
 The optional host check follows literal includes across kernel, user and
 shared headers, reports cycles and dependencies on private implementations,

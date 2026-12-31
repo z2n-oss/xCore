@@ -15,6 +15,7 @@
 - [User services](specs/services.md) covers the manifest, supervisor, lifecycle and job scheduling.
 - [Native runtime](specs/runtime.md) covers address spaces, process creation, ELF, TLS and linking.
 - [Kernel benchmarks](benchmarks/README.md) compare candidate indexes and explain trace replay.
+- [Performance baselines](benchmarks/baselines.md) track the strongest measurements across stages and how to investigate regressions.
 - [Architecture decisions](adrs/README.md) explain the design choices and trade-offs.
 - [libc roadmap](plans/libc.md) tracks prerequisites for a POSIX-facing runtime.
 - [Architecture stabilization plan](plans/stabilization.md) describes module boundaries, ownership and the verification sequence.
