@@ -101,6 +101,8 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.1** Transport is complete. Both ring entries occupy 248 bytes and the completion page fits exactly. The IPC suite covers 65,537 stable handles, exhausted generations, concurrent insertion and removal, 257 retained ports, a grant batch spanning segments and failed growth. TSan, ASan, UBSan and leak checking passed. Nine of ten host and KVM checks passed initially. One four-CPU foreground transaction reduced free memory by a page. Running the same transaction twice showed 52,097, 52,096 and 52,096 free pages. The test now compares two complete transactions at the same peak occupancy and passed. The guest also checks 273 live handles and rejects a modified high word. The handle portion of P0.4 landed with transport so the first guest generation exercises the high word.
 
+**P0.2 index** The [index study](../benchmarks/coordination/capacity/README.md) selects an intrusive list of groups with one 64-bit word each. Six separate burst cases confirmed the choice. The same record preserves the first 72 KVM boots against C2. The identity build has reproducible transfer, cross-CPU and mixed-service regressions. Acceptance remains open.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -109,4 +111,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes object-scoped admission and a comparative free-space index experiment, then dynamic task storage. Service graph and resource policy validation remain open.
+Next work includes stable segmented task metadata and admission scoped to those objects. Retain full-system captures for separating the identity changes.

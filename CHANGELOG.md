@@ -4,6 +4,8 @@
 
 ### Added
 
+- The [vacancy benchmark](docs/benchmarks/coordination/capacity/README.md) compares hierarchical and container bitmaps with linked groups under sparse and dense churn.
+
 - Six IPC traces vary batch widths, CPU placement and destination sharing. The [acceptance study](docs/benchmarks/coordination/acceptance.md) includes client progress, fairness and per-lane tails.
 - `lifegroup` times concurrent creation and retirement in one process per CPU. `dispatch transfer` checks TLS and placement on every leg of a timed migration.
 - Scheduler diagnostics count additional process scopes covered by an ordered operation. Analysis tools can still read the original per-CPU drain report.

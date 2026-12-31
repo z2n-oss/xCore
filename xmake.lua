@@ -348,6 +348,7 @@ end
 benchmark("index", "indexes")
 benchmark("scheduler", "scheduler")
 benchmark("pages", "pages")
+benchmark("vacancies", "vacancies")
 
 host_tool("admission-bench", "bench/admission/main.cpp")
     add_files("bench/admission/check.cpp")

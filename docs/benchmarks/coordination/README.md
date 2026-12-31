@@ -1,5 +1,8 @@
 # Scheduling coordination
 
+The [capacity study](capacity/README.md) compares vacancy indexes and
+tracks small-system costs as fixed task and handle limits are removed.
+
 For the integrated design and comparisons of process sets, shared
 waits and IPC routing see [separating unrelated processes](scopes.md).
 The [simplification study](simplification.md) isolates predictions,
