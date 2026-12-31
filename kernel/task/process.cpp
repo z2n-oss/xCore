@@ -5,6 +5,7 @@
 #include "ipc/port.hpp"
 #include "ipc/route.hpp"
 #include "sched/scheduler.hpp"
+#include "sched/words.hpp"
 #include <xc/boot/archive.hpp>
 #include <xc/memory.hpp>
 #include "diag/trace.hpp"
@@ -195,6 +196,7 @@ Result<u32> prepare(Process &p, Process *parent, const Launch &spec, TaskGuard &
     auto thread = build_thread(p, *entry, p.startup, (1ull << arch::cpu_count()) - 1, state);
     if (!thread)
         return std::unexpected(thread.error());
+    state.cover(Owners{p});
     p.life = Life::running;
     if (p.supervisor)
         supervisor = &p;
@@ -280,7 +282,7 @@ void bootstrap(const boot::Info &info) {
             continue;
         Launch spec{};
         spec.image = i;
-        TaskGuard state(scheduler_lock);
+        TaskGuard state(scheduler_lock, Owners{});
         if (!launch(nullptr, spec, state))
             panic("cannot launch initial task");
         log("xCore: initial task ");
@@ -401,6 +403,7 @@ Result<u32> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
     t->fpu.save();
     t->frame = frame;
     t->frame.rax = 0;
+    state.cover(Owners{child});
     child.life = Life::running;
     child.parent = &parent;
     const auto slot = &child - processes;
@@ -411,7 +414,7 @@ Result<u32> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
     const auto id = child.id;
     start_thread(t.release());
     process.commit();
-    pump(*supervisor);
+    pump(*supervisor, state);
     return id;
 }
 
@@ -432,8 +435,10 @@ i64 wait_process(Thread &caller, u64 pid) {
 void Process::cancel_waits(u64 base, u64 bytes) {
     word_waits.each([&](unsigned slot) {
         auto &t = threads[slot];
-        if (t.word_va >= base && t.word_va - base < bytes)
+        if (t.word_va >= base && t.word_va - base < bytes) {
+            auto links = sched::lock_wait(t.phase.read());
             t.unblock(result(Status::cancelled));
+        }
     });
 }
 
@@ -454,7 +459,7 @@ void Thread::discard(TaskGuard &state) {
 void end_thread(Thread &t, i32 status, TaskGuard &state) {
     auto *owner = t.process;
     RetiredRegions retired;
-    abandon(t, retired);
+    abandon(t, retired, state);
     if (retired)
         state.unlocked([&] { retired.drain(); });
     t.phase = Phase::exited;
@@ -468,6 +473,7 @@ void end_thread(Thread &t, i32 status, TaskGuard &state) {
 }
 
 void Process::stop(TaskGuard &state, i32 code, const arch::Frame *fault, u64 address) {
+    state.cover(Owners{*this});
     if (life != Life::running)
         return;
     if (supervisor) {
@@ -498,6 +504,7 @@ void Process::stop(TaskGuard &state, i32 code, const arch::Frame *fault, u64 add
     // if a thread is already inside the exit syscall.
     members.each([&](unsigned slot) {
         auto &t = threads[slot];
+        auto links = sched::lock_wait(t.phase.read());
         t.detach();
         if (t.assigned) {
             ++departures;
@@ -534,8 +541,8 @@ void Process::reclaim(TaskGuard &state) {
     if (space.residents().readers())
         state.unlocked([&] { space.residents().revoke(); });
     RetiredRegions retired;
-    disconnect(*this, retired);
-    members.each([&](unsigned slot) { abandon(threads[slot], retired); });
+    disconnect(*this, retired, state);
+    members.each([&](unsigned slot) { abandon(threads[slot], retired, state); });
     children.each([](unsigned slot) { orphan(processes[slot]); });
     // The last dispatch still refers to its outgoing thread. Keep all
     // slots reserved until the private page tree has been destroyed.
@@ -548,8 +555,10 @@ void Process::reclaim(TaskGuard &state) {
     life = Life::zombie;
     deaths.give(this - processes);
     --stats.processes;
-    if (auto *joiner = waiter)
+    if (auto *joiner = waiter) {
+        state.cover(Owners{*joiner->process});
         joiner->unblock(collect(*this));
-    pump(*kernel::supervisor);
+    }
+    pump(*kernel::supervisor, state);
 }
 } // namespace kernel

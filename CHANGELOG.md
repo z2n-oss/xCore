@@ -81,6 +81,8 @@
 
 ### Changed
 
+- Scheduling and lifecycle changes drain only the affected process slots. Unrelated IPC, address waits and timeout delivery can continue. Shared word wakes verify the entire selected prefix before waking anyone.
+
 - KVM guests with FSGSBASE on every CPU can update user FS and GS directly. Switching and fork preserve both live bases. Other configurations keep the MSR implementation.
 - A blocked IPC or address wait prepares the success result locally. A successful handoff can post its peer using the first cache line of the thread record without writing the saved frame.
 - Each CPU accounts for its own runnable threads. Remote posts avoid a write to a busy CPU's parking flag. An uncontested yield returns directly. A short wait can reuse the live FPU and FS state after checking identity, ownership and root residency.

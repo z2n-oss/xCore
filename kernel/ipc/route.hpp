@@ -12,7 +12,10 @@ class RetiredRegions;
 }
 
 struct RouteClaims {
+    TaskLock::Domain::Participant &scope;
     Claim server, client;
+
+    explicit RouteClaims(TaskLock::Domain::Participant &admission) : scope(admission) {}
 
     void reset() {
         client.reset();
@@ -64,7 +67,8 @@ class PendingBatch {
     Thread &caller_;
     const abi::Submission *items_;
     u64 head_;
-    u32 count_;
+    Owners owners_;
+    u8 count_;
     BatchKind kind_{BatchKind::ordered};
 
     [[nodiscard]] bool accepts(EventWait wait) const;
@@ -74,14 +78,16 @@ class PendingBatch {
 
     bool transferable() const { return !count_ || kind_ != BatchKind::ordered; }
 
+    [[nodiscard]] Owners owners() const { return owners_; }
+
     [[nodiscard]] Result<Exchange> try_route(RouteClaims &claims, EventWait wait);
     [[nodiscard]] Status enter(EventWait wait, TaskGuard &state);
 };
 
-void pump(Process &process);
+void pump(Process &process, TaskGuard &state);
 [[nodiscard]] Status cancel_request(Thread &caller, abi::Ticket ticket);
-[[nodiscard]] Status respond(Process &server, u64 token, Status status,
-                             const abi::Message &message);
-void disconnect(Process &process, vm::RetiredRegions &retired);
-void abandon(Thread &thread, vm::RetiredRegions &retired);
+[[nodiscard]] Status respond(Process &server, u64 token, Status status, const abi::Message &message,
+                             TaskGuard &state);
+void disconnect(Process &process, vm::RetiredRegions &retired, TaskGuard &state);
+void abandon(Thread &thread, vm::RetiredRegions &retired, TaskGuard &state);
 } // namespace kernel

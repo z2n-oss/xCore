@@ -32,10 +32,11 @@ constinit HandleDelta deltas[arch::max_cpus]{};
 // operation on another CPU. Refusal leaves the table unchanged.
 class [[nodiscard]] LocalTable {
     Guard table_;
-    TaskLock::Domain::Participant admitted_{scheduler_lock.domain, arch::cpu(), Owners::all()};
+    TaskLock::Domain::Participant admitted_;
 
   public:
-    explicit LocalTable(TicketLock &lock) : table_(lock) {
+    LocalTable(Process &owner, TicketLock &lock)
+        : table_(lock), admitted_(scheduler_lock.domain, arch::cpu(), Owners{owner}) {
         if (!admitted_)
             contention::admission_busy();
     }
@@ -291,7 +292,7 @@ Result<u32> GrantBatch::transfer(Process &sender, Process &server, const Submiss
 
 Status Process::try_close_memory(Handle handle) {
     vm::RegionRef retired;
-    LocalTable table(handles.lock(handle));
+    LocalTable table(*this, handles.lock(handle));
     if (!table)
         return Status::busy;
     if (life != Life::running)
@@ -308,7 +309,7 @@ Status Process::try_close_memory(Handle handle) {
 
 Status Process::close(Handle handle) {
     RetiredRegions retired;
-    TaskGuard state(scheduler_lock);
+    TaskGuard state(scheduler_lock, Owners{*this});
     if (life != Life::running)
         return Status::cancelled;
     if (auto *cap = lookup(handle, Object::io_ports);
@@ -320,17 +321,17 @@ Status Process::close(Handle handle) {
         if (life != Life::running)
             return Status::cancelled;
     }
-    return close(handle, retired);
+    return close(handle, retired, state);
 }
 
-Status Process::close(Handle handle, RetiredRegions &retired) {
+Status Process::close(Handle handle, RetiredRegions &retired, TaskGuard &state) {
     auto *cap = lookup(handle);
     if (!cap)
         return Status::denied;
     if (cap->kind == Object::port && cap->port->bound() && has(cap->rights, Rights::bind)) {
         if (!cap->port->anonymous)
             return Status::busy;
-        disconnect(*this, retired);
+        disconnect(*this, retired, state);
     }
     cap->clear(*this, HandleTable::index(handle), retired);
     return Status::ok;
@@ -409,7 +410,7 @@ Result<Handle> Process::memory(usize pages) {
         auto &bank = handles.banks[b];
         if (bank.full_hint())
             continue;
-        LocalTable table(bank.lock);
+        LocalTable table(*this, bank.lock);
         if (!table)
             break;
         if (life != Life::running)
@@ -421,8 +422,7 @@ Result<Handle> Process::memory(usize pages) {
     }
     // Recheck apparent exhaustion at a single point in time. A remote
     // close could have freed a previously visited bank during the scan.
-    TaskGuard state;
-    acquire_tasks(state);
+    TaskGuard state(scheduler_lock, Owners{*this});
     if (life != Life::running)
         return std::unexpected(Status::cancelled);
     auto handle = install_ordered(handles, first, next);

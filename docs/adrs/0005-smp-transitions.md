@@ -106,16 +106,31 @@ thread even if it has already saved its exit code but still owns a CPU.
 Only the last departure can reclaim the process. A running process incurs
 no write to a shared reference count on a block or wake.
 
-Process lifetime, migration, port and device changes and general delivery take an
-exclusive scheduler ticket. The owner closes a gate and drains one active
-flag per CPU before changing these objects. A CPU can participate locally
-without contending on a shared reference count. Simultaneous admission
-and closure use sequentially consistent stores and checks. An admitted
-CPU clears its flag with release ordering after publishing its last change.
-Participants cannot nest, block, allocate or wait for another participant.
+Process lifetime, migration, port and device changes and general delivery
+share a writer ticket. The ticket protects the registry and orders writers.
+Only an explicit [set of process slots](../../kernel/task/owners.hpp) excludes
+local work. Slots are permanent exclusion domains across reuse. The ticket
+alone covers no process. Exact snapshots of the scheduler and the final
+shutdown report cover every process.
+
+A participant publishes its set to one CPU-local row. It checks the
+closed set again before accessing an owner. A writer publishes the closed
+set before draining rows that intersect the added bits. Sequentially
+consistent publication and inspection order a race. Either the participant
+sees the closure, or the writer sees the row or a subsequent release.
+A participant can extend once it discovers another peer. A failed extension
+keeps its old set and prevents any commit. Drop claims and leave the row
+before retrying. Participants cannot nest, block, allocate or wait for
+another participant. The last access precedes a release clear of the row.
+
+A writer expands its set before following cross-process links. Dropping
+the ticket for private work reopens all its slots. Reacquiring the same
+set protects the slots again. Only a pin or renewed identity and lifetime
+checks can establish that a previous object is still there. Service
+translation requests while waiting for tickets or draining participants.
 
 A batch to one peer can claim the two processes with nonblocking attempts
-under that gate. Each claim covers the mailbox, the list of receivers,
+under their joint coverage. Each claim covers the mailbox, the list of receivers,
 reply credits and blocked receivers. A local
 exchange can transfer one assignment directly. A cross-CPU exchange posts
 a complete slot to its owner, who can run it immediately. Order the saved
@@ -137,10 +152,10 @@ banks. Prefer the local CPU's bank for memory objects. A relaxed full hint
 can skip a bank, but only an exclusive scan can report exhaustion. The slot
 and generation still name one process-wide capability. Retire exhausted
 slots permanently. Fork copies live slots, generation history and vacancy
-maps into a private child while admission is closed.
+maps into a private child while the parent is covered.
 
 Allocate a region before taking a bank lock. Queue for one bank before
-trying local admission. If the gate closed, drop the bank before joining
+trying local admission. If the owner is closed, drop the bank before joining
 the ordered queue. An admitted CPU never waits for another bank. A read
 can pin the object with just its bank lock. Mapping drops that lock before
 entering the address space. Removal hides the slot before releasing the
@@ -168,7 +183,19 @@ for a shared object. Hash collisions cannot wake unrelated threads. A
 waiter publishes its bucket with the reason and timer owner. An expiry
 claims the indicated bucket, then checks the owner again. Multiple
 wakers can clear different bits of a process's cancellation mask.
-Teardown takes the ordered path and drains these operations first.
+Teardown covers the owner, then takes the bucket before editing any links.
+A hash collision can link nodes from unrelated processes even when the word
+is private. A participant tries the bucket once. The ticket holder is the
+only blocking contender and can keep subsequent attempts out until it
+acquires the bucket.
+
+Before waking a shared prefix, collect the owners of all its matching
+nodes under the bucket. A local participant can extend its row in place.
+A writer that needs more owners drops the bucket before draining their
+rows and rescans on return. Each retry adds at least one owner. Neither
+path can publish half a prefix and then ask to retry the operation.
+A remote wake can recycle a slot immediately. Read the following link
+before publishing each thread.
 
 Each CPU can remember four readable page translations. Cache only a
 positive lookup completed under the VM guard. Check the process ID,
@@ -181,7 +208,7 @@ last access. Only check for waiters after retiring old translations. Keep
 removed shared objects alive through this check and cancellation.
 
 For a nonzero wait on a cached private address, an otherwise idle CPU
-can check the value up to eight times before taking a claim. The early
+can check the value up to sixteen times before taking a claim. The early
 result is always a value mismatch. Successful blocking still requires
 the final comparison under the bucket. See the
 [handoff experiments](../benchmarks/README.md#address-waits).

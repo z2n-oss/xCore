@@ -46,7 +46,7 @@ i64 controlled(Process &p, TaskGuard &state, u64 handle, Rights required, u64 ad
     Spec request;
     if (!p.space.fetch(address, request))
         return result(Status::fault);
-    state.acquire(scheduler_lock);
+    state.acquire(scheduler_lock, Owners{p});
     if (p.life != Life::running)
         return result(Status::cancelled);
     if (!p.authorized(authority, required))
@@ -88,7 +88,7 @@ i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
         auto status = call == Call::unmap ? p.space.unmap(a, b, false, &removed)
                                           : p.space.protect(a, b, Access(c), call == Call::seal);
         if (status == Status::ok && (call == Call::unmap || !c) && p.word_waits.pending()) {
-            TaskGuard tasks(scheduler_lock);
+            TaskGuard tasks(scheduler_lock, Owners{p});
             p.cancel_waits(a, b);
         }
         return result(status);
@@ -99,15 +99,15 @@ i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
         Message message{};
         if (c && !p.space.fetch(c, message))
             return result(Status::fault);
-        state.acquire(scheduler_lock);
+        state.acquire(scheduler_lock, Owners{p});
         if (p.life != Life::running)
             return result(Status::cancelled);
-        return result(respond(p, a, Status(b), message));
+        return result(respond(p, a, Status(b), message, state));
     }
     default:
         break;
     }
-    state.acquire(scheduler_lock);
+    state.acquire(scheduler_lock, Owners{p});
     if (p.life != Life::running)
         return result(Status::cancelled);
     switch (call) {
@@ -121,6 +121,7 @@ i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
         const auto *server = cap->port->bound();
         if (!server || server->id != b || server->life != Life::running)
             return result(Status::missing);
+        state.cover(Owners{*server});
         cap->port->publish(c != 0);
         return 0;
     }
@@ -131,8 +132,9 @@ i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
         if (auto *other = find_process(a);
             other && other->life == Life::running && !other->supervisor) {
             if (call == Call::notify) {
+                state.cover(Owners{*other});
                 other->endpoint.notifications |= b;
-                pump(*other);
+                pump(*other, state);
             } else
                 other->stop(state, i32(b));
             return 0;
@@ -148,6 +150,7 @@ i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
         if (!p.authorized(Handle{u32(a)}, Rights::power))
             return result(Status::denied);
         log("xCore: shutdown\n");
+        state.cover(Owners::all());
         contention::dump();
         trace::dump();
         arch::shutdown();
@@ -160,6 +163,8 @@ i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
     case Call::join:
         return join(t, a, state);
     case Call::stats: {
+        // Exact per-CPU deltas require a single cut across all owners.
+        state.cover(Owners::all());
         auto snapshot = collect_stats();
         state.reset();
         read_cpu_stats(snapshot);
@@ -188,7 +193,7 @@ bool handle_control(Thread &t, arch::Frame &frame, TaskGuard &state) {
     auto &p = *t.process;
     const auto a = frame.rdi, b = frame.rsi;
     const auto route = [&](auto work) {
-        acquire_tasks(state);
+        state.acquire(scheduler_lock, Owners{p});
         frame.rax = p.life == Life::running ? work() : result(Status::cancelled);
         return true;
     };

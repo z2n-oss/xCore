@@ -1,5 +1,8 @@
 # Scheduling coordination
 
+For the integrated design and comparisons of process sets, shared
+waits and IPC routing see [separating unrelated processes](scopes.md).
+
 ## Measuring unrelated interference
 
 The `interference` program runs pairs of processes on anonymous channels.

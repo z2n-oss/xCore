@@ -48,16 +48,19 @@ Resume transfer(const Exchange &transaction, RouteClaims &claims, EventWait wait
 Result<Resume> try_handoff(PendingBatch &batch, EventWait wait, arch::Frame &frame, Cpu &local) {
     if (!batch.transferable())
         return std::unexpected(Status::unsupported);
-    return participate(local, [&]() -> Result<Resume> {
-        local.admit();
-        if (local.changes.pending())
-            return std::unexpected(Status::unsupported);
-        RouteClaims claims;
-        auto transaction = batch.try_route(claims, wait);
-        if (!transaction)
-            return std::unexpected(transaction.error());
-        return transfer(*transaction, claims, wait, frame, local);
-    });
+    return participate(
+        local, Owners{*local.current->process},
+        [&](auto &participant) -> Result<Resume> {
+            local.admit();
+            if (local.changes.pending())
+                return std::unexpected(Status::unsupported);
+            RouteClaims claims(participant);
+            auto transaction = batch.try_route(claims, wait);
+            if (!transaction)
+                return std::unexpected(transaction.error());
+            return transfer(*transaction, claims, wait, frame, local);
+        },
+        batch.owners());
 }
 
 } // namespace

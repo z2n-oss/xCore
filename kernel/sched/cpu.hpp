@@ -97,6 +97,20 @@ struct alignas(64) Cpu {
         return slot == max_threads ? nullptr : &threads[slot];
     }
 
+    // A blocking call has committed. A writer for a different process
+    // can still have posted a change for an older entry in this FIFO.
+    // The owner must handle it after leaving admission, with no live
+    // caller. The ready entries retain their existing pressure credits.
+    [[nodiscard]] Thread *dispatch_after_wait() {
+        if (changes.pending()) {
+            current = nullptr;
+            return nullptr;
+        }
+        current = &take_ready();
+        switches.add();
+        return current;
+    }
+
     Thread &take_ready() {
         auto *thread = take();
         if (!thread)

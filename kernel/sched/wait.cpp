@@ -6,8 +6,16 @@
 namespace kernel {
 using namespace sched;
 
-// Hold ordered control or the claim for this wait. Remote owners can
-// clear the phase tag but only the arming CPU may edit its deadline tree.
+BucketGuard sched::lock_wait(WaitState::Snapshot wait) {
+    // The only competing holders are nonblocking participants. Ordered
+    // control may queue behind one, preventing later attempts from barging.
+    if (wait.reason == Phase::word)
+        return BucketGuard(word_bucket(wait.bucket).lock);
+    return {};
+}
+
+// Word waits always hold the bucket. Event waits hold the endpoint claim
+// or ordered coverage. Only the arming CPU may edit its deadline tree.
 void Thread::detach() {
     const auto slot = this - threads;
     if (wait_queue) {

@@ -134,13 +134,15 @@ void release_device(Device &device, Process &p, Handle handle) {
         relinquish(device);
 }
 
-void interrupt(unsigned line) {
+void interrupt(unsigned line, TaskGuard &state) {
     auto *device = lines[line];
     if (!device || !device->owner)
         return;
     arch::route_interrupt(line, false);
-    device->owner->devices.interrupts |= 1u << line;
-    pump(*device->owner);
+    auto &owner = *device->owner;
+    state.cover(Owners{owner});
+    owner.devices.interrupts |= 1u << line;
+    pump(owner, state);
 }
 
 bool take_interrupt(Process &p, Event &event) {

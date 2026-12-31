@@ -56,7 +56,7 @@ struct Process {
     Region *export_region(Handle handle, Rights rights);
     [[nodiscard]] Status try_close_memory(Handle handle);
     Status close(Handle handle);
-    Status close(Handle handle, RetiredRegions &retired);
+    Status close(Handle handle, RetiredRegions &retired, TaskGuard &state);
     Status inherit(Process &from, const abi::Grant &grant, Handle &out);
     void inherit_handles(const Process &parent);
     [[nodiscard]] Result<Handle> memory(usize pages);

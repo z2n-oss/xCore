@@ -106,6 +106,9 @@ void reconsider_ready(Cpu &local, TaskGuard &state) {
             }
             auto &t = threads[slot];
             auto &p = *t.process;
+            // A ready slot pins its process. Control of other CPUs does
+            // not freeze posters, so protect this owner before moving it.
+            state.cover(Owners{p});
             if (p.life == Life::running && (t.affinity & (1ull << local.id())))
                 return;
             local.ready.erase(slot);
@@ -180,14 +183,10 @@ Resume sched::after_block(Cpu &local, Assignment assignment, Idle idle, u32 live
             if (park_empty(local))
                 return parked(local);
         }
-        // The wait has committed. Resume outside admission so that a
-        // control writer can finish before we check newly admitted work.
-        if (local.changes.pending())
-            return Resume::poll(local.collect_wakes());
     }
-    auto *next = &local.take_ready();
-    local.current = next;
-    local.switches.add();
+    auto *next = local.dispatch_after_wait();
+    if (!next)
+        return Resume::poll(local.collect_wakes());
     const auto wakes = local.collect_wakes();
     Guard destination;
     if (local.active == &next->process->space.residents()) {
@@ -347,17 +346,17 @@ Resume sched::end_slice(Cpu &local, arch::Frame &frame, SliceEnd cause) {
         return dispatch(local.take_ready(), local);
     }
     SwitchLocks locks;
-    acquire_tasks(locks.tasks);
+    locks.tasks.acquire(scheduler_lock, current ? Owners{*current->process} : Owners{});
     parking.activate(local.id());
     if (timer)
-        expire(local);
+        expire(local, locks.tasks);
     return reschedule(local, &frame, current ? current->process : nullptr, locks,
                       balance ? Rotation::donate : Rotation::rotate);
 }
 
 void sched::SwitchLocks::enter_interrupt(Cpu &local) {
     deactivate(local);
-    tasks.acquire(scheduler_lock);
+    tasks.acquire(scheduler_lock, local.current ? Owners{*local.current->process} : Owners{});
     parking.activate(local.id());
 }
 
@@ -386,15 +385,14 @@ Resume sched::await_post(Cpu &local, u32 live_id) {
     } else {
         local.hits.add();
     }
-    if (!local.changes.pending()) {
-        auto &thread = local.take_ready();
-        auto next = dispatch(thread, local);
-        if (local.active == &thread.process->space.residents()) {
+    if (auto *thread = local.dispatch_after_wait()) {
+        auto next = Resume::switch_to(*thread, local.collect_wakes());
+        if (local.active == &thread->process->space.residents()) {
             local.root_reuses.add();
             // The kernel has not used the user FPU or FS during this poll.
             // If the same thread ran elsewhere, its last save names that CPU.
-            if (thread.id != live_id || thread.saved_on != local.id())
-                restore_thread(thread);
+            if (thread->id != live_id || thread->saved_on != local.id())
+                restore_thread(*thread);
             return next.activated();
         }
         deactivate(local);

@@ -169,6 +169,30 @@ selecting an instruction policy. Change the CRT and thread storage
 independently before C7, then validate heap and executor lifetimes
 over the selected TCB in C7 and C8.
 
+### C3 order of experiments
+
+1. Distinguish the cost of reserving an unpublished slot from the cost
+   of publishing a runnable thread. Compare a registry-only first ticket,
+   staging the mappings before taking a single publication ticket, and
+   per-process publication. An unpublished draft owns rollback. A thread
+   ID and its ring must become visible together. Reuse is legal only after
+   the previous CPU has released the slot. Avoid introducing a new lock
+   that duplicates the scheduler's registry protection.
+2. For a self-directed affinity change, distinguish a query, a request
+   that keeps the current CPU and a migration. The current CPU alone can
+   relinquish live registers. Save before posting. Preserve notification,
+   lifetime and pressure accounting when a change or a stop races the post.
+3. Trace join registration, termination, abandoned calls, the last thread
+   and the last departure separately. Check whether the existing VM
+   guard and process participant can cover ordinary joins. A retiring
+   thread can owe deliveries to other processes. Complete all withdrawals
+   and unlink wakes under their proper scopes. Keep cleanup and TLB waits
+   out of ordered control.
+4. Measure local and remote creation, repeated migration, reclamation
+   beside IPC and service tails separately. Require no leaked slots,
+   mappings, handles or resident CPUs and compare against the C2 build
+   before changing the CRT in T3 and T4.
+
 ### Kernel follow-through
 
 - [ ] **C4. Endpoint and IPC.** Establish explicit ownership of listener
@@ -238,7 +262,8 @@ over the selected TCB in C7 and C8.
 | TLS placement | [Preserving TLS alignment](thread-context.md) fixes a page displacement in a real PIE. The ELF contract passed in release and both sanitizer configurations. KVM loader and eight-CPU SMP passed with an over-aligned TLS object. Lint passed 152 entries including T1 and T2. |
 | T2 wake placement | [Three follow-up series](../benchmarks/coordination/thread.md#who-writes-a-sleeping-threads-result) cover 564 boots. Keep the success return local and shared wait state in one cache line. The T1 archive comparison reduced mandatory relay p99 on all three topologies. Validated 7,110 ledger entries with volume and driver hashes. With aligned ELF placement, the IPC model, local scheduler, KVM requests, eight-CPU SMP and two-CPU masked SMP all passed. |
 | C2 ownership sets | [Admission](../../kernel/task/owners.hpp) can extend a CPU row or a writer's process set. The first integration explicitly uses all processes. Eight-CPU KVM SMP and the IPC and quiescence contracts passed, including TSan, ASan, UBSan and leak checks. The quiescence release binary matches the tested candidate. Four parser tests cover 56- and 64-byte records. The new parser verified 102 older boots, preserving all 168 drain rows with zero extensions. |
+| C2 process coverage | [1,392 KVM boots](../benchmarks/coordination/scopes.md) separate full and scoped exclusion, placement, destination discovery and bucket claims. Integrated IPC, CPU-local dispatch, SMP, request, service, volume and embedded EFI checks passed. The host IPC and local tests passed TSan and ASan with UBSan and leak checks. Standalone compilation covered 109 headers. Six script tests and lint on 152 entries passed. The new schedule exercises a stale hint while the predicted process stays closed and a control post between local replacement and selection. |
 
 ## Agent handoff
 
-Narrow the full sets only after the timer, bucket, IPC, capability and lifetime protocols are in place. Compare route and bucket variants, preserve the ordered ticket for overlapping writers and test the change check after local replacement.
+Check the repeated two-CPU independent pair and mixed IPC costs before starting the C3 experiments. Compare separate kernel CPU lookups with GS-relative access and reuse of the CPU-local frozen prefix. Keep the control and rejected variants in the ledger. T3 and T4 run after C3.

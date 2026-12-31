@@ -6,6 +6,7 @@ namespace kernel {
 using namespace xc;
 
 struct Process;
+class TaskGuard;
 
 // Handles pin the devices. The exclusive lease also owns the active I/O
 // range and any masked interrupt awaiting delivery to this process.
@@ -24,7 +25,7 @@ struct Device {
     Handle lease;
 };
 
-void interrupt(unsigned line);
+void interrupt(unsigned line, TaskGuard &state);
 bool take_interrupt(Process &p, abi::Event &event);
 void release_device(Device &device, Process &p, Handle handle);
 } // namespace kernel

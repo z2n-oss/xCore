@@ -41,14 +41,33 @@ struct Destination {
     u32 badge;
 };
 
-Result<Destination> destination(Process &client, Handle port) {
+// Only published identity cells and the permanent slot number can be
+// inspected before protection. A prediction never authorizes a delivery.
+Result<Process *> peer(RouteClaims *claims, auto read) {
+    auto *owner = read();
+    if (!owner)
+        return std::unexpected(Status::peer_closed);
+    if (claims && !claims->scope.contains(Owners{*owner})) {
+        if (!claims->scope.extend(Owners{*owner}))
+            return std::unexpected(Status::busy);
+        if (read() != owner)
+            return std::unexpected(Status::unsupported);
+    }
+    if (owner->life != Life::running)
+        return std::unexpected(Status::peer_closed);
+    return owner;
+}
+
+Result<Destination> destination(Process &client, Handle port, RouteClaims *claims = nullptr) {
     const auto *cap = client.handles.port(port);
     if (!cap || !has(cap->rights, Rights::send))
         return std::unexpected(Status::denied);
-    auto *server = cap->port->destination();
-    if (!server || server->life != Life::running)
+    auto server = peer(claims, [&] { return cap->port->destination(); });
+    if (!server)
+        return std::unexpected(server.error());
+    if ((*server)->endpoint.listener != cap->port)
         return std::unexpected(Status::peer_closed);
-    return Destination{server, cap->badge};
+    return Destination{*server, cap->badge};
 }
 
 // Kernel entry is non-preemptible. Each CPU owns one scratch area for the
@@ -59,6 +78,11 @@ struct alignas(64) Batch {
     u64 submitted, replied, accepted, completed;
     u64 routed, ordered, queued, granted;
     Submission items[depth];
+    // A CPU-private prediction for the next admission. Never cache a
+    // capability, permission or reference to the previous generation.
+    u32 client{};
+    Handle port{};
+    Owners peer{};
 
     // Only requests to one port and replies to distinct slots of
     // one thread can be validated together. Fall back for every other case.
@@ -143,10 +167,41 @@ class [[nodiscard]] Publication {
     }
 };
 
+// The published directory can also be sampled before admission. A
+// sample names an exclusion domain. Resolve identity again before use.
+Owners origin_owner(u64 token) {
+    const auto slot = (token >> 8) & 255;
+    if (slot >= max_threads)
+        return {};
+    if (auto *owner = thread_owners[slot].get())
+        return Owners{*owner};
+    return {};
+}
+
+// The ticket stabilizes membership and port bindings. Only the port
+// filter can rule out a slot that a memory operation is editing.
+Owners ordered_owners(Process &caller, const Submission *items, unsigned count) {
+    Owners owners{caller};
+    for (unsigned i = 0; i < count; ++i) {
+        const auto &item = items[i];
+        if (item.action == SubmissionKind::reply) {
+            owners |= origin_owner(item.token);
+        } else if (item.action == SubmissionKind::request) {
+            const auto *cap = caller.handles.port(item.port);
+            if (cap && has(cap->rights, Rights::send)) {
+                if (auto *server = cap->port->destination())
+                    owners |= Owners{*server};
+            }
+        }
+    }
+    return owners;
+}
+
 Request *request(u64 token) {
     const u32 thread_index = (token >> 8) & 255;
     const u32 slot = token & 255;
-    if (thread_index >= max_threads || slot >= depth || !token)
+    if (thread_index >= max_threads || slot >= depth || !token ||
+        !thread_owners[thread_index].get())
         return nullptr;
     auto &r = threads[thread_index].queue.pending[slot];
     return r.token == token ? &r : nullptr;
@@ -386,7 +441,9 @@ Result<Thread *> route_batch(Thread &caller, const Submission *items, u32 count,
         return {};
     };
     if (kind != BatchKind::replies) {
-        const auto port = destination(p, items[0].port);
+        const auto port = destination(p, items[0].port, claims);
+        if (!port && port.error() == Status::busy)
+            return std::unexpected(Status::busy);
         if (!port || port->server == &p)
             return std::unexpected(Status::unsupported);
         auto &server = *port->server;
@@ -394,6 +451,12 @@ Result<Thread *> route_batch(Thread &caller, const Submission *items, u32 count,
             return std::unexpected(rc.error());
         if (!can_send(caller, server, count))
             return std::unexpected(Status::unsupported);
+        if (claims) {
+            auto &hint = local();
+            hint.client = caller.id;
+            hint.port = items[0].port;
+            hint.peer = Owners{server};
+        }
         if (kind == BatchKind::grants)
             return send_grants(caller, *port, items, count);
         return send_all(caller, *port, items, count, [](u32) { return Handle{}; });
@@ -403,12 +466,14 @@ Result<Thread *> route_batch(Thread &caller, const Submission *items, u32 count,
     const auto slot = (items[0].token >> 8) & 255;
     if (slot >= max_threads)
         return std::unexpected(Status::unsupported);
-    auto &origin = threads[slot];
-    auto *client = thread_owners[slot].get();
-    if (!client || client == &p || client->life != Life::running)
+    auto client = peer(claims, [&] { return thread_owners[slot].get(); });
+    if (!client && client.error() == Status::busy)
+        return std::unexpected(Status::busy);
+    if (!client || *client == &p)
         return std::unexpected(Status::unsupported);
-    if (auto rc = acquire(p, *client); !rc)
+    if (auto rc = acquire(p, **client); !rc)
         return std::unexpected(rc.error());
+    auto &origin = threads[slot];
     if (!can_reply(p, origin.queue, items, count))
         return std::unexpected(Status::unsupported);
     reply_all(origin.queue, items, count);
@@ -461,7 +526,8 @@ bool Queue::room() const {
     return cq->tail - consumed + reserved < depth;
 }
 
-void pump(Process &process) {
+void pump(Process &process, TaskGuard &state) {
+    state.cover(Owners{process});
     if (process.life != Life::running)
         return;
     process.endpoint.signal();
@@ -488,11 +554,12 @@ bool PendingBatch::accepts(EventWait wait) const {
     return wait.timeout == forever && count_ == 1 && items_[0].action == SubmissionKind::request;
 }
 
-PendingBatch::PendingBatch(Thread &thread) : caller_(thread) {
+PendingBatch::PendingBatch(Thread &thread) : caller_(thread), owners_(*thread.process) {
     auto &q = thread.queue;
     head_ = q.cq->submitted;
     const auto tail = __atomic_load_n(&q.sq->tail, __ATOMIC_ACQUIRE);
-    count_ = tail < head_ || tail - head_ > depth ? depth + 1 : u32(tail - head_);
+    static_assert(depth < 255);
+    count_ = tail < head_ || tail - head_ > depth ? depth + 1 : u8(tail - head_);
     auto &batch = local();
     items_ = batch.items;
     if (!count_ || count_ > depth)
@@ -504,6 +571,10 @@ PendingBatch::PendingBatch(Thread &thread) : caller_(thread) {
     if (first < count_)
         memcpy(batch.items + first, q.sq->entries, (count_ - first) * sizeof(Submission));
     kind_ = batch.classify(count_);
+    if (kind_ == BatchKind::replies)
+        owners_ |= origin_owner(items_[0].token);
+    else if (transferable() && batch.client == thread.id && batch.port == items_[0].port)
+        owners_ |= batch.peer;
 }
 
 Result<Exchange> PendingBatch::try_route(RouteClaims &claims, EventWait wait) {
@@ -541,7 +612,11 @@ Status PendingBatch::enter(EventWait wait, TaskGuard &state) {
     const auto count = count_;
     if (!accepts(wait))
         return Status::invalid;
-    acquire_tasks(state);
+    state.acquire(scheduler_lock, Owners{});
+    // A classified prefix names one port or one origin. Plan mixed
+    // submissions together so a batch needs a single reader drain.
+    const auto lookups = kind_ == BatchKind::ordered ? count : 1u;
+    state.cover(ordered_owners(*thread.process, items, lookups));
     if (thread.process->life != Life::running)
         return Status::cancelled;
     if (count)
@@ -564,9 +639,9 @@ Status PendingBatch::enter(EventWait wait, TaskGuard &state) {
     while (consumed < count && q.room()) {
         const auto &sqe = items[consumed++];
         if (sqe.action == SubmissionKind::reply) {
-            const auto status = valid_reply(sqe)
-                                    ? respond(*thread.process, sqe.token, sqe.status, sqe.message)
-                                    : Status::invalid;
+            const auto status = valid_reply(sqe) ? respond(*thread.process, sqe.token, sqe.status,
+                                                           sqe.message, state)
+                                                 : Status::invalid;
             if (status != Status::ok)
                 Publication(q).publish([&](Event &event) {
                     event = {};
@@ -601,8 +676,7 @@ Status cancel_request(Thread &caller, Ticket ticket) {
     // Keep the final grant drop outside admission. The executing thread
     // pins this queue. A reply and withdrawal consume the same reservation.
     RetiredRegions retired;
-    TaskGuard state;
-    acquire_tasks(state);
+    TaskGuard state(scheduler_lock, Owners{*caller.process});
     if (caller.process->life != Life::running)
         return Status::cancelled;
     auto &queue = caller.queue;
@@ -614,12 +688,17 @@ Status cancel_request(Thread &caller, Ticket ticket) {
     });
     if (!match)
         return Status::missing;
+    // The origin pins the target, but a receive-only drain can still
+    // clear delivery until the target closes.
+    state.cover(Owners{*match->target});
     withdraw(*match, retired);
     complete(*match, Status::cancelled, {});
     return Status::ok;
 }
 
-Status respond(Process &server, u64 token, Status status, const Message &message) {
+Status respond(Process &server, u64 token, Status status, const Message &message,
+               TaskGuard &state) {
+    state.cover(Owners{server} | origin_owner(token));
     auto *r = request(token);
     if (!r || r->target != &server || r->delivery)
         return Status::denied;
@@ -630,8 +709,22 @@ Status respond(Process &server, u64 token, Status status, const Message &message
     return Status::ok;
 }
 
-void abandon(Thread &thread, RetiredRegions &retired) {
+void abandon(Thread &thread, RetiredRegions &retired, TaskGuard &state) {
+    auto &server = *thread.process;
+    state.cover(Owners{server});
     auto &q = thread.queue;
+    Owners peers;
+    q.available.allocated([&](unsigned slot) { peers |= Owners{*q.pending[slot].target}; });
+    const bool unread = server.life == Life::running && q.cq && q.sq;
+    if (unread) {
+        (void)q.refresh();
+        for (auto cursor = q.consumed; cursor != q.cq->tail; ++cursor) {
+            const auto &event = q.cq->entries[cursor % depth];
+            if (event.kind == Kind::request)
+                peers |= origin_owner(event.token());
+        }
+    }
+    state.cover(peers);
     q.available.allocated([&](unsigned slot) {
         auto &request = q.pending[slot];
         withdraw(request, retired);
@@ -639,29 +732,35 @@ void abandon(Thread &thread, RetiredRegions &retired) {
         ++local().completed;
     });
 
-    auto &server = *thread.process;
-    if (server.life != Life::running || !q.cq || !q.sq)
+    if (!unread)
         return;
     // A consumed token may have moved to another worker. Only reclaim
     // requests still unread in this CQ. An invalid cursor cannot move the
     // trusted head. The old origin may already have cancelled or recycled.
-    (void)q.refresh();
     const auto tail = q.cq->tail;
     while (q.consumed != tail) {
         const auto &event = q.cq->entries[q.consumed++ % depth];
         if (event.kind != Kind::request)
             continue;
         if (event.memory)
-            server.close(event.memory, retired);
+            server.close(event.memory, retired, state);
         auto *r = request(event.token());
         if (r && r->target == &server && !r->delivery)
             complete(*r, Status::cancelled, {});
     }
 }
 
-void disconnect(Process &process, RetiredRegions &retired) {
+void disconnect(Process &process, RetiredRegions &retired, TaskGuard &state) {
+    state.cover(Owners{process});
     process.endpoint.unbind(process);
-    while (auto *call = process.endpoint.mailbox.active.first) {
+    // All active links belong to the target. A linked request keeps
+    // its origin alive. The origin's CQ still needs separate exclusion.
+    auto &active = process.endpoint.mailbox.active;
+    Owners origins;
+    for (auto *call = active.first; call; call = call->links.next)
+        origins |= Owners{*call->origin->process};
+    state.cover(origins);
+    while (auto *call = active.first) {
         withdraw(*call, retired);
         complete(*call, Status::peer_closed, {});
     }

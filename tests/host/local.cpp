@@ -2,10 +2,13 @@
 #include "sync.hpp"
 #include "task/limits.hpp"
 #include "task/wait.hpp"
+#include "sched/admission.hpp"
 #include "sched/clock.hpp"
-#include "../../kernel/index/deadlines.hpp"
-#include "../../kernel/index/local.hpp"
-#include "../../kernel/index/parking.hpp"
+#include "sched/cpu.hpp"
+#include "sched/words.hpp"
+#include "index/deadlines.hpp"
+#include "index/local.hpp"
+#include "index/parking.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -13,8 +16,30 @@
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <latch>
 #include <random>
 #include <thread>
+
+namespace kernel {
+constinit Thread threads[max_threads]{};
+constinit TaskLock scheduler_lock;
+
+void sched::cooperate(sched::Cpu &) {}
+
+constinit sched::Cpu sched::Cpu::owners_[arch::max_cpus]{};
+
+unsigned arch::cpu() {
+    return 0;
+}
+
+unsigned arch::cpu_count() {
+    return 1;
+}
+
+[[noreturn]] void panic(const char *) {
+    std::abort();
+}
+} // namespace kernel
 
 namespace {
 using namespace kernel::index;
@@ -370,6 +395,152 @@ void parking() {
     }
 }
 
+// Deliberately share a bucket across unrelated keys. A failed extension
+// must leave the complete prefix linked and the next occupant untouched.
+void word_waiters() {
+    using namespace kernel;
+    using namespace kernel::sched;
+    [[clang::no_destroy]] static Process peers[3]{};
+    static Thread nodes[6]{};
+    for (u8 i = 0; i < 3; ++i)
+        peers[i].slot = i;
+    WordBucket bucket;
+    const Word shared{0x1000, 0x8000, true}, private_word{0x1000};
+    const auto link = [&](unsigned index, unsigned owner, u64 va, u64 pa) {
+        auto &t = nodes[index];
+        t.process = &peers[owner];
+        t.word_va = va;
+        t.word_pa = pa;
+        bucket.waiters.push(t);
+    };
+    link(0, 0, 0x3000, 0x8000);
+    link(1, 1, 0x1000, 0);
+    link(2, 1, 0x4000, 0x8000);
+    link(3, 2, 0x5000, 0x9000);
+    link(4, 2, 0x6000, 0x8000);
+    link(5, 0, 0x1000, 0);
+    const Owners first_two = Owners{peers[0]} | Owners{peers[1]};
+    const auto all = first_two | Owners{peers[2]};
+    unsigned woke = 0;
+    const auto deliver = [&](Thread &t) {
+        bucket.waiters.erase(t);
+        woke |= 1u << (&t - nodes);
+        // Publication can immediately recycle the old links.
+        t.links.next = &nodes[3];
+    };
+    auto result = bucket.wake(
+        shared, peers[0], 3,
+        [&](Owners targets) {
+            require(targets.contains(all), "shared wake missed an owner");
+            return false;
+        },
+        deliver);
+    require(!result && result.error() == Status::busy && !woke && bucket.waiters.first == nodes &&
+                bucket.waiters.last == nodes + 5,
+            "partial shared wake");
+    result = bucket.wake(
+        shared, peers[0], 2,
+        [&](Owners targets) {
+            require(first_two.contains(targets) && targets.contains(first_two),
+                    "overextended shared wake");
+            return true;
+        },
+        deliver);
+    require(result && *result == 2 && woke == 5 && nodes[1].links.next == nodes + 3,
+            "wrong shared prefix");
+    result = bucket.wake(private_word, peers[0], 3, [](Owners) { return false; }, deliver);
+    require(result && *result == 1 && woke == 37 && bucket.waiters.first == nodes + 1,
+            "private collision escaped owner");
+    result = bucket.wake(
+        shared, peers[0], 1, [&](Owners targets) { return Owners{peers[2]}.contains(targets); },
+        deliver);
+    require(result && *result == 1 && woke == 53 && bucket.waiters.last == nodes + 3 &&
+                nodes[3].links.previous == nodes + 1 && !nodes[3].links.next,
+            "skipped shared alias or corrupted neighbors");
+    bucket.waiters.erase(nodes[1]);
+    bucket.waiters.erase(nodes[3]);
+    require(!bucket.waiters.first && !bucket.waiters.last, "stale word queue");
+}
+
+// A blocks in IPC while waking C on this CPU. B was already queued
+// ahead of C. A disjoint writer stops B after the handoff's initial
+// change check. Replacement transfers A's credit directly to C.
+void replacement() {
+    using namespace kernel;
+    using sched::Cpu;
+    auto &cpu = Cpu::local();
+    auto *caller = &threads[0];
+    cpu.current = caller;
+    cpu.arrive(2);
+    cpu.enqueue(1);
+    require(!cpu.changes.pending(), "unexpected initial control");
+    require(cpu.changes.post(1), "control post");
+    cpu.enqueue(2);
+    require(!cpu.dispatch_after_wait() && !cpu.current && cpu.ready.count() == 2 &&
+                cpu.switches.read() == 0 && Cpu::load_hint(0) == 2,
+            "replacement passed pending control");
+    cpu.changes.drain([&](unsigned slot) {
+        require(slot == 1 && cpu.ready.erase(slot), "missing stopped assignment");
+        cpu.depart();
+    });
+    require(cpu.dispatch_after_wait() == &threads[2] && cpu.switches.read() == 1 &&
+                !cpu.ready.count() && Cpu::load_hint(0) == 1,
+            "lost replacement after stop");
+    cpu.current = nullptr;
+    cpu.depart();
+    require(!Cpu::load_hint(0), "stale replacement credit");
+}
+
+void stale_prediction() {
+    using namespace kernel;
+    auto &domain = scheduler_lock.domain;
+    const auto caller = Owners::slot(0), stale = Owners::slot(1), target = Owners::slot(2);
+    domain.close(stale, {}, [](bool) { require(false, "unexpected active reader"); });
+    unsigned calls{};
+    auto outcome = sched::participate(
+        sched::Cpu::local(), caller,
+        [&](auto &row) -> Result<> {
+            ++calls;
+            require(row.contains(caller) && !row.contains(stale) && row.extend(target),
+                    "prediction displaced mandatory owner");
+            return {};
+        },
+        stale);
+    domain.open();
+    require(outcome && calls == 1, "stale prediction blocked independent target");
+}
+
+void ordered_bucket() {
+    using namespace kernel::sched;
+    static_assert(sizeof(WordLock) <= sizeof(kernel::TicketLock));
+    WordLock lock;
+    BucketGuard first;
+    require(first.try_acquire(lock), "initial word claim");
+    std::latch queued(1), resume(1);
+    unsigned sequence{};
+    std::jthread waiter([&] {
+        bool announced = false;
+        BucketGuard ordered;
+        ordered.acquire(lock, [&] {
+            if (!announced) {
+                announced = true;
+                queued.count_down();
+                resume.wait();
+            }
+        });
+        require(sequence == 1, "word owner lost update");
+        sequence = 2;
+    });
+    queued.wait();
+    sequence = 1;
+    first.reset();
+    BucketGuard late;
+    require(!late.try_acquire(lock), "late claim passed ordered word waiter");
+    resume.count_down();
+    waiter.join();
+    require(late.try_acquire(lock) && sequence == 2, "word claim remained closed");
+}
+
 void publication() {
     constexpr unsigned producers = 8, rounds = 256;
     Signals<slots> posted, changes;
@@ -443,6 +614,10 @@ int main() {
     loads();
     signals();
     deadlines();
+    word_waiters();
+    stale_prediction();
+    ordered_bucket();
+    replacement();
     publication();
     parking();
     std::puts("CPU-local scheduler checks passed");

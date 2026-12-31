@@ -75,11 +75,9 @@ void cooperate(Cpu &local) {
 }
 } // namespace sched
 
-void acquire_tasks(TaskGuard &state) {
-    // No VM lock is held. Cooperate with a concurrent invalidation even
-    // when its initiator is holding scheduling state and IF is clear.
-    auto &local = sched::Cpu::local();
-    state.acquire(scheduler_lock, [&] { cooperate(local); });
+void task_wait() {
+    // The caller may be waiting with interrupts masked and a live root.
+    sched::cooperate(sched::Cpu::local());
 }
 
 u32 peak_users() {

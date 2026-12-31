@@ -126,7 +126,16 @@ static_assert(sizeof(TicketLock) == 2 * sizeof(u32));
 // line away from the owner. Only the successful CAS grants ownership.
 class ClaimLock {
     u32 held_{};
+
+  protected:
     [[no_unique_address]] contention::Probe probe_;
+
+    bool claim() {
+        u32 free = 0;
+        return !__atomic_load_n(&held_, __ATOMIC_RELAXED) &&
+               __atomic_compare_exchange_n(&held_, &free, 1, false, __ATOMIC_ACQUIRE,
+                                           __ATOMIC_RELAXED);
+    }
 
   public:
     constexpr explicit ClaimLock(contention::Group group) : probe_(group) {}
@@ -135,10 +144,7 @@ class ClaimLock {
     ClaimLock &operator=(const ClaimLock &) = delete;
 
     [[nodiscard]] bool try_lock() {
-        u32 free = 0;
-        if (__atomic_load_n(&held_, __ATOMIC_RELAXED) ||
-            !__atomic_compare_exchange_n(&held_, &free, 1, false, __ATOMIC_ACQUIRE,
-                                         __ATOMIC_RELAXED)) {
+        if (!claim()) {
             probe_.missed();
             return false;
         }

@@ -78,7 +78,7 @@ Resume page_fault(Cpu &local, arch::Frame &frame, u64 address) {
     SwitchLocks locks;
     locks.enter_vm(process, local);
     if (!process.space.fault(address, frame.error)) {
-        locks.tasks.acquire(scheduler_lock);
+        locks.tasks.acquire(scheduler_lock, Owners{process});
         process.stop(locks.tasks, -1, &frame, address);
     }
     return finish_call(local, frame, process, locks);
@@ -89,7 +89,7 @@ Resume ordered_trap(Cpu &local, arch::Frame &frame, u64 address) {
     locks.enter_interrupt(local);
     const auto vector = frame.vector;
     if (vector >= arch::irq_base && vector < arch::irq_base + arch::irq_count) {
-        interrupt(vector - arch::irq_base);
+        interrupt(vector - arch::irq_base, locks.tasks);
         arch::end_interrupt();
     } else if (vector == arch::wake_vector) {
         arch::end_interrupt();
