@@ -69,6 +69,17 @@ int main(int argc, char **argv) try {
             guest.expect("relays", "RELAYS PASS cpus=" + config.cpus);
             continue;
         }
+        if (workload == "retire") {
+            contains(guest.expect("retire", "RETIRE PASS cpus=" + config.cpus),
+                     "rounds=12 joins=12 stops=12 replies=144");
+            continue;
+        }
+        if (workload == "streams" || workload == "dispatch") {
+            const auto marker =
+                workload == "streams" ? "STREAMS PASS cpus=" : "DISPATCH PASS cpus=";
+            guest.expect(workload, marker + config.cpus);
+            continue;
+        }
         if (workload == "deadlines") {
             guest.expect("deadlines", "DEADLINES PASS cpus=" + config.cpus);
             continue;

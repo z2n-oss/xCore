@@ -66,6 +66,7 @@
 - The `parallel handles` and `channels grants` workloads check handle reuse, rights and cross-CPU transfers in the system suite and report latency and throughput in the benchmark drivers.
 - `parallel siblings` measures handle allocation and release by threads sharing one process.
 - `channels fanin` and `channels fanin grants` exercise a service shared by all other CPUs. The new `ipc_grants` statistic counts handles transferred by local IPC batches.
+- Release capture, paired KVM launches and independent CSV verification for archived builds. Lock profiles also cover retirement, service traffic and pinned dispatch.
 
 ### Changed
 

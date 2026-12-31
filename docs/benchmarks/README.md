@@ -1,5 +1,8 @@
 # Kernel benchmarks
 
+The [stabilization experiments](stabilization/README.md) describe the
+paired KVM workflow and compare the kernel before and after the module split.
+
 ## Address ranges
 
 The profiling build records actual kernel operations without putting counters

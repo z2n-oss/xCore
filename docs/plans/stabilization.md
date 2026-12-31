@@ -194,7 +194,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | K5 wait decision | The no-work syscall, claimed IPC and ordered submission share the completion, block, backpressure and timeout rule. Reply and enter return Status internally. Added compile-time precedence checks and ran KVM 18/18. |
 | K5 handoff | IPC handoff now owns the empty-ring check, one freeze of the submission prefix, bounded claims, transfer and ordered fallback. A completed transfer releases the route claims before selecting a root. KVM passed 18/18 and all 84 headers passed the layout check. |
 | K5 | Trap dispatch no longer inspects placement. Rebuilt all three kernels. KVM and TCG each passed 18/18. TSan (eight IPC runs), ASan, UBSan and leak checks passed for IPC, ownership, CPU scheduling, quiescence and shootdown. Lint passed 143 files. Release text changed from 104,022 to 102,982 bytes with unchanged data and BSS. |
+| K6 measurements | Verified 390 paired KVM boots, then 168 with two compilation alternatives. Counter and timing corruption of disposable inputs were both rejected by the host verifier. See the [comparison and controls](../benchmarks/stabilization/README.md). |
 
 ## Agent handoff
 
-Run K6 against the protected capability transfer control. Measure retirement separately from ordinary RPC before changing service startup.
+Measure private wait probes and actual wake counts before closing K6. Preserve the control and split releases for the integrated comparison.
