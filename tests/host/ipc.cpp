@@ -241,6 +241,33 @@ u64 cookie(u32 id) {
     return (u64{id} << 32) | 0x10001;
 }
 
+void reuse_submissions() {
+    Submissions sq{};
+    Completions cq{};
+    cq.thread.id = 9;
+    EventLoop loop{Rings{&sq, &cq}};
+    // Reuse every slot across both transitions, including all unused fields.
+    for (unsigned turn = 0; turn < 3; ++turn) {
+        for (u32 i = 0; i < depth; ++i) {
+            const auto message = payload(i + turn);
+            if (turn == 1) {
+                require(loop.post_reply(cookie(i), Status::missing, message) == Status::ok,
+                        "reuse request as reply");
+                const Submission expected{
+                    0, {}, {}, {}, 0, message, SubmissionKind::reply, Status::missing, cookie(i)};
+                require(!memcmp(&sq.entries[i], &expected, sizeof(expected)),
+                        "stale request fields");
+            } else {
+                require(loop.post({3}, cookie(i), message, {7}, Rights::read).has_value(),
+                        "reuse reply as request");
+                const Submission expected{cookie(i), {3}, {7}, Rights::read, 0, message};
+                require(!memcmp(&sq.entries[i], &expected, sizeof(expected)), "stale reply fields");
+            }
+        }
+        cq.submitted = sq.tail;
+    }
+}
+
 struct ThreadRings {
     Thread &thread;
     Submissions sq{};
@@ -1823,6 +1850,7 @@ void concurrent_routes() {
 } // namespace
 
 int main() {
+    reuse_submissions();
     service_pressure();
     direct_delivery();
     last_grants();

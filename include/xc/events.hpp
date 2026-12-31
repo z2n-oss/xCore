@@ -40,8 +40,17 @@ class EventLoop {
     // ticket identifies this request across retries and reordered replies.
     [[nodiscard]] Result<Ticket> post(Handle port, u64 cookie, const Message &message,
                                       Handle memory = {}, Rights rights = Rights::read) {
-        auto position = enqueue(
-            [&](abi::Submission &item) { item = {cookie, port, memory, rights, 0, message}; });
+        auto position = enqueue([&](abi::Submission &item) {
+            item.cookie = cookie;
+            item.port = port;
+            item.memory = memory;
+            item.rights = rights;
+            item.reserved = 0;
+            item.message = message;
+            item.action = abi::SubmissionKind::request;
+            item.status = Status::ok;
+            item.token = 0;
+        });
         if (!position)
             return std::unexpected(position.error());
         return Ticket{*position, cq_->thread.id};
@@ -70,7 +79,15 @@ class EventLoop {
     [[nodiscard]] Status post_reply(u64 token, Status status = Status::ok,
                                     const Message &message = {}) {
         auto position = enqueue([&](abi::Submission &item) {
-            item = {0, {}, {}, {}, 0, message, abi::SubmissionKind::reply, status, token};
+            item.cookie = 0;
+            item.port = {};
+            item.memory = {};
+            item.rights = Rights::none;
+            item.reserved = 0;
+            item.message = message;
+            item.action = abi::SubmissionKind::reply;
+            item.status = status;
+            item.token = token;
         });
         return position ? Status::ok : position.error();
     }

@@ -198,7 +198,8 @@ drift. Use the exact same guest workload for C2.
 | C2 models | All 336 [host lanes](../benchmarks/coordination/layouts.csv) completed their in-window work. Both scoped layouts avoided refusal on disjoint pairs. Delayed-reader, extension, reuse and bounded fallback checks passed 2,048 rounds per lane and layout in release, TSan and ASan with UBSan and leak detection. The host model has no VM or IRQ work. |
 | U9 isolation | The rebuilt U9 release matched all three archived artifacts. [44 diagnostic boots](../benchmarks/regressions/README.md) separated the service and kernel costs. The tmpfs change alone restores its own lane. The earlier Echo loss remains a separate comparison. |
 | U9 tmpfs | The [isolated result and name changes](../benchmarks/regressions/README.md#reconstructing-each-reply) restored the tmpfs lane on both diagnostic topologies. The publication contract passed in release and ASan with UBSan and leak checks. It now covers long-to-short reuse and the full empty success reply. |
+| U9 queue publication | Eliminating temporary submissions and completions helped separately and together. Direct publication retained the private kernel copy of submissions. The IPC model passed in release, TSan and ASan with UBSan and leak checks, including repeated request to reply reuse of every slot. |
 
 ## Agent handoff
 
-Record the independent queue and byte-copy experiments and verify the remaining tail comparisons.
+Record the byte routines, diagnostic controls and uninstrumented acceptance runs before resuming scoped admission.

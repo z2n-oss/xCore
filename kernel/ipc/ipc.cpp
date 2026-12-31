@@ -129,15 +129,15 @@ class [[nodiscard]] Publication {
 
     void response(u64 position, u64 cookie, Status status, const Message &message) {
         publish([&](Event &event) {
-            event = {.cookie = cookie,
-                     .correlation = position,
-                     .source = 0,
-                     .badge = 0,
-                     .memory = {},
-                     .status = status,
-                     .kind = Kind::response,
-                     .origin = queue_.cq->thread.id,
-                     .message = message};
+            event.cookie = cookie;
+            event.correlation = position;
+            event.source = 0;
+            event.badge = 0;
+            event.memory = {};
+            event.status = status;
+            event.kind = Kind::response;
+            event.origin = queue_.cq->thread.id;
+            event.message = message;
             return true;
         });
     }
@@ -233,15 +233,15 @@ void deliver(Thread &thread, const Destination &route, const Submission &sqe, u6
     box.active.push(pending);
     ++queue.reserved;
     const auto write = [&](Event &event) {
-        event = {.cookie = 0,
-                 .correlation = token,
-                 .source = thread.process->id,
-                 .badge = badge,
-                 .memory = attachment,
-                 .status = Status::ok,
-                 .kind = Kind::request,
-                 .origin = 0,
-                 .message = sqe.message};
+        event.cookie = 0;
+        event.correlation = token;
+        event.source = thread.process->id;
+        event.badge = badge;
+        event.memory = attachment;
+        event.status = Status::ok;
+        event.kind = Kind::request;
+        event.origin = 0;
+        event.message = sqe.message;
         return true;
     };
     if (receiver) {
