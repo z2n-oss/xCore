@@ -67,7 +67,7 @@ local and preserve raw control images independently of the working tree.
   scheduler. Use a typed disposition for retry, block and resume. Reuse the
   frozen submissions after failed handoff. Test CPU state, fallback,
   disconnect, register-only calls and both delivery directions.
-- [ ] **K6.** Run the kernel checkpoint matrix below. Inspect call and
+- [x] **K6.** Run the kernel checkpoint matrix below. Inspect call and
   cache costs for material regressions. Keep specialization only with a
   clear invariant and measured benefit.
 
@@ -195,7 +195,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | K5 handoff | IPC handoff now owns the empty-ring check, one freeze of the submission prefix, bounded claims, transfer and ordered fallback. A completed transfer releases the route claims before selecting a root. KVM passed 18/18 and all 84 headers passed the layout check. |
 | K5 | Trap dispatch no longer inspects placement. Rebuilt all three kernels. KVM and TCG each passed 18/18. TSan (eight IPC runs), ASan, UBSan and leak checks passed for IPC, ownership, CPU scheduling, quiescence and shootdown. Lint passed 143 files. Release text changed from 104,022 to 102,982 bytes with unchanged data and BSS. |
 | K6 measurements | Verified 390 paired KVM boots, then 168 with two compilation alternatives. Counter and timing corruption of disposable inputs were both rejected by the host verifier. See the [comparison and controls](../benchmarks/stabilization/README.md). |
+| K6 | Across 1,092 pinned KVM boots, retained 16 cached private checks. [Results and trade-offs](../benchmarks/stabilization/README.md#private-wait-probes) include rejected compilation and polling variants. Both kernel binaries, volume and archive reproduced the selected build. KVM and TCG passed 18/18 each. The five host models passed ASan, UBSan, leak and TSan checks with IPC repeated five times. The 4,511 files in artifacts/benchmarks/stabilization/k6.sha256 verified. |
 
 ## Agent handoff
 
-Measure private wait probes and actual wake counts before closing K6. Preserve the control and split releases for the integrated comparison.
+Finish U1 cold boot and recovery checks. Continue with U2 paths before changing the service interfaces. Keep K6 raw archives immutable.

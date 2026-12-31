@@ -95,3 +95,41 @@ the operation on the claimed path. Forcing it further changed the
 ordered path and layout. ThinLTO increased production text to 120,254
 bytes. Neither change showed a reliable advantage across the controls.
 Keep the normal compilation policy and inspect actual blocking counts.
+
+### Private wait probes
+
+The [probe trial](probes/contend.csv) uses six boots at each CPU count,
+with separate [lock reports](probes/locks.csv). The 390 boots compare
+the original (`baseline8`) and split (`policy8`) kernels with 16 and 32
+cached word checks and forced inlining of the whole claimed word
+transaction (`fastword`). Only a private wait with a cached mapping,
+a timeout and an empty local ready queue can probe. Each check reads
+the word before pausing. No additional translation is cached. The last
+comparison and wait registration still use the bucket claim.
+
+| Four vCPUs | Actual wakes out of 1,024 | Private p99 | Private time | [Blocked relay p99](probes/relays.csv) |
+| --- | ---: | ---: | ---: | ---: |
+| Original, 8 checks | 4 | 916 | 178,198 | 14,284 |
+| Split, 8 checks | 16.5 | 3,093 | 262,016 | 13,937 |
+| 16 checks | 2 | 727 | 188,015 | 14,996 |
+| 32 checks | 2 | 743 | 187,642 | 12,731 |
+| Inlined, 8 checks | 13 | 3,032 | 216,697 | 16,522 |
+
+The split kernel with eight checks had one run with 512 actual wakes.
+With 16 checks, at most five attempts found a waiting peer. The 32-check
+version did little more for private waits. Its eight-CPU relay p99 was
+17,014 against 14,084 with 16 checks. On eight CPUs the
+[RPC controls](probes/channels.csv) gave 6.60 million ordinary and 3.81
+million grant RPCs per billion ticks with 16 checks, against 6.54 and
+3.82 million with eight checks. Keep 16 as the smaller effective budget.
+The scheduler's separate idle polling loop is unchanged.
+
+A further 144 boots checked two possible regressions. On two CPUs the
+six-boot run had shown a lower grant median. The
+[twelve-boot repeat](repeat/channels.csv) measured 1,202,184, 1,271,494
+and 1,274,122 for the original, split and selected kernels respectively.
+The [four-CPU repeat](repeat/contend.csv) found a private p99 of 811,
+1,424 and 711. Shared echo batch p99 was 49,202, 45,051 and 46,305.
+Keep the 2.8% shared echo difference from the untuned split visible.
+The shared echo case has a wider spread between boots. Compare both
+contended and independent peers again after the admission change.

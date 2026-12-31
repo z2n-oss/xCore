@@ -42,7 +42,10 @@ struct Operation {
         const auto word = local.word_cache.lookup(process, address);
         if (!word.pa || word.shared)
             return false;
-        for (unsigned n = 0; n < 8; ++n) {
+        // A peer can store the next value before we need to enqueue.
+        // Bound the delay even when this CPU has no other work.
+        constexpr unsigned private_probes = 16;
+        for (unsigned n = 0; n < private_probes; ++n) {
             if (!word.matches(u32(argument))) {
                 local.word_early.add();
                 return true;
