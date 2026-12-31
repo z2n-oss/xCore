@@ -7,9 +7,10 @@
 #include "task/thread.hpp"
 
 namespace kernel::sched {
-// Each CPU owns its registers, FIFO and counters. Senders
-// publish slots through two independent sets of coalesced notifications.
-// An assignment pins the process until the receiving CPU gives it up.
+// Each CPU owns its registers, FIFO and counters. A remote
+// post transfers a unique assignment. The ordered writer can separately
+// request a control check. The receiving CPU pins both thread and process
+// until it withdraws any change and gives up the assignment.
 struct alignas(64) Cpu {
     Thread *current{};
     vm::Residency *active{};
@@ -20,7 +21,7 @@ struct alignas(64) Cpu {
 
   private:
     unsigned index_{};
-    index::Pressure<max_threads> pressure_;
+    index::Pressure pressure_;
     static Cpu owners_[arch::max_cpus];
     constexpr Cpu() = default;
 
@@ -37,7 +38,7 @@ struct alignas(64) Cpu {
     static unsigned active_count();
     static void sample(abi::Statistics &out);
 
-    static unsigned load_hint(unsigned cpu) {
+    static u64 load_hint(unsigned cpu) {
         const auto &owner = owners_[cpu];
         return owner.pressure_.hint(owner.posted);
     }
@@ -54,13 +55,13 @@ struct alignas(64) Cpu {
 
     // A remote sender may publish an assignment or request a recheck.
     // It has no access to the receiving CPU's FIFO or live registers.
-    static void post(unsigned target, unsigned slot) {
-        if (!owners_[target].posted.post(slot))
+    static void post(unsigned target, Thread &thread) {
+        if (!owners_[target].posted.post(thread))
             panic("duplicate remote assignment");
     }
 
-    static void reconsider(unsigned target, unsigned slot) {
-        if (owners_[target].changes.post(slot)) {
+    static void reconsider(unsigned target, Thread &thread) {
+        if (owners_[target].changes.post(thread)) {
             auto &sender = local();
             if (target != sender.id())
                 sender.notifications |= 1u << target;
@@ -73,33 +74,31 @@ struct alignas(64) Cpu {
         return set;
     }
 
-    index::LocalQueue<max_threads> ready;
+    index::LocalQueue<Thread> ready;
     index::DeadlineQueue timers;
 
     static void cancel_timer(unsigned owner, index::Deadline &timer) {
         owners_[owner].timers.erase(timer);
     }
 
-    index::Signals<max_threads> posted, changes;
+    index::Inbox<Thread> posted;
+    index::Changes<Thread, &Thread::change_links> changes;
     WordCache word_cache;
 
-    void enqueue(unsigned slot) {
-        if (!ready.push(slot))
-            panic("duplicate runnable slot");
+    void enqueue(Thread &thread) {
+        if (!ready.push(thread))
+            panic("duplicate runnable thread");
     }
 
     void admit() {
-        const auto before = ready.count();
-        posted.drain([&](unsigned slot) { enqueue(slot); });
-        if (const auto accepted = ready.count() - before)
+        if (const auto accepted = posted.drain(ready))
             arrive(accepted);
     }
 
     Thread *take() {
         trace::record(trace::Op::schedule, 0, index_, ready.count(), ready.count(),
                       arch::cpu_count());
-        const auto slot = ready.take();
-        return slot == max_threads ? nullptr : &threads[slot];
+        return ready.take();
     }
 
     // A blocking call has committed. A writer for a different process

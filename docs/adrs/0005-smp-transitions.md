@@ -28,9 +28,16 @@ one frame, a wake mask and an action. Resuming live registers after eviction
 requires the root and I/O map. Switching threads also restores the FPU
 and FS base. An idle CPU has no current assignment.
 
-Other CPUs post complete thread slots through a bitmap. A second bitmap
-requests an owner check after a stop or an affinity change. Repeated
-signals coalesce. A sender publishes the slot before checking the idle
+A sender transfers its assignment through a [single-consumer inbox](../../kernel/index/local.hpp).
+A successful compare and exchange links the fully initialized thread.
+Producers never dereference the head they observed. Only the destination
+CPU detaches a batch, completes its forward links in publication order
+and appends it to the FIFO. A thread reuses one pair of links for
+waiting, transfer and the runnable queue. Control requests have their
+own links. The ordered writer coalesces repeated requests and withdraws
+a pending change before an assignment can end.
+
+A sender publishes the thread before checking the idle
 flag in the destination CPU's cache line. A busy target needs no write.
 A parked target needs one successful clear and one wake. Every owner,
 including one leaving ordered control, marks itself idle before its last
@@ -84,7 +91,7 @@ Each CPU owns its count of accepted assignments. Local creation and
 admission of a remote post add one. A departure removes one. Rotation
 and direct local replacement leave the count unchanged. For placement
 only, estimate another CPU's load by adding its published count and
-pending posts, bounded by the thread table size. A concurrent admission
+pending posts in a widened sum. A concurrent admission
 may be counted twice or missed. No lifetime decision uses this hint.
 
 Each CPU owns an intrusive [deadline heap](../../kernel/index/deadlines.hpp).

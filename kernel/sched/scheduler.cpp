@@ -22,7 +22,7 @@ unsigned choose(const Thread &thread, Cpu &local) {
     if (thread.phase == Phase::event && (mask & (1u << local.id())) &&
         Cpu::load_hint(local.id()) <= 1)
         return local.id();
-    if (auto idle = mask & parking.idle())
+    if (auto idle = parking.idle_target(mask))
         return __builtin_ctz(idle);
     auto best = unsigned(__builtin_ctz(mask));
     auto load = Cpu::load_hint(best);
@@ -37,9 +37,8 @@ unsigned choose(const Thread &thread, Cpu &local) {
 }
 
 // Every path publishes exactly one assignment. Once the post succeeds
-// the receiver may immediately reuse the slot and all its links.
+// the receiver may immediately reuse the thread and all its links.
 void publish(Thread &thread, Cpu &local, unsigned target, Assignment assignment) {
-    const auto slot = unsigned(&thread - threads);
     if (thread.cpu != target) {
         thread.cpu = target;
         __atomic_store_n(&thread.queue.cq->thread.cpu, target, __ATOMIC_RELEASE);
@@ -49,10 +48,10 @@ void publish(Thread &thread, Cpu &local, unsigned target, Assignment assignment)
     if (local.id() == target) {
         if (assignment == Assignment::additional)
             local.arrive();
-        local.enqueue(slot);
+        local.enqueue(thread);
         return;
     }
-    Cpu::post(target, slot);
+    Cpu::post(target, thread);
     local.notifications |= parking.claim(target);
 }
 
@@ -63,6 +62,7 @@ void assign(Thread &thread, Cpu &local) {
 void unassign(Thread &thread, Process &process, Cpu &local) {
     if (!thread.assigned)
         panic("missing CPU assignment");
+    local.changes.erase(thread);
     thread.assigned = false;
     if (process.life == Life::stopping) {
         if (!process.departures)
@@ -80,7 +80,7 @@ Resume rotate(arch::Frame *frame, Cpu &local) {
     if (!next)
         return Resume::resume_current(local, *frame);
     save(old, *frame);
-    local.enqueue(&old - threads);
+    local.enqueue(old);
     local.current = next;
     local.switches.add();
     if (next->process == old.process && local.active) {
@@ -94,30 +94,26 @@ Resume rotate(arch::Frame *frame, Cpu &local) {
 // Process stop and affinity changes at the owner. The running thread
 // is handled separately since its live state can still be in registers.
 void reconsider_ready(Cpu &local, TaskGuard &state) {
-    while (local.changes.pending()) {
+    // Reaping a process may drop the writer ticket. Detach only the
+    // current request, then admit any posts published during that gap
+    // before interpreting the shared links as FIFO membership.
+    while (auto *thread = local.changes.take()) {
+        if (thread == local.current)
+            continue;
         local.admit();
-        local.changes.drain([&](unsigned slot) {
-            // A previous callback can reap a process and drop the
-            // scheduler lock. Admit any slots published during that gap.
-            if (!local.ready.contains(slot)) {
-                local.admit();
-                if (!local.ready.contains(slot))
-                    return;
-            }
-            auto &t = threads[slot];
-            auto &p = *t.process;
-            // A ready slot pins its process. Control of other CPUs does
-            // not freeze posters, so protect this owner before moving it.
-            state.cover(Owner{p});
-            if (p.life == Life::running && (t.affinity & (1ull << local.id())))
-                return;
-            local.ready.erase(slot);
-            unassign(t, p, local);
-            if (p.life == Life::running)
-                assign(t, local);
-            else if (!p.departures)
-                p.reclaim(state);
-        });
+        auto &p = *thread->process;
+        // A ready thread pins its process. Control of other CPUs does
+        // not freeze posters, so protect this owner before moving it.
+        state.cover(Owner{p});
+        if (p.life == Life::running && (thread->affinity & (1ull << local.id())))
+            continue;
+        if (!local.ready.erase(*thread))
+            panic("control request without an assignment");
+        unassign(*thread, p, local);
+        if (p.life == Life::running)
+            assign(*thread, local);
+        else if (!p.departures)
+            p.reclaim(state);
     }
 }
 
@@ -145,7 +141,7 @@ Resume parked(Cpu &local) {
 } // namespace
 
 void reconsider(Thread &thread) {
-    Cpu::reconsider(thread.cpu, &thread - threads);
+    Cpu::reconsider(thread.cpu, thread);
 }
 
 void make_ready(Thread &thread) {
@@ -230,7 +226,7 @@ Resume reschedule(Cpu &local, arch::Frame *frame, Process *p, SwitchLocks &locks
     // can drop scheduler state, so recheck the caller after each batch.
     for (;;) {
         if (current && (!runnable(*current, *p, local) ||
-                        (rotation == Rotation::donate && (current->affinity & parking.idle())))) {
+                        (rotation == Rotation::donate && parking.idle_target(current->affinity)))) {
             local.current = nullptr;
             unassign(*current, *p, local);
             if (p->life == Life::stopping) {
@@ -264,7 +260,7 @@ Resume reschedule(Cpu &local, arch::Frame *frame, Process *p, SwitchLocks &locks
         if (rotation == Rotation::keep || !local.ready.count())
             return keep_current(local, *frame, locks);
         save(*current, *frame);
-        local.enqueue(current - threads);
+        local.enqueue(*current);
     }
     auto &next = local.take_ready();
     const auto handoff = dispatch(next, local);
@@ -336,7 +332,7 @@ Resume sched::end_slice(Cpu &local, arch::Frame &frame, SliceEnd cause) {
     const bool expired = !timer || expire_local(local);
     // Donate at most one task per quantum. Only the owner sees its FIFO.
     const bool balance = timer && current && local.ready.count() &&
-                         (__atomic_load_n(&current->affinity, __ATOMIC_ACQUIRE) & parking.idle());
+                         parking.idle_target(__atomic_load_n(&current->affinity, __ATOMIC_ACQUIRE));
     if (!current && expired && !local.ready.count() && park_empty(local))
         return parked(local);
     if (!balance && expired && !local.changes.pending()) {

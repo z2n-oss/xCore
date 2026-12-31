@@ -18,6 +18,8 @@
 #include <cstdlib>
 #include <deque>
 #include <latch>
+#include <memory>
+#include <mutex>
 #include <random>
 #include <set>
 #include <thread>
@@ -102,57 +104,72 @@ template <class Lock> void tickets() {
     require(counter == 1 + 4 * rounds && !lock.busy(), "lost ticket");
 }
 
+struct Node {
+    Links<Node> links, control;
+};
+
+using Controls = Changes<Node, &Node::control>;
+constexpr unsigned queue_items = 521;
+
 // Compare cancellation, rotation and migration with ordinary FIFO operations.
+// Intrusive links belong to exactly one owner. Inspect a FIFO by rotating it.
 void queues() {
-    LocalQueue<slots> ready[cpus];
+    Node nodes[queue_items];
+    LocalQueue<Node> ready[cpus];
     std::deque<unsigned> model[cpus];
-    unsigned owner[slots];
-    std::fill_n(owner, slots, cpus);
+    unsigned owner[queue_items];
+    std::fill_n(owner, queue_items, cpus);
     const auto cancel = [&](unsigned slot) {
         auto &cpu = owner[slot];
         if (cpu == cpus)
             return;
-        require(ready[cpu].erase(slot) && !ready[cpu].erase(slot), "cancel exactly once");
+        auto &node = nodes[slot];
+        require(ready[cpu].erase(node) && !ready[cpu].erase(node), "cancel exactly once");
         require(std::erase(model[cpu], slot) == 1, "missing FIFO entry");
         cpu = cpus;
     };
     const auto move = [&](unsigned slot, unsigned cpu) {
         cancel(slot);
-        require(ready[cpu].push(slot) && !ready[cpu].push(slot), "duplicate admission");
+        auto &node = nodes[slot];
+        require(ready[cpu].push(node) && !ready[cpu].push(node), "duplicate admission");
         model[cpu].push_back(slot);
         owner[slot] = cpu;
     };
     const auto check = [&] {
         for (unsigned cpu = 0; cpu < cpus; ++cpu) {
-            auto copy = ready[cpu];
-            require(copy.count() == model[cpu].size(), "FIFO count");
-            for (unsigned slot = 0; slot < slots; ++slot)
-                require(copy.contains(slot) == (owner[slot] == cpu), "wrong queue owner");
-            for (auto slot : model[cpu])
-                require(copy.first() == slot && copy.take() == slot, "FIFO order");
-            require(!copy.count() && copy.first() == slots && copy.take() == slots, "empty FIFO");
+            auto &queue = ready[cpu];
+            require(queue.count() == model[cpu].size(), "FIFO count");
+            for (auto slot : model[cpu]) {
+                auto &node = nodes[slot];
+                require(owner[slot] == cpu && queue.contains(node), "wrong queue owner");
+                require(queue.first() == &node && queue.take() == &node, "FIFO order");
+                require(!queue.contains(node) && queue.push(node), "rotation");
+            }
+            if (model[cpu].empty())
+                require(!queue.first() && !queue.take(), "empty FIFO");
         }
     };
 
-    for (unsigned slot = 0; slot < slots; ++slot)
+    for (unsigned slot = 0; slot < queue_items; ++slot)
         move(slot, 0);
     check();
     std::minstd_rand random(0x58434f52);
     for (unsigned step = 0; step < 32768; ++step) {
         const unsigned cpu = random() % cpus;
-        const unsigned slot = random() % slots;
+        const unsigned slot = random() % queue_items;
         switch (random() % 4) {
         case 0:
             cancel(slot);
             break;
         case 1: {
             auto &queue = model[cpu];
-            const auto head = ready[cpu].take();
-            require(head == (queue.empty() ? slots : queue.front()), "pick");
-            if (head < slots) {
+            auto *head = ready[cpu].take();
+            require(head == (queue.empty() ? nullptr : &nodes[queue.front()]), "pick");
+            if (head) {
                 queue.pop_front();
-                owner[head] = cpus;
-                move(head, cpu);
+                const auto index = unsigned(head - nodes);
+                owner[index] = cpus;
+                move(index, cpu);
             }
             break;
         }
@@ -163,25 +180,66 @@ void queues() {
             check();
     }
     check();
-    for (unsigned slot = 0; slot < slots; ++slot)
+    for (unsigned slot = 0; slot < queue_items; ++slot)
         cancel(slot);
     check();
 }
 
 void loads() {
-    Pressure<slots> owner;
-    Signals<slots> posted;
+    constexpr unsigned total = 65537;
+    auto nodes = std::make_unique<Node[]>(total);
+    Pressure owner, full;
+    Inbox<Node> posted;
+    LocalQueue<Node> ready;
     require(!owner.depart() && !owner.hint(posted), "empty assignment underflow");
-    for (unsigned i = 0; i < slots; ++i)
-        require(posted.post(i), "fresh remote slot");
-    require(owner.hint(posted) == slots && !owner.depart(), "departed unaccepted post");
-    unsigned accepted = 0;
-    posted.drain([&](unsigned) { ++accepted; });
-    require(owner.arrive(accepted) && !owner.arrive(), "assignment overflow");
-    require(owner.hint(posted) == slots, "lost assignment on admission");
-    for (unsigned i = slots; i; --i)
+    require(full.arrive(~xc::u32{}) && !full.arrive(), "assignment overflow");
+    for (unsigned i = total; i; --i)
+        require(posted.post(nodes[i - 1]) && !posted.post(nodes[i - 1]), "fresh remote post");
+    require(owner.hint(posted) == total && !owner.depart(), "departed unaccepted post");
+    require(full.hint(posted) == xc::u64(~xc::u32{}) + total, "pressure hint overflow");
+    const auto accepted = posted.drain(ready);
+    require(accepted == total && !posted.pending() && owner.arrive(accepted), "admission");
+    require(owner.hint(posted) == total && ready.count() == total, "lost assignment on admission");
+    for (unsigned i = total; i; --i) {
+        require(ready.take() == &nodes[i - 1], "remote FIFO order");
         require(owner.depart() && owner.hint(posted) == i - 1, "wrong owner departure");
-    require(!owner.depart(), "empty owner accepted departure");
+    }
+    require(!ready.take() && !owner.depart(), "empty owner accepted departure");
+}
+
+// Control links stay independent of the remote and local assignment.
+// The ordered owner removes one request before dropping its writer guard.
+void controls() {
+    Node nodes[4];
+    List<Node> waiting;
+    Inbox<Node> posted;
+    LocalQueue<Node> ready;
+    Controls changes;
+    for (auto &node : nodes)
+        waiting.push(node);
+    while (auto *node = waiting.first) {
+        waiting.erase(*node);
+        require(posted.post(*node), "post linked waiter");
+        require(changes.post(*node) && !changes.post(*node), "duplicate control");
+        if (node == &nodes[1])
+            require(posted.drain(ready) == 2, "early admission");
+    }
+    require(changes.pending() && posted.pending(), "missed pending control");
+    require(posted.drain(ready) == 2 && ready.count() == 4, "failed to splice two batches");
+    auto *current = ready.take();
+    require(current == &nodes[0] && changes.erase(*current) && !changes.erase(*current),
+            "current control survived migration");
+    auto *stopped = changes.take();
+    require(stopped == &nodes[1] && ready.erase(*stopped), "stop lost ready assignment");
+    // Reuse the released node immediately, before processing older requests.
+    *stopped = {};
+    require(posted.post(*stopped) && changes.post(*stopped), "recycled assignment");
+    require(changes.erase(nodes[3]) && changes.take() == &nodes[2], "mid-list withdrawal");
+    require(posted.drain(ready) == 1 && changes.take() == stopped && !changes.pending(),
+            "missed reissued request");
+    require(ready.take() == &nodes[2] && ready.take() == &nodes[3] && ready.take() == stopped &&
+                !ready.take() && !changes.take(),
+            "control changed ready order");
 }
 
 void signals() {
@@ -349,17 +407,19 @@ void parking() {
         require(placement.park(cpu, [] { return true; }), "initial park");
         placement.activate(cpu);
     }
-    require(placement.idle() == unrelated, "control path changed a parked peer");
+    require(!placement.idle_target(0) && placement.idle_target(~xc::u32{}) == unrelated,
+            "control path changed a parked peer");
 
-    Signals<slots> posted[owners];
-    Pressure<slots> pressure[owners];
+    Node nodes[senders];
+    Inbox<Node> posted[owners];
+    Pressure pressure[owners];
     unsigned wakes[senders]{};
     Payload messages[senders];
     std::barrier phase(control + 1);
     std::array<std::jthread, control + 1> workers;
     for (unsigned cpu = 0; cpu < workers.size(); ++cpu) {
         workers[cpu] = std::jthread([&, cpu] {
-            LocalQueue<slots> ready;
+            LocalQueue<Node> ready;
             const auto mask = 1u << cpu;
             for (unsigned round = 0; round < rounds; ++round) {
                 // The ordinary scheduling path can now overlap a peer's
@@ -367,12 +427,12 @@ void parking() {
                 if (cpu == control) {
                     phase.arrive_and_wait();
                     for (unsigned i = 0; i < owners; ++i)
-                        require(pressure[i].hint(posted[i]) <= slots, "unbounded placement hint");
+                        require(pressure[i].hint(posted[i]) <= senders, "unbounded placement hint");
                     require(placement.park(cpu, [] { return true; }), "control park");
-                    require(placement.idle() & mask, "lost unrelated park");
+                    require(placement.idle_target(mask | unrelated) == mask, "lost unrelated park");
                     placement.activate(cpu);
                     phase.arrive_and_wait();
-                    require(!(placement.idle() & mask), "restored a cleared idle bit");
+                    require(!placement.idle_target(mask), "restored a cleared idle bit");
                     phase.arrive_and_wait();
                     continue;
                 }
@@ -385,7 +445,7 @@ void parking() {
                     const auto dest = target(sender);
                     phase.arrive_and_wait();
                     messages[sender] = payload(round, cpu, slot);
-                    require(posted[dest].post(slot), "duplicate handoff");
+                    require(posted[dest].post(nodes[sender]), "duplicate handoff");
                     wakes[sender] = placement.claim(dest);
                     phase.arrive_and_wait();
                     phase.arrive_and_wait();
@@ -393,15 +453,7 @@ void parking() {
                 }
 
                 const auto admit = [&] {
-                    const auto before = ready.count();
-                    posted[cpu].drain([&](unsigned slot) {
-                        const auto sender = slot - first;
-                        require(sender < senders && target(sender) == cpu && ready.push(slot),
-                                "wrong owner or duplicate slot");
-                        require(messages[sender] == payload(round, sender + owners, slot),
-                                "incomplete handoff");
-                    });
-                    require(pressure[cpu].arrive(ready.count() - before), "admission overflow");
+                    require(pressure[cpu].arrive(posted[cpu].drain(ready)), "admission overflow");
                 };
                 const auto park = [&] {
                     (void)placement.park(cpu, [&] {
@@ -436,13 +488,18 @@ void parking() {
                         "lost or extra IPI");
                 require(order != 0 || notifications == 1, "parked owner missed wake");
                 require(order != 1 || !notifications, "wake before park");
-                require((placement.idle() & (mask | unrelated)) == unrelated, "stale idle bit");
+                require(placement.idle_target(mask | unrelated) == unrelated, "stale idle bit");
                 require(pressure[cpu].hint(posted[cpu]) == senders / owners, "wrong total");
                 admit();
                 require(ready.count() == senders / owners && !posted[cpu].pending(),
                         "missing handoff");
                 while (ready.count()) {
-                    require(ready.take() != slots, "undispatched handoff");
+                    auto *node = ready.take();
+                    require(node, "undispatched handoff");
+                    const auto sender = unsigned(node - nodes);
+                    require(sender < senders && target(sender) == cpu, "wrong owner");
+                    require(messages[sender] == payload(round, sender + owners, first + sender),
+                            "incomplete handoff");
                     require(pressure[cpu].depart(), "departure underflow");
                 }
                 require(!pressure[cpu].hint(posted[cpu]), "stale assignment");
@@ -525,17 +582,16 @@ void replacement() {
     auto *caller = &threads[0];
     cpu.current = caller;
     cpu.arrive(2);
-    cpu.enqueue(1);
+    cpu.enqueue(threads[1]);
     require(!cpu.changes.pending(), "unexpected initial control");
-    require(cpu.changes.post(1), "control post");
-    cpu.enqueue(2);
+    require(cpu.changes.post(threads[1]), "control post");
+    cpu.enqueue(threads[2]);
     require(!cpu.dispatch_after_wait() && !cpu.current && cpu.ready.count() == 2 &&
                 cpu.switches.read() == 0 && Cpu::load_hint(0) == 2,
             "replacement passed pending control");
-    cpu.changes.drain([&](unsigned slot) {
-        require(slot == 1 && cpu.ready.erase(slot), "missing stopped assignment");
-        cpu.depart();
-    });
+    auto *stopped = cpu.changes.take();
+    require(stopped == &threads[1] && cpu.ready.erase(*stopped), "missing stopped assignment");
+    cpu.depart();
     require(cpu.dispatch_after_wait() == &threads[2] && cpu.switches.read() == 1 &&
                 !cpu.ready.count() && Cpu::load_hint(0) == 1,
             "lost replacement after stop");
@@ -605,9 +661,12 @@ void ordered_bucket() {
 
 void publication() {
     constexpr unsigned producers = 8, rounds = 256;
-    Signals<slots> posted, changes;
-    LocalQueue<slots> ready;
-    Payload messages[slots];
+    Node nodes[queue_items];
+    Inbox<Node> posted;
+    Controls changes;
+    std::mutex writer;
+    LocalQueue<Node> ready;
+    Payload messages[queue_items];
     std::barrier boundary(producers + 1);
     std::atomic<unsigned> finished{};
     unsigned fresh[producers]{};
@@ -617,14 +676,18 @@ void publication() {
             senders[id] = std::jthread([&, id] {
                 for (unsigned round = 0; round < rounds; ++round) {
                     boundary.arrive_and_wait();
-                    // Rotate the sender of every slot on each reuse.
-                    for (unsigned slot = (id + round) % producers; slot < slots;
+                    // Rotate the sender of every node on each reuse.
+                    for (unsigned slot = (id + round) % producers; slot < queue_items;
                          slot += producers) {
                         messages[slot] = payload(round, id, slot);
-                        require(posted.post(slot), "slot reused before consumption");
+                        require(posted.post(nodes[slot]), "node reused before consumption");
                     }
-                    fresh[id] += changes.post(63);
-                    fresh[id] += changes.post(64);
+                    {
+                        // Writers serialize all control changes in the kernel.
+                        std::lock_guard guard(writer);
+                        fresh[id] += changes.post(nodes[63]);
+                        fresh[id] += changes.post(nodes[64]);
+                    }
                     finished.fetch_add(1, std::memory_order_relaxed);
                     boundary.arrive_and_wait();
                 }
@@ -632,40 +695,86 @@ void publication() {
         }
 
         for (unsigned round = 0; round < rounds; ++round) {
-            const auto admit = [&](unsigned slot) {
-                require(slot < slots && ready.push(slot), "duplicate remote assignment");
-                const auto id = (slot + producers - round % producers) % producers;
-                require(messages[slot] == payload(round, id, slot), "partial or stale payload");
+            LocalQueue<Node> accepted;
+            unsigned last[producers]{};
+            const auto admit = [&] {
+                posted.drain(accepted);
+                while (auto *node = accepted.take()) {
+                    const auto slot = unsigned(node - nodes);
+                    require(slot < queue_items && ready.push(*node), "duplicate remote assignment");
+                    const auto id = (slot + producers - round % producers) % producers;
+                    require(messages[slot] == payload(round, id, slot), "partial or stale payload");
+                    require(last[id] < slot + 1, "out of producer order");
+                    last[id] = slot + 1;
+                }
             };
             finished.store(0, std::memory_order_relaxed);
             boundary.arrive_and_wait();
             // The relaxed counter only bounds the drain loop. Publication
-            // of ordinary payload bytes depends on Signals itself.
+            // of ordinary payload bytes depends on the inbox itself.
             while (finished.load(std::memory_order_relaxed) != producers) {
-                posted.drain(admit);
+                admit();
                 std::this_thread::yield();
             }
-            posted.drain(admit);
+            admit();
             boundary.arrive_and_wait();
-            // A racing post can belong to the next drain. Every sender
-            // is now done and must wait for us before recycling its slots.
-            posted.drain(admit);
-            require(!posted.pending() && ready.count() == slots, "lost remote assignment");
-            changes.drain([&](unsigned slot) {
-                require((slot == 63 || slot == 64) && ready.erase(slot), "change before admission");
-            });
-            require(!changes.pending() && ready.count() == slots - 2, "missed coalesced change");
-            for (unsigned n = 0; n < slots - 2; ++n) {
-                const auto slot = ready.take();
-                require(slot < slots && slot != 63 && slot != 64, "dispatched a cancelled slot");
+            admit();
+            require(!posted.pending() && ready.count() == queue_items, "lost remote assignment");
+            while (auto *node = changes.take())
+                require((node == &nodes[63] || node == &nodes[64]) && ready.erase(*node),
+                        "change before admission");
+            require(!changes.pending() && ready.count() == queue_items - 2,
+                    "missed coalesced change");
+            for (unsigned n = 0; n < queue_items - 2; ++n) {
+                auto *node = ready.take();
+                require(node && node != &nodes[63] && node != &nodes[64],
+                        "dispatched cancelled node");
             }
-            require(!ready.count() && ready.take() == slots, "stale assignment");
+            require(!ready.count() && !ready.take(), "stale assignment");
         }
     }
     unsigned total = 0;
     for (auto count : fresh)
         total += count;
-    require(total == 2 * rounds, "multiple senders claimed one change");
+    require(total == 2 * rounds, "multiple senders claimed one control");
+}
+
+// A sender can be delayed in CAS while the destination consumes and
+// republishes a different node at the very same address. Recycle each
+// address independently without a common barrier between generations.
+void reuse() {
+    constexpr unsigned producers = 4, rounds = 1024;
+    Node nodes[producers];
+    unsigned received[producers]{};
+    std::atomic<unsigned> returned[producers]{};
+    Payload messages[producers];
+    Inbox<Node> posted;
+    LocalQueue<Node> ready;
+    std::array<std::jthread, producers> senders;
+    for (unsigned id = 0; id < producers; ++id)
+        senders[id] = std::jthread([&, id] {
+            for (unsigned round = 0; round < rounds; ++round) {
+                while (returned[id].load(std::memory_order_acquire) != round)
+                    std::this_thread::yield();
+                nodes[id] = {};
+                messages[id] = payload(round, id, id);
+                require(posted.post(nodes[id]), "premature reuse");
+            }
+        });
+    for (unsigned left = producers * rounds; left;) {
+        if (!posted.drain(ready)) {
+            std::this_thread::yield();
+            continue;
+        }
+        while (auto *node = ready.take()) {
+            const auto id = unsigned(node - nodes);
+            require(id < producers && messages[id] == payload(received[id], id, id),
+                    "recycled alias or stale generation");
+            returned[id].store(++received[id], std::memory_order_release);
+            --left;
+        }
+    }
+    require(!posted.pending() && !posted.count_hint(), "lost reclaimed assignment");
 }
 } // namespace
 
@@ -674,6 +783,7 @@ int main() {
     tickets<kernel::BlockingLock>();
     queues();
     loads();
+    controls();
     signals();
     deadlines();
     remote_timers();
@@ -682,6 +792,7 @@ int main() {
     ordered_bucket();
     replacement();
     publication();
+    reuse();
     parking();
     std::puts("CPU-local scheduler checks passed");
 }

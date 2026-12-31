@@ -19,7 +19,7 @@ struct alignas(64) Thread {
     Process *process;
     Waiters *wait_queue;
     Process *waiting_for;
-    index::Links<Thread> links;
+    index::Links<Thread> links; // A waiter, a pending CPU post or a ready entry.
     u64 word_pa;
     u64 word_va;
 
@@ -33,6 +33,7 @@ struct alignas(64) Thread {
     arch::Frame frame;
     arch::Fpu fpu;
     Queue queue;
+    index::Links<Thread> change_links; // Ordered stop and affinity requests.
     index::Deadline timer;
 
     void detach();

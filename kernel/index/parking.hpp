@@ -16,12 +16,14 @@ template <unsigned N> class Parking {
   public:
     bool parked(unsigned cpu) const { return __atomic_load_n(&cells_[cpu].idle, __ATOMIC_SEQ_CST); }
 
-    // Advisory only. A sender owes an IPI based solely on claim().
-    xc::u32 idle() const {
-        xc::u32 mask = 0;
-        for (unsigned i = 0; i < N; ++i)
-            mask |= xc::u32(parked(i)) << i;
-        return mask;
+    // Advisory only. Inspect eligible CPUs in placement order and stop
+    // at the first parked owner. Only claim() can create an IPI debt.
+    xc::u32 idle_target(xc::u32 eligible) const {
+        eligible &= xc::u32((1ull << N) - 1);
+        for (; eligible; eligible &= eligible - 1)
+            if (parked(__builtin_ctz(eligible)))
+                return eligible & -eligible;
+        return 0;
     }
 
     [[nodiscard]] xc::u32 claim(unsigned target) {

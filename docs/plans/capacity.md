@@ -111,6 +111,8 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.3 deadlines** A CPU now owns an intrusive heap of active timers. The host test covers 4,097 nodes and a second cross-CPU test checks remote removal, migration and immediate reuse. KVM requests, SMP and services passed. The host replay identified higher local costs than the historical tournament. The [study](../benchmarks/coordination/capacity/README.md#active-timers) records the outstanding comparison.
 
+**P0.3 runnable queues** The runnable FIFO and remote inbox now share an intrusive hook. A separate hook tracks ordered control requests. Publication never dereferences a sampled head. Control consumes the inbox before touching the FIFO and withdraws a request before releasing its assignment. Tests exercise 521 nodes, duplicate requests, concurrent posting, parking, cancellation, migration and reordering. The local contracts passed TSan, ASan, UBSan and leak checking. Five KVM suites passed including SMP and foreground cancellation.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -119,4 +121,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes intrusive runnable threads, local notification lists and independent thread storage.
+Next work includes per-thread delivery storage, word wait cancellation and object-backed lifecycle queues.
