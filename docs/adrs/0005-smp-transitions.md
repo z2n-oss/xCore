@@ -19,6 +19,15 @@ preemption can choose the next thread without acquiring shared state.
 Siblings can keep their current root and I/O map. A change to a device
 lease forces all residents to reload that map.
 
+Keep the [CPU array](../../kernel/sched/cpu.hpp) private. Other CPUs can
+publish a complete assignment, request a recheck or sample counters.
+Only the owner selects a thread. Its current slot pins the selection while
+the [return path](../../kernel/sched/context.hpp) drops guards, notifies
+peers and waits for the destination VM lock if needed. A return carries
+one frame, a wake mask and an action. Resuming live registers after eviction
+requires the root and I/O map. Switching threads also restores the FPU
+and FS base. An idle CPU has no current assignment.
+
 Other CPUs post complete thread slots through a bitmap. A second bitmap
 requests an owner check after a stop or an affinity change. Repeated
 signals coalesce. Only the owner edits its FIFO. A sender publishes work

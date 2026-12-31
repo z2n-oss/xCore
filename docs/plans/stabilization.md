@@ -168,7 +168,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | K2 | Separated the process endpoint and device state. The target layout remains 5,376 bytes per process and 1,744 per thread. Compiled 43 kernel headers alone, with zero cycles across 65 project headers. Release KVM and TCG passed 18/18 each. IPC, ownership and local scheduling passed TSan, ASan, UBSan and leak checks. IPC passed six TSan runs and four more with the added endpoint reset assertion. |
 | Host checks | After K2, xmake lint passed all 122 entries. The optional Python layout check passed on 75 headers and 251 links. A temporary fixture confirmed detection of a cycle and direct and transitive dependencies on private owners. |
 | K3 CPU state | The private CPU array admits only owner access, remote posts, change signals and sampling. Shared the single-writer counter with VM. KVM passed 18/18, then the eight-CPU test passed again after removing a duplicate owner read. The layout check passed with 78 headers. |
+| K3 context | Moved FPU, TLS, I/O and VM activation into the machine return module. Replaced the duplicated selection and flags with a 16-byte disposition pinned by the local current slot. Both KVM and TCG passed 18/18. The header check passed and the kernel has no undefined symbols. |
 
 ## Agent handoff
 
-K3 continues with an explicit return disposition, one TLS owner, machine-state save and activation, and root eviction before retirement.
+Unify runnable publication for ordered placement, bounded transfers and timeouts. Make the lock boundary explicit before extracting timer and address waits.

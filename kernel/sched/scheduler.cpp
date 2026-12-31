@@ -3,7 +3,7 @@
 #include "clock.hpp"
 #include "scheduler.hpp"
 #include "device/device.hpp"
-#include "diag/stats.hpp"
+#include "context.hpp"
 #include "ipc/route.hpp"
 #include "task/process.hpp"
 #include "task/syscall.hpp"
@@ -21,50 +21,6 @@ struct Placement : index::Parking, index::Loads<arch::max_cpus> {
 } placement;
 
 constinit WordBucket words[Word::buckets];
-
-u32 user_peak;
-
-void deactivate(Cpu &local) {
-    auto *active = __atomic_load_n(&local.active, __ATOMIC_RELAXED);
-    if (!active)
-        return;
-    arch::switch_root(vm::kernel_root());
-    __atomic_store_n(&local.active, nullptr, __ATOMIC_RELAXED);
-    active->leave(local.id());
-}
-
-// The destination VM lock protects re-entry. A direct handoff retains
-// the outgoing residency bit until CR3 no longer uses its translations.
-void select_root(Process &p, Cpu &local) {
-    auto *old = __atomic_load_n(&local.active, __ATOMIC_RELAXED);
-    auto &residents = p.space.residents();
-    if (old == &residents)
-        return;
-    arch::switch_root(p.space.root());
-    if (old)
-        old->leave(local.id());
-    residents.enter(local.id());
-    __atomic_store_n(&local.active, &residents, __ATOMIC_RELEASE);
-    if (peak_users() < arch::cpu_count()) {
-        __atomic_fetch_max(&user_peak, Cpu::active_count(), __ATOMIC_RELAXED);
-    }
-}
-
-void restore_thread(Thread &thread, Cpu &local, bool switching) {
-    if (switching)
-        thread.fpu.load();
-    if (switching || local.fs_base != thread.thread_pointer) {
-        local.fs_base = thread.thread_pointer;
-        arch::write_msr(0xc0000100, local.fs_base);
-    }
-}
-
-void activate(Thread &thread, Cpu &local, bool switching = false) {
-    auto &p = *thread.process;
-    restore_thread(thread, local, switching);
-    arch::select_io(p.devices.io);
-    select_root(p, local);
-}
 
 unsigned choose(const Thread &thread, Cpu &local) {
     const auto mask = u32(thread.affinity);
@@ -120,29 +76,6 @@ void unassign(Thread &thread, Process &process, Cpu &local) {
     placement.depart(local.id());
 }
 
-struct Return {
-    arch::Frame *frame{};
-    Thread *selected{};
-    bool switching{};
-    u32 wakes{};
-    bool polling{};
-
-    [[noreturn]] void resume() const {
-        if (wakes)
-            arch::notify_peers(wakes, arch::wake_vector);
-        if (!frame)
-            arch::idle();
-        if (selected) {
-            // No scheduler lock is held while acquiring a VM lock.
-            Guard memory(selected->process->vm_lock);
-            activate(*selected, Cpu::local(), switching);
-        }
-        if (frame->can_sysret())
-            arch::resume_call(frame);
-        arch::resume_user(frame);
-    }
-};
-
 // Local calls have no wait points and never walk user pointers. The active
 // root stays published until the CPU can handle a revocation interrupt.
 bool local_call(arch::Frame &frame, Thread &t, Cpu &local) {
@@ -180,8 +113,8 @@ bool local_call(arch::Frame &frame, Thread &t, Cpu &local) {
             break;
         }
         if (t.thread_pointer != frame.rdi) {
-            t.thread_pointer = local.fs_base = frame.rdi;
-            arch::write_msr(0xc0000100, frame.rdi);
+            t.thread_pointer = frame.rdi;
+            restore_thread(t, local, Registers::live);
         }
         frame.rax = 0;
         break;
@@ -202,15 +135,6 @@ void tick(Cpu &local) {
         local.preemptions.add();
     if (!local.id())
         __atomic_store_n(&clock_page->uptime_ms, now() + arch::tick_ms, __ATOMIC_RELEASE);
-}
-
-void cooperate(Cpu &local) {
-    if (local.active) {
-        if (local.active->evicting())
-            deactivate(local);
-        else
-            local.active->service(local.id());
-    }
 }
 
 // Never wait with a claim or admission slot held. Keep servicing any
@@ -308,28 +232,23 @@ bool expire_local(Cpu &local) {
     return true;
 }
 
-void save(Thread &thread, const arch::Frame &frame) {
-    thread.frame = frame;
-    thread.fpu.save();
-}
-
 // A local rotation changes neither ownership nor the runnable set.
 // No shared lock, remote counter, or CR3 write is needed for siblings.
-Return rotate(arch::Frame *frame, Cpu &local) {
+Resume rotate(arch::Frame *frame, Cpu &local) {
     auto &old = *local.current;
     auto *next = local.take();
     if (!next)
-        return {frame, local.active ? nullptr : &old};
+        return Resume::resume_current(local, *frame);
     save(old, *frame);
     local.enqueue(&old - threads);
     local.current = next;
     local.switches.add();
     if (next->process == old.process && local.active) {
-        restore_thread(*next, local, true);
-        return {&next->frame};
+        restore_thread(*next, local, Registers::saved);
+        return Resume::ready(next->frame);
     }
     deactivate(local);
-    return {&next->frame, next, true};
+    return Resume::switch_to(*next);
 }
 
 // Process stop and affinity changes at the owner. The running thread
@@ -359,45 +278,17 @@ void reconsider_ready(Cpu &local, TaskGuard &state) {
     }
 }
 
-Return dispatch(Thread *next, Cpu &local) {
+Resume dispatch(Thread *next, Cpu &local) {
     local.current = next;
     if (!next) {
         placement.set_idle(1u << local.id(), true);
         arch::select_io({});
-        return {nullptr, nullptr, false, local.collect_wakes()};
+        return Resume::idle(local.collect_wakes());
     }
     local.switches.add();
-    return {&next->frame, next, true, local.collect_wakes()};
+    return Resume::switch_to(*next, local.collect_wakes());
 }
 } // namespace
-
-u32 peak_users() {
-    return __atomic_load_n(&user_peak, __ATOMIC_RELAXED);
-}
-
-void vm::Residency::revoke() {
-    advance();
-    auto pending = readers();
-    if (!pending)
-        return;
-    auto &local = Cpu::local();
-    if (pending & (1u << local.id())) {
-        deactivate(local);
-        pending &= ~(1u << local.id());
-    }
-    if (!pending)
-        return;
-    auto &events = counters.local();
-    events.drains.add();
-    events.drain_targets.add(__builtin_popcount(pending));
-    __atomic_store_n(&evict_, 1, __ATOMIC_RELEASE);
-    arch::notify_peers(pending, arch::tlb_vector);
-    // Re-entry needs the VM lock held by the caller. Departing CPUs
-    // release their bits before waiting for that lock or the scheduler.
-    while (readers())
-        arch::relax();
-    __atomic_store_n(&evict_, 0, __ATOMIC_RELEASE);
-}
 
 void acquire_tasks(TaskGuard &state) {
     // No VM lock is held. Cooperate with a concurrent invalidation even
@@ -465,15 +356,15 @@ void Thread::block(Phase reason, u64 timeout, unsigned bucket) {
 }
 
 [[noreturn]] void enter_scheduler() {
-    Return start;
+    auto &local = Cpu::local();
+    auto start = Resume::idle();
     {
         TaskGuard guard(scheduler_lock);
-        auto &local = Cpu::local();
         reconsider_ready(local, guard);
         local.admit();
         start = dispatch(local.take(), local);
     }
-    start.resume();
+    start.resume(local);
 }
 
 // Publish a complete slot only after detaching its deadline and restoring
@@ -516,7 +407,7 @@ static bool park_empty(Cpu &local) {
     return false;
 }
 
-static Return after_block(Cpu &local, bool replaced, bool poll) {
+static Resume after_block(Cpu &local, bool replaced, bool poll) {
     if (!replaced) {
         placement.depart(local.id());
         local.admit();
@@ -527,7 +418,8 @@ static Return after_block(Cpu &local, bool replaced, bool poll) {
                 deactivate(local);
             }
             // Release every claim and send outgoing wakeups before polling.
-            return {nullptr, nullptr, false, local.collect_wakes(), poll};
+            const auto wakes = local.collect_wakes();
+            return poll ? Resume::poll(wakes) : Resume::idle(wakes);
         }
     }
     auto *next = &local.take_ready();
@@ -536,20 +428,20 @@ static Return after_block(Cpu &local, bool replaced, bool poll) {
     const auto wakes = local.collect_wakes();
     Guard destination;
     if (local.active == &next->process->space.residents()) {
-        restore_thread(*next, local, true);
-        return {&next->frame, nullptr, false, wakes};
+        restore_thread(*next, local, Registers::saved);
+        return Resume::ready(next->frame, wakes);
     }
     if (destination.try_acquire(next->process->vm_lock)) {
-        activate(*next, local, true);
-        return {&next->frame, nullptr, false, wakes};
+        activate(*next, local, Registers::saved);
+        return Resume::ready(next->frame, wakes);
     }
     deactivate(local);
-    return {&next->frame, next, true, wakes};
+    return Resume::switch_to(*next, wakes);
 }
 
-static Result<Return> try_sleep(arch::Frame &frame, Cpu &local) {
+static Result<Resume> try_sleep(arch::Frame &frame, Cpu &local) {
     auto &current = *local.current;
-    return participate(local, [&]() -> Result<Return> {
+    return participate(local, [&]() -> Result<Resume> {
         local.admit();
         auto &process = *current.process;
         if (local.changes.pending() || process.life != Life::running)
@@ -564,11 +456,11 @@ static Result<Return> try_sleep(arch::Frame &frame, Cpu &local) {
 // A word bucket serializes the final value check, insertion, wake and
 // expiry across every alias. The control path drains all claims before
 // cancellation. A wake only needs the word, never the target's VM lock.
-static Result<Return> try_word(arch::Frame &frame, Cpu &local, Guard &memory,
+static Result<Resume> try_word(arch::Frame &frame, Cpu &local, Guard &memory,
                                const Word *resolved = nullptr) {
     auto &caller = *local.current;
     auto &p = *caller.process;
-    return participate(local, [&]() -> Result<Return> {
+    return participate(local, [&]() -> Result<Resume> {
         if (local.changes.pending() || p.life != Life::running ||
             (!resolved && local.active != &p.space.residents()))
             return std::unexpected(Status::unsupported);
@@ -598,7 +490,7 @@ static Result<Return> try_word(arch::Frame &frame, Cpu &local, Guard &memory,
             memory.reset();
             return after_block(local, false, true);
         }
-        return Return{&frame, local.active ? nullptr : &caller, false, local.collect_wakes()};
+        return Resume::resume_current(local, frame, local.collect_wakes());
     });
 }
 
@@ -623,7 +515,7 @@ static i64 ordered_word(const Word &word, Thread &caller, const arch::Frame &fra
     return 0;
 }
 
-static Return transfer(const Exchange &transaction, RouteClaims &claims, arch::Frame &frame,
+static Resume transfer(const Exchange &transaction, RouteClaims &claims, arch::Frame &frame,
                        Cpu &local) {
     auto &current = *local.current;
     if (transaction.block) {
@@ -637,15 +529,15 @@ static Return transfer(const Exchange &transaction, RouteClaims &claims, arch::F
     claims.reset();
     if (!transaction.block) {
         frame.rax = result(transaction.status);
-        return {&frame, local.active ? nullptr : &current, false, local.collect_wakes()};
+        return Resume::resume_current(local, frame, local.collect_wakes());
     }
     return after_block(local, target == local.id(), true);
 }
 
-static Result<Return> try_handoff(PendingBatch &batch, arch::Frame &frame, Cpu &local) {
+static Result<Resume> try_handoff(PendingBatch &batch, arch::Frame &frame, Cpu &local) {
     if (!batch.transferable())
         return std::unexpected(Status::unsupported);
-    return participate(local, [&]() -> Result<Return> {
+    return participate(local, [&]() -> Result<Resume> {
         local.admit();
         if (local.changes.pending())
             return std::unexpected(Status::unsupported);
@@ -657,11 +549,8 @@ static Result<Return> try_handoff(PendingBatch &batch, arch::Frame &frame, Cpu &
     });
 }
 
-static Return transition(arch::Frame *frame) {
-    if (frame->vector == 2)
-        arch::halt();
+static Resume transition(arch::Frame *frame, Cpu &local) {
     const auto address = frame->vector == 14 ? arch::fault_address() : 0;
-    auto &local = Cpu::local();
 
     auto *current = local.current;
     const auto vector = frame->vector;
@@ -671,14 +560,14 @@ static Return transition(arch::Frame *frame) {
             arch::end_interrupt();
             // Re-entry waits only on this root's VM lock. An independent
             // wake IPI still handles stops and ownership transfers.
-            return {frame, current};
+            return current ? Resume::resume_current(local, *frame) : Resume::idle();
         }
         if (local.active)
             local.active->service(local.id());
         arch::end_interrupt();
         // A delayed IPI can also reach the idle loop. Resume by parking
         // again instead of returning past HLT on its kernel stack.
-        return {current ? frame : nullptr};
+        return current ? Resume::ready(*frame) : Resume::idle();
     }
     if (vector == arch::wake_vector) {
         local.admit();
@@ -687,13 +576,13 @@ static Return transition(arch::Frame *frame) {
         if (!local.changes.pending() &&
             (current || (local.ready.count() && !(placement.idle() & (1u << local.id()))))) {
             arch::end_interrupt();
-            return current ? Return{frame} : dispatch(local.take(), local);
+            return current ? Resume::ready(*frame) : dispatch(local.take(), local);
         }
     }
     const bool syscall = current && vector == arch::syscall_vector && frame->rip < vm::user_end &&
                          frame->rsp < vm::user_end;
     if (syscall && local_call(*frame, *current, local))
-        return {frame};
+        return Resume::ready(*frame);
     if (syscall && Call(frame->rax) == Call::sleep && frame->rdi)
         if (auto switched = try_sleep(*frame, local))
             return *switched;
@@ -733,7 +622,7 @@ static Return transition(arch::Frame *frame) {
         if (current)
             return rotate(frame, local);
         if (!local.ready.count())
-            return {};
+            return Resume::idle();
         (void)placement.claim(1u << local.id());
         return dispatch(local.take(), local);
     }
@@ -757,7 +646,7 @@ static Return transition(arch::Frame *frame) {
             const bool waiting = Call(frame->rax) == Call::wait_word;
             if (frame->rdi % sizeof(u32) || (!waiting && !frame->rsi)) {
                 frame->rax = result(Status::invalid);
-                return {frame};
+                return Resume::ready(*frame);
             }
             // A racing private handoff often completes before insertion.
             // Poll a resident translation before taking any claim. With IF
@@ -770,7 +659,7 @@ static Return transition(arch::Frame *frame) {
                         if (!candidate.matches(u32(frame->rsi))) {
                             local.word_early.add();
                             frame->rax = result(Status::conflict);
-                            return {frame};
+                            return Resume::ready(*frame);
                         }
                         arch::relax();
                     }
@@ -812,7 +701,7 @@ static Return transition(arch::Frame *frame) {
                 activate(*current, local);
             // Only re-entry needs the VM lock. An unchanged active root
             // is already counted by every competing invalidation.
-            return {frame, local.active ? nullptr : current, false, wakes};
+            return Resume::resume_current(local, *frame, wakes);
         }
     } else {
         deactivate(local);
@@ -871,7 +760,7 @@ static Return transition(arch::Frame *frame) {
             state.reset();
             if (memory)
                 activate(*current, local);
-            return {frame, local.active ? nullptr : current, false, wakes};
+            return Resume::resume_current(local, *frame, wakes);
         }
         save(*current, *frame);
         local.enqueue(current - threads);
@@ -881,10 +770,10 @@ static Return transition(arch::Frame *frame) {
     if (next && p && next->process == p && (memory || local.active)) {
         state.reset();
         if (memory)
-            activate(*next, local, true);
+            activate(*next, local, Registers::saved);
         else
-            restore_thread(*next, local, true);
-        return {handoff.frame, nullptr, false, handoff.wakes};
+            restore_thread(*next, local, Registers::saved);
+        return handoff.activated();
     }
     if (next && local.active) {
         Guard destination;
@@ -894,8 +783,8 @@ static Return transition(arch::Frame *frame) {
             select_root(*next->process, local);
             memory.reset();
             state.reset();
-            activate(*next, local, true);
-            return {handoff.frame, nullptr, false, handoff.wakes};
+            activate(*next, local, Registers::saved);
+            return handoff.activated();
         }
     }
     deactivate(local);
@@ -905,7 +794,7 @@ static Return transition(arch::Frame *frame) {
 // Keep only the root residency during this short poll. No running
 // thread, admission flag or object claim survives here. A revocation
 // can drain the root even with local interrupts masked.
-static Return await_post(Cpu &local) {
+static Resume await_post(Cpu &local) {
     local.polls.add();
     constexpr unsigned poll_limit = 256;
     for (unsigned i = 0; i < poll_limit && !local.posted.pending(); ++i) {
@@ -918,7 +807,7 @@ static Return await_post(Cpu &local) {
         if (park_empty(local)) {
             arch::select_io({});
             deactivate(local);
-            return {};
+            return Resume::idle();
         }
     } else {
         local.hits.add();
@@ -928,8 +817,8 @@ static Return await_post(Cpu &local) {
         auto next = dispatch(&thread, local);
         if (local.active == &thread.process->space.residents()) {
             local.root_reuses.add();
-            restore_thread(thread, local, true);
-            return {next.frame, nullptr, false, next.wakes};
+            restore_thread(thread, local, Registers::saved);
+            return next.activated();
         }
         deactivate(local);
         return next;
@@ -942,12 +831,14 @@ static Return await_post(Cpu &local) {
 }
 
 extern "C" [[noreturn]] void handle_trap(arch::Frame *frame) {
-    auto result = transition(frame);
-    if (result.polling) {
-        if (result.wakes)
-            arch::notify_peers(result.wakes, arch::wake_vector);
-        result = await_post(Cpu::local());
+    if (frame->vector == 2)
+        arch::halt();
+    auto &local = Cpu::local();
+    auto result = transition(frame, local);
+    if (result.polling()) {
+        result.notify();
+        result = await_post(local);
     }
-    result.resume();
+    result.resume(local);
 }
 } // namespace kernel

@@ -1,0 +1,62 @@
+#pragma once
+#include "cpu.hpp"
+
+namespace kernel::sched {
+// A return can reuse live FPU and TLS state or restore a saved register file.
+enum class Registers : u8 { live, saved };
+
+inline void save(Thread &thread, const arch::Frame &frame) {
+    thread.frame = frame;
+    thread.fpu.save();
+}
+
+void deactivate(Cpu &local);
+void select_root(Process &process, Cpu &local);
+void restore_thread(Thread &thread, Cpu &local, Registers registers);
+void activate(Thread &thread, Cpu &local, Registers registers = Registers::live);
+void cooperate(Cpu &local);
+
+// The current assignment pins the selected thread across the final VM
+// acquisition. Its identity has a single owner, Cpu::current.
+class [[nodiscard]] Resume {
+    enum class Action : u32 { ready, reenter, switch_thread, idle, poll };
+
+    arch::Frame *frame_;
+    Action action_;
+    u32 wakes_;
+
+    constexpr Resume(arch::Frame *frame, Action action, u32 wakes)
+        : frame_(frame), action_(action), wakes_(wakes) {}
+
+  public:
+    static Resume ready(arch::Frame &frame, u32 wakes = 0) {
+        return {&frame, Action::ready, wakes};
+    }
+
+    static Resume resume_current(Cpu &local, arch::Frame &frame, u32 wakes = 0) {
+        return {&frame, local.active ? Action::ready : Action::reenter, wakes};
+    }
+
+    static Resume switch_to(Thread &thread, u32 wakes = 0) {
+        return {&thread.frame, Action::switch_thread, wakes};
+    }
+
+    static Resume idle(u32 wakes = 0) { return {nullptr, Action::idle, wakes}; }
+
+    static Resume poll(u32 wakes) { return {nullptr, Action::poll, wakes}; }
+
+    // A protected early activation has already loaded this assignment.
+    Resume activated() const { return ready(*frame_, wakes_); }
+
+    bool polling() const { return action_ == Action::poll; }
+
+    void notify() const {
+        if (wakes_)
+            arch::notify_peers(wakes_, arch::wake_vector);
+    }
+
+    [[noreturn]] void resume(Cpu &local) const;
+};
+
+static_assert(sizeof(Resume) == 2 * sizeof(u64));
+} // namespace kernel::sched

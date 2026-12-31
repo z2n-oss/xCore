@@ -124,7 +124,7 @@ for _, name in ipairs({"kernel", "profile-kernel", "locks-kernel"}) do
                   "kernel/task/loader.cpp", "kernel/task/process.cpp", "kernel/vm/frames.cpp",
                   "kernel/diag/contention.cpp", "kernel/diag/trace.cpp", "kernel/vm/residency.cpp",
                   "kernel/vm/vm.cpp", "kernel/sched/scheduler.cpp", "kernel/sched/cpu.cpp",
-                  "kernel/vm/tables.cpp",
+                  "kernel/sched/context.cpp", "kernel/vm/tables.cpp",
                   "kernel/task/syscall.cpp", "kernel/vm/region.cpp", "kernel/cap/objects.cpp",
                   "kernel/ipc/ipc.cpp", "kernel/arch/x86_64/acpi.cpp",
                   "kernel/arch/x86_64/platform.cpp", "kernel/arch/x86_64/log.cpp",
