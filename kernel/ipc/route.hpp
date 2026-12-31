@@ -20,10 +20,36 @@ struct RouteClaims {
     }
 };
 
+// Completion availability takes precedence over a partial submission.
+// A wait timeout leaves previously accepted requests outstanding.
+enum class EventAction : u8 { complete, block, busy, timeout };
+
+struct EventWait {
+    bool requested;
+    u64 timeout;
+
+    constexpr EventAction decide(bool ready, bool partial = false) const {
+        if (ready)
+            return EventAction::complete;
+        if (partial)
+            return EventAction::busy;
+        if (!requested)
+            return EventAction::complete;
+        return timeout ? EventAction::block : EventAction::timeout;
+    }
+};
+
+constexpr Status status_of(EventAction action) {
+    if (action == EventAction::busy)
+        return Status::busy;
+    if (action == EventAction::timeout)
+        return Status::timeout;
+    return Status::ok;
+}
+
 struct Exchange {
-    Thread *wake{};
-    bool block{};
-    Status status{Status::ok};
+    Thread *wake;
+    EventAction action;
 };
 
 enum class BatchKind : u8 { ordered, requests, grants, replies };
@@ -41,12 +67,13 @@ class PendingBatch {
 
     bool transferable() const { return !count_ || kind_ != BatchKind::ordered; }
 
-    [[nodiscard]] Result<Exchange> try_route(RouteClaims &claims, bool wait, u64 timeout);
-    i64 enter(bool wait, u64 timeout, TaskGuard &state);
+    [[nodiscard]] Result<Exchange> try_route(RouteClaims &claims, EventWait wait);
+    [[nodiscard]] Status enter(EventWait wait, TaskGuard &state);
 };
 
 void pump(Process &process);
-i64 respond(Process &server, u64 token, Status status, const abi::Message &message);
+[[nodiscard]] Status respond(Process &server, u64 token, Status status,
+                             const abi::Message &message);
 void disconnect(Process &process, vm::RetiredRegions &retired);
 void abandon(Thread &thread, vm::RetiredRegions &retired);
 } // namespace kernel

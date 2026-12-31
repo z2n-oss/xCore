@@ -5,7 +5,6 @@
 #include "device/device.hpp"
 #include "diag/stats.hpp"
 #include "task/process.hpp"
-#include "task/syscall.hpp"
 #include "task/thread.hpp"
 #include <xc/memory.hpp>
 
@@ -485,7 +484,7 @@ PendingBatch::PendingBatch(Thread &thread) : caller_(thread) {
     kind_ = batch.classify(count_);
 }
 
-Result<Exchange> PendingBatch::try_route(RouteClaims &claims, bool wait, u64 timeout) {
+Result<Exchange> PendingBatch::try_route(RouteClaims &claims, EventWait wait) {
     auto &p = *caller_.process;
     // The coordinator owns device and lifecycle delivery. Other mailboxes
     // can accept and drain queued requests under their process claims.
@@ -493,13 +492,13 @@ Result<Exchange> PendingBatch::try_route(RouteClaims &claims, bool wait, u64 tim
         p.devices.interrupts || p.endpoint.notifications)
         return std::unexpected(Status::unsupported);
     auto &q = caller_.queue;
-    Exchange transaction;
+    Thread *wake = nullptr;
     if (count_) {
         auto peer = route_batch(caller_, items_, count_, kind_, &claims);
         if (!peer)
             return std::unexpected(peer.error());
         ++local().routed;
-        transaction.wake = *peer;
+        wake = *peer;
         __atomic_store_n(&q.cq->submitted, head_ + count_, __ATOMIC_RELEASE);
     } else {
         if (!claims.server.try_acquire(p.endpoint.lock))
@@ -509,29 +508,23 @@ Result<Exchange> PendingBatch::try_route(RouteClaims &claims, bool wait, u64 tim
     }
     if (p.endpoint.pending())
         fill(caller_);
-    if (wait && q.cq->tail == q.consumed) {
-        if (timeout)
-            transaction.block = true;
-        else
-            transaction.status = Status::timeout;
-    }
-    return transaction;
+    return Exchange{wake, wait.decide(q.cq->tail != q.consumed)};
 }
 
-i64 PendingBatch::enter(bool wait, u64 timeout, TaskGuard &state) {
+Status PendingBatch::enter(EventWait wait, TaskGuard &state) {
     auto &thread = caller_;
     auto &q = thread.queue;
     const auto *items = items_;
     const auto head = head_, count = count_;
     if (count > depth)
-        return result(Status::invalid);
+        return Status::invalid;
     acquire_tasks(state);
     if (thread.process->life != Life::running)
-        return result(Status::cancelled);
+        return Status::cancelled;
     if (count)
         ++local().ordered;
     if (!q.refresh())
-        return result(Status::invalid);
+        return Status::invalid;
 
     // A request reserves a credit for its reply. A queued reply needs a
     // credit only on rejection. Advance the shared cursor once per batch.
@@ -546,10 +539,9 @@ i64 PendingBatch::enter(bool wait, u64 timeout, TaskGuard &state) {
     while (consumed < count && q.room()) {
         const auto &sqe = items[consumed++];
         if (sqe.action == SubmissionKind::reply) {
-            const auto status =
-                valid_reply(sqe)
-                    ? Status(respond(*thread.process, sqe.token, sqe.status, sqe.message))
-                    : Status::invalid;
+            const auto status = valid_reply(sqe)
+                                    ? respond(*thread.process, sqe.token, sqe.status, sqe.message)
+                                    : Status::invalid;
             if (status != Status::ok)
                 Publication(q).publish([&](Event &event) {
                     event = {};
@@ -568,27 +560,21 @@ i64 PendingBatch::enter(bool wait, u64 timeout, TaskGuard &state) {
     if (consumed)
         __atomic_store_n(&q.cq->submitted, head + consumed, __ATOMIC_RELEASE);
     fill(thread);
-    if (q.cq->tail != q.consumed)
-        return 0;
-    if (consumed != count)
-        return result(Status::busy);
-    if (!wait)
-        return 0;
-    if (!timeout)
-        return result(Status::timeout);
-    thread.block(Phase::event, timeout);
-    return 0;
+    const auto action = wait.decide(q.cq->tail != q.consumed, consumed != count);
+    if (action == EventAction::block)
+        thread.block(Phase::event, wait.timeout);
+    return status_of(action);
 }
 
-i64 respond(Process &server, u64 token, Status status, const Message &message) {
+Status respond(Process &server, u64 token, Status status, const Message &message) {
     auto *r = request(token);
     if (!r || r->delivery || r->target != &server)
-        return result(Status::denied);
+        return Status::denied;
     if (message.length > max_text)
-        return result(Status::invalid);
+        return Status::invalid;
     complete(*r, status, message);
     ++local().replied;
-    return 0;
+    return Status::ok;
 }
 
 void abandon(Thread &thread, RetiredRegions &retired) {

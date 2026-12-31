@@ -90,10 +90,11 @@ bool local_call(arch::Frame &frame, Thread &t, Cpu &local) {
             __atomic_load_n(&q.sq->consumed, __ATOMIC_ACQUIRE) != q.consumed ||
             t.process->endpoint.pending())
             return false;
-        const bool empty = __atomic_load_n(&q.cq->tail, __ATOMIC_ACQUIRE) == q.consumed;
-        if (empty && frame.rdi && frame.rsi)
+        const bool ready = __atomic_load_n(&q.cq->tail, __ATOMIC_ACQUIRE) != q.consumed;
+        const auto action = EventWait{frame.rdi != 0, frame.rsi}.decide(ready);
+        if (action == EventAction::block)
             return false;
-        frame.rax = empty && frame.rdi ? result(Status::timeout) : 0;
+        frame.rax = result(status_of(action));
         break;
     }
     case Call::self:
@@ -277,20 +278,20 @@ Resume sched::after_block(Cpu &local, Assignment assignment, Idle idle) {
 static Resume transfer(const Exchange &transaction, RouteClaims &claims, arch::Frame &frame,
                        Cpu &local) {
     auto &current = *local.current;
-    if (transaction.block) {
+    const bool block = transaction.action == EventAction::block;
+    if (block) {
         save(current, frame);
         current.block(Phase::event, frame.rsi);
         current.assigned = false;
     }
     auto assignment = Assignment::additional;
     if (transaction.wake)
-        assignment =
-            resume_peer(*transaction.wake, local,
-                        transaction.block ? Assignment::replace_local : Assignment::additional);
+        assignment = resume_peer(*transaction.wake, local,
+                                 block ? Assignment::replace_local : Assignment::additional);
     // No shared mailbox or blocked thread is touched below this point.
     claims.reset();
-    if (!transaction.block) {
-        frame.rax = result(transaction.status);
+    if (!block) {
+        frame.rax = result(status_of(transaction.action));
         return Resume::resume_current(local, frame, local.collect_wakes());
     }
     return after_block(local, assignment, Idle::poll);
@@ -304,7 +305,7 @@ static Result<Resume> try_handoff(PendingBatch &batch, arch::Frame &frame, Cpu &
         if (local.changes.pending())
             return std::unexpected(Status::unsupported);
         RouteClaims claims;
-        auto transaction = batch.try_route(claims, frame.rdi != 0, frame.rsi);
+        auto transaction = batch.try_route(claims, {frame.rdi != 0, frame.rsi});
         if (!transaction)
             return std::unexpected(transaction.error());
         return transfer(*transaction, claims, frame, local);
@@ -502,7 +503,7 @@ static Resume transition(arch::Frame *frame, Cpu &local) {
             PendingBatch batch(*current);
             if (auto switched = try_handoff(batch, *frame, local))
                 return *switched;
-            frame->rax = batch.enter(frame->rdi != 0, frame->rsi, state);
+            frame->rax = result(batch.enter({frame->rdi != 0, frame->rsi}, state));
         } else if (!syscall || !handle_control(*current, *frame, state)) {
             // Queue once and service shootdowns while waiting. A full
             // eviction still drops the root before acknowledging.

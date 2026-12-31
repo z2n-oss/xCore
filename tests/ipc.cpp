@@ -26,6 +26,12 @@ namespace {
 using namespace kernel;
 using namespace xc::abi;
 
+static_assert(EventWait{true, 0}.decide(true, true) == EventAction::complete);
+static_assert(EventWait{true, forever}.decide(false, true) == EventAction::busy);
+static_assert(EventWait{true, 0}.decide(false) == EventAction::timeout);
+static_assert(EventWait{false, 1}.decide(false) == EventAction::complete);
+static_assert(EventWait{true, 1}.decide(false) == EventAction::block);
+
 static_assert([] {
     constexpr HandleInfo sample{
         {Object::interrupt, 0xfedcba98, 0x89abcdef}, Rights::use | Rights::transfer, 0xf0004321};
@@ -171,9 +177,9 @@ void Thread::unblock(i64 value) {
 } // namespace kernel
 
 namespace {
-i64 enter(Thread &thread, bool wait, u64 timeout) {
+Status enter(Thread &thread, bool wait, u64 timeout) {
     TaskGuard state;
-    return PendingBatch(thread).enter(wait, timeout, state);
+    return PendingBatch(thread).enter({wait, timeout}, state);
 }
 
 void abandon(Thread &thread) {
@@ -271,10 +277,10 @@ struct ThreadRings {
     // Inject malformed user data before the kernel reads the submission.
     Submission &last_submission() { return sq.entries[(sq.tail - 1) % depth]; }
 
-    void flush() { require(enter(thread, false, 0) == 0, "flush rings"); }
+    void flush() { require(enter(thread, false, 0) == Status::ok, "flush rings"); }
 
     void wait(u64 timeout = forever) {
-        require(enter(thread, true, timeout) == 0 && thread.phase == Phase::event &&
+        require(enter(thread, true, timeout) == Status::ok && thread.phase == Phase::event &&
                     waits[&thread - threads] == timeout,
                 "wait did not block");
     }
@@ -329,11 +335,11 @@ void service_pressure() {
             return rx.loop.post_reply(token, status, message);
         }
 
-        Status flush() { return Status(enter(rx.thread, false, 0)); }
+        Status flush() { return enter(rx.thread, false, 0); }
 
         Status immediate(u64 token, Status status, const Message &message) {
             ++direct;
-            return Status(respond(*rx.thread.process, token, status, message));
+            return respond(*rx.thread.process, token, status, message);
         }
 
         u64 now() const { return time; }
@@ -417,14 +423,15 @@ void direct_delivery() {
             "incorrect memory grant");
     require(c.client.close(c.memory) == Status::ok && Region::count() == 1,
             "sender closed receiver's reference");
-    require(respond(c.client, request.token, Status::ok, {}) == result(Status::denied),
+    require(respond(c.client, request.token, Status::ok, {}) == Status::denied,
             "wrong process replied");
-    require(respond(c.server, request.token, Status::ok, oversized) == result(Status::invalid),
+    require(respond(c.server, request.token, Status::ok, oversized) == Status::invalid,
             "oversized reply accepted");
     require(collect_stats().in_flight == 1 && tx.thread.phase == Phase::event,
             "rejection consumed token");
-    require(respond(c.server, request.token, Status::missing, payload(2)) == 0, "valid reply");
-    require(respond(c.server, request.token, Status::ok, {}) == result(Status::denied),
+    require(respond(c.server, request.token, Status::missing, payload(2)) == Status::ok,
+            "valid reply");
+    require(respond(c.server, request.token, Status::ok, {}) == Status::denied,
             "duplicate reply accepted");
     tx.response(1, Status::missing, payload(2));
     tx.empty();
@@ -496,9 +503,9 @@ void cancellation() {
     auto fresh = rx.receive(c, 3);
     rx.empty();
     require(delivered.token != fresh.token &&
-                respond(c.server, delivered.token, Status::ok, {}) == result(Status::denied),
+                respond(c.server, delivered.token, Status::ok, {}) == Status::denied,
             "stale reply reached reused thread slot");
-    require(respond(c.server, fresh.token, Status::ok, {}) == 0, "fresh token rejected");
+    require(respond(c.server, fresh.token, Status::ok, {}) == Status::ok, "fresh token rejected");
     next.response(3, Status::ok);
     next.empty();
 }
@@ -690,7 +697,7 @@ void worker_exit() {
             "unread worker requests");
     for (u32 i = 1; i < depth; ++i)
         tx.response(i, Status::cancelled);
-    require(respond(channel.server, live, Status::ok, {}) == 0 &&
+    require(respond(channel.server, live, Status::ok, {}) == Status::ok &&
                 channel.server.close(grant) == Status::ok,
             "consumed worker token and grant outlive thread");
     tx.response(0, Status::ok);
@@ -712,7 +719,8 @@ void worker_exit() {
             "worker exit hit reused origin");
     ThreadRings survivor(channel.server, 3);
     survivor.flush();
-    require(respond(channel.server, survivor.receive(channel, 43).token, Status::ok, {}) == 0,
+    require(respond(channel.server, survivor.receive(channel, 43).token, Status::ok, {}) ==
+                Status::ok,
             "delivery after cancellation");
     tx.response(43, Status::ok);
 }
@@ -735,7 +743,7 @@ void receiver_exit() {
     require(!collect_stats().in_flight && count_handles() == before.handles + 1 &&
                 c.server.close(delivered.memory) == Status::ok,
             "disconnect grant accounting");
-    require(respond(c.server, delivered.token, Status::ok, {}) == result(Status::denied),
+    require(respond(c.server, delivered.token, Status::ok, {}) == Status::denied,
             "closed receiver retained reply token");
     tx.response(1, Status::peer_closed);
     for (u32 i = 0; i < depth; ++i)
@@ -754,17 +762,17 @@ void receiver_exit() {
 void timeout() {
     Channel c;
     ThreadRings rx(c.server, 0), tx(c.client, 1);
-    require(enter(rx.thread, true, 0) == result(Status::timeout), "zero wait");
+    require(enter(rx.thread, true, 0) == Status::timeout, "zero wait");
     rx.wait(2);
     rx.thread.unblock(result(Status::timeout));
     tx.post(c, 1);
     tx.wait(3);
     rx.empty();
     tx.thread.unblock(result(Status::timeout));
-    require(collect_stats().in_flight == 1 && enter(tx.thread, true, 0) == result(Status::timeout),
+    require(collect_stats().in_flight == 1 && enter(tx.thread, true, 0) == Status::timeout,
             "wait timeout cancelled a call");
     rx.flush();
-    require(respond(c.server, rx.receive(c, 1).token, Status::ok, {}) == 0, "late reply");
+    require(respond(c.server, rx.receive(c, 1).token, Status::ok, {}) == Status::ok, "late reply");
     tx.response(1, Status::ok);
     tx.wait();
     c.client.endpoint.notifications = 0x21;
@@ -808,7 +816,8 @@ void saturated_inbox() {
         for (unsigned i = 0; i < depth; ++i) {
             const unsigned id = n * depth + i;
             auto call = rx.receive(c, id);
-            require(!respond(c.server, call.token, Status::ok, {}), "reply after queue splice");
+            require(respond(c.server, call.token, Status::ok, {}) == Status::ok,
+                    "reply after queue splice");
             sender.response(id, Status::ok);
         }
     }
@@ -827,7 +836,7 @@ void backpressure() {
     tx.flush();
     require(collect_stats().in_flight == depth, "admitted batch");
     tx.post(c, depth);
-    require(enter(tx.thread, false, 0) == result(Status::busy), "reserved credits overwritten");
+    require(enter(tx.thread, false, 0) == Status::busy, "reserved credits overwritten");
 
     rx.flush();
     std::array<u64, depth> tokens{};
@@ -845,7 +854,7 @@ void backpressure() {
 
     // Retrying after consumption must process the deferred SQE exactly once.
     tx.wait();
-    require(respond(c.server, rx.receive(c, depth).token, Status::ok, {}) == 0, "retry");
+    require(respond(c.server, rx.receive(c, depth).token, Status::ok, {}) == Status::ok, "retry");
     tx.response(depth, Status::ok);
     tx.empty();
     require(collect_stats().submissions == before.submissions + depth + 1 &&
@@ -893,7 +902,7 @@ void partial_delivery(bool attach) {
             calls[i] = receive(i);
         rx.empty();
         for (u32 i = 0; i < held; ++i) {
-            require(!respond(c.client, echoes[i], Status::ok, {}), "reverse response");
+            require(respond(c.client, echoes[i], Status::ok, {}) == Status::ok, "reverse response");
             rx.response(i, Status::ok);
         }
         rx.flush();
@@ -962,10 +971,10 @@ void invalid_submissions() {
     ThreadRings tx(c.client, 0);
     const auto before = collect_stats();
     tx.sq.tail = depth + 1;
-    require(enter(tx.thread, false, 0) == result(Status::invalid), "impossible producer distance");
+    require(enter(tx.thread, false, 0) == Status::invalid, "impossible producer distance");
     tx.sq.tail = 0;
     tx.sq.consumed = 1;
-    require(enter(tx.thread, false, 0) == result(Status::invalid), "over-consumption");
+    require(enter(tx.thread, false, 0) == Status::invalid, "over-consumption");
     tx.sq.consumed = 0;
     require(tx.loop.post(c.port, cookie(1), oversized) == Status::ok &&
                 tx.loop.post(c.memory, cookie(2), {}) == Status::ok &&
@@ -1050,9 +1059,9 @@ void mixed_senders() {
                     "delivered grant disappeared");
             const auto status = respond(c.server, call.token, Status::ok, {});
             if (call.sender == cancel_late) {
-                require(status == result(Status::denied), "late cancellation left a valid token");
+                require(status == Status::denied, "late cancellation left a valid token");
             } else {
-                require(!status, "live token rejected");
+                require(status == Status::ok, "live token rejected");
                 senders[call.sender]->response(call.id, Status::ok);
                 ++replies;
             }
@@ -1075,12 +1084,12 @@ void route(ThreadRings &endpoint, bool block, Thread *wake) {
         if (!participant)
             continue;
         RouteClaims claims;
-        auto exchange = batch.try_route(claims, block, 7);
+        auto exchange = batch.try_route(claims, {block, 7});
         if (!exchange) {
             require(exchange.error() == Status::busy, "uniform batch required ordered admission");
             continue;
         }
-        require(exchange->status == Status::ok && exchange->block == block &&
+        require(exchange->action == (block ? EventAction::block : EventAction::complete) &&
                     exchange->wake == wake && endpoint.cq.submitted == endpoint.sq.tail,
                 "incorrect exchange or partial admission");
         if (block)
@@ -1102,7 +1111,7 @@ void rejected_grants() {
             TaskLock::Domain::Participant participant(scheduler_lock.domain, arch::cpu());
             RouteClaims claims;
             require(bool(participant), "admission refused");
-            auto exchange = batch.try_route(claims, false, 0);
+            auto exchange = batch.try_route(claims, {false, 0});
             require(!exchange && exchange.error() == expected, "unexpected preflight result");
         }
         const auto after = collect_stats();
@@ -1115,7 +1124,7 @@ void rejected_grants() {
     };
     const auto fallback = [](PendingBatch &batch) {
         TaskGuard state;
-        require(!batch.enter(false, 0, state), "ordered batch fallback");
+        require(batch.enter({false, 0}, state) == Status::ok, "ordered batch fallback");
     };
 
     // A failed nonblocking claim must not consume the frozen prefix.
@@ -1134,7 +1143,7 @@ void rejected_grants() {
     route(tx);
     route(rx);
     auto original = rx.receive(c, 0);
-    require(!respond(c.server, original.token, Status::ok, {}) &&
+    require(respond(c.server, original.token, Status::ok, {}) == Status::ok &&
                 c.server.try_close_memory(original.memory) == Status::ok,
             "retry after busy bank");
     tx.response(0, Status::ok);
@@ -1178,7 +1187,7 @@ void rejected_grants() {
         require(cap && cap->rights == Rights::read && cap->region == object &&
                     !c.server.export_region(event.memory, Rights::read) &&
                     c.server.try_close_memory(event.memory) == Status::ok &&
-                    !respond(c.server, event.token, Status::ok, {}),
+                    respond(c.server, event.token, Status::ok, {}) == Status::ok,
                 "fallback granted extra rights");
         tx.response(id, Status::ok);
     }
@@ -1196,7 +1205,7 @@ void rejected_grants() {
     rx.flush();
     const auto one = rx.receive(c, 4);
     require(one.memory && c.server.try_close_memory(one.memory) == Status::ok &&
-                !respond(c.server, one.token, Status::ok, {}),
+                respond(c.server, one.token, Status::ok, {}) == Status::ok,
             "partial admission lost the available slot");
     tx.response(4, Status::ok);
     tx.empty();
@@ -1282,7 +1291,7 @@ void concurrent_port_filter() {
         TaskLock::Domain::Participant participant(scheduler_lock.domain, arch::cpu());
         RouteClaims claims;
         require(bool(participant) &&
-                    batch.try_route(claims, false, 0) == std::unexpected(Status::unsupported),
+                    batch.try_route(claims, {false, 0}) == std::unexpected(Status::unsupported),
                 "wrong type reached a route");
     }
     churn.join();
