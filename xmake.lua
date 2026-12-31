@@ -264,6 +264,7 @@ elf("dynamic")
 target_end()
 
 program("bench/ipc/interference", "pie")
+program("bench/ipc/holdout", "pie")
 program("bench/tls", "pie")
 program("bench/sched/lifegroup", "pie")
 

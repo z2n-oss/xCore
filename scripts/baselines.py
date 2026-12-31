@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REPORTS = ROOT / "docs/benchmarks"
 LEDGER = REPORTS / "history/stages.csv"
-HIGHER_IS_BETTER = ("_per_gtsc", "min_progress")
+HIGHER_IS_BETTER = ("_per_gtsc", "min_progress", "early_ppm", "fairness_ppm")
 METRICS = ("_tsc", "p50", "p95", "p99", "p50_ms", "p95_ms", "p99_ms", *HIGHER_IS_BETTER)
 
 
@@ -56,7 +56,8 @@ def observations(directory, variant):
         group = groups[case]
         i = int(row["iteration"])
         require(i not in group, f"duplicate {directory} {variant} {case} iteration {i}")
-        group[i] = {key: int(value) for key, value in row.items() if key.endswith(METRICS)}
+        group[i] = {key: int(value) for key, value in row.items()
+                    if key.endswith(METRICS) or key == "busy"}
     require(groups, f"no observations for {directory} {variant}")
     result = defaultdict(dict)
     schemas = {}

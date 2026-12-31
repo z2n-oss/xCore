@@ -134,3 +134,116 @@ lost both pairs with all three explicit loop variants. The additional
 change to the queued event further widened the loss. There is no
 justification for a special queued copy here. Compare ordinary assignment
 and the shared loop again with the redundant owner call removed.
+
+## Work on each attempt
+
+[612 boots](entry/channels.csv) cover four paired orders of eight timing
+workloads, including both solo RPCs and the relay. Profile contention
+and interference separately. `keepguess` and `outofline` repeat hintguard
+and validop. In the release disassembly the latter called a 24-byte
+routine just to get the caller's process. `callerop` exposes the calling
+thread directly. The other three changes are independent experiments
+on callerop.
+
+- `cursormem` reads the still-owned submission cursor again, dropping
+  the original value from the batch.
+- `rowprobe` publishes a participant before checking for closure. It
+  removes the preliminary read that skips an unnecessary atomic store.
+- `simplemsg` uses the common short-copy loop for every message.
+
+| Four CPUs | keepguess | outofline | callerop | simplemsg |
+| --- | ---: | ---: | ---: | ---: |
+| Independent rate in millions | 4.23 | 3.94 | 4.04 | 5.20 |
+| [Mixed IPC p99](entry/contend.csv) | 37,344 | 38,126 | 45,871 | 41,927 |
+| [RPC p99 during churn](entry/interference.csv) | 10,473 | 11,925 | 14,564 | 8,770 |
+| [Idle poll hits in the mixed boot](entry/handoff.csv) | 1,296 | 1,256 | 688 | 1,181 |
+| [Scheduler ticket acquisitions](entry/locks.csv) in a profile | 437 | 483 | 699 | 634 |
+| Failed route claims in that profile | 29,325 | 24,468 | 31,064 | 25,609 |
+
+The extra call alone does not explain the regressions. In timing builds
+four-CPU mixed IPC lost all four pairs with callerop. In the independent
+profile, the scheduler queued 101 times against 19 on keepguess.
+Simplemsg reduced time under the route claims from 20.9 to 18.2 million
+ticks but still queued 92 times. At eight CPUs it increased held time
+from 37.1 to 41.2 million and lost 6% in mixed IPC. Its
+[service workload](entry/streams.csv) was within 2% on every CPU count.
+The earlier solo regression reversed. Keep the two loads distinct and
+measure the work to discover and protect a destination on each retry.
+
+Reject cursormem and rowprobe. At eight CPUs the mixed interval grew
+13% and 10% respectively. Both lost all four pairs there. Preserve
+the local cursor and the early refusal on a closed owner.
+
+## Encoding reply scope
+
+A request credit already has a per-thread sequence that survives slot
+reuse. The old layout spent two bytes on a 96-entry thread directory
+and 16 credits. Use the spare five bits to identify the owner that
+must participate. This still leaves 48 sequence bits. Compute the
+layout from the slot and credit limits. The [token contract](../../adrs/0006-async-rings.md)
+requires checking the live binding and full request under protection.
+
+[288 boots](reply/channels.csv) repeat the seven timing workloads
+without the relay, and profile interference and contention separately.
+`keyguess` and `keyref` repeat keepguess and callerop. `keyed` changes
+the token representation, keeping separate admissions. `keypair` uses
+the encoded owner to admit the caller and reply origin in a single
+publication. `keyshort` and `keyloop` apply the general copy loop to
+keyref and keypair respectively.
+
+| Metric on 2 / 4 / 8 CPUs | keyguess | keyshort | keyloop |
+| --- | --- | --- | --- |
+| Independent rate in millions | 2.80 / 4.46 / 7.75 | 3.10 / 5.08 / 9.05 | 3.16 / 5.02 / 9.10 |
+| Rate with grants in millions | 1.44 / 2.33 / 4.39 | 1.32 / 2.64 / 4.52 | 1.52 / 2.23 / 4.41 |
+| [Mixed p99](reply/contend.csv) | 17,273 / 45,057 / 73,916 | 14,921 / 46,852 / 66,387 | 25,224 / 36,942 / 68,526 |
+| [Echo and tmpfs](reply/streams.csv) in millions of ticks | 11.97 / 12.18 / 12.45 | 11.95 / 12.56 / 12.46 | 12.05 / 12.16 / 12.46 |
+
+One publication removes a directory read and an atomic exchange on
+an ordinary reply. The [profile](reply/locks.csv) showed 19,345 failed
+route claims on eight CPUs for keyed and 13,444 for keypair. The same
+comparison at four CPUs went from 30,840 to 26,171. Against keyshort
+the copy-loop combination showed more conflicts in the profile. The
+token alone did not improve every rate. In particular the four-CPU
+grant result needs a repeat. The two-CPU mixed p99 varied between
+25,484 and 13,992 for keyloop. A single pooled comparison would hide
+the change of direction.
+
+Freeze the keyloop kernel (`68e38a8349c5`) for independent evaluation.
+It preserves a single admission on reply without speculative state
+and keeps service time within 1% in all three configurations. Text
+grows by 352 bytes against keyguess and BSS falls by 512 bytes.
+Keep the simpler caller-only variant with the same copy loop as an
+ablation. Recheck the global and scoped controls in the same pairs.
+
+## Confirmation against the earlier kernels
+
+[480 timing boots](confirmation/channels.csv) across eight workloads
+compare the following kernels in four paired orders with identical
+guest and driver bytes. The [independent study](acceptance.md) uses
+the same five kernels with a new guest workload.
+
+| Build | Selection | Independent rate in millions, 2 / 4 / 8 CPUs | Grant rate in millions | Mixed p99 |
+| --- | --- | --- | --- | --- |
+| reviewglobal | Global exclusion | 2.82 / 4.02 / 7.95 | 1.33 / 2.12 / 4.35 | 19,569 / 42,561 / 68,000 |
+| reviewbase | Preceding scoped version | 2.82 / 4.07 / 8.17 | 1.18 / 2.32 / 4.39 | 16,726 / 39,359 / 77,547 |
+| reviewcaller | Initial admission for the caller only | 3.15 / 4.98 / 9.00 | 1.43 / 2.46 / 4.55 | 17,313 / 45,212 / 70,516 |
+| reviewscope | Frozen keyloop | 3.16 / 5.22 / 9.04 | 1.52 / 2.52 / 4.57 | 14,085 / 44,877 / 70,173 |
+| foldedport | Inline the remaining destination helper | 3.10 / 5.17 / 9.06 | 1.50 / 2.65 / 4.44 | 19,255 / 44,459 / 70,421 |
+
+The four-CPU grant loss did not repeat. Independent rates rose in
+all twelve pairs against reviewbase. [Service intervals](confirmation/streams.csv)
+of 12.03, 12.18 and 12.41 million ticks stay within 2.7% of the
+earlier best results of 11.80, 11.87 and 12.25. The
+[earlier rate leaders](../baselines.md) still reached 3.39, 6.62
+and 9.39 million on independent channels. The four-CPU leader used
+a parking strategy that also caused severe losses elsewhere.
+
+The [mixed tail](confirmation/contend.csv) at four CPUs deteriorated in
+three of four pairs. The typical p99 rose from 39,359 to 44,877.
+Individual boot medians ranged from 37,904 to 66,728. The historical
+minimum is 27,702. With [lifecycle interference](confirmation/interference.csv)
+at two CPUs the candidate lost all four pairs, 1.1% in rate and 1.3%
+in p99. At four and eight CPUs the typical p99 fell 15% and 17%.
+A uniform improvement in independent throughput is insufficient.
+Keep these series as references while investigating the [mixed
+submission loss](acceptance.md#decision).

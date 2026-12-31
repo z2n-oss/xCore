@@ -4,6 +4,8 @@ For the integrated design and comparisons of process sets, shared
 waits and IPC routing see [separating unrelated processes](scopes.md).
 The [simplification study](simplification.md) isolates predictions,
 retry limits, polling, payload copying and validation.
+The [acceptance study](acceptance.md) covers changing batch widths,
+mixed destinations, bursty contention and the progress of each client.
 For thread creation, migration and reclamation see
 [measuring parallel lifetimes](lifetime.md).
 

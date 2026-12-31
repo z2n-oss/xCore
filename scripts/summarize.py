@@ -9,6 +9,11 @@ import statistics
 import struct
 import subprocess
 
+if __package__:
+    from . import holdout
+else:
+    import holdout
+
 
 def require(condition, description):
     if not condition:
@@ -87,7 +92,7 @@ def lifegroup_runs(serial, cpus, runs):
                 "invalid concurrent lifetime metrics")
 
 
-def verify(path):
+def verify(path, lane_records=None):
     round_id, workload, driver, cpus = path.stem.split("-")
     with path.open(newline="") as stream:
         columns, *rows = csv.reader(stream)
@@ -98,6 +103,12 @@ def verify(path):
     log = path.parent / "checks" / (path.stem + "-kvm")
     serial = Path(str(log) + ".serial.txt").read_text(errors="replace")
     require("Shutting down xCore" in serial, "missing shutdown")
+    if workload.startswith("holdout_"):
+        if driver == "scaling":
+            require(columns == holdout.TIMING, "incomplete holdout columns")
+        detail = holdout.verify(serial, int(cpus), workload, driver)
+        if lane_records is not None:
+            lane_records.extend([[workload, path.parent.name, round_id, *row] for row in detail])
     if workload == "lifegroup":
         lifegroup_runs(serial, int(cpus), 10 if driver == "scaling" else 3)
     drains = []
@@ -138,6 +149,7 @@ def verify(path):
 
 def summarize(variants, destination):
     outputs = {}
+    lane_records = []
     samples = defaultdict(list)
     groups = {"cross": "channels", "grants": "channels", "siblings": "handles",
               "fanin_grants": "fanin"}
@@ -153,7 +165,7 @@ def summarize(variants, destination):
         require(names == reference and names, f"unpaired boots in {variant}")
         for path in paths:
             try:
-                tag, work, driver, cpus, columns, rows, drains = verify(path)
+                tag, work, driver, cpus, columns, rows, drains = verify(path, lane_records)
             except (ValueError, KeyError) as error:
                 raise ValueError(f"{path} failed verification, {error}") from error
             table = "locks" if driver == "locks" else groups.get(work, work)
@@ -167,6 +179,8 @@ def summarize(variants, destination):
                 profile.extend([[work, variant.name, tag, *row] for row in drains])
             if driver == "scaling":
                 samples[work, cpus, variant.name].extend(int(row[3]) for row in rows)
+    if lane_records:
+        outputs["holdout_lanes"] = (holdout.COLUMNS, lane_records)
     if destination:
         destination.mkdir(parents=True, exist_ok=False)
         for table, (columns, rows) in outputs.items():

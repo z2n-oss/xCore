@@ -1,5 +1,6 @@
 #include "../kernel/diag/contention.hpp"
 #include "../tests/qemu/contention.hpp"
+#include "../tests/qemu/holdout.hpp"
 #include "../tests/qemu/interference.hpp"
 #include "../tests/qemu/threadlife.hpp"
 #include <cstddef>
@@ -62,7 +63,24 @@ int main(int argc, char **argv) try {
     guest.boot(config.cpus);
     const auto *selected = std::getenv("XCORE_WORKLOAD");
     const std::string workload = selected ? selected : "mixed";
+    const bool acceptance = workload.starts_with("holdout_");
+    std::string before;
+    if (acceptance) {
+        require(workload.size() == 9 && workload.back() >= 'a' && workload.back() <= 'c',
+                "unknown holdout");
+    }
     for (unsigned round = 0; round < 3; ++round) {
+        if (acceptance) {
+            const auto command = std::string("holdout ") + workload.back();
+            holdout_sample(guest.expect(command, "HOLDOUT PASS cpus=" + config.cpus),
+                           std::stoul(config.cpus), workload.back());
+            // Warm both the launcher and the statistics formatter before sampling.
+            if (!round) {
+                guest.expect("stats", "cpus=" + config.cpus);
+                before = guest.command("stats");
+            }
+            continue;
+        }
         if (workload == "threadlife" || workload == "thread_remote") {
             threadlife_sample(
                 guest.expect("sysbench " + workload, "THREADLIFE PASS cpus=" + config.cpus),
@@ -166,6 +184,12 @@ int main(int argc, char **argv) try {
         guest.expect("parallel", "PARALLEL PASS cpus=" + config.cpus);
         guest.expect("streams", "STREAMS PASS cpus=" + config.cpus);
         guest.expect("vmparallel", "VMPARALLEL PASS cpus=" + config.cpus);
+    }
+    if (acceptance) {
+        const auto after = guest.command("stats");
+        for (const auto *name :
+             {"processes=", "threads=", "free_pages=", "regions=", "handles=", "in_flight="})
+            require(field(before, name) == field(after, name), "holdout resource drift");
     }
     guest.shutdown();
     std::ifstream source(config.path(".log"), std::ios::binary);

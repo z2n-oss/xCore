@@ -1,4 +1,5 @@
 #include "../tests/qemu/contention.hpp"
+#include "../tests/qemu/holdout.hpp"
 #include "../tests/qemu/interference.hpp"
 #include "../tests/qemu/threadlife.hpp"
 #include <algorithm>
@@ -66,6 +67,9 @@ int main(int argc, char **argv) try {
         {"threadlife", "sysbench threadlife", "THREADLIFE", threadlife_fields},
         {"thread_remote", "sysbench thread_remote", "THREADLIFE", threadlife_fields},
         {"lifegroup", "lifegroup", "LIFEGROUP", lifegroup_fields},
+        {"holdout_a", "holdout a", "HOLDOUT", holdout_fields},
+        {"holdout_b", "holdout b", "HOLDOUT", holdout_fields},
+        {"holdout_c", "holdout c", "HOLDOUT", holdout_fields},
         {"solo", "interference solo", "INTERFERENCE", interference_fields},
         {"interference", "interference", "INTERFERENCE", interference_fields},
         {"fanin", "channels fanin", "FANIN", "rpc_per_gtsc,p50,p95,p99"},
@@ -105,7 +109,10 @@ int main(int argc, char **argv) try {
     const auto success = workload == "tables"
                              ? "TABLES PASS pages=512 snapshots=32"
                              : std::string(scenario->marker) + " PASS cpus=" + config.cpus;
-    guest.expect(command, success);
+    if (workload.starts_with("holdout_"))
+        holdout_sample(guest.expect(command, success), cpus, workload.back());
+    else
+        guest.expect(command, success);
     // Fault in the shell's statistics formatter before sampling free pages.
     guest.expect("stats", "cpus=" + config.cpus);
     const auto before = guest.command("stats");
@@ -127,6 +134,10 @@ int main(int argc, char **argv) try {
         }
         if (workload == "lifegroup") {
             emit(lifegroup_sample(text, cpus));
+            continue;
+        }
+        if (workload.starts_with("holdout_")) {
+            emit(holdout_sample(text, cpus, workload.back()));
             continue;
         }
         if (workload == "solo" || workload == "interference") {

@@ -104,6 +104,17 @@ lacked the individual syscall result, so this explains a reproducible
 failure mode without establishing the exact cause of the first exit.
 The delay is absent from production.
 
+### Variable-width IPC
+
+Run `holdout a`, `holdout b` and `holdout c` from the guest shell for
+private exchanges, interleaved destinations and bursts. The
+[acceptance procedure](benchmarks/coordination/acceptance.md) uses
+three, five and seven vCPUs. The driver checks all client identities
+and counts in the serial output. The offline verifier also checks
+placements, batch boundaries, early progress, resource return and
+individual timing records. Reuse of these published inputs tests
+regressions. Reserve unseen inputs for independent validation.
+
 ## Reading the performance numbers
 
 For thread and TLS changes, set `XCORE_WORKLOAD=lifegroup` or

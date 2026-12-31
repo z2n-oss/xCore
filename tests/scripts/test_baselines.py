@@ -16,6 +16,18 @@ class Ledger(unittest.TestCase):
         self.assertEqual({row[3]: row[-1] for row in rows},
                          {"lifetimes_per_gtsc": 0, "min_progress": 1})
 
+    def test_lane_balance_and_early_progress_are_higher_is_better(self):
+        keys = [("holdout_b", 5, metric) for metric in
+                ("early_ppm", "fairness_ppm", "worst_lane_p99", "busy")]
+        trial = {key: {"a": [100], "b": [10]} for key in keys}
+        before = {key: {"a": [50], "b": [20]} for key in keys}
+        rows = list(comparison("trial", trial, {}, {}, before))
+        self.assertTrue(all(row[-1] == 1 for row in rows))
+        before = {key: {"a": [50], "b": [9]} for key in keys}
+        rows = list(comparison("trial", trial, {}, {}, before))
+        self.assertEqual({row[3]: row[-1] for row in rows},
+                         {"early_ppm": 0, "fairness_ppm": 0, "worst_lane_p99": 2, "busy": 2})
+
     def test_throughput_and_tail_have_opposite_directions(self):
         rate, tail = ("cross", 4, "rpc_per_gtsc"), ("cross", 4, "p99")
         samples = {rate: {"a": [10], "b": [20]}, tail: {"a": [10], "b": [20]}}
