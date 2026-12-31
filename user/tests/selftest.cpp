@@ -35,6 +35,9 @@ bool rights() {
         return false;
     if (request(service(Slot::terminal), message(FaultOp::crash)).status != Status::denied)
         return false;
+    if (request(service(Slot::terminal), message(TerminalOp::watch_interrupt)).status !=
+        Status::denied)
+        return false;
     auto old = create_memory(1);
     if (!old)
         return false;

@@ -481,6 +481,13 @@ class Shell {
         print(prompt);
         while (!quitting_) {
             auto event = request(service(Slot::terminal), message(TerminalOp::input));
+            if (event.status == Status::too_large) {
+                used_ = 0;
+                overflow_ = previous_cr_ = false;
+                line("\nerror: terminal input overflow");
+                print(prompt);
+                continue;
+            }
             if (event.status != Status::ok) {
                 sleep_ms(10);
                 continue;

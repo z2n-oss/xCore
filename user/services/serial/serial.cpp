@@ -66,11 +66,6 @@ class Console {
     serial::Receiver input_;
     serial::Transmitter output_;
 
-    void read() {
-        input_.pump(uart_,
-                    [](u64 token, const Message &data) { return reply(token, Status::ok, data); });
-    }
-
     // Fault injection is restricted to the same control badge as crash.
     // Prove that an active peer can use the lease before closing it. A
     // successful second read fails the test with UD2. Revocation requires #GP.
@@ -131,10 +126,12 @@ class Console {
                 loop_.respond(event.token(), status);
         } else if (event.badge != u32(Badge::control)) {
             loop_.respond(event.token(), Status::denied);
-        } else if (op == TerminalOp::input) {
-            if (const auto previous = input_.replace(event.token()))
+        } else if (op == TerminalOp::input || op == TerminalOp::watch_interrupt) {
+            using Mode = serial::Receiver::Mode;
+            const auto mode = op == TerminalOp::input ? Mode::input : Mode::interrupt;
+            if (const auto previous = input_.replace(event.token(), mode))
                 loop_.respond(previous, Status::cancelled);
-            read();
+            input_.pump(uart_, reply);
         } else if (FaultOp(event.message.op) == FaultOp::revoke_io) {
             revoke_io(event.token());
         } else if (FaultOp(event.message.op) == FaultOp::crash) {
@@ -150,8 +147,7 @@ class Console {
     int run() {
         if (!announce_ready() || acknowledge(irq_) != Status::ok)
             return 1;
-        uart_.interrupts(true, false);
-        read();
+        input_.rearm(uart_, false, reply);
         const auto done = [this](u64 token, Status status) { loop_.respond(token, status); };
         for (;;) {
             Event event{};
@@ -169,7 +165,7 @@ class Console {
                         return 1;
                     // Deassert both sources before rearming this edge route.
                     uart_.interrupts(false, false);
-                    read();
+                    input_.pump(uart_, reply);
                 } else if (event.kind == Kind::request) {
                     request(event);
                 } else {
@@ -179,11 +175,12 @@ class Console {
                 return 1;
             }
             output_.pump(uart_, clock_ms(), done);
-            if (interrupt && acknowledge(irq_) != Status::ok)
-                return 1;
-            uart_.interrupts(input_.room(), output_.pending());
-            if (interrupt)
-                read();
+            if (interrupt) {
+                if (acknowledge(irq_) != Status::ok)
+                    return 1;
+                input_.rearm(uart_, output_.pending(), reply);
+            } else
+                uart_.interrupts(input_.receiving(), output_.pending());
         }
     }
 };

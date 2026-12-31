@@ -4,6 +4,8 @@
 
 ### Added
 
+- The serial driver accepts a control-only interrupt watch. It keeps ordinary input buffered and reports overflow without executing a truncated command.
+
 - A request can be withdrawn before or after submission. Each cancellation reuses the original ticket and completion credit, including under full ring pressure.
 
 - Agent instructions, a release workflow, and reusable templates for specifications, work plans, and architecture decisions.

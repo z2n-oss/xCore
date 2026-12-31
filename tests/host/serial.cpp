@@ -2,6 +2,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -17,6 +18,12 @@ struct Port {
     unsigned capacity{}, probes{};
     std::string output, input;
     usize offset{};
+    bool rx{}, tx{};
+
+    void interrupts(bool receive, bool transmit) {
+        rx = receive;
+        tx = transmit;
+    }
 
     unsigned writable() {
         ++probes;
@@ -117,24 +124,181 @@ void receive() {
         port.input += char('a' + i % 23);
     Receiver rx;
     std::string observed;
-    auto deliver = [&](u64 token, const abi::Message &msg) {
+    auto deliver = [&](u64 token, Status status, const abi::Message &msg) {
+        require(status == Status::ok, "unexpected read error");
         if (token == 2)
             return Status::denied;
         require(token == 3 && msg.length && msg.length <= abi::max_text, "wrong read request");
         observed.append(msg.text, msg.length);
         return Status::ok;
     };
-    rx.pump(port, deliver);
-    require(!rx.room() && port.offset == 1024, "read beyond available storage");
+    while (rx.receiving() && port.readable()) {
+        const auto before = port.offset;
+        rx.pump(port, deliver);
+        require(port.offset > before && port.offset - before <= Receiver::quantum,
+                "input pump made no progress or exceeded budget");
+    }
+    require(!rx.receiving() && port.offset == 1024, "read beyond available storage");
     require(!rx.replace(1) && rx.replace(2) == 1, "replaced reader");
     rx.pump(port, deliver);
-    require(!rx.room() && !rx.replace(3), "failed delivery consumed input");
+    require(!rx.receiving() && !rx.replace(3), "failed delivery consumed input");
     for (unsigned i = 0; observed.size() < port.input.size(); ++i) {
         require(i < 64, "stalled receiver");
         rx.pump(port, deliver);
         require(!rx.replace(3), "read did not complete");
     }
-    require(observed == port.input && rx.room() && !port.readable(), "lost input on wrap");
+    require(observed == port.input && rx.receiving() && !port.readable(), "lost input on wrap");
+}
+
+struct Input {
+    Receiver rx;
+    Port port;
+    u64 denied{}, completed{};
+    Status status{};
+    std::string bytes;
+
+    auto deliver() {
+        return [this](u64 token, Status result, const abi::Message &msg) {
+            require(token && !completed && msg.length <= abi::max_text, "invalid read reply");
+            completed = token;
+            status = result;
+            bytes.assign(msg.text, msg.length);
+            return token == denied ? Status::denied : Status::ok;
+        };
+    }
+
+    void pump() { rx.pump(port, deliver()); }
+
+    void expect(u64 token, std::string_view text, Status result = Status::ok) {
+        require(completed == token && status == result && bytes == text, "unexpected input reply");
+        completed = 0;
+    }
+
+    void read(u64 token, std::string_view text, Status result = Status::ok) {
+        require(!rx.replace(token), "unexpected pending reader");
+        pump();
+        expect(token, text, result);
+    }
+
+    void watch(u64 token) {
+        require(!rx.replace(token, Receiver::Mode::interrupt), "unexpected existing watch");
+        pump();
+    }
+};
+
+void foreground() {
+    Input in;
+    in.port.input = "spin\r\nabc\003def\rnext\n";
+    in.read(1, "spin\r");
+    in.watch(2);
+    in.expect(2, "");
+    in.read(3, "\n");
+    in.read(4, "abcdef\r");
+    in.read(5, "next\n");
+
+    in.port.input += "part";
+    in.watch(6);
+    require(!in.completed && in.rx.receiving(), "watch consumed ordinary input");
+    in.port.input += "ial\003line\n";
+    in.pump();
+    in.expect(6, "");
+    in.read(7, "partialline\n");
+
+    in.port.input += "retained";
+    in.watch(8);
+    require(in.rx.replace(9) == 8, "restarted shell lost the displaced token");
+    in.port.input += "\003\r";
+    in.pump();
+    in.expect(9, "retained\003\r");
+
+    in.port.input += "spin\r\003hello\n";
+    in.read(10, "spin\r");
+    in.watch(11);
+    in.expect(11, "");
+    in.read(12, "hello\n");
+
+    in.denied = 13;
+    in.watch(13);
+    in.port.input += "late\003interrupt\r";
+    in.pump();
+    in.expect(13, "");
+    in.read(14, "lateinterrupt\r");
+}
+
+void wrapped_watch() {
+    Input in;
+    const std::string pad(63, 'p');
+    for (unsigned i = 0; i < 16; ++i) {
+        in.port.input += pad;
+        in.read(i + 1, pad);
+    }
+    // The first ETX occupies the last physical slot of the FIFO.
+    in.port.input += "spin\r0123456789\003suffix\003next\r";
+    in.read(17, "spin\r");
+    in.denied = 18;
+    in.watch(18);
+    in.expect(18, "");
+    in.watch(19);
+    in.expect(19, "");
+    in.denied = 20;
+    in.read(20, "0123456789suffixnext\r");
+    in.read(21, "0123456789suffixnext\r");
+    in.watch(22);
+    require(!in.completed && in.rx.replace(0) == 22, "stale interrupt reached a later job");
+}
+
+void saturation() {
+    const auto line = std::string(63, 'a') + '\r';
+    for (unsigned excess : {0u, 128u}) {
+        Input in;
+        for (unsigned i = 0; i < 16; ++i) {
+            in.port.input += line;
+            in.rx.rearm(in.port, true, in.deliver());
+        }
+        require(!in.port.rx && in.port.tx && in.port.offset == 1024, "RX saturated mask");
+        in.watch(1);
+        in.port.input += std::string(excess, 'x') + "\003after\r";
+        for (unsigned n = 0; n < excess; n += Receiver::quantum) {
+            const auto before = in.port.offset;
+            in.rx.rearm(in.port, true, in.deliver());
+            require(in.port.rx && in.port.tx && !in.completed &&
+                        in.port.offset - before == Receiver::quantum,
+                    "saturated watch lost IRQ progress or exceeded its budget");
+        }
+        in.rx.rearm(in.port, true, in.deliver());
+        in.expect(1, "");
+        require(!in.port.rx && in.port.tx && in.port.offset == 1025 + excess,
+                "post-acknowledgement input failed to restore RX backpressure");
+        for (unsigned i = 0; i < 16; ++i)
+            in.read(i + 2, line);
+        if (excess) {
+            in.denied = 18;
+            in.read(18, "", Status::too_large);
+            in.read(19, "", Status::too_large);
+        }
+        in.read(20, "after\r");
+    }
+}
+
+void cancelled_overflow() {
+    Input in;
+    const auto line = std::string(63, 'b') + '\n';
+    for (unsigned i = 0; i < 15; ++i) {
+        in.port.input += line;
+        in.pump();
+    }
+    const std::string fragment(64, 'c');
+    in.port.input += fragment;
+    in.pump();
+    in.port.input += "truncated";
+    in.watch(1);
+    require(!in.completed && in.rx.replace(0) == 1, "watch cancellation at saturation");
+    in.port.input += "suffix\rintact\n";
+    for (unsigned i = 0; i < 15; ++i)
+        in.read(i + 2, line);
+    in.read(17, fragment);
+    in.read(18, "", Status::too_large);
+    in.read(19, "intact\n");
 }
 } // namespace
 
@@ -142,6 +306,10 @@ int main() try {
     transmit();
     stall();
     receive();
+    foreground();
+    wrapped_watch();
+    saturation();
+    cancelled_overflow();
     std::cout << "serial FIFO, ordering, cancellation, timeout and input recovery passed\n";
 } catch (const std::exception &error) {
     std::cerr << "serial check failed: " << error.what() << '\n';

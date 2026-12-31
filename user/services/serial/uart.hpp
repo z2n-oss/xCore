@@ -83,32 +83,103 @@ class Transmitter {
 };
 
 class Receiver {
+    static constexpr char etx = 3;
     char data_[1024];
-    u32 head_{}, tail_{};
     u64 pending_{};
+    u32 head_{}, tail_{}, inspected_{};
+    bool watching_{}, overflow_{}, discard_{};
+
+    static constexpr bool line_end(char c) { return c == '\r' || c == '\n'; }
+
+    char at(u32 offset) const { return data_[(head_ + offset) % sizeof(data_)]; }
+
+    // Every ETX in the inspected prefix has already settled a watch.
+    // Skip those bytes in place. No suffix moves when a watch fires.
+    void skip_interrupts() {
+        while (inspected_ && at(0) == etx) {
+            ++head_;
+            --inspected_;
+        }
+    }
+
+    template <class Deliver> void input(Deliver &deliver) {
+        if (head_ == tail_) {
+            if (overflow_ && deliver(replace(0), Status::too_large, {}) == Status::ok)
+                overflow_ = false;
+            return;
+        }
+        abi::Message message{};
+        u32 count = 0;
+        while (count < tail_ - head_ && message.length < abi::max_text) {
+            const auto index = count++;
+            const auto c = at(index);
+            if (index < inspected_ && c == etx)
+                continue;
+            message.text[message.length++] = c;
+            if (line_end(c))
+                break;
+        }
+        if (deliver(replace(0), Status::ok, message) == Status::ok) {
+            head_ += count;
+            inspected_ -= min(inspected_, count);
+            skip_interrupts();
+        }
+    }
 
   public:
-    bool room() const { return tail_ - head_ < sizeof(data_); }
+    enum class Mode { input, interrupt };
+    static constexpr unsigned quantum = 64;
 
-    // The new reader can be a restarted shell. Only a successful delivery
-    // commits the read to the previous reader.
-    u64 replace(u64 token) {
+    // Backpressure ordinary input. A foreground job must remain interruptible
+    // even with a full FIFO and no ordinary reader to make space.
+    bool receiving() const { return watching_ || (!overflow_ && tail_ - head_ < sizeof(data_)); }
+
+    u64 replace(u64 token, Mode mode = Mode::input) {
         const auto old = pending_;
         pending_ = token;
+        watching_ = token && mode == Mode::interrupt;
         return old;
     }
 
     template <class Port, class Deliver> void pump(Port &port, Deliver deliver) {
-        while (room() && port.readable())
-            data_[tail_++ % sizeof(data_)] = port.read();
-        if (!pending_ || head_ == tail_)
-            return;
-        abi::Message message{};
-        message.length = min(tail_ - head_, abi::max_text);
-        for (usize i = 0; i < message.length; ++i)
-            message.text[i] = data_[(head_ + i) % sizeof(data_)];
-        if (deliver(replace(0), message) == Status::ok)
-            head_ += message.length;
+        while (watching_ && inspected_ < tail_ - head_) {
+            if (at(inspected_++) == etx) {
+                // A denied watch belongs to a cancelled job. Its control
+                // edge must never be replayed against the next job.
+                skip_interrupts();
+                (void)deliver(replace(0), Status::ok, {});
+            }
+        }
+        for (unsigned i = 0; i < quantum && receiving() && port.readable(); ++i) {
+            const auto c = port.read();
+            if (watching_ && c == etx) {
+                discard_ = false;
+                (void)deliver(replace(0), Status::ok, {});
+            } else if (overflow_ || tail_ - head_ == sizeof(data_)) {
+                // Retain the queued prefix and report the gap in order.
+                overflow_ = true;
+                discard_ = !line_end(c);
+            } else if (discard_) {
+                // The watch was replaced before reaching a line boundary.
+                discard_ = !line_end(c);
+            } else {
+                data_[tail_++ % sizeof(data_)] = c;
+                inspected_ += watching_;
+            }
+        }
+        if (pending_ && !watching_)
+            input(deliver);
+    }
+
+    // Probe once after enabling the edge route. The probe can fill the
+    // last slot or settle the watch that kept RX enabled at saturation.
+    template <class Port, class Deliver> void rearm(Port &port, bool transmit, Deliver deliver) {
+        port.interrupts(receiving(), transmit);
+        if (receiving()) {
+            pump(port, deliver);
+            if (!receiving())
+                port.interrupts(false, transmit);
+        }
     }
 };
 } // namespace serial

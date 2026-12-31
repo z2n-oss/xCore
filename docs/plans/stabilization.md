@@ -128,6 +128,26 @@ local and preserve raw control images independently of the working tree.
    consuming it. Leave unrelated service arrivals available to a dispatcher.
    Test the ordered and claimed paths and a busy service with a fake clock.
 
+### Foreground control and service ownership
+
+1. The terminal owns a bounded receive FIFO and one reader token.
+   A control-only interrupt watch consumes one ETX. Ordinary reads stop
+   at line boundaries. Preserve typeahead, report overruns and discard
+   an incomplete line before executing another command. Exercise reader
+   replacement, a denied reply, FIFO wrap and full-queue interrupts.
+2. Init owns a child registry, one foreground binding and per-unit pending
+   controls. Readiness must check the instance, acknowledge, publish and
+   then commit. The launch policy owns device and storage authority.
+   Test publication failure, pending deadlines, stale PIDs, shutdown and
+   the active shell's exact job number. Stop the foreground child when
+   the shell departs. Keep background applications independent.
+3. The shell posts a run and a watch. Interrupt only the job bound to
+   that run, using a separate management request. Drain outstanding
+   tickets before returning to synchronous console I/O. If the terminal
+   disappears, retry with bounded backoff and then stop the job so that
+   recovery remains possible. Check ETX both with and after the command,
+   subsequent input, process counts and natural completion on KVM.
+
 ### Follow-through after stabilization
 
 Continue immediately with the [coordination experiments](concurrency.md).
@@ -225,7 +245,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | U4 identity | Native clients use tickets from a noncopyable loop. The IPC model and eight-CPU KVM SMP scenario passed 2/2, including reordered equal cookies across 2³², 64-bit exhaustion, invalid producer distances and independent grants. Event and delivery sizes remain 232 and 256 bytes. |
 | U4 cancellation | The host IPC model covered middle removal, sender retirement, an unread delivered grant, denied late replies, disconnect, reuse and 64 concurrent reply races. The focused four-CPU KVM request scenario passed with 16 reserved credits and another 16 local submissions. |
 | U4 | Exclusive synchronous waits leave unrelated events in the inbox. Timed retries share an elapsed budget. The IPC model passed normal, TSan, ASan, UBSan and leak checks. Four-CPU KVM requests and two-CPU service recovery passed 2/2, including a busy ring, same-process call, zero deadline and earlier reply. |
+| U5 terminal | The serial model passed wrap, denied acknowledgements, preserved typeahead and saturated interrupts. The four-CPU KVM requests scenario confirmed that ordinary applications cannot watch for console interrupts. |
 
 ## Agent handoff
 
-Integrate control-only terminal watches and exact foreground job ownership. Check shell and serial replacement, pending commands, natural completion and background survival, then isolate the other supervisor responsibilities.
+Bind foreground launches to an active shell and per-invocation job number. Separate the supervisor's child registry and pending controls before adding the shell event loop.

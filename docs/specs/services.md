@@ -126,6 +126,20 @@ in reverse topological order and waits for process exit events before asking
 the kernel to power down. The initial process is still a single point of
 failure. Invalid boot records or loss of that process stop the system.
 
+## Terminal input
+
+The serial service owns one pending control reader. An input reply ends
+at CR or LF, or at the message boundary for a longer line. The driver
+removes ordinary bytes only after an accepted reply. An interrupt watch
+consumes one Ctrl+C and leaves ordinary input queued. A replacement reader
+displaces the old token. A rejected watch discards its stale interrupt.
+
+The receive FIFO holds 1,024 bytes. While watching a foreground command,
+the driver continues to look for Ctrl+C at capacity. If bytes are lost,
+it reports the overflow after the retained prefix. The shell clears its
+partial line and the driver skips the damaged suffix up to a line break
+or an interrupt.
+
 ## Authority
 
 Only the active shell has a management badge. An ordinary service can report
