@@ -82,6 +82,7 @@
 
 ### Changed
 
+- [Architecture review](docs/adrs/0011-simplicity.md) now includes independent validation workloads, isolated comparisons of added mechanisms and a deletion review at each stage.
 - Scheduling and lifecycle changes drain only the affected process slots. Unrelated IPC, address waits and timeout delivery can continue. Shared word wakes verify the entire selected prefix before waking anyone.
 
 - KVM guests with FSGSBASE on every CPU can update user FS and GS directly. Switching and fork preserve both live bases. Other configurations keep the MSR implementation.

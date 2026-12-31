@@ -37,6 +37,37 @@ separate targets. They may never have occurred together.
    measured benefit, the remaining cost and the attempted alternatives.
    An unexplained recurring loss stays open. A noisy series is inconclusive.
 
+## Independent validation and deletion
+
+Apply [ADR-0011](../adrs/0011-simplicity.md) throughout a stage.
+Before measuring, describe the work that should disappear and the
+invariant that allows its removal. For each new cache, predictor,
+synchronization primitive and specialized path, compare with the same
+build minus that mechanism. Keep the common implementation as a control.
+Include a zero or immediate-fallback control for optional spinning.
+Count retries, useful wakeups and waiting time. A lower hit count can
+be preferable if it leaves CPU time for the producer.
+
+Separate discovery workloads from acceptance. Freeze independent
+inputs and expected checks before selecting a design. Reserve different
+batch sizes, concurrency, contention, placement and traffic distributions
+for validation. Run the fixed candidate and controls with the same
+inputs. Publish all results. Once results guide a revision, use those
+cases as regression tests and reserve fresh validation cases. Avoid a
+new tuning cycle on a single unusual result.
+
+For each phase report rates, p50 and tail latency, the slowest lane and
+minimum progress, resource use and return, and CPU or lock costs. State
+what the measurements cannot show. Compare extra mutable state, branches,
+duplicated checks and rollback paths. Prefer the simpler candidate when
+differences are comparable to run variability. Keep earlier peaks as
+evidence and record any repeatable loss and its cause separately.
+
+End the stage by tracing production callers and ownership. Remove dead
+configuration, test-only operations, historical fallbacks and redundant
+state. Review locking and cleanup once more on the resulting code.
+Record the decision, verification and residual risks in the stage log.
+
 ## Investigations
 
 - [U9 service and IPC regressions](regressions/README.md) cover the

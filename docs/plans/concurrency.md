@@ -33,6 +33,14 @@ sufficient to inspect a decision without the chat.
 
 ## Performance acceptance
 
+Apply [the simplicity decision](../adrs/0011-simplicity.md) and the
+[held-out validation and deletion review](../benchmarks/baselines.md#independent-validation-and-deletion)
+to every remaining step, including the thread context and coroutine
+plans. Identify a simpler control and freeze the acceptance workloads
+before adopting a new mechanism. Finish each step with an explicit
+review of the production call graph, ownership boundaries and code
+that can be removed. Carry verified gains and open losses forward.
+
 Keep a [baseline ledger](../benchmarks/baselines.md) across stages. Record
 the source, binaries, test inputs and host placement before changing the
 next mechanism. Compare against the previous checkpoint and the strongest
@@ -292,7 +300,8 @@ the ordinary final drain on every idle path.
 | C2 process coverage | [1,392 KVM boots](../benchmarks/coordination/scopes.md) separate full and scoped exclusion, placement, destination discovery and bucket claims. Integrated IPC, CPU-local dispatch, SMP, request, service, volume and embedded EFI checks passed. The host IPC and local tests passed TSan and ASan with UBSan and leak checks. Standalone compilation covered 109 headers. Six script tests and lint on 152 entries passed. The new schedule exercises a stale hint while the predicted process stays closed and a control post between local replacement and selection. |
 | C3 measurements | [Parallel lifetimes and affinity](../benchmarks/coordination/lifetime.md) passed eight preliminary KVM boots on two and eight CPUs. The integrated archive and both drivers match the checked bytes. Eight parser tests include incomplete runs, bad percentiles and mismatched totals. |
 | C2 and C3 trials | [The wider IPC check](../benchmarks/coordination/scopes.md#full-workload-check-before-selection) rejected the outstanding-call hint after a 36% fan-in loss at four CPUs. [267 KVM boots](../benchmarks/coordination/lifetime.md) covered competing creators, migration, switch cost and ticket counts. A bounded poll repaired the two-CPU migration tail and reduced the eight-CPU interval by 77.6% against ordered control. Eight-CPU KVM SMP passed for the three poll candidates, combined mapping and join, quiet exit and striped slot reservation. |
+| Architectural review rule | [ADR-0011](../adrs/0011-simplicity.md) applies to all remaining stages. The local copy, full-ring and backlog branches have been removed from the working implementation. Their measurements remain available. The only callers of the scheduler's conditional acquisition are two host allocation assertions. |
 
 ## Agent handoff
 
-Select the IPC hint only after retesting small batches, saturated rings and local latency. Test independent publication on one fixed C3 archive, then integrate the self move with a bounded poll. T3 and T4 precede C7.
+Remove the conditional scheduler operation and compare its blocking queue with the prior ticket implementation. Recheck destination prediction and retry bounds with independent controls. Keep acceptance inputs separate from tuning. Select a simple C3 publication protocol before T3 and T4.

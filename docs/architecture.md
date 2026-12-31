@@ -27,6 +27,12 @@ which unit failed and `svc start tmpfs` to bring the file service back.
 
 ## Who owns what
 
+The [design rule](adrs/0011-simplicity.md) is to remove work at the
+ownership boundary first. A faster route through the system must obey
+the same authority checks, ordering and lifetime rules as its fallback.
+The [performance record](benchmarks/baselines.md) keeps the workloads
+and trade-offs behind those decisions.
+
 | Component | Responsibility | Source |
 | --- | --- | --- |
 | Firmware adapter | Read separate files or embedded sections, establish CPU state and hand off XCBP | [UEFI](../boot/uefi/main.cpp) |

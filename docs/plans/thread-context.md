@@ -52,6 +52,9 @@ GS for CPU-local kernel entry. Keep the user ABI private.
   and cross-thread free before extending the TCB.
 
 Use the [paired KVM method](concurrency.md#performance-acceptance).
+Apply the [deletion review](../adrs/0011-simplicity.md) before adopting
+a new instruction path, cache, TCB field or mapping strategy. Keep the
+compiler contract separate from optional runtime conveniences.
 Measure one variable per comparison, with identical guest workloads
 and CPU placement. Report per-call distributions separately from tight
 loops, switch batches and end-to-end IPC or lifecycle rates. Keep layout
