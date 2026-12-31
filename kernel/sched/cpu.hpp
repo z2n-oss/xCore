@@ -1,0 +1,89 @@
+#pragma once
+#include "diag/counter.hpp"
+#include "diag/trace.hpp"
+#include "index/deadlines.hpp"
+#include "index/local.hpp"
+#include "words.hpp"
+
+namespace kernel::sched {
+// Each CPU owns its registers, FIFO, deadlines and counters. Senders
+// publish slots through two independent sets of coalesced notifications.
+// An assignment pins the process until the receiving CPU gives it up.
+struct alignas(64) Cpu {
+    Thread *current{};
+    vm::Residency *active{};
+    u64 fs_base{};
+    LocalCount switches{}, ticks{}, preemptions{};
+    LocalCount local_wakes{}, remote_wakes{}, polls{}, hits{}, root_reuses{};
+    LocalCount word_cached{}, word_resolved{}, word_ordered{}, word_early{};
+    u32 notifications{};
+
+  private:
+    unsigned index_{};
+    static Cpu owners_[arch::max_cpus];
+    constexpr Cpu() = default;
+
+  public:
+    Cpu(const Cpu &) = delete;
+    Cpu &operator=(const Cpu &) = delete;
+
+    static void initialize();
+
+    static Cpu &local() { return owners_[arch::cpu()]; }
+
+    unsigned id() const { return index_; }
+
+    static unsigned active_count();
+    static void sample(abi::Statistics &out);
+
+    // A remote sender may publish an assignment or request a recheck.
+    // It has no access to the receiving CPU's FIFO or live registers.
+    static void post(unsigned target, unsigned slot) {
+        if (!owners_[target].posted.post(slot))
+            panic("duplicate remote assignment");
+    }
+
+    static void reconsider(unsigned target, unsigned slot) {
+        if (owners_[target].changes.post(slot)) {
+            auto &sender = local();
+            if (target != sender.id())
+                sender.notifications |= 1u << target;
+        }
+    }
+
+    u32 collect_wakes() {
+        const auto set = notifications;
+        notifications = 0;
+        return set;
+    }
+
+    index::LocalQueue<max_threads> ready;
+    index::Deadlines<max_threads> timers;
+    index::Signals<max_threads> posted, changes;
+    WordCache word_cache;
+
+    void enqueue(unsigned slot) {
+        if (!ready.push(slot))
+            panic("duplicate runnable slot");
+    }
+
+    void admit() {
+        posted.drain([&](unsigned slot) { enqueue(slot); });
+    }
+
+    Thread *take() {
+        trace::record(trace::Op::schedule, 0, index_, ready.count(), ready.count(),
+                      arch::cpu_count());
+        const auto slot = ready.take();
+        return slot == max_threads ? nullptr : &threads[slot];
+    }
+
+    Thread &take_ready() {
+        auto *thread = take();
+        if (!thread)
+            panic("missing local handoff");
+        return *thread;
+    }
+};
+
+} // namespace kernel::sched

@@ -1,5 +1,6 @@
 #pragma once
 #include "frames.hpp"
+#include "diag/counter.hpp"
 #include "tlb.hpp"
 #include "index/ranges.hpp"
 #include <xc/result.hpp>
@@ -8,16 +9,6 @@ namespace kernel::vm {
 inline constexpr u64 user_min = index::minimum_address, user_end = index::end_address;
 
 struct Counters {
-    // Interrupts are masked and only the owner updates these fields.
-    // Readers sample them independently without contending on each fault.
-    struct LocalCount {
-        u64 value{};
-
-        u64 read() const { return __atomic_load_n(&value, __ATOMIC_RELAXED); }
-
-        void add(u64 n = 1) { __atomic_store_n(&value, read() + n, __ATOMIC_RELAXED); }
-    };
-
     struct alignas(64) Events {
         LocalCount demand_faults, cow_copies;
         LocalCount batches, targets, acknowledged, departures, ipis, full;
