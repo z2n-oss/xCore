@@ -40,7 +40,7 @@ Resume transfer(const Exchange &transaction, RouteClaims &claims, EventWait wait
     claims.reset();
     if (!block) {
         frame.rax = result(status_of(transaction.action));
-        return Resume::resume_current(local, frame, local.collect_wakes());
+        return Resume::resume_current(local, frame);
     }
     return after_block(local, assignment, Idle::poll);
 }

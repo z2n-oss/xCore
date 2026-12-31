@@ -370,31 +370,65 @@ Payload payload(unsigned generation, unsigned producer, unsigned slot) {
     return data;
 }
 
+void wake_targets() {
+    using kernel::sched::WakeTargets;
+    constexpr unsigned count = 513;
+    WakeTargets targets[count]{};
+    WakeTargets::initialize(count, [&](unsigned i) -> WakeTargets & { return targets[i]; });
+    kernel::WaitState state;
+    for (const auto cpu : {8u, 31u, 63u, 64u, 65u, 254u, 255u, 512u, 65536u, 0xfffffffeu}) {
+        state.publish(kernel::Phase::word, cpu, 127);
+        const auto wait = state.read();
+        require(wait.armed_on(cpu) && wait.bucket == 127, "overlapping timer owner");
+        state = kernel::Phase::scheduled;
+        require(!state.read().armed_on(cpu), "live timer after wake");
+    }
+
+    for (unsigned round = 0; round < 3; ++round) {
+        for (auto cpu : {0u, 63u, 64u, 255u, 512u, 0u, 512u})
+            targets[1].add(cpu);
+        targets[512].add(129);
+        xc::u64 words[(count + 63) / 64]{};
+        unsigned sent = 0;
+        const auto deliver = [&](xc::u64 members, unsigned base) {
+            require(members && base < count && !(base % 64) && !words[base / 64],
+                    "duplicate or invalid wake word");
+            words[base / 64] = members;
+            ++sent;
+        };
+        targets[1].flush(deliver);
+        targets[1].flush(deliver);
+        require(sent == 4 && words[0] == ((1ull << 63) | 1) && words[1] == 1 &&
+                    words[3] == (1ull << 63) && words[8] == 1,
+                "wake coalescing across groups");
+        targets[512].flush(deliver);
+        require(sent == 5 && words[2] == 2, "wake row alias");
+    }
+}
+
 void parking() {
     constexpr unsigned owners = 2, senders = 4, first = 62, rounds = 1536;
     constexpr unsigned control = owners + senders;
     static_assert(first + senders <= slots && cpus > control + 1);
-    constexpr unsigned unrelated = 1u << (cpus - 1);
-    Parking<cpus> placement;
-    require(placement.park(cpus - 1, [] { return true; }), "unrelated park");
+    constexpr unsigned unrelated = cpus - 1;
+    Parking placement[cpus];
+    require(placement[unrelated].park([] { return true; }), "unrelated park");
     for (unsigned cpu = 0; cpu < owners; ++cpu) {
-        require(placement.park(cpu, [] { return true; }), "initial park");
-        placement.activate(cpu);
+        require(placement[cpu].park([] { return true; }), "initial park");
+        placement[cpu].activate();
     }
-    require(!placement.idle_target(0) && placement.idle_target(~xc::u32{}) == unrelated,
-            "control path changed a parked peer");
+    require(placement[unrelated].parked(), "control path changed a parked peer");
 
     Node nodes[senders];
     Inbox<Node> posted[owners];
     Pressure pressure[owners];
-    unsigned wakes[senders]{};
+    bool wakes[senders]{};
     Payload messages[senders];
     std::barrier phase(control + 1);
     std::array<std::jthread, control + 1> workers;
     for (unsigned cpu = 0; cpu < workers.size(); ++cpu) {
         workers[cpu] = std::jthread([&, cpu] {
             LocalQueue<Node> ready;
-            const auto mask = 1u << cpu;
             for (unsigned round = 0; round < rounds; ++round) {
                 // The ordinary scheduling path can now overlap a peer's
                 // final rescan even while holding scheduler state.
@@ -402,11 +436,12 @@ void parking() {
                     phase.arrive_and_wait();
                     for (unsigned i = 0; i < owners; ++i)
                         require(pressure[i].hint(posted[i]) <= senders, "unbounded placement hint");
-                    require(placement.park(cpu, [] { return true; }), "control park");
-                    require(placement.idle_target(mask | unrelated) == mask, "lost unrelated park");
-                    placement.activate(cpu);
+                    require(placement[cpu].park([] { return true; }), "control park");
+                    require(placement[cpu].parked() && placement[unrelated].parked(),
+                            "lost unrelated park");
+                    placement[cpu].activate();
                     phase.arrive_and_wait();
-                    require(!placement.idle_target(mask), "restored a cleared idle bit");
+                    require(!placement[cpu].parked(), "restored a cleared idle bit");
                     phase.arrive_and_wait();
                     continue;
                 }
@@ -420,7 +455,7 @@ void parking() {
                     phase.arrive_and_wait();
                     messages[sender] = payload(round, cpu, slot);
                     require(posted[dest].post(nodes[sender]), "duplicate handoff");
-                    wakes[sender] = placement.claim(dest);
+                    wakes[sender] = placement[dest].claim();
                     phase.arrive_and_wait();
                     phase.arrive_and_wait();
                     continue;
@@ -430,7 +465,7 @@ void parking() {
                     require(pressure[cpu].arrive(posted[cpu].drain(ready)), "admission overflow");
                 };
                 const auto park = [&] {
-                    (void)placement.park(cpu, [&] {
+                    (void)placement[cpu].park([&] {
                         admit();
                         return !ready.count();
                     });
@@ -453,8 +488,7 @@ void parking() {
 
                 unsigned notifications = 0;
                 for (unsigned i = 0; i < senders; ++i) {
-                    require(!wakes[i] || wakes[i] == (1u << target(i)), "wrong wake target");
-                    notifications += wakes[i] == mask;
+                    notifications += wakes[i] && target(i) == cpu;
                 }
                 // A wake and a successful rescan can both win. A CPU
                 // that would halt with an empty FIFO must have a wake.
@@ -462,7 +496,8 @@ void parking() {
                         "lost or extra IPI");
                 require(order != 0 || notifications == 1, "parked owner missed wake");
                 require(order != 1 || !notifications, "wake before park");
-                require(placement.idle_target(mask | unrelated) == unrelated, "stale idle bit");
+                require(!placement[cpu].parked() && placement[unrelated].parked(),
+                        "stale idle bit");
                 require(pressure[cpu].hint(posted[cpu]) == senders / owners, "wrong total");
                 admit();
                 require(ready.count() == senders / owners && !posted[cpu].pending(),
@@ -824,6 +859,7 @@ int main() {
     cpu_samples();
     publication();
     reuse();
+    wake_targets();
     parking();
     std::puts("CPU-local scheduler checks passed");
 }

@@ -1,5 +1,5 @@
 #pragma once
-#include "arch/x86_64/platform.hpp"
+#include "word_waits.hpp"
 #include "index/list.hpp"
 #include <xc/abi.hpp>
 
@@ -17,25 +17,34 @@ enum class Phase : u8 { unused, scheduled, event, word, sleep, join, child, exit
 // enters or leaves sleep. Publish the reason and timer owner in one word
 // so a stale deadline cannot observe parts of different waits.
 class WaitState {
-    u32 state_{arch::max_cpus << 8};
-
   public:
-    struct Snapshot {
-        Phase reason;
-        unsigned owner, bucket;
+    static constexpr unsigned no_timer = ~0u;
+
+    struct alignas(u64) Snapshot {
+        unsigned owner{no_timer};
+        u16 bucket{};
+        Phase reason{};
 
         bool armed_on(unsigned cpu) const { return owner == cpu; }
 
         Status expiration() const { return reason == Phase::sleep ? Status::ok : Status::timeout; }
     };
 
+  private:
+    static_assert(WordWaits::hash_bits <= 16);
+    static_assert(__atomic_always_lock_free(sizeof(Snapshot), nullptr));
+    Snapshot state_{};
+
+  public:
     Snapshot read() const {
-        const u32 value = __atomic_load_n(&state_, __ATOMIC_ACQUIRE);
-        return {Phase(value & 255), (value >> 8) & 255, value >> 16};
+        Snapshot value;
+        __atomic_load(&state_, &value, __ATOMIC_ACQUIRE);
+        return value;
     }
 
-    void publish(Phase reason, unsigned cpu = arch::max_cpus, unsigned bucket = 0) {
-        __atomic_store_n(&state_, (bucket << 16) | (cpu << 8) | u32(reason), __ATOMIC_RELEASE);
+    void publish(Phase reason, unsigned cpu = no_timer, unsigned bucket = 0) {
+        Snapshot next{cpu, u16(bucket), reason};
+        __atomic_store(&state_, &next, __ATOMIC_RELEASE);
     }
 
     operator Phase() const { return read().reason; }
@@ -46,5 +55,5 @@ class WaitState {
     }
 };
 
-static_assert(sizeof(WaitState) == sizeof(u32));
+static_assert(sizeof(WaitState) == sizeof(u64));
 } // namespace kernel

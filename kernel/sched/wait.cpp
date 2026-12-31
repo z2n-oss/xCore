@@ -29,7 +29,7 @@ void Thread::detach() {
         waiting_for->waiter = nullptr;
         waiting_for = nullptr;
     }
-    if (wait.owner != arch::max_cpus) {
+    if (wait.owner != WaitState::no_timer) {
         Cpu::cancel_timer(wait.owner, timer);
         phase = wait.reason;
     }
@@ -51,7 +51,7 @@ void Thread::block(Phase reason, u64 timeout, unsigned bucket) {
     if (wait_queue)
         wait_queue->push(*this);
     const auto deadline = timeout == forever ? forever : expires_at(now(), timeout);
-    unsigned owner = arch::max_cpus;
+    unsigned owner = WaitState::no_timer;
     if (deadline != forever) {
         auto &local = Cpu::local();
         owner = local.id();

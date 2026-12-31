@@ -12,23 +12,23 @@ struct alignas(64) Thread {
     static_assert(arch::max_cpus <= 16);
     // A peer needs only this first line to detach and post a waiter.
     WaitState phase;
+    u32 cpu;
     bool assigned; // Live registers, a FIFO entry or a pending CPU post.
-    u8 cpu;
     u16 affinity;
     Process *process;
     Waiters *wait_queue;
     Process *waiting_for;
     index::Links<Thread> links; // A waiter, a pending CPU post or a ready entry.
     u64 word_pa;
-    u64 word_va;
 
     u64 id;
     u32 saved_on;
+    i32 exit_status;
+    u64 word_va; // Needed for range cancellation, off the wake path.
     u64 stack_base;
     u64 queue_base;
     arch::ThreadBases bases;
     Thread *joiner;
-    i32 exit_status;
     arch::Frame frame;
     arch::Fpu fpu;
     Queue queue;

@@ -37,43 +37,32 @@ class [[nodiscard]] Resume {
     };
 
     Action action_;
-    u32 wakes_;
 
-    constexpr Resume(arch::Frame *frame, Action action, u32 wakes)
-        : frame_(frame), action_(action), wakes_(wakes) {}
+    constexpr Resume(arch::Frame *frame, Action action) : frame_(frame), action_(action) {}
 
   public:
-    static Resume ready(arch::Frame &frame, u32 wakes = 0) {
-        return {&frame, Action::ready, wakes};
+    static Resume ready(arch::Frame &frame) { return {&frame, Action::ready}; }
+
+    static Resume resume_current(Cpu &local, arch::Frame &frame) {
+        return {&frame, local.active ? Action::ready : Action::reenter};
     }
 
-    static Resume resume_current(Cpu &local, arch::Frame &frame, u32 wakes = 0) {
-        return {&frame, local.active ? Action::ready : Action::reenter, wakes};
-    }
+    static Resume switch_to(Thread &thread) { return {&thread.frame, Action::switch_thread}; }
 
-    static Resume switch_to(Thread &thread, u32 wakes = 0) {
-        return {&thread.frame, Action::switch_thread, wakes};
-    }
+    static Resume idle() { return {nullptr, Action::idle}; }
 
-    static Resume idle(u32 wakes = 0) { return {nullptr, Action::idle, wakes}; }
-
-    static Resume poll(u32 wakes, u64 live_id = 0) {
-        Resume pending{nullptr, Action::poll, wakes};
+    static Resume poll(u64 live_id = 0) {
+        Resume pending{nullptr, Action::poll};
         pending.live_id_ = live_id;
         return pending;
     }
 
     // A protected early activation has already loaded this assignment.
-    Resume activated() const { return ready(*frame_, wakes_); }
+    Resume activated() const { return ready(*frame_); }
 
     bool polling() const { return action_ == Action::poll; }
 
     u64 live_id() const { return polling() ? live_id_ : 0; }
-
-    void notify() const {
-        if (wakes_)
-            arch::notify_peers(wakes_, arch::wake_vector);
-    }
 
     [[noreturn]] void resume(Cpu &local) const;
 };

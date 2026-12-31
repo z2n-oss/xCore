@@ -90,7 +90,7 @@ Result<Resume> try_word(const Operation &op, arch::Frame &frame, Cpu &local, Gua
             return after_block(local, Assignment::additional, Idle::poll, live_id);
         }
         frame.rax = encode(rc);
-        return Resume::resume_current(local, frame, local.collect_wakes());
+        return Resume::resume_current(local, frame);
     });
 }
 } // namespace

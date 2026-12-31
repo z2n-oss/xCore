@@ -166,7 +166,7 @@ extern "C" [[noreturn]] void handle_trap(arch::Frame *frame) {
     auto &local = Cpu::local();
     auto result = transition(local, *frame);
     if (result.polling()) {
-        result.notify();
+        local.flush_wakes();
         result = await_post(local, result.live_id());
     }
     result.resume(local);

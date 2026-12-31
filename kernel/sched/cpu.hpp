@@ -5,6 +5,8 @@
 #include "index/deadlines.hpp"
 #include "index/local.hpp"
 #include "word_cache.hpp"
+#include "wakes.hpp"
+#include "index/parking.hpp"
 #include "task/thread.hpp"
 
 namespace kernel::sched {
@@ -18,10 +20,10 @@ struct alignas(64) Cpu {
     LocalCount switches{}, ticks{}, preemptions{};
     LocalCount local_wakes{}, remote_wakes{}, polls{}, hits{}, root_reuses{};
     LocalCount word_cached{}, word_resolved{}, word_ordered{}, word_early{};
-    u32 notifications{};
 
   private:
     unsigned index_{};
+    WakeTargets wakes_;
     index::Pressure pressure_;
     friend class arch::PerCpu<Cpu>;
     static arch::PerCpu<Cpu> owners_;
@@ -35,6 +37,8 @@ struct alignas(64) Cpu {
         owners_.initialize(arch::cpu_count());
         for (unsigned cpu = 0; cpu < owners_.size(); ++cpu)
             owners_[cpu].index_ = cpu;
+        WakeTargets::initialize(owners_.size(),
+                                [](unsigned i) -> WakeTargets & { return owners_[i].wakes_; });
     }
 
     static Cpu &local() { return owners_[arch::cpu()]; }
@@ -77,14 +81,22 @@ struct alignas(64) Cpu {
         if (owners_[target].changes.post(thread)) {
             auto &sender = local();
             if (target != sender.id())
-                sender.notifications |= 1u << target;
+                sender.wakes_.add(target);
         }
     }
 
-    u32 collect_wakes() {
-        const auto set = notifications;
-        notifications = 0;
-        return set;
+    index::Parking parking;
+
+    static bool parked(unsigned cpu) { return owners_[cpu].parking.parked(); }
+
+    void wake_parked(unsigned target) {
+        if (owners_[target].parking.claim())
+            wakes_.add(target);
+    }
+
+    void flush_wakes() {
+        wakes_.flush(
+            [](u64 mask, unsigned base) { arch::notify_peers(mask, arch::wake_vector, base); });
     }
 
     index::LocalQueue<Thread> ready;

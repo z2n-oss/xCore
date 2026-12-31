@@ -57,7 +57,7 @@ void cooperate(Cpu &local) {
 }
 
 [[noreturn]] void Resume::resume(Cpu &local) const {
-    notify();
+    local.flush_wakes();
     if (action_ == Action::idle)
         arch::idle();
     if (action_ != Action::ready) {

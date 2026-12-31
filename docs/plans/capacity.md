@@ -147,6 +147,8 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.5 subsystem rows** Scheduler owners, admission, IPC batches, capability deltas and optional lock counters now allocate exactly the online rows before first use. Only one non-preemptible operation owns an admission row. The row retains one caller plus one destination per SQ entry. Local, quiescence, IPC, KVM population and request checks passed.
 
+**P0.5 wakes** Parked state belongs to the individual CPU. Wake requests coalesce at the issuer and visit only the linked nonempty words after the final guard. The first attempt shortened the bucket field and the existing migration test caught truncation of bucket 256. The final aligned 64-bit snapshot has a full 32-bit timer owner and the original 16-bit bucket. The cold virtual address moved off the first line. The thread object remains 2,368 bytes. The host now covers 513 wake rows and 32-bit timer owners. KVM SMP, population and a four-CPU lock-profile contention run passed.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -155,4 +157,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes migrating parking, wake targets, timer ownership and application affinity.
+Next work includes moving thread affinity and workloads to runtime CPU sets, then lifting the temporary boot guard.

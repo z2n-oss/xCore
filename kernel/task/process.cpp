@@ -452,7 +452,7 @@ void Process::cancel_waits(u64 base, u64 bytes) {
 }
 
 void Thread::retire() {
-    if (assigned || queue.reserved || phase.read().owner != arch::max_cpus)
+    if (assigned || queue.reserved || phase.read().owner != WaitState::no_timer)
         panic("retiring a live thread");
     thread_cell(TaskId{id}.index())->owner.set(nullptr);
     process->members.erase(*this);

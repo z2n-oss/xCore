@@ -1,4 +1,3 @@
-#include "index/parking.hpp"
 #include "dispatch.hpp"
 #include "timer.hpp"
 #include "scheduler.hpp"
@@ -11,7 +10,12 @@ using namespace sched;
 alignas(64) constinit TaskLock scheduler_lock;
 
 namespace {
-constinit index::Parking<arch::max_cpus> parking;
+u32 idle_target(u32 eligible) {
+    for (; eligible; eligible &= eligible - 1)
+        if (Cpu::parked(__builtin_ctz(eligible)))
+            return eligible & -eligible;
+    return 0;
+}
 
 unsigned choose(const Thread &thread, Cpu &local) {
     const auto mask = u32(thread.affinity);
@@ -22,7 +26,7 @@ unsigned choose(const Thread &thread, Cpu &local) {
     if (thread.phase == Phase::event && (mask & (1u << local.id())) &&
         Cpu::load_hint(local.id()) <= 1)
         return local.id();
-    if (auto idle = parking.idle_target(mask))
+    if (auto idle = idle_target(mask))
         return __builtin_ctz(idle);
     auto best = unsigned(__builtin_ctz(mask));
     auto load = Cpu::load_hint(best);
@@ -52,7 +56,7 @@ void publish(Thread &thread, Cpu &local, unsigned target, Assignment assignment)
         return;
     }
     Cpu::post(target, thread);
-    local.notifications |= parking.claim(target);
+    local.wake_parked(target);
 }
 
 void assign(Thread &thread, Cpu &local) {
@@ -120,13 +124,13 @@ void reconsider_ready(Cpu &local, TaskGuard &state) {
 Resume dispatch(Thread &next, Cpu &local) {
     local.current = &next;
     local.switches.add();
-    return Resume::switch_to(next, local.collect_wakes());
+    return Resume::switch_to(next);
 }
 
 // A writer ticket can coexist with unrelated remote posters. Even
 // ordered dispatch must mark idle before its last admission and check.
 bool park_empty(Cpu &local) {
-    return parking.park(local.id(), [&] {
+    return local.parking.park([&] {
         local.admit();
         return !local.ready.count() && !local.changes.pending();
     });
@@ -136,7 +140,7 @@ Resume parked(Cpu &local) {
     local.current = nullptr;
     arch::select_io({});
     deactivate(local);
-    return Resume::idle(local.collect_wakes());
+    return Resume::idle();
 }
 } // namespace
 
@@ -175,26 +179,25 @@ Resume sched::after_block(Cpu &local, Assignment assignment, Idle idle, u64 live
         local.admit();
         if (!local.ready.count()) {
             if (idle == Idle::poll)
-                return Resume::poll(local.collect_wakes(), live_id);
+                return Resume::poll(live_id);
             if (park_empty(local))
                 return parked(local);
         }
     }
     auto *next = local.dispatch_after_wait();
     if (!next)
-        return Resume::poll(local.collect_wakes());
-    const auto wakes = local.collect_wakes();
+        return Resume::poll();
     Guard destination;
     if (local.active == &next->process->space.residents()) {
         restore_thread(*next);
-        return Resume::ready(next->frame, wakes);
+        return Resume::ready(next->frame);
     }
     if (destination.try_acquire(next->process->vm_lock)) {
         activate(*next, local, Registers::saved);
-        return Resume::ready(next->frame, wakes);
+        return Resume::ready(next->frame);
     }
     deactivate(local);
-    return Resume::switch_to(*next, wakes);
+    return Resume::switch_to(*next);
 }
 
 namespace {
@@ -206,13 +209,12 @@ bool runnable(const Thread &thread, const Process &process, const Cpu &local) {
 }
 
 Resume keep_current(Cpu &local, arch::Frame &frame, SwitchLocks &locks) {
-    const auto wakes = local.collect_wakes();
     locks.tasks.reset();
     if (locks.memory)
         activate(*local.current, local);
     // Re-entry needs the VM lock. An unchanged active root is already
     // counted by every competing invalidation.
-    return Resume::resume_current(local, frame, wakes);
+    return Resume::resume_current(local, frame);
 }
 
 // Ordered entry only. The pre-call owner is pinned by the assignment even
@@ -226,7 +228,7 @@ Resume reschedule(Cpu &local, arch::Frame *frame, Process *p, SwitchLocks &locks
     // can drop scheduler state, so recheck the caller after each batch.
     for (;;) {
         if (current && (!runnable(*current, *p, local) ||
-                        (rotation == Rotation::donate && parking.idle_target(current->affinity)))) {
+                        (rotation == Rotation::donate && idle_target(current->affinity)))) {
             local.current = nullptr;
             unassign(*current, *p, local);
             const bool retiring = current->phase == Phase::retiring;
@@ -324,7 +326,7 @@ Result<Resume> sched::try_posted(Cpu &local, arch::Frame &frame) {
         return std::unexpected(Status::busy);
     if (local.current)
         return Resume::ready(frame);
-    if (!local.ready.count() || parking.parked(local.id()))
+    if (!local.ready.count() || local.parking.parked())
         return std::unexpected(Status::busy);
     return dispatch(local.take_ready(), local);
 }
@@ -338,18 +340,18 @@ Resume sched::end_slice(Cpu &local, arch::Frame &frame, SliceEnd cause) {
     const bool expired = !timer || expire_local(local);
     // Donate at most one task per quantum. Only the owner sees its FIFO.
     const bool balance = timer && current && local.ready.count() &&
-                         parking.idle_target(__atomic_load_n(&current->affinity, __ATOMIC_ACQUIRE));
+                         idle_target(__atomic_load_n(&current->affinity, __ATOMIC_ACQUIRE));
     if (!current && expired && !local.ready.count() && park_empty(local))
         return parked(local);
     if (!balance && expired && !local.changes.pending()) {
         if (current)
             return rotate(&frame, local);
-        parking.activate(local.id());
+        local.parking.activate();
         return dispatch(local.take_ready(), local);
     }
     SwitchLocks locks;
     locks.tasks.acquire(scheduler_lock, current ? Owner{*current->process} : Owner{});
-    parking.activate(local.id());
+    local.parking.activate();
     if (timer)
         expire(local, locks.tasks);
     return reschedule(local, &frame, current ? current->process : nullptr, locks,
@@ -359,7 +361,7 @@ Resume sched::end_slice(Cpu &local, arch::Frame &frame, SliceEnd cause) {
 void sched::SwitchLocks::enter_interrupt(Cpu &local) {
     deactivate(local);
     tasks.acquire(scheduler_lock, local.current ? Owner{*local.current->process} : Owner{});
-    parking.activate(local.id());
+    local.parking.activate();
 }
 
 Resume sched::finish_interrupt(Cpu &local, arch::Frame &frame, SwitchLocks &locks) {
@@ -388,7 +390,7 @@ Resume sched::await_post(Cpu &local, u64 live_id) {
         local.hits.add();
     }
     if (auto *thread = local.dispatch_after_wait()) {
-        auto next = Resume::switch_to(*thread, local.collect_wakes());
+        auto next = Resume::switch_to(*thread);
         if (local.active == &thread->process->space.residents()) {
             local.root_reuses.add();
             // The kernel has not used the user FPU or FS during this poll.

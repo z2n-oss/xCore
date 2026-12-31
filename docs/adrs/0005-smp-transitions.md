@@ -24,7 +24,7 @@ publish a complete assignment, request a recheck or sample counters.
 Only the owner selects a thread. Its current slot pins the selection while
 the [return path](../../kernel/sched/context.hpp) drops guards, notifies
 peers and waits for the destination VM lock if needed. A return carries
-one frame, a wake mask and an action. Resuming live registers after eviction
+one frame or live ID and an action. Resuming live registers after eviction
 requires the root and I/O map. Switching threads also restores the FPU
 and FS base. An idle CPU has no current assignment.
 
@@ -45,8 +45,11 @@ drain and control check. Use sequential consistency for publication, the
 idle check and change, and the final drain. If the sender observes busy
 before that park, the final drain must observe its work or a previous
 drain has already consumed it. A clear after that park either cancelled
-idle at the owner or incurred a wake obligation. Notify after releasing
-all claims. A committed wait that discovers a control change leaves
+idle at the owner or incurred a wake obligation. The issuing CPU records
+each obligation in its own [wake set](../../kernel/sched/wakes.hpp) while
+interrupts remain masked. It links only the nonempty words. Duplicate
+targets share one bit until the flush after dropping all claims, before
+polling, resuming or halting. A committed wait that discovers a control change leaves
 admission before handling that change. It never repeats the operation.
 A CPU without local work after a handoff can poll briefly before parking.
 The poll retains only residency. It holds no thread, admission flag or
