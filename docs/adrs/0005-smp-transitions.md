@@ -87,11 +87,14 @@ only, estimate another CPU's load by adding its published count and
 pending posts, bounded by the thread table size. A concurrent admission
 may be counted twice or missed. No lifetime decision uses this hint.
 
-Each CPU owns a deadline tree. Publish the wait reason and timer owner
-in a single atomic word. Only the owner can arm a deadline with its own
-tag. Remote cancellation clears the tag. The owner drops stale leaves
-after migration or slot reuse. A new deadline on the same CPU replaces
-the old slot. The BSP publishes the common clock.
+Each CPU owns an intrusive [deadline heap](../../kernel/index/deadlines.hpp).
+A timed wait lends it a node embedded in the thread. Only the local CPU
+can arm the node. Publish the wait reason and owner in a single atomic
+word. A remote wake removes the node before publishing a new assignment.
+The heap lock is a leaf under the endpoint or word claim. Expiry copies
+the complete TID and releases the heap before looking up any owner.
+Acquire admission and the wait claim, then check the binding and timer
+owner again. The BSP publishes the common clock.
 
 The owner can complete ordinary sleeps without a mailbox claim. An IPC
 timeout takes the receiver's claim and checks ownership again in case
@@ -126,8 +129,9 @@ reader sees the closure. Overwriting a key publishes the preceding
 operation's release. Even a writer reading an older count and a newer
 key sees the earlier work finish. The gate outlives both observations.
 A failed extension restores the old count. Drop all claims and leave
-admission before retrying. Participants cannot nest, block, allocate
-or wait for another participant.
+admission before retrying. Participants cannot nest, sleep, allocate
+or wait for broader ownership. A timer edit can take a leaf lock whose
+holder never calls into any other subsystem.
 
 The row holds a caller and one peer per submission. The ordered writer
 can cover an arbitrary number of owners. It links the gates it has

@@ -109,6 +109,8 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.4 device inventory** The audit found a separate 64-device pool. Replaced it with writer-owned metadata slabs. The integrated IPC contract exercises 304 live devices, overlapping ranges, sparse returns, IRQ alias rejection and rollback under quota and allocation failure. The host check and KVM service recovery passed.
 
+**P0.3 deadlines** A CPU now owns an intrusive heap of active timers. The host test covers 4,097 nodes and a second cross-CPU test checks remote removal, migration and immediate reuse. KVM requests, SMP and services passed. The host replay identified higher local costs than the historical tournament. The [study](../benchmarks/coordination/capacity/README.md#active-timers) records the outstanding comparison.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -117,4 +119,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes active deadline and scheduling queues for P0.3. Processor routing still has a separate legacy pin bound to remove with topology discovery.
+Next work includes intrusive runnable threads, local notification lists and independent thread storage.

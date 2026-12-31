@@ -15,99 +15,88 @@ void tick(Cpu &local) {
         __atomic_store_n(&clock_page->uptime_ms, now() + arch::tick_ms, __ATOMIC_RELEASE);
 }
 
-// Only the arming CPU edits its tree. A remote wake clears the ownership
-// tag. A new wait on the same CPU replaces the slot. A stale leaf can refer
-// to a slot reused in another process. Check the directory before touching
-// the payload, with the indicated process already protected.
+namespace {
+// Resolve the owner without borrowing a thread. Both entry points then
+// protect the owner before following its directory binding and checking
+// the complete TID. A concurrent cancellation may retire the original
+// thread as soon as DeadlineQueue::expired drops its leaf lock.
+Process *timer_owner(u64 id) {
+    return thread_owners[TaskId{id}.index()].get();
+}
+
+Thread *timer_thread(u64 id, Process *owner) {
+    const auto slot = TaskId{id}.index();
+    if (thread_owners[slot].get() != owner || owner->life != Life::running)
+        return nullptr;
+    auto &thread = threads[slot];
+    return thread.id == id ? &thread : nullptr;
+}
+} // namespace
+
 void expire(Cpu &local, TaskGuard &state) {
     const auto time = now();
-    auto &timers = local.timers;
-    for (;;) {
-        const auto slot = timers.expired(time);
-        if (slot == max_threads)
-            return;
-        auto *owner = thread_owners[slot].get();
-        if (owner) {
-            state.cover(Owner{*owner});
-            if (thread_owners[slot].get() == owner && owner->life == Life::running) {
-                auto &t = threads[slot];
-                const auto wait = t.phase.read();
-                if (wait.armed_on(local.id())) {
-                    // Detach erases this leaf and clears the bucket tag.
-                    auto links = lock_wait(wait);
-                    t.unblock(result(wait.expiration()));
-                    continue;
-                }
-            }
+    while (const auto id = local.timers.expired(time)) {
+        auto *owner = timer_owner(id);
+        if (!owner)
+            continue;
+        state.cover(Owner{*owner});
+        auto *thread = timer_thread(id, owner);
+        if (!thread)
+            continue;
+        const auto wait = thread->phase.read();
+        if (wait.armed_on(local.id())) {
+            auto links = lock_wait(wait);
+            thread->unblock(result(wait.expiration()));
         }
-        timers.erase(slot);
     }
 }
 
-// Batch consecutive leaves of one process. Drop admission before moving
-// to a different owner. Completed leaves stay committed on a retry.
+// Batch consecutive timers of one process. Only this CPU can arm its
+// queue, so an early wake can remove the sampled wait or migrate it,
+// but cannot install a different local wait during this interrupt.
 bool expire_local(Cpu &local) {
     const auto time = now();
-    while (true) {
-        const auto first = local.timers.expired(time);
-        if (first == max_threads)
-            return true;
-        auto *owner = thread_owners[first].get();
-        if (!owner) {
-            local.timers.erase(first);
+    while (const auto first = local.timers.expired(time)) {
+        auto *owner = timer_owner(first);
+        if (!owner)
             continue;
-        }
         const auto batch = [&](auto &) -> Result<> {
             for (unsigned n = 0; n < 8; ++n) {
-                const auto slot = local.timers.expired(time);
-                if (slot == max_threads)
-                    return {};
-                if (thread_owners[slot].get() != owner) {
-                    // A different process cannot rearm this CPU's initial
-                    // leaf before we return from the interrupt.
-                    if (slot == first)
-                        local.timers.erase(slot);
-                    return {};
-                }
-                if (owner->life != Life::running) {
-                    local.timers.erase(slot);
+                const auto id = n ? local.timers.expired(time) : first;
+                if (!id)
+                    break;
+                auto *thread = timer_thread(id, owner);
+                if (!thread)
+                    break;
+                const auto wait = thread->phase.read();
+                if (!wait.armed_on(local.id()))
                     continue;
-                }
-                auto &thread = threads[slot];
-                const auto wait = thread.phase.read();
-                if (!wait.armed_on(local.id())) {
-                    local.timers.erase(slot);
-                    continue;
-                }
-                if (!(thread.affinity & (1ull << local.id())))
-                    return std::unexpected(Status::unsupported);
                 Claim endpoint;
                 BucketGuard word;
                 if (wait.reason == Phase::event || wait.reason == Phase::word) {
                     if (wait.reason == Phase::event
-                            ? !endpoint.try_acquire(owner->endpoint.lock)
+                            ? !endpoint.try_acquire(thread->process->endpoint.lock)
                             : !word.try_acquire(word_bucket(wait.bucket).lock))
                         return std::unexpected(Status::busy);
-                    // Only this CPU can rearm the leaf. A concurrent wake
-                    // invalidates the tag before dropping its claim.
-                    if (!thread.phase.read().armed_on(local.id())) {
-                        local.timers.erase(slot);
+                    // A racing wake can run and migrate the thread. Check
+                    // its wait under the claim before reading affinity.
+                    if (!thread->phase.read().armed_on(local.id()))
                         continue;
-                    }
-                    thread.detach();
-                } else if (wait.reason == Phase::sleep) {
-                    local.timers.erase(slot);
-                } else {
+                } else if (wait.reason != Phase::sleep) {
                     return std::unexpected(Status::unsupported);
                 }
-                thread.frame.rax = result(wait.expiration());
-                ready_local(thread, local);
+                if (!(thread->affinity & (1ull << local.id())))
+                    return std::unexpected(Status::unsupported);
+                thread->detach();
+                thread->frame.rax = result(wait.expiration());
+                ready_local(*thread, local);
             }
             return {};
         };
         if (!participate(local, Owner{*owner}, batch))
             return false;
     }
+    return true;
 }
 
 Result<Resume> try_sleep(arch::Frame &frame, Cpu &local) {

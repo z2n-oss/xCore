@@ -1,6 +1,7 @@
 #pragma once
 #include "arch/x86_64/thread_bases.hpp"
 #include "ipc/state.hpp"
+#include "index/deadlines.hpp"
 #include "limits.hpp"
 #include "lock.hpp"
 #include "wait.hpp"
@@ -32,6 +33,7 @@ struct alignas(64) Thread {
     arch::Frame frame;
     arch::Fpu fpu;
     Queue queue;
+    index::Deadline timer;
 
     void detach();
     void unblock(i64 value);

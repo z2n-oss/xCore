@@ -3,8 +3,9 @@
 #include <type_traits>
 
 namespace kernel::sched {
-// Never wait with a claim or admission slot held. Keep servicing any
-// in-flight TLB invalidation while the control path closes the domain.
+// Never wait for wider ownership while admitted or holding a claim.
+// A nested timer lock only edits its own heap and never calls out.
+// Service in-flight TLB invalidations while control closes the domain.
 template <class F>
 auto participate(Cpu &local, InitialOwners owners, F operation)
     -> std::invoke_result_t<F &, TaskLock::Domain::Participant &> {

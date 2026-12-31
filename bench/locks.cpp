@@ -196,8 +196,8 @@ int main(int argc, char **argv) try {
     std::string bytes(std::istreambuf_iterator<char>{source}, {});
     const auto report = read_report(bytes, std::stoul(config.cpus));
 
-    constexpr const char *names[] = {"scheduler", "vm",      "region", "pool",
-                                     "frames",    "handles", "route",  "word"};
+    constexpr const char *names[] = {"scheduler", "vm",    "region", "pool", "frames",
+                                     "handles",   "route", "word",   "timer"};
     static_assert(std::size(names) == groups);
     std::cout
         << "accelerator,cpus,group,acquired,queued,try_busy,wait_tsc,held_tsc,max_wait,max_hold";

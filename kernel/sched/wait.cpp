@@ -2,6 +2,7 @@
 #include "cpu.hpp"
 #include "scheduler.hpp"
 #include "words.hpp"
+#include "task/identity.hpp"
 
 namespace kernel {
 using namespace sched;
@@ -15,24 +16,22 @@ BucketGuard sched::lock_wait(WaitState::Snapshot wait) {
 }
 
 // Word waits always hold the bucket. Event waits hold the endpoint claim
-// or ordered coverage. Only the arming CPU may edit its deadline tree.
+// or ordered coverage. Finish remote timer removal under that protection
+// before publishing a wake or allowing a thread to rearm on another CPU.
 void Thread::detach() {
-    const auto slot = this - threads;
     if (wait_queue) {
         wait_queue->erase(*this);
         wait_queue = nullptr;
     }
     const auto wait = phase.read();
     if (wait.reason == Phase::word)
-        process->word_waits.erase(slot);
+        process->word_waits.erase(TaskId{id}.index());
     if (waiting_for) {
         waiting_for->waiter = nullptr;
         waiting_for = nullptr;
     }
     if (wait.owner != arch::max_cpus) {
-        auto &local = Cpu::local();
-        if (wait.armed_on(local.id()))
-            local.timers.erase(slot);
+        Cpu::cancel_timer(wait.owner, timer);
         phase = wait.reason;
     }
 }
@@ -46,10 +45,9 @@ void Thread::unblock(i64 value) {
 }
 
 void Thread::block(Phase reason, u64 timeout, unsigned bucket) {
-    const auto slot = this - threads;
     if (reason == Phase::word) {
         wait_queue = &word_bucket(bucket).waiters;
-        if (!process->word_waits.post(slot))
+        if (!process->word_waits.post(TaskId{id}.index()))
             panic("duplicate word wait");
     }
     if (wait_queue)
@@ -59,7 +57,7 @@ void Thread::block(Phase reason, u64 timeout, unsigned bucket) {
     if (deadline != forever) {
         auto &local = Cpu::local();
         owner = local.id();
-        local.timers.set(slot, deadline);
+        local.timers.arm(timer, id, deadline);
     }
     phase.publish(reason, owner, bucket);
 }

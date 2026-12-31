@@ -1,4 +1,5 @@
-#include "../kernel/index/deadlines.hpp"
+#include "tournament.hpp"
+#include "index/deadlines.hpp"
 #include "../kernel/index/ready.hpp"
 #include "../kernel/diag/trace.hpp"
 
@@ -19,6 +20,13 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+namespace kernel {
+[[noreturn]] void panic(const char *reason) {
+    std::cerr << reason << '\n';
+    std::abort();
+}
+} // namespace kernel
 
 namespace bench {
 namespace {
@@ -598,11 +606,39 @@ constexpr std::array schedulers{
     Runner::make<ReadyLanes<slots, max_cpus>>("shared"),
     Runner::make<Ready<slots, max_cpus>>("packed"),
 };
+
+// The trace can replace a timer in place. The live queue lends the
+// kernel exactly one node per waiting thread and requires an explicit
+// erase before reuse. Include this conversion and the real leaf lock.
+struct ActiveTimers {
+    DeadlineQueue queue;
+    Deadline nodes[slots];
+    bool active[slots]{};
+
+    void erase(unsigned i) {
+        if (std::exchange(active[i], false))
+            queue.erase(nodes[i]);
+    }
+
+    void set(unsigned i, u64 time) {
+        erase(i);
+        if (time != forever) {
+            active[i] = true;
+            queue.arm(nodes[i], i + 1, time);
+        }
+    }
+
+    unsigned expired(u64 at) {
+        auto id = queue.expired(at);
+        return id ? unsigned(id - 1) : slots;
+    }
+};
+
 constexpr std::array clocks{
     Runner::make<SweepTimers>("tick-scan"),       Runner::make<ScanTimers>("min-scan"),
     Runner::make<OrderedTimers>("ordered"),       Runner::make<TimerHeap<slots, 2>>("heap2"),
     Runner::make<TimerHeap<slots, 4>>("heap4"),   Runner::make<TimerHeap<slots, 8>>("heap8"),
-    Runner::make<Deadlines<slots>>("tournament"),
+    Runner::make<Deadlines<slots>>("tournament"), Runner::make<ActiveTimers>("active"),
 };
 
 template <usize Count>
@@ -769,20 +805,23 @@ int main(int argc, char **argv) try {
     const auto seed = argc == 1 ? 0x42 : std::stoul(argv[argc - 1]);
     std::mt19937 random(seed);
     auto *shuffle = argc == 1 ? nullptr : &random;
+    const bool timers_only = argc == 3 && std::string_view(argv[1]) == "--timers";
     if (shuffle) {
         pin();
         std::cout << "workload,candidate,peak,queries,operations,bytes,median_ns";
         for (unsigned i = 1; i <= rounds; ++i)
             std::cout << ",sample_" << i;
         std::cout << '\n';
-        for (int arg = 1; arg < argc - 1; ++arg)
+        for (int arg = 1; !timers_only && arg < argc - 1; ++arg)
             for (const auto &work : recorded(argv[arg], seed))
                 run(work, schedulers, shuffle);
     }
-    run(promotion(seed), schedulers, shuffle);
-    for (unsigned size : {1, 8, 32, 96})
-        for (const auto *policy : {"wide", "pinned", "mixed", "ineligible"})
-            run(stress(size, policy, seed), schedulers, shuffle);
+    if (!timers_only) {
+        run(promotion(seed), schedulers, shuffle);
+        for (unsigned size : {1, 8, 32, 96})
+            for (const auto *policy : {"wide", "pinned", "mixed", "ineligible"})
+                run(stress(size, policy, seed), schedulers, shuffle);
+    }
     for (unsigned size : {2, 16, 96})
         for (auto pattern : {TimerPattern::normal, TimerPattern::burst, TimerPattern::churn})
             run(timers(size, pattern, seed), clocks, shuffle);

@@ -7,7 +7,7 @@
 #include "task/thread.hpp"
 
 namespace kernel::sched {
-// Each CPU owns its registers, FIFO, deadlines and counters. Senders
+// Each CPU owns its registers, FIFO and counters. Senders
 // publish slots through two independent sets of coalesced notifications.
 // An assignment pins the process until the receiving CPU gives it up.
 struct alignas(64) Cpu {
@@ -74,7 +74,12 @@ struct alignas(64) Cpu {
     }
 
     index::LocalQueue<max_threads> ready;
-    index::Deadlines<max_threads> timers;
+    index::DeadlineQueue timers;
+
+    static void cancel_timer(unsigned owner, index::Deadline &timer) {
+        owners_[owner].timers.erase(timer);
+    }
+
     index::Signals<max_threads> posted, changes;
     WordCache word_cache;
 

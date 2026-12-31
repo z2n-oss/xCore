@@ -77,3 +77,24 @@ open through the directory transition. Separate task names, the wider
 reply token and handle layout before attributing cost to any one change.
 Repeat on the integrated kernel and compare with the historical ledger
 before accepting the performance of this stage.
+
+## Active timers
+
+The scheduling fixture replays the old bounded indexes in
+[the host benchmark](../../../../bench/scheduler.cpp) alongside the
+intrusive deadline heap. Use `XCORE_BENCH_CPU=10 build/release/scheduler-bench --timers 4969`.
+All candidates check their selections against an independent ordered
+model. The new candidate includes its actual leaf lock and explicit
+removal before a replacement. The old indexes do not include remote
+synchronization. A header reports the size of the entire host fixture.
+In the kernel, only a live thread carries the node. An idle CPU has
+no tree of leaves to initialize.
+
+[The nine rounds](deadlines.csv) show a real local cost. With 96 timers
+the active version took 27.21 ns per operation on ordinary traffic and
+34.67 ns under churn. The old tournament took 4.90 and 8.32 ns.
+The comparison combines locking, intrusive links and explicit deletion.
+The old table requires a leaf per possible thread on every CPU and can
+leave a stale leaf after a remote wake. Use it as a cost reference.
+Isolate the leaf lock and check wake latency on KVM before closing this
+performance issue.

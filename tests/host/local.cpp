@@ -1,6 +1,7 @@
 #include "arch/x86_64/platform.hpp"
 #include "sync.hpp"
 #include "task/limits.hpp"
+#include "task/identity.hpp"
 #include "task/wait.hpp"
 #include "sched/admission.hpp"
 #include "sched/clock.hpp"
@@ -18,6 +19,7 @@
 #include <deque>
 #include <latch>
 #include <random>
+#include <set>
 #include <thread>
 
 namespace kernel {
@@ -213,61 +215,116 @@ void signals() {
 }
 
 void deadlines() {
-    using kernel::Phase;
     using kernel::sched::expires_at;
     static_assert(expires_at(9, 0) == 9 && expires_at(9, 1) == 10);
     static_assert(expires_at(1, xc::forever) == xc::forever);
     static_assert(expires_at(xc::forever - 8, 7) == xc::forever - 1);
     static_assert(expires_at(xc::forever - 8, 8) == xc::forever);
     static_assert(expires_at(xc::forever - 8, 9) == xc::forever);
-    kernel::WaitState state[slots];
-    Deadlines<slots> timers[cpus];
-    for (unsigned round = 0; round < 8 * cpus; ++round) {
-        auto &old = timers[round % cpus];
-        auto &next = timers[(round + 1) % cpus];
-        const xc::u64 now = 4 * round;
-        // A remote wake can leave the old CPU with a stale leaf. The
-        // destination can already have armed, cancelled or replaced a wait.
-        for (unsigned slot = 0; slot < slots; ++slot) {
-            old.set(slot, now);
-            state[slot].publish(Phase::event, round % cpus);
-            state[slot] = Phase::scheduled;
-            next.set(slot, now + 1);
-            state[slot].publish(Phase::word, (round + 1) % cpus, slot);
-            if (slot % 3 == 0) {
-                next.erase(slot);
-                state[slot] = Phase::unused;
-            }
-            if (slot % 3 == 1) {
-                next.set(slot, now + 2);
-                state[slot].publish(Phase::sleep, (round + 1) % cpus);
-            }
+    using kernel::TaskId;
+    using xc::u64;
+    constexpr unsigned count = 4097;
+    DeadlineQueue queue;
+    std::array<Deadline, count> items{};
+    std::array<u64, count> times{}, ids{};
+    times.fill(xc::forever);
+    std::set<std::pair<u64, unsigned>> model;
+    const auto check = [&] {
+        if (model.empty()) {
+            require(!queue.expired(xc::forever), "empty timer queue");
+            return;
         }
-        for (unsigned slot = 0; slot < slots; ++slot) {
-            require(old.expired(now) == slot, "stale leaf order");
-            require(!state[slot].read().armed_on(round % cpus), "stale owner after migration");
-            old.erase(slot);
-            require(next.contains(slot) == (slot % 3 != 0), "cross-CPU timer cancellation");
+        const auto [time, index] = *model.begin();
+        if (time)
+            require(!queue.expired(time - 1), "early expiration");
+        require(queue.expired(time) == ids[index], "wrong earliest live timer");
+    };
+    const auto change = [&](unsigned index, u64 time) {
+        if (times[index] != xc::forever) {
+            queue.erase(items[index]);
+            model.erase({times[index], index});
         }
-        require(!old.count() && next.expired(now) == slots, "early expiry");
+        times[index] = time;
+        if (time != xc::forever) {
+            ids[index] = TaskId{ids[index]}.next(index * 104729);
+            queue.arm(items[index], ids[index], time);
+            model.emplace(time, index);
+        }
+        check();
+    };
+    // Try both directions, tied deadlines and sparse high directory IDs.
+    for (unsigned i = count; i; --i)
+        change(i - 1, 0);
+    for (unsigned i = 0; i < count; ++i)
+        change(i, xc::forever - i - 1);
+    std::mt19937 random(0x5ac1);
+    for (unsigned i = 0; i < 16 * count; ++i)
+        change(random() % count, i % 3 ? random() % count : xc::forever);
+    while (!model.empty())
+        change(model.begin()->second, xc::forever);
+}
+
+void remote_timers() {
+    using kernel::Phase;
+    using kernel::TaskId;
+    using xc::u64;
+    constexpr unsigned count = 257, rounds = 16;
+    DeadlineQueue old, next;
+    std::array<Deadline, count> nodes{};
+    kernel::WaitState state[count];
+    std::barrier step(2);
+    const auto original = [](unsigned i) { return TaskId{}.next(i); };
+    const auto moved = [&](unsigned i) {
+        return i % 2 ? original(i) : TaskId{original(i)}.next(i);
+    };
+    std::jthread sender([&] {
+        for (unsigned round = 0; round < rounds; ++round) {
+            step.arrive_and_wait();
+            for (unsigned i = 0; i < count; ++i) {
+                old.erase(nodes[i]);
+                state[i] = Phase::scheduled;
+                if (i % 3) {
+                    next.arm(nodes[i], moved(i), round + i % 3);
+                    state[i].publish(i % 3 == 1 ? Phase::word : Phase::sleep, 1, i);
+                }
+            }
+            step.arrive_and_wait();
+        }
+    });
+    for (unsigned round = 0; round < rounds; ++round) {
+        for (unsigned i = 0; i < count; ++i) {
+            old.arm(nodes[i], original(i), round);
+            state[i].publish(Phase::event, 0);
+        }
+        const auto stale = old.expired(round);
+        step.arrive_and_wait();
+        for (unsigned n = 0; n < count; ++n) {
+            const auto id = old.expired(round);
+            const auto index = TaskId{id}.index();
+            require(!id || (index < count && id == original(index)), "reused timer escaped");
+            require(!next.expired(round), "migrated timer fired early");
+        }
+        step.arrive_and_wait();
+        require(stale == original(0) && !state[0].read().armed_on(0) && !old.expired(xc::forever),
+                "old queue retained a waiter");
         for (unsigned delay = 1; delay <= 2; ++delay) {
-            for (unsigned slot = 3 - delay; slot < slots; slot += 3) {
-                require(next.expired(now + delay) == slot, "cancelled or superseded wait");
-                const auto wait = state[slot].read();
-                require(wait.armed_on((round + 1) % cpus), "timer lost its owner");
+            for (unsigned i = delay; i < count; i += 3) {
+                require(next.expired(round + delay) == moved(i), "lost generation on rearm");
+                const auto wait = state[i].read();
+                require(wait.armed_on(1), "timer lost its owner");
                 if (delay == 1)
-                    require(wait.reason == Phase::word && wait.bucket == slot &&
+                    require(wait.reason == Phase::word && wait.bucket == i &&
                                 wait.expiration() == xc::Status::timeout,
                             "address wait changed on migration");
                 else
                     require(wait.reason == Phase::sleep && wait.expiration() == xc::Status::ok,
                             "sleep superseded a word wait");
-                next.erase(slot);
+                next.erase(nodes[i]);
+                state[i] = Phase::scheduled;
             }
-            require(next.expired(now + delay) == slots, "extra expiry");
+            require(!next.expired(round + delay), "extra expiry");
         }
-        require(!next.count() && next.earliest() == ~xc::u64{}, "timer survived reuse");
-        require(next.expired(xc::forever) == slots, "sentinel generated a phantom expiry");
+        require(!next.expired(xc::forever), "timer survived reuse");
     }
 }
 
@@ -619,6 +676,7 @@ int main() {
     loads();
     signals();
     deadlines();
+    remote_timers();
     word_waiters();
     bounded_admission();
     ordered_bucket();
