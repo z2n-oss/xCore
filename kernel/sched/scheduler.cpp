@@ -274,69 +274,6 @@ Resume sched::after_block(Cpu &local, Assignment assignment, Idle idle) {
     return Resume::switch_to(*next, wakes);
 }
 
-// A word bucket serializes the final value check, insertion, wake and
-// expiry across every alias. The control path drains all claims before
-// cancellation. A wake only needs the word, never the target's VM lock.
-static Result<Resume> try_word(arch::Frame &frame, Cpu &local, Guard &memory,
-                               const Word *resolved = nullptr) {
-    auto &caller = *local.current;
-    auto &p = *caller.process;
-    return participate(local, [&]() -> Result<Resume> {
-        if (local.changes.pending() || p.life != Life::running ||
-            (!resolved && local.active != &p.space.residents()))
-            return std::unexpected(Status::unsupported);
-        const auto word = resolved ? *resolved : local.word_cache.lookup(p, frame.rdi);
-        if (!resolved && !word.pa)
-            return std::unexpected(Status::unsupported);
-        const auto key = word.bucket(p);
-        auto &bucket = words[key];
-        Claim claim;
-        if (!claim.try_acquire(bucket.lock))
-            return std::unexpected(Status::busy);
-        (resolved ? local.word_resolved : local.word_cached).add();
-        if (Call(frame.rax) == Call::wake_word) {
-            frame.rax = bucket.wake(word, p, frame.rsi, [&](Thread &peer) {
-                resume_peer(peer, local, Assignment::additional);
-            });
-        } else if (!word.matches(u32(frame.rsi))) {
-            frame.rax = result(Status::conflict);
-        } else if (!frame.rdx) {
-            frame.rax = result(Status::timeout);
-        } else {
-            save(caller, frame);
-            caller.word_va = word.va;
-            caller.word_pa = word.key();
-            caller.block(Phase::word, frame.rdx, key);
-            caller.assigned = false;
-            claim.reset();
-            memory.reset();
-            return after_block(local, Assignment::additional, Idle::poll);
-        }
-        return Resume::resume_current(local, frame, local.collect_wakes());
-    });
-}
-
-// Reuse the validated translation when a control operation or prolonged
-// contention requires ordered delivery. The caller still owns the VM lock.
-static i64 ordered_word(const Word &word, Thread &caller, const arch::Frame &frame,
-                        TaskGuard &state) {
-    auto &p = *caller.process;
-    state.acquire(scheduler_lock);
-    if (p.life != Life::running)
-        return result(Status::cancelled);
-    const auto key = word.bucket(p);
-    if (Call(frame.rax) == Call::wake_word)
-        return words[key].wake(word, p, frame.rsi, [](Thread &t) { t.unblock(0); });
-    if (!word.matches(u32(frame.rsi)))
-        return result(Status::conflict);
-    if (!frame.rdx)
-        return result(Status::timeout);
-    caller.word_va = word.va;
-    caller.word_pa = word.key();
-    caller.block(Phase::word, frame.rdx, key);
-    return 0;
-}
-
 static Resume transfer(const Exchange &transaction, RouteClaims &claims, arch::Frame &frame,
                        Cpu &local) {
     auto &current = *local.current;
@@ -550,8 +487,10 @@ static Resume transition(arch::Frame *frame, Cpu &local) {
         return dispatch(local.take(), local);
     }
 
+    if (syscall && (Call(frame->rax) == Call::wait_word || Call(frame->rax) == Call::wake_word))
+        return handle_word(*frame, local);
     SwitchLocks locks;
-    auto &[memory, state] = locks;
+    auto &state = locks.tasks;
     auto *p = current ? current->process : nullptr;
     if (rotating) {
         acquire_tasks(state);
@@ -564,43 +503,6 @@ static Resume transition(arch::Frame *frame, Cpu &local) {
             if (auto switched = try_handoff(batch, *frame, local))
                 return *switched;
             frame->rax = batch.enter(frame->rdi != 0, frame->rsi, state);
-        } else if (syscall &&
-                   (Call(frame->rax) == Call::wait_word || Call(frame->rax) == Call::wake_word)) {
-            const bool waiting = Call(frame->rax) == Call::wait_word;
-            if (frame->rdi % sizeof(u32) || (!waiting && !frame->rsi)) {
-                frame->rax = result(Status::invalid);
-                return Resume::ready(*frame);
-            }
-            // A racing private handoff often completes before insertion.
-            // Poll a resident translation before taking any claim. With IF
-            // masked there is no acknowledgment or root change in this loop.
-            if (waiting && frame->rdx && !local.ready.count() &&
-                local.active == &p->space.residents()) {
-                const auto candidate = local.word_cache.lookup(*p, frame->rdi);
-                if (candidate.pa && !candidate.shared) {
-                    for (unsigned n = 0; n < 8; ++n) {
-                        if (!candidate.matches(u32(frame->rsi))) {
-                            local.word_early.add();
-                            frame->rax = result(Status::conflict);
-                            return Resume::ready(*frame);
-                        }
-                        arch::relax();
-                    }
-                }
-            }
-            if (auto action = try_word(*frame, local, memory))
-                return *action;
-            locks.enter_vm(*p, local);
-            const auto word = Word::resolve(*p, frame->rdi, waiting);
-            if (!word) {
-                frame->rax = result(word.error());
-            } else {
-                local.word_cache.remember(*p, *word);
-                if (auto action = try_word(*frame, local, memory, &*word))
-                    return *action;
-                local.word_ordered.add();
-                frame->rax = ordered_word(*word, *current, *frame, state);
-            }
         } else if (!syscall || !handle_control(*current, *frame, state)) {
             // Queue once and service shootdowns while waiting. A full
             // eviction still drops the root before acknowledging.

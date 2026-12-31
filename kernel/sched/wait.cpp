@@ -5,7 +5,6 @@
 
 namespace kernel {
 using namespace sched;
-constinit WordBucket sched::words[Word::buckets];
 
 // Hold ordered control or the claim for this wait. Remote owners can
 // clear the phase tag but only the arming CPU may edit its deadline tree.
@@ -41,7 +40,7 @@ void Thread::unblock(i64 value) {
 void Thread::block(Phase reason, u64 timeout, unsigned bucket) {
     const auto slot = this - threads;
     if (reason == Phase::word) {
-        wait_queue = &words[bucket].waiters;
+        wait_queue = &word_bucket(bucket).waiters;
         if (!process->word_waits.post(slot))
             panic("duplicate word wait");
     }

@@ -60,7 +60,7 @@ bool expire_local(Cpu &local) {
             Claim claim;
             if (wait.reason == Phase::event || wait.reason == Phase::word) {
                 auto &lock =
-                    wait.reason == Phase::event ? p->endpoint.lock : words[wait.bucket].lock;
+                    wait.reason == Phase::event ? p->endpoint.lock : word_bucket(wait.bucket).lock;
                 if (!claim.try_acquire(lock))
                     return std::unexpected(Status::busy);
                 // A remote wake may have won before the claim. Only

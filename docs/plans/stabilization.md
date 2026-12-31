@@ -60,7 +60,7 @@ local and preserve raw control images independently of the working tree.
   admission from the register and address-space switch. Restore the FPU,
   FS base, root and I/O map before user return. Exercise migration,
   same-root reuse, stop while assigned, lease revocation and idle wakeup.
-- [ ] **K4.** Extract the clock, deadline handling and address waits. Share
+- [x] **K4.** Extract the clock, deadline handling and address waits. Share
   wake validation between local and ordered paths. Check expiration versus
   wake, time wrap, remapping, COW, migration and stale deadline tags.
 - [ ] **K5.** Separate IPC handoff and trap dispatch. Leave policy with the
@@ -172,7 +172,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | K3 | Unified assignment publication for ordered placement, direct transfers and local expiry. The sender accounts for one arrival or reuses its own assignment, then publishes the complete slot. KVM passed 18/18 and a repeat eight-CPU boot. TCG SMP and the header check passed. |
 | K4 timers | Moved time, deadline expiration and thread waits into dedicated units. Check the active count before comparing a sentinel deadline. The actual wait tag now participates in host tests for stale leaves, slot reuse, migration and overflow. KVM passed 18/18. Local scheduling, quiescence and shootdown passed TSan and ASan, UBSan and leak checks. The existing 5 ms source is unchanged. |
 | K4 control | Extracted the post-call scheduler decision. Scope destruction drops the task guard before the VM guard. A call carries its pinned pre-exit owner through the final departure. KVM passed 18/18, including 12 joins, 12 racing stops and 144 replies per retire run. |
+| K4 | One word operation now validates comparison, zero timeout, wait insertion and matching wakes under either a bucket claim or control. Only a held VM guard permits reuse of a resolved translation across retries. The KVM and TCG release suites passed 18/18 each, including aliases, remapping, COW, affinity, wake and timeout checks. |
 
 ## Agent handoff
 
-Move word handling into its own module, with common locked validation for local and ordered calls. Keep returns explicit. The installed optional header pulls floating point limits into the general-registers-only target.
+K5 covers common event completion rules, an isolated handoff module and a trap dispatcher whose scheduler entry points own placement. Keep synchronous replies and claimed routes consistent on errors.

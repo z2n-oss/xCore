@@ -3,6 +3,10 @@
 #include "task/thread.hpp"
 
 namespace kernel::sched {
+struct Cpu;
+class Resume;
+[[nodiscard]] Resume handle_word(arch::Frame &frame, Cpu &local);
+
 struct alignas(64) WordBucket {
     ClaimLock lock{contention::Group::word};
     Waiters waiters;
@@ -28,5 +32,5 @@ struct alignas(64) WordBucket {
     }
 };
 
-extern WordBucket words[Word::buckets];
+WordBucket &word_bucket(unsigned index);
 } // namespace kernel::sched
