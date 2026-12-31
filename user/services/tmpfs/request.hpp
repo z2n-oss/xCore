@@ -13,7 +13,7 @@ static_assert(name_size <= abi::max_text);
     const auto edited = [](Status rc) -> Result<Message> {
         if (rc != Status::ok)
             return std::unexpected(rc);
-        return Message{};
+        return {};
     };
     switch (op) {
     case FileOp::remove:
@@ -41,21 +41,22 @@ static_assert(name_size <= abi::max_text);
     const auto item = op == FileOp::list ? files.list(path, offset) : files.inspect(path);
     if (!item)
         return std::unexpected(item.error());
-    Message out{};
+    if (op == FileOp::read && item->type == Type::directory)
+        return std::unexpected(Status::is_directory);
+    Result<Message> out;
     if (op == FileOp::read) {
-        if (item->type == Type::directory)
-            return std::unexpected(Status::is_directory);
         const auto bytes = item->bytes;
         if (offset < bytes.size) {
-            out.length = min(bytes.size - offset, abi::max_text);
-            memcpy(out.text, bytes.data + offset, out.length);
+            out->length = min(bytes.size - offset, abi::max_text);
+            memcpy(out->text, bytes.data + offset, out->length);
         }
     } else if (item->name.size) {
-        out.args[0] = item->type == Type::directory;
-        out.args[1] = item->bytes.size;
-        out.args[2] = item->next;
-        out.length = item->name.size;
-        memcpy(out.text, item->name.data, out.length);
+        out->args[0] = item->type == Type::directory;
+        out->args[1] = item->bytes.size;
+        out->args[2] = item->next;
+        out->length = item->name.size;
+        for (usize i = 0; i < item->name.size; ++i)
+            out->text[i] = item->name.data[i];
     }
     return out;
 }

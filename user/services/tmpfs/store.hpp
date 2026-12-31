@@ -29,7 +29,12 @@ struct Name {
     }
 
     bool matches(const char (&name)[name_size]) const {
-        return name[size] == 0 && memcmp(name, data, size) == 0;
+        if (name[size])
+            return false;
+        for (usize i = 0; i < size; ++i)
+            if (name[i] != data[i])
+                return false;
+        return true;
     }
 };
 

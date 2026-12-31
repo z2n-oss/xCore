@@ -96,6 +96,15 @@ void paths() {
     client.send(FileOp::remove, full, Status::invalid, "data");
     client.send(FileOp::remove, full);
     client.send(FileOp::remove, full, Status::missing);
+    const auto empty = client.send(FileOp::create, "/tmp/x/a");
+    const Message zero{};
+    check(memcmp(&empty, &zero, sizeof(empty)) == 0, "edit returned nonempty payload");
+    const auto short_name = client.send(FileOp::stat, "/tmp/x/a");
+    check(short_name.length == 1 && short_name.text[0] == 'a', "short name after reuse");
+    for (usize i = short_name.length; i < sizeof(short_name.text); ++i)
+        check(!short_name.text[i], "stale name bytes in reply");
+    client.send(FileOp::stat, full, Status::missing);
+    client.send(FileOp::remove, "/tmp/x/a");
     client.send(FileOp::rmdir, "/tmp/x");
 
     fs::FileSystem files(tree, image.archive);

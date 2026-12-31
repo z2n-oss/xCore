@@ -98,6 +98,8 @@
 
 ### Fixed
 
+- tmpfs constructs typed replies in place and compares bounded names inline. Reusing a file slot cannot leak an old suffix into the response.
+
 - Release images use an explicit link order for the EFI adapter and native interpreter so filesystem enumeration cannot change their contents.
 
 - A worker can exit from a C++ callback without leaking its registration. Process registration reports failure after the final drain and TLS stays available through module finalization.

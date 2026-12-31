@@ -197,7 +197,8 @@ drift. Use the exact same guest workload for C2.
 | C2 identities | Published listener destinations and thread owners are independent of changing task payloads. Draft reservations roll back before slot reuse. The IPC model, two-CPU KVM service recovery and eight-CPU KVM SMP passed 3/3. The model covers a second bind, withdrawal, rebinding and thread slot reuse. |
 | C2 models | All 336 [host lanes](../benchmarks/coordination/layouts.csv) completed their in-window work. Both scoped layouts avoided refusal on disjoint pairs. Delayed-reader, extension, reuse and bounded fallback checks passed 2,048 rounds per lane and layout in release, TSan and ASan with UBSan and leak detection. The host model has no VM or IRQ work. |
 | U9 isolation | The rebuilt U9 release matched all three archived artifacts. [44 diagnostic boots](../benchmarks/regressions/README.md) separated the service and kernel costs. The tmpfs change alone restores its own lane. The earlier Echo loss remains a separate comparison. |
+| U9 tmpfs | The [isolated result and name changes](../benchmarks/regressions/README.md#reconstructing-each-reply) restored the tmpfs lane on both diagnostic topologies. The publication contract passed in release and ASan with UBSan and leak checks. It now covers long-to-short reuse and the full empty success reply. |
 
 ## Agent handoff
 
-Check the combined implementation against historical controls, including tails, before resuming scoped admission.
+Record the independent queue and byte-copy experiments and verify the remaining tail comparisons.
