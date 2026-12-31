@@ -58,7 +58,7 @@ constexpr bool has(Rights a, Rights b) {
     return (u32(a) & u32(b)) == u32(b);
 }
 
-enum class Access : u32 {
+enum class Access : u8 {
     none = 0,
     read = 1,
     write = 2,

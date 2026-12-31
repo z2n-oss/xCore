@@ -70,8 +70,8 @@ class [[nodiscard]] Retirement {
     static_assert(max_leaves <= 512);
     static_assert(max_leaves + 2 * 3 <= FrameBatch::capacity);
     FrameBatch frames_;
-    bool drained_{};
     Residency *pending_{};
+    bool drained_{};
     bool detached_{};
 
   public:

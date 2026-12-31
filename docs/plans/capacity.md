@@ -151,6 +151,8 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.5 Machine resources** The platform guard is gone. A 16-bit logical ID covers all 65,536 values. A separate armed bit lets a 32-bit wait snapshot retain the full ID. Affinity and TLB words share an inline word and directly indexed spill storage. The thread layout stays at 2,368 bytes. Host fixtures now check the full range and every allocation failure for a 65,536-CPU root. The first host model assumed the old allocation count at 257 CPUs. The new check covers both sides of that spill. The affinity fixture also needed to initialize wide storage before simulating a wide machine. On one KVM image nine CPUs completed 576 migrations. A 65-CPU boot scheduled CPU 64 and verified bit 63, multiword inheritance, fork and rollback. The 2, 4 and 8 CPU system, request, population and SMP cases passed. The nine-CPU lock profile passed. TSan, ASan, UBSan and leak detection passed for ownership, shootdown, IPC, local scheduling and admission. Twenty comparison tool tests and all standalone headers passed.
 
+**P0.6 width audit** The [width review](../benchmarks/coordination/capacity/widths.md) records measured layouts and reasons for keeping wider counters. VM areas fell from 120 to 112 bytes and the retirement record from 592 to 584. The supervisor initializes each scalar table once. VM rollback, services, EFI, high memory and host service checks passed. The 5 GiB KVM check also rejected high bits on protect and seal, and invalid access bits on map. The project lint run completed 172 translation units.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -159,4 +161,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes the field width and post-growth cost review, sparse tmpfs storage and paired validation before resuming C3.
+Next work includes recording the wake alternatives and the post-growth review at the requested pause.

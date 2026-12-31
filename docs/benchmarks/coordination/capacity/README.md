@@ -3,6 +3,9 @@
 The [supervisor comparison](services.md) covers child registration,
 service decisions and the trade-offs in small and large populations.
 
+The [width review](widths.md) separates CPU IDs from counts and records
+which narrower layouts actually save memory.
+
 ## Free space
 
 A task needs any free slot. Allocation can consume its last free bit,

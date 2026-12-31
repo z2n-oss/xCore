@@ -10,6 +10,8 @@ template <class T> using Storage = UniqueResource<T *, free_bytes>;
 
 // The service graph is immutable once decoded. Size its runtime records
 // once, then handle events without growing or moving those records.
+// Class records have member initializers. The graph builder fills every
+// scalar deadline and edge slot before exposing the graph.
 template <class T> [[nodiscard]] Storage<T> records(usize count) {
     static_assert(__is_trivially_destructible(T));
     if (!count || count > ~usize{} / sizeof(T))
@@ -19,7 +21,7 @@ template <class T> [[nodiscard]] Storage<T> records(usize count) {
         return {};
     auto *items = static_cast<T *>(memory);
     for (usize i = 0; i < count; ++i)
-        ::new (items + i) T{};
+        ::new (items + i) T;
     return Storage<T>{items};
 }
 } // namespace supervision

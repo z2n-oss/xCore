@@ -49,6 +49,11 @@ using namespace services;
     const auto address = memory->address();
     if (map_range({.length = page_size, .address = address}) != std::unexpected(Status::conflict) ||
         protect_range(address, page_size, Access::all) != Status::invalid ||
+        detail::invoke(abi::Call::protect, address, page_size, 0x101) != i32(Status::invalid) ||
+        detail::invoke(abi::Call::seal, address, page_size, (1ull << 32) | 3) !=
+            i32(Status::invalid) ||
+        map_range({.length = page_size, .access = Access(0x81)}) !=
+            std::unexpected(Status::invalid) ||
         protect_range(address, page_size, Access::none) != Status::ok ||
         detail::invoke(abi::Call::stats, address) != i32(Status::fault) ||
         protect_range(address, page_size, Access::read_write) != Status::ok || data[0] != 19 ||
