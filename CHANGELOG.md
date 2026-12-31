@@ -114,6 +114,8 @@
 
 ### Fixed
 
+- `forktest` now tolerates temporary process slot pressure while the supervisor drains exit notifications. The capacity test still verifies an immediate refusal at exhaustion.
+
 - Relocating a PIE or shared object preserves the alignment residue of its TLS template even when it needs more alignment than the load segments.
 
 - tmpfs constructs typed replies in place and compares bounded names inline. Reusing a file slot cannot leak an old suffix into the response.

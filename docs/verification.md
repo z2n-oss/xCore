@@ -84,6 +84,26 @@ processes, threads, free pages, memory objects, handles and outstanding
 requests after each run. A separate workload keeps three CPU-bound programs
 busy on two CPUs and checks timer preemption.
 
+### Fork and supervisor progress
+
+A parent may collect a child while its exit notification is still
+pending for the supervisor. Each such notification retains a process
+slot. Outside the explicit saturation checks, [fork tests](../user/tests/forkstress.hpp)
+sleep on a temporary `limit` and try again for up to five seconds.
+Every other failure is immediate. A full table of live children must
+still refuse a new fork without a retry.
+
+A two-CPU volume check once returned exit code 5 during the 32 isolation
+checks. A standalone repeat passed, as did 64 invocations of an
+instrumented guest. To reproduce the pressure, delay the supervisor for
+200 ms on the first call to `Supervisor::forked` in a separate test build.
+Run `forktest` on two KVM CPUs. Both the original and simplified admission
+kernels stopped at 26 successful forks with `limit` and exit code 5.
+Both completed all 53 forks with the bounded wait. The original transcript
+lacked the individual syscall result, so this explains a reproducible
+failure mode without establishing the exact cause of the first exit.
+The delay is absent from production.
+
 ## Reading the performance numbers
 
 For thread and TLS changes, set `XCORE_WORKLOAD=lifegroup` or

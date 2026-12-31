@@ -85,7 +85,7 @@ Result<u32> spawn() {
         auto pid = fork_process();
         if (pid != std::unexpected(Status::limit) || clock_ms() >= deadline)
             return pid;
-        yield();
+        sleep_ms(1);
     }
 }
 
