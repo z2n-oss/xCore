@@ -1,18 +1,12 @@
 #include "index/parking.hpp"
-#include "handoff.hpp"
 #include "dispatch.hpp"
-#include "clock.hpp"
 #include "timer.hpp"
 #include "scheduler.hpp"
-#include "device/device.hpp"
 #include "task/process.hpp"
-#include "task/syscall.hpp"
 #include "task/thread.hpp"
-#include "words.hpp"
 #include "arch/x86_64/instructions.hpp"
 
 namespace kernel {
-using namespace xc::abi;
 using namespace sched;
 alignas(64) constinit TaskLock scheduler_lock;
 
@@ -74,44 +68,6 @@ void unassign(Thread &thread, Process &process, Cpu &local) {
         --process.departures;
     }
     placement.depart(local.id());
-}
-
-// Local calls have no wait points and never walk user pointers. The active
-// root stays published until the CPU can handle a revocation interrupt.
-bool local_call(arch::Frame &frame, Thread &t, Cpu &local) {
-    switch (Call(frame.rax)) {
-    case Call::self:
-        frame.rax = t.id;
-        break;
-    case Call::core:
-        frame.rax = local.id();
-        break;
-    case Call::clock:
-        frame.rax = now();
-        break;
-    case Call::get_thread_pointer:
-        frame.rax = t.thread_pointer;
-        break;
-    case Call::set_thread_pointer:
-        if (frame.rdi >= vm::user_end) {
-            frame.rax = result(Status::invalid);
-            break;
-        }
-        if (t.thread_pointer != frame.rdi) {
-            t.thread_pointer = frame.rdi;
-            restore_thread(t, local, Registers::live);
-        }
-        frame.rax = 0;
-        break;
-    case Call::affinity:
-        if (frame.rsi || (frame.rdi && frame.rdi != t.id))
-            return false;
-        frame.rax = __atomic_load_n(&t.affinity, __ATOMIC_ACQUIRE);
-        break;
-    default:
-        return false;
-    }
-    return true;
 }
 
 // A local rotation changes neither ownership nor the runnable set.
@@ -356,137 +312,60 @@ Resume sched::finish_call(Cpu &local, arch::Frame &frame, Process &process, Swit
     return reschedule(local, &frame, &process, locks, Rotation::keep);
 }
 
-static Resume transition(arch::Frame *frame, Cpu &local) {
-    const auto address = frame->vector == 14 ? arch::fault_address() : 0;
+// A requested owner check or a stop must precede ordinary selection.
+Result<Resume> sched::try_posted(Cpu &local, arch::Frame &frame) {
+    local.admit();
+    if (local.changes.pending())
+        return std::unexpected(Status::busy);
+    if (local.current)
+        return Resume::ready(frame);
+    if (!local.ready.count() || (placement.idle() & (1u << local.id())))
+        return std::unexpected(Status::busy);
+    return dispatch(local.take(), local);
+}
 
-    auto *current = local.current;
-    const auto vector = frame->vector;
-    if (vector == arch::tlb_vector) {
-        if (local.active && local.active->evicting()) {
-            deactivate(local);
-            arch::end_interrupt();
-            // Re-entry waits only on this root's VM lock. An independent
-            // wake IPI still handles stops and ownership transfers.
-            return current ? Resume::resume_current(local, *frame) : Resume::idle();
-        }
-        if (local.active)
-            local.active->service(local.id());
-        arch::end_interrupt();
-        // A delayed IPI can also reach the idle loop. Resume by parking
-        // again instead of returning past HLT on its kernel stack.
-        return current ? Resume::ready(*frame) : Resume::idle();
-    }
-    if (vector == arch::wake_vector) {
-        local.admit();
-        // A posted slot pins its process. Only its owner can turn it into
-        // a live register file. Stops and migrations need ordered handling.
-        if (!local.changes.pending() &&
-            (current || (local.ready.count() && !(placement.idle() & (1u << local.id()))))) {
-            arch::end_interrupt();
-            return current ? Resume::ready(*frame) : dispatch(local.take(), local);
-        }
-    }
-    const bool syscall = current && vector == arch::syscall_vector && frame->rip < vm::user_end &&
-                         frame->rsp < vm::user_end;
-    if (syscall && local_call(*frame, *current, local))
-        return Resume::ready(*frame);
-    if (syscall && Call(frame->rax) == Call::sleep && frame->rdi)
-        if (auto switched = try_sleep(*frame, local))
-            return *switched;
-    if (!(frame->cs & 3) && (frame->vector < 32 || current)) {
-        log("kernel exception on CPU ");
-        hex(local.id());
-        log(" vector=");
-        hex(frame->vector);
-        log(" error=");
-        hex(frame->error);
-        log(" rip=");
-        hex(frame->rip);
-        log(" cr2=");
-        hex(address);
-        panic("kernel exception");
-    }
-    const bool timer = vector == arch::timer_vector;
-    const bool yielding = syscall && (Call(frame->rax) == Call::yield ||
-                                      (Call(frame->rax) == Call::sleep && !frame->rdi));
-    const bool rotating = timer || yielding;
-    if (timer) {
-        arch::end_interrupt();
-        tick(local);
-    }
-    if (yielding)
-        frame->rax = 0;
+Resume sched::end_slice(Cpu &local, arch::Frame &frame, SliceEnd cause) {
     // Drain before checking control messages. A cancellation for any
     // newly admitted slot must be observed before selecting that slot.
-    if (rotating)
-        local.admit();
+    auto *current = local.current;
+    const bool timer = cause == SliceEnd::timer;
+    local.admit();
     const bool expired = !timer || expire_local(local);
-    // Donate at most one task per quantum when other CPUs go idle
-    // after an earlier placement. Never inspect a peer's private FIFO.
+    // Donate at most one task per quantum. Only the owner sees its FIFO.
     const bool balance = timer && current && local.ready.count() &&
                          (__atomic_load_n(&current->affinity, __ATOMIC_ACQUIRE) & placement.idle());
-    if (rotating && !balance && expired && !local.changes.pending()) {
+    if (!balance && expired && !local.changes.pending()) {
         if (current)
-            return rotate(frame, local);
+            return rotate(&frame, local);
         if (!local.ready.count())
             return Resume::idle();
         (void)placement.claim(1u << local.id());
         return dispatch(local.take(), local);
     }
-
-    if (syscall && Call(frame->rax) == Call::enter)
-        return enter_ipc(*frame, local);
-    if (syscall && (Call(frame->rax) == Call::wait_word || Call(frame->rax) == Call::wake_word))
-        return handle_word(*frame, local);
     SwitchLocks locks;
-    auto &state = locks.tasks;
-    auto *p = current ? current->process : nullptr;
-    if (rotating) {
-        acquire_tasks(state);
-        placement.set_idle(1u << local.id(), false);
-        if (timer)
-            expire(local);
-    } else if (p && (syscall || vector == 14)) {
-        if (!syscall || !handle_control(*current, *frame, state)) {
-            // Queue once and service shootdowns while waiting. A full
-            // eviction still drops the root before acknowledging.
-            locks.enter_vm(*p, local);
-            if (syscall)
-                handle_syscall(*current, *frame, state);
-            else if (!p->space.fault(address, frame->error)) {
-                state.acquire(scheduler_lock);
-                p->stop(state, -1, frame, address);
-            }
-        }
+    acquire_tasks(locks.tasks);
+    placement.set_idle(1u << local.id(), false);
+    if (timer)
+        expire(local);
+    return reschedule(local, &frame, current ? current->process : nullptr, locks,
+                      balance ? Rotation::donate : Rotation::rotate);
+}
 
-        return finish_call(local, *frame, *p, locks);
-    } else {
-        deactivate(local);
-        state.acquire(scheduler_lock);
-        placement.set_idle(1u << local.id(), false);
-        if (vector >= arch::irq_base && vector < arch::irq_base + arch::irq_count) {
-            interrupt(vector - arch::irq_base);
-            arch::end_interrupt();
-        } else if (vector == arch::wake_vector) {
-            arch::end_interrupt();
-        } else if (vector == 255) {
-            // Spurious APIC interrupts have no in-service bit to acknowledge.
-        } else if (p) {
-            p->stop(state, -1, frame, address);
-        } else {
-            panic("unassigned kernel interrupt");
-        }
-    }
-    return reschedule(local, frame, p, locks,
-                      balance    ? Rotation::donate
-                      : rotating ? Rotation::rotate
-                                 : Rotation::keep);
+void sched::SwitchLocks::enter_interrupt(Cpu &local) {
+    deactivate(local);
+    tasks.acquire(scheduler_lock);
+    placement.set_idle(1u << local.id(), false);
+}
+
+Resume sched::finish_interrupt(Cpu &local, arch::Frame &frame, SwitchLocks &locks) {
+    auto *process = local.current ? local.current->process : nullptr;
+    return reschedule(local, &frame, process, locks, Rotation::keep);
 }
 
 // Keep only the root residency during this short poll. No running
 // thread, admission flag or object claim survives here. A revocation
 // can drain the root even with local interrupts masked.
-static Resume await_post(Cpu &local) {
+Resume sched::await_post(Cpu &local) {
     local.polls.add();
     constexpr unsigned poll_limit = 256;
     for (unsigned i = 0; i < poll_limit && !local.posted.pending(); ++i) {
@@ -522,15 +401,4 @@ static Resume await_post(Cpu &local) {
     return dispatch(local.take(), local);
 }
 
-extern "C" [[noreturn]] void handle_trap(arch::Frame *frame) {
-    if (frame->vector == 2)
-        arch::halt();
-    auto &local = Cpu::local();
-    auto result = transition(frame, local);
-    if (result.polling()) {
-        result.notify();
-        result = await_post(local);
-    }
-    result.resume(local);
-}
 } // namespace kernel

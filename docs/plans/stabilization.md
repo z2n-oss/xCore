@@ -63,7 +63,7 @@ local and preserve raw control images independently of the working tree.
 - [x] **K4.** Extract the clock, deadline handling and address waits. Share
   wake validation between local and ordered paths. Check expiration versus
   wake, time wrap, remapping, COW, migration and stale deadline tags.
-- [ ] **K5.** Separate IPC handoff and trap dispatch. Leave policy with the
+- [x] **K5.** Separate IPC handoff and trap dispatch. Leave policy with the
   scheduler. Use a typed disposition for retry, block and resume. Reuse the
   frozen submissions after failed handoff. Test CPU state, fallback,
   disconnect, register-only calls and both delivery directions.
@@ -109,7 +109,9 @@ local and preserve raw control images independently of the working tree.
 - [ ] **U9.** Repeat the integrated matrix. Update the reader guides,
   decision records, current numbers and remaining limits.
 
-### Next round after stabilization
+### Follow-through after stabilization
+
+Continue immediately with the [coordination experiments](concurrency.md).
 
 The first priority is replacing the system-wide scheduling coordination
 in [TaskLock](../../kernel/task/lock.hpp). The current exclusive admission
@@ -191,7 +193,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | K4 | One word operation now validates comparison, zero timeout, wait insertion and matching wakes under either a bucket claim or control. Only a held VM guard permits reuse of a resolved translation across retries. The KVM and TCG release suites passed 18/18 each, including aliases, remapping, COW, affinity, wake and timeout checks. |
 | K5 wait decision | The no-work syscall, claimed IPC and ordered submission share the completion, block, backpressure and timeout rule. Reply and enter return Status internally. Added compile-time precedence checks and ran KVM 18/18. |
 | K5 handoff | IPC handoff now owns the empty-ring check, one freeze of the submission prefix, bounded claims, transfer and ordered fallback. A completed transfer releases the route claims before selecting a root. KVM passed 18/18 and all 84 headers passed the layout check. |
+| K5 | Trap dispatch no longer inspects placement. Rebuilt all three kernels. KVM and TCG each passed 18/18. TSan (eight IPC runs), ASan, UBSan and leak checks passed for IPC, ownership, CPU scheduling, quiescence and shootdown. Lint passed 143 files. Release text changed from 104,022 to 102,982 bytes with unchanged data and BSS. |
 
 ## Agent handoff
 
-Route trap vectors to independent kernel operations. Keep the no-current idle return, delayed interrupts, fault diagnostics and deferred VM activation under test.
+Run K6 against the protected capability transfer control. Measure retirement separately from ordinary RPC before changing service startup.

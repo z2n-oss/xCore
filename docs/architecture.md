@@ -80,6 +80,14 @@ and the [hosted FIFO tests](../tests/serial.cpp).
 
 ## When two threads run together
 
+The [trap dispatcher](../kernel/sched/trap.cpp) directs a system call,
+fault or interrupt to its handler. [Placement](../kernel/sched/scheduler.cpp)
+chooses the next runnable thread. A [machine return](../kernel/sched/context.cpp)
+restores the selected context and notifies peers after the guards are gone.
+The [IPC handoff](../kernel/sched/handoff.cpp) can reuse an assignment on
+the same CPU. The [timer](../kernel/sched/timer.cpp) and [address wait](../kernel/sched/words.cpp)
+code share the same runnable-slot publication step.
+
 Each CPU owns a ready queue, a timer tree and a current thread. Two
 runnable siblings can alternate without taking a shared lock. To move a
 thread, the owner saves its registers and posts its slot to the other

@@ -71,6 +71,7 @@
 
 - Kernel sources are grouped by subsystem. xmake keeps the same link order across source directory layouts.
 - Process, thread, endpoint, capability and device state have distinct internal interfaces. Process teardown checks for outstanding device leases, requests and waiters before slot reuse.
+- The scheduler separates CPU ownership, placement, clock events, address waits, IPC handoff, machine state and trap dispatch. Event waits share one rule for completion, backpressure and timeout.
 - Memory handles prefer a CPU-local bank within the existing process quota. Creation and close can proceed without taking the VM or scheduler lock.
 - Native `describe_handle` returns its metadata in registers. Rebuild the kernel and boot archive together. The C++ `inspect` interface is unchanged.
 - Asynchronous requests to one peer can transfer memory capabilities in batches without taking the scheduler lock. Each grant keeps its own rights, generation and lifetime. The native statistics record grew by one counter.

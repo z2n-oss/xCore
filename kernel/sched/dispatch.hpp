@@ -8,6 +8,8 @@ struct SwitchLocks {
     Guard memory;
     TaskGuard tasks;
 
+    void enter_interrupt(Cpu &local);
+
     void enter_vm(Process &process, Cpu &local) {
         memory.acquire(process.vm_lock, [&] { cooperate(local); });
     }
@@ -17,6 +19,12 @@ struct SwitchLocks {
 // have cleared its process pointer when this decision runs.
 [[nodiscard]] Resume finish_call(Cpu &local, arch::Frame &frame, Process &process,
                                  SwitchLocks &locks);
+
+enum class SliceEnd : u8 { timer, yield };
+[[nodiscard]] Resume end_slice(Cpu &local, arch::Frame &frame, SliceEnd cause);
+[[nodiscard]] Result<Resume> try_posted(Cpu &local, arch::Frame &frame);
+[[nodiscard]] Resume finish_interrupt(Cpu &local, arch::Frame &frame, SwitchLocks &locks);
+[[nodiscard]] Resume await_post(Cpu &local);
 
 // A direct local transfer can reuse the caller's load count. If the
 // recipient runs remotely the caller still owes a departure.
