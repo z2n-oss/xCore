@@ -49,7 +49,7 @@ local and preserve raw control images independently of the working tree.
 - [x] **K1.** Move kernel subsystems and update xmake inputs, host targets
   and source links. Keep code and data layout constant. Compile production,
   lock and trace kernels and run host contracts and KVM.
-- [ ] **K2.** Remove `core.hpp`. Separate limits, syscall conversion,
+- [x] **K2.** Remove `core.hpp`. Separate limits, syscall conversion,
   device, capability, port, queue, thread and process state. Keep a lifetime
   root for each embedded subobject. Check headers in isolation, inspect the
   include graph and repeat IPC, ownership, KVM and TCG checks.
@@ -162,7 +162,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | Entry | `445d719` passed 18/18 on both accelerators, host ownership and IPC sanitizers and 122 lint entries. The [implementation log](xcore.md#agent-handoff) identifies the protected samples. |
 | K1 | Moved 25 kernel files. A recursive glob changed section placement. Explicit xmake source order restored byte identity for the production and lock kernels, boot archive, volume and standalone EFI. Rebuilt all three kernels, passed 18/18 KVM checks and verified 246 local links. |
 | K2 headers | Removed the aggregate header. All 42 kernel headers compiled alone with the target flags. The 64-header kernel and xc graph had no cycle. KVM passed 18/18. The loadable bytes matched the control with llvm-objcopy. The ELF symbol string table differed. |
+| K2 | Separated the process endpoint and device state. The target layout remains 5,376 bytes per process and 1,744 per thread. Compiled 43 kernel headers alone, with zero cycles across 65 project headers. Release KVM and TCG passed 18/18 each. IPC, ownership and local scheduling passed TSan, ASan, UBSan and leak checks. IPC passed six TSan runs and four more with the added endpoint reset assertion. |
 
 ## Agent handoff
 
-Group the per-process endpoint and hardware state. Check teardown, fallback and rollbacks before marking K2 complete.
+K3 will isolate CPU ownership and switching. Recheck diagnostics after the new module boundaries. The control image remains under the capability archive.

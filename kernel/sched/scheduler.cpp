@@ -120,7 +120,7 @@ void restore_thread(Thread &thread, unsigned index, bool switching) {
 void activate(Thread &thread, unsigned index, bool switching = false) {
     auto &p = *thread.process;
     restore_thread(thread, index, switching);
-    arch::select_io(p.io);
+    arch::select_io(p.devices.io);
     select_root(p, index);
 }
 
@@ -221,7 +221,7 @@ bool local_call(arch::Frame &frame, Thread &t, unsigned index) {
         const auto &q = t.queue;
         if (__atomic_load_n(&q.sq->tail, __ATOMIC_ACQUIRE) != q.cq->submitted ||
             __atomic_load_n(&q.sq->consumed, __ATOMIC_ACQUIRE) != q.consumed ||
-            __atomic_load_n(&t.process->incoming, __ATOMIC_ACQUIRE))
+            t.process->endpoint.pending())
             return false;
         const bool empty = __atomic_load_n(&q.cq->tail, __ATOMIC_ACQUIRE) == q.consumed;
         if (empty && frame.rdi && frame.rsi)
@@ -347,7 +347,8 @@ bool expire_local(unsigned index) {
                 return std::unexpected(Status::unsupported);
             Claim claim;
             if (wait.reason == Phase::event || wait.reason == Phase::word) {
-                auto &lock = wait.reason == Phase::event ? p->route_lock : words[wait.bucket].lock;
+                auto &lock =
+                    wait.reason == Phase::event ? p->endpoint.lock : words[wait.bucket].lock;
                 if (!claim.try_acquire(lock))
                     return std::unexpected(Status::busy);
                 // A remote wake may have won before the claim. Only
@@ -560,7 +561,7 @@ void Thread::block(Phase reason, u64 timeout, unsigned bucket) {
     }
     // With every credit already reserved, only a response can wake us.
     if (reason == Phase::event && queue.room())
-        wait_queue = &process->receivers;
+        wait_queue = &process->endpoint.receivers;
     if (wait_queue)
         wait_queue->push(*this);
     const auto start = now();

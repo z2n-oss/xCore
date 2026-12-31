@@ -28,6 +28,22 @@ path crosses most of the system.
 | Shell | Command parsing and current working directory | [shell](../user/shell.cpp) |
 | Runtime | Symbol resolution, TLS, C++ lifetime and dynamic allocation | [linker](../user/linker/), [CRT](../user/runtime.cpp), [heap](../user/heap.cpp) |
 
+### Inside a process
+
+A [process slot](../kernel/task/process.hpp) owns an address space, handle
+table, [endpoint](../kernel/ipc/endpoint.hpp) and [device state](../kernel/device/device.hpp).
+A [thread slot](../kernel/task/thread.hpp) holds the saved machine state,
+one wait and one pair of message rings. A process records membership by
+slot number. It cannot release a slot while a CPU still owns its registers
+or a pending transfer.
+
+The endpoint keeps a list of accepted requests and a queue of those still
+awaiting delivery. An accepted [request](../kernel/ipc/state.hpp) lives in
+its sender's ring state. Its links into the destination are borrowed.
+Teardown first detaches waiters, disconnects callers and releases handles.
+It can then drain retired regions outside the scheduler lock. The endpoint
+and hardware state must be empty before the process slot is reused.
+
 ## When a service disappears
 
 Run `crash tmpfs`. The file service receives a control request and takes an

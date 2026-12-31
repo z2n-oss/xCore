@@ -171,7 +171,7 @@ Result<u32> prepare(Process &p, Process *parent, const Launch &spec, TaskGuard &
                 return std::unexpected(Status::denied);
             if (cap->port->server)
                 return std::unexpected(Status::busy);
-            p.listener = cap->port;
+            p.endpoint.listener = cap->port;
         }
     }
     // This slot remains invisible to process lookup until every mapping
@@ -191,8 +191,8 @@ Result<u32> prepare(Process &p, Process *parent, const Launch &spec, TaskGuard &
     if (!thread)
         return std::unexpected(thread.error());
     p.life = Life::running;
-    if (p.listener)
-        p.listener->server = &p;
+    if (p.endpoint.listener)
+        p.endpoint.listener->server = &p;
     if (p.supervisor)
         supervisor = &p;
     ++stats.processes;
@@ -349,7 +349,8 @@ Result<u32> new_thread(Process &p, u64 entry, u64 arg, u64 mask, TaskGuard &stat
 
 Result<u32> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &state) {
     auto &parent = *caller.process;
-    if (parent.supervisor || (parent.listener && !parent.listener->anonymous) || parent.devices)
+    if (parent.supervisor || (parent.endpoint.listener && !parent.endpoint.listener->anonymous) ||
+        parent.devices.handles)
         return std::unexpected(Status::denied);
     auto &q = caller.queue;
     if (!q.refresh() || q.reserved || q.cq->tail != q.consumed ||
@@ -505,11 +506,10 @@ void Process::reset(TaskGuard &state, RetiredRegions &retired) {
     });
     departures = thread_count = live_threads = 0;
     startup = stack_size = 0;
-    interrupts = 0;
-    notifications = 0;
-    incoming = false;
+    if (!devices.idle())
+        panic("retiring a device owner");
+    endpoint.reset();
     supervisor = false;
-    listener = nullptr;
 }
 
 void Process::reclaim(TaskGuard &state) {

@@ -131,7 +131,7 @@ i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
         if (auto *other = find_process(a);
             other && other->life == Life::running && !other->supervisor) {
             if (call == Call::notify) {
-                other->notifications |= b;
+                other->endpoint.notifications |= b;
                 pump(*other);
             } else
                 other->stop(state, i32(b));
@@ -173,9 +173,9 @@ i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
     case Call::fork_process:
         return encode(fork_process(t, frame, state));
     case Call::enable_io:
-        return p.use_device(Handle{u32(a)}, Object::io_ports, state);
+        return result(p.use_device(Handle{u32(a)}, Object::io_ports, state));
     case Call::interrupt_ack:
-        return p.use_device(Handle{u32(a)}, Object::interrupt, state);
+        return result(p.use_device(Handle{u32(a)}, Object::interrupt, state));
     default:
         return result(Status::unsupported);
     }

@@ -154,7 +154,7 @@ Request *request(u64 token) {
 }
 
 void unlink(Request &r) {
-    r.target->mailbox.active.erase(r);
+    r.target->endpoint.mailbox.active.erase(r);
     auto &q = r.origin->queue;
     q.available.give(&r - q.pending);
     --q.reserved;
@@ -165,7 +165,7 @@ void withdraw(Request &r, RetiredRegions &retired) {
     auto &server = *r.target;
     if (auto *message = r.delivery) {
         const auto handle = message->event.memory;
-        server.mailbox.remove(*message);
+        server.endpoint.mailbox.remove(*message);
         // An undelivered grant still belongs to the mailbox. Delivery
         // transfers ownership to the receiver, even if the client exits.
         if (handle)
@@ -186,21 +186,21 @@ void complete(Request &r, Status status, const Message &message) {
 // Exit events remain in the zombie's process slot until dequeued. They
 // cannot be lost to a full service inbox or a slow supervisor.
 bool take(Process &process, Event &event) {
-    if (process.notifications) {
+    if (process.endpoint.notifications) {
         event = {};
         event.kind = Kind::notification;
-        event.message.args[0] = process.notifications;
-        process.notifications = 0;
+        event.message.args[0] = process.endpoint.notifications;
+        process.endpoint.notifications = 0;
         return true;
     }
     if (take_interrupt(process, event))
         return true;
     if (process.supervisor && take_lifecycle(event))
         return true;
-    auto &box = process.mailbox;
+    auto &box = process.endpoint.mailbox;
     auto *message = box.queued.first;
     if (!message) {
-        __atomic_store_n(&process.incoming, false, __ATOMIC_RELEASE);
+        process.endpoint.drained();
         return false;
     }
     event = message->event;
@@ -217,7 +217,7 @@ void fill(Thread &thread) {
 
 void deliver(Thread &thread, Process *server, u32 badge, const Submission &sqe, Handle attachment,
              Publication *receiver) {
-    auto &box = server->mailbox;
+    auto &box = server->endpoint.mailbox;
     auto &queue = thread.queue;
     const auto origin = &thread - threads;
     auto &sequence = outboxes[origin].sequence;
@@ -248,7 +248,7 @@ void deliver(Thread &thread, Process *server, u32 badge, const Submission &sqe, 
         const bool empty = !box.queued.first;
         write(box.enqueue(pending));
         if (empty)
-            __atomic_store_n(&server->incoming, true, __ATOMIC_RELEASE);
+            server->endpoint.signal();
     }
 }
 
@@ -260,8 +260,8 @@ Status submit(Thread &thread, const Submission &sqe) {
     if (!route)
         return route.error();
     const auto [server, badge] = *route;
-    auto *receiver = server->receivers.first;
-    auto &box = server->mailbox;
+    auto *receiver = server->endpoint.receivers.first;
+    auto &box = server->endpoint.mailbox;
     if (!receiver && box.waiting == inbox_size)
         return Status::busy;
     auto &queue = thread.queue;
@@ -301,9 +301,9 @@ Status submit(Thread &thread, const Submission &sqe) {
 bool can_send(Thread &thread, Process &server, u32 count) {
     static_assert(depth <= inbox_size);
     auto &q = thread.queue;
-    auto *receiver = server.receivers.first;
-    return server.mailbox.waiting + count <= inbox_size &&
-           (!receiver || (!receiver->links.next && !server.mailbox.waiting)) &&
+    auto *receiver = server.endpoint.receivers.first;
+    return server.endpoint.mailbox.waiting + count <= inbox_size &&
+           (!receiver || (!receiver->links.next && !server.endpoint.mailbox.waiting)) &&
            q.cq->tail - q.consumed + q.reserved + count <= depth &&
            outboxes[&thread - threads].sequence <= last_sequence - count;
 }
@@ -311,7 +311,7 @@ bool can_send(Thread &thread, Process &server, u32 count) {
 Thread *send_all(Thread &thread, const Destination &route, const Submission *items, u32 count,
                  auto attachment) {
     const auto [server, badge] = route;
-    auto *receiver = server->receivers.first;
+    auto *receiver = server->endpoint.receivers.first;
     auto &cpu = local();
     cpu.submitted += count;
     cpu.accepted += count;
@@ -369,8 +369,8 @@ Result<Thread *> route_batch(Thread &caller, const Submission *items, u32 count,
     const auto acquire = [&](Process &server, Process &client) -> Result<> {
         if (!claims)
             return {};
-        if (!claims->server.try_acquire(server.route_lock) ||
-            !claims->client.try_acquire(client.route_lock))
+        if (!claims->server.try_acquire(server.endpoint.lock) ||
+            !claims->client.try_acquire(client.endpoint.lock))
             return std::unexpected(Status::busy);
         if (!caller.queue.refresh())
             return std::unexpected(Status::invalid);
@@ -458,8 +458,8 @@ bool Queue::room() const {
 void pump(Process &process) {
     if (process.life != Life::running)
         return;
-    __atomic_store_n(&process.incoming, true, __ATOMIC_RELEASE);
-    while (auto *thread = process.receivers.first) {
+    process.endpoint.signal();
+    while (auto *thread = process.endpoint.receivers.first) {
         auto &q = thread->queue;
         fill(*thread);
         if (q.cq->tail == q.consumed)
@@ -489,8 +489,8 @@ Result<Exchange> PendingBatch::try_route(RouteClaims &claims, bool wait, u64 tim
     auto &p = *caller_.process;
     // The coordinator owns device and lifecycle delivery. Other mailboxes
     // can accept and drain queued requests under their process claims.
-    if (!transferable() || p.life != Life::running || p.supervisor || p.devices || p.interrupts ||
-        p.notifications)
+    if (!transferable() || p.life != Life::running || p.supervisor || p.devices.handles ||
+        p.devices.interrupts || p.endpoint.notifications)
         return std::unexpected(Status::unsupported);
     auto &q = caller_.queue;
     Exchange transaction;
@@ -502,12 +502,12 @@ Result<Exchange> PendingBatch::try_route(RouteClaims &claims, bool wait, u64 tim
         transaction.wake = *peer;
         __atomic_store_n(&q.cq->submitted, head_ + count_, __ATOMIC_RELEASE);
     } else {
-        if (!claims.server.try_acquire(p.route_lock))
+        if (!claims.server.try_acquire(p.endpoint.lock))
             return std::unexpected(Status::busy);
         if (!q.refresh())
             return std::unexpected(Status::invalid);
     }
-    if (__atomic_load_n(&p.incoming, __ATOMIC_ACQUIRE))
+    if (p.endpoint.pending())
         fill(caller_);
     if (wait && q.cq->tail == q.consumed) {
         if (timeout)
@@ -621,12 +621,12 @@ void abandon(Thread &thread, RetiredRegions &retired) {
 }
 
 void disconnect(Process &process, RetiredRegions &retired) {
-    if (process.listener) {
-        process.listener->published = false;
-        process.listener->server = nullptr;
+    if (process.endpoint.listener) {
+        process.endpoint.listener->published = false;
+        process.endpoint.listener->server = nullptr;
     }
-    process.listener = nullptr;
-    while (auto *call = process.mailbox.active.first) {
+    process.endpoint.listener = nullptr;
+    while (auto *call = process.endpoint.mailbox.active.first) {
         withdraw(*call, retired);
         complete(*call, Status::peer_closed, {});
     }

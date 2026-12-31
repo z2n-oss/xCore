@@ -89,7 +89,7 @@ Handle install(Process &process, Capability next) {
         next.region->retain();
     else if (next.kind == Object::io_ports || next.kind == Object::interrupt) {
         ++next.device->refs;
-        ++process.devices;
+        ++process.devices.handles;
     }
     return handle;
 }
@@ -154,7 +154,7 @@ void Capability::clear(Process &owner, u32 index, RetiredRegions &retired) {
     }
     if (previous == Object::io_ports || previous == Object::interrupt) {
         release_device(*device, owner, Handle{(generation << 8) | (index + 1)});
-        --owner.devices;
+        --owner.devices.handles;
     }
 }
 
@@ -342,7 +342,7 @@ Status Process::inherit(Process &from, const Grant &source, Handle &out) {
 
 Result<Handle> make_port(Process &process, PortMode mode) {
     const bool bind = mode != PortMode::detached;
-    if (bind && process.listener)
+    if (bind && process.endpoint.listener)
         return std::unexpected(Status::conflict);
     const bool anonymous = mode == PortMode::anonymous;
     auto &pool = anonymous ? local : managed;
@@ -360,7 +360,7 @@ Result<Handle> make_port(Process &process, PortMode mode) {
     if (bind) {
         port.server = &process;
         port.published = true;
-        process.listener = &port;
+        process.endpoint.listener = &port;
     }
     return handle;
 }

@@ -1,10 +1,21 @@
 #pragma once
+#include "arch/x86_64/platform.hpp"
 #include <xc/abi.hpp>
 
 namespace kernel {
 using namespace xc;
 
 struct Process;
+
+// Handles pin the devices. The exclusive lease also owns the active I/O
+// range and any masked interrupt awaiting delivery to this process.
+struct DeviceState {
+    arch::IoRange io{};
+    u32 handles{};
+    u32 interrupts{};
+
+    bool idle() const { return !handles && !io.count && !interrupts; }
+};
 
 struct Device {
     abi::Resource range;

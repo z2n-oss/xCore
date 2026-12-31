@@ -149,7 +149,7 @@ void Thread::block(Phase reason, u64 timeout, unsigned) {
     phase = reason;
     waits[this - threads] = timeout;
     if (queue.room()) {
-        wait_queue = &process->receivers;
+        wait_queue = &process->endpoint.receivers;
         wait_queue->push(*this);
     }
 }
@@ -211,9 +211,14 @@ struct Channel {
         {
             RetiredRegions retired;
             TaskGuard state(scheduler_lock);
-            for (auto *process : {&client, &server})
+            for (auto *process : {&client, &server}) {
                 process->handles.allocated(
                     [&](unsigned i) { process->handles[i].clear(*process, i, retired); });
+                process->endpoint.reset();
+                require(process->devices.idle() && !process->endpoint.pending() &&
+                            !process->endpoint.notifications && !process->endpoint.listener,
+                        "state survived endpoint reset");
+            }
         }
         require(!count_handles() && !Region::count() && !allocated, "leaked channel resources");
     }
@@ -232,13 +237,13 @@ u64 cookie(u32 id) {
     return (u64{id} << 32) | 0x10001;
 }
 
-struct Endpoint {
+struct ThreadRings {
     Thread &thread;
     Submissions sq{};
     Completions cq{};
     EventLoop loop{Rings{&sq, &cq}};
 
-    Endpoint(Process &owner, unsigned slot, u32 start = 0) : thread(threads[slot]) {
+    ThreadRings(Process &owner, unsigned slot, u32 start = 0) : thread(threads[slot]) {
         require(thread.phase == Phase::unused, "thread slot already live");
         require(owner.members.give(slot), "duplicate thread membership");
         thread.process = &owner;
@@ -248,9 +253,9 @@ struct Endpoint {
         sq.tail = sq.consumed = cq.tail = cq.submitted = thread.queue.consumed = start;
     }
 
-    Endpoint(const Endpoint &) = delete;
+    ThreadRings(const ThreadRings &) = delete;
 
-    ~Endpoint() {
+    ~ThreadRings() {
         thread.detach();
         abandon(thread);
         require(thread.process->members.erase(&thread - threads), "missing thread membership");
@@ -313,10 +318,10 @@ struct Endpoint {
 
 void service_pressure() {
     Channel c;
-    Endpoint rx(c.server, 0), first(c.client, 1), last(c.client, 2), queued(c.client, 3);
+    ThreadRings rx(c.server, 0), first(c.client, 1), last(c.client, 2), queued(c.client, 3);
 
     struct Simulated {
-        Endpoint &rx;
+        ThreadRings &rx;
         u64 &time, &remaining;
         unsigned &direct;
 
@@ -399,7 +404,7 @@ void service_pressure() {
 
 void direct_delivery() {
     Channel c;
-    Endpoint rx(c.server, 1), tx(c.client, 0);
+    ThreadRings rx(c.server, 1), tx(c.client, 0);
     const auto before = collect_stats();
     rx.wait(7);
     tx.post(c, 1, true);
@@ -432,7 +437,7 @@ void direct_delivery() {
 void last_grants() {
     for (bool sender_exit : {false, true}) {
         Channel c;
-        Endpoint tx(c.client, 0);
+        ThreadRings tx(c.client, 0);
         for (u32 i = 0; i < depth; ++i) {
             if (i) {
                 auto region = c.client.memory(1);
@@ -466,11 +471,11 @@ void last_grants() {
 
 void cancellation() {
     Channel c;
-    Endpoint rx(c.server, 0);
+    ThreadRings rx(c.server, 0);
     const auto baseline = count_handles();
     Event delivered{};
     {
-        Endpoint tx(c.client, max_threads - 1);
+        ThreadRings tx(c.client, max_threads - 1);
         tx.post(c, 1, true);
         tx.flush();
         rx.flush();
@@ -484,7 +489,7 @@ void cancellation() {
                 c.server.close(delivered.memory) == Status::ok,
             "exit must revoke only undelivered grants");
 
-    Endpoint next(c.client, max_threads - 1);
+    ThreadRings next(c.client, max_threads - 1);
     next.post(c, 3);
     next.flush();
     rx.flush();
@@ -631,7 +636,7 @@ void private_endpoints() {
     auto &spare = owners.back();
     for (unsigned i = 0; i < max_processes; ++i) {
         auto listener = make_port(owners[i], PortMode::anonymous);
-        require(listener && owners[i].listener && owners[i].listener->anonymous,
+        require(listener && owners[i].endpoint.listener && owners[i].endpoint.listener->anonymous,
                 "anonymous listener creation");
         listeners[i] = *listener;
         Handle copy{};
@@ -646,11 +651,11 @@ void private_endpoints() {
     require(reserved && spare.close(*reserved) == Status::ok, "managed quota");
 
     // Keep the child-side send handle alive across close and slot reuse.
-    auto send = spare.grant(*owners[0].listener, 0, Rights::send);
-    Endpoint client(spare, 0);
+    auto send = spare.grant(*owners[0].endpoint.listener, 0, Rights::send);
+    ThreadRings client(spare, 0);
     require(client.loop.post(send, cookie(7), {}) == Status::ok, "submit to private port");
     client.wait();
-    require(owners[0].close(listeners[0]) == Status::ok && !owners[0].listener,
+    require(owners[0].close(listeners[0]) == Status::ok && !owners[0].endpoint.listener,
             "release bound anonymous listener");
     client.response(7, Status::peer_closed);
     require(make_port(owners[0], PortMode::anonymous) == std::unexpected(Status::limit),
@@ -666,12 +671,12 @@ void private_endpoints() {
 
 void worker_exit() {
     Channel channel;
-    Endpoint tx(channel.client, 1);
+    ThreadRings tx(channel.client, 1);
     const auto baseline = count_handles();
     u64 live;
     Handle grant;
     {
-        Endpoint worker(channel.server, 2, ~u32{} - 2);
+        ThreadRings worker(channel.server, 2, ~u32{} - 2);
         for (u32 i = 0; i < depth; ++i)
             tx.post(channel, i, true);
         tx.wait();
@@ -694,7 +699,7 @@ void worker_exit() {
     // Cancellation must still release the unread grant and leave the new
     // token alone.
     {
-        Endpoint worker(channel.server, 2);
+        ThreadRings worker(channel.server, 2);
         tx.post(channel, 42, true);
         tx.flush();
         worker.flush();
@@ -705,7 +710,7 @@ void worker_exit() {
     }
     require(count_handles() == baseline && collect_stats().in_flight == 1,
             "worker exit hit reused origin");
-    Endpoint survivor(channel.server, 3);
+    ThreadRings survivor(channel.server, 3);
     survivor.flush();
     require(respond(channel.server, survivor.receive(channel, 43).token, Status::ok, {}) == 0,
             "delivery after cancellation");
@@ -714,7 +719,7 @@ void worker_exit() {
 
 void receiver_exit() {
     Channel c;
-    Endpoint rx(c.server, 1), tx(c.client, 2), other(c.client, 3);
+    ThreadRings rx(c.server, 1), tx(c.client, 2), other(c.client, 3);
     const auto before = collect_stats();
     tx.post(c, 1, true);
     tx.wait();
@@ -748,7 +753,7 @@ void receiver_exit() {
 
 void timeout() {
     Channel c;
-    Endpoint rx(c.server, 0), tx(c.client, 1);
+    ThreadRings rx(c.server, 0), tx(c.client, 1);
     require(enter(rx.thread, true, 0) == result(Status::timeout), "zero wait");
     rx.wait(2);
     rx.thread.unblock(result(Status::timeout));
@@ -762,7 +767,7 @@ void timeout() {
     require(respond(c.server, rx.receive(c, 1).token, Status::ok, {}) == 0, "late reply");
     tx.response(1, Status::ok);
     tx.wait();
-    c.client.notifications = 0x21;
+    c.client.endpoint.notifications = 0x21;
     pump(c.client);
     require(tx.pop(Kind::notification).message.args[0] == 0x21, "notification wakeup");
     tx.empty();
@@ -771,8 +776,8 @@ void timeout() {
 void saturated_inbox() {
     static_assert(inbox_size % depth == 0);
     Channel c;
-    std::array<std::optional<Endpoint>, inbox_size / depth> senders;
-    Endpoint other(c.client, 0), rx(c.server, 1);
+    std::array<std::optional<ThreadRings>, inbox_size / depth> senders;
+    ThreadRings other(c.client, 0), rx(c.server, 1);
     const auto handles = count_handles();
     for (unsigned n = 0; n < senders.size(); ++n) {
         auto &source = senders[n].emplace(c.client, n + 2);
@@ -780,7 +785,8 @@ void saturated_inbox() {
             source.post(c, n * depth + i);
         source.flush();
     }
-    require(c.server.mailbox.waiting == inbox_size && collect_stats().in_flight == inbox_size,
+    require(c.server.endpoint.mailbox.waiting == inbox_size &&
+                collect_stats().in_flight == inbox_size,
             "fill all inbox credits");
     other.post(c, 99, true);
     other.flush();
@@ -806,13 +812,14 @@ void saturated_inbox() {
             sender.response(id, Status::ok);
         }
     }
-    require(!collect_stats().in_flight && !c.server.mailbox.waiting, "unreleased mailbox slot");
+    require(!collect_stats().in_flight && !c.server.endpoint.mailbox.waiting,
+            "unreleased mailbox slot");
 }
 
 void backpressure() {
     Channel c;
     // Both counters cross UINT32_MAX during this batch.
-    Endpoint tx(c.client, 0, ~u32{} - 1), rx(c.server, 2, ~u32{} - 2);
+    ThreadRings tx(c.client, 0, ~u32{} - 1), rx(c.server, 2, ~u32{} - 2);
     const auto before = collect_stats();
     for (u32 i = 0; i < depth; ++i)
         tx.post(c, i);
@@ -846,7 +853,7 @@ void backpressure() {
             "batch counters");
 }
 
-void route(Endpoint &endpoint, bool block = false, Thread *wake = nullptr);
+void route(ThreadRings &endpoint, bool block = false, Thread *wake = nullptr);
 
 // The receiver may itself be a client. Fill every possible number of
 // credits with requests in the opposite direction, including ring wrap.
@@ -859,7 +866,7 @@ void partial_delivery(bool attach) {
                                              reverse) == Status::ok,
                 "reverse route");
         ScopeExit close{[&] { disconnect(c.client); }};
-        Endpoint tx(c.client, 1, ~u32{} - 8), rx(c.server, 0, ~u32{} - 4);
+        ThreadRings tx(c.client, 1, ~u32{} - 8), rx(c.server, 0, ~u32{} - 4);
         std::array<u64, depth> echoes{}, calls{};
         for (u32 i = 0; i < held; ++i)
             require(rx.loop.post(reverse, cookie(i), payload(i)) == Status::ok, "reverse submit");
@@ -905,7 +912,7 @@ void partial_delivery(bool attach) {
 
 void mixed_replies() {
     Channel c;
-    Endpoint tx(c.client, 0), rx(c.server, 1);
+    ThreadRings tx(c.client, 0), rx(c.server, 1);
     const auto before = collect_stats();
     tx.post(c, 1);
     tx.post(c, 2);
@@ -952,7 +959,7 @@ void mixed_replies() {
 
 void invalid_submissions() {
     Channel c;
-    Endpoint tx(c.client, 0);
+    ThreadRings tx(c.client, 0);
     const auto before = collect_stats();
     tx.sq.tail = depth + 1;
     require(enter(tx.thread, false, 0) == result(Status::invalid), "impossible producer distance");
@@ -1000,8 +1007,8 @@ void mixed_senders() {
     std::minstd_rand random(0x5843);
     for (unsigned round = 0; round < 256; ++round) {
         Channel c;
-        Endpoint a(c.client, 1), b(c.client, 2), rx(c.server, 0);
-        Endpoint *senders[]{&a, &b};
+        ThreadRings a(c.client, 1), b(c.client, 2), rx(c.server, 0);
+        ThreadRings *senders[]{&a, &b};
         const auto before = collect_stats();
         const auto count = 1 + random() % depth;
         std::array<Call, depth> storage{};
@@ -1061,7 +1068,7 @@ void mixed_senders() {
 
 // Keep the frozen SQ prefix on its originating CPU across failed attempts.
 // Both process claims must survive the block and wake, just as in transfer().
-void route(Endpoint &endpoint, bool block, Thread *wake) {
+void route(ThreadRings &endpoint, bool block, Thread *wake) {
     PendingBatch batch(endpoint.thread);
     for (unsigned attempt = 0; attempt < 100000; ++attempt, std::this_thread::yield()) {
         TaskLock::Domain::Participant participant(scheduler_lock.domain, arch::cpu());
@@ -1087,7 +1094,7 @@ void route(Endpoint &endpoint, bool block, Thread *wake) {
 
 void rejected_grants() {
     Channel c;
-    Endpoint tx(c.client, 0, ~u32{} - 2), rx(c.server, 1);
+    ThreadRings tx(c.client, 0, ~u32{} - 2), rx(c.server, 1);
     const auto reject = [&](PendingBatch &batch, Status expected) {
         const auto before = collect_stats();
         const auto head = tx.cq.submitted;
@@ -1100,8 +1107,9 @@ void rejected_grants() {
         }
         const auto after = collect_stats();
         require(before.handles == after.handles && before.ipc_grants == after.ipc_grants &&
-                    !after.in_flight && !tx.thread.queue.reserved && !c.server.mailbox.waiting &&
-                    tx.cq.submitted == head && !c.server.receivers.first,
+                    !after.in_flight && !tx.thread.queue.reserved &&
+                    !c.server.endpoint.mailbox.waiting && tx.cq.submitted == head &&
+                    !c.server.endpoint.receivers.first,
                 "partial grant publication");
         rx.empty();
     };
@@ -1198,7 +1206,7 @@ void rejected_grants() {
 void grant_lifetimes() {
     for (bool cancel : {false, true}) {
         Channel c;
-        Endpoint tx(c.client, 0), rx(c.server, 1);
+        ThreadRings tx(c.client, 0), rx(c.server, 1);
         Handle sources[depth]{};
         const auto pages = [](u32 i) { return i < 4 ? 1u : i + 1; };
         const auto rights = [](u32 i) {
@@ -1221,7 +1229,7 @@ void grant_lifetimes() {
             Guard held(c.server.handles.banks[0].lock);
             route(tx, true);
         }
-        require(c.server.mailbox.waiting == depth, "queued batch size");
+        require(c.server.endpoint.mailbox.waiting == depth, "queued batch size");
         for (u32 i = 3; i < depth; ++i)
             require(c.client.try_close_memory(sources[i]) == Status::ok, "last source close");
         require(Region::count() == depth - 3, "mailbox lost a region");
@@ -1249,7 +1257,7 @@ void grant_lifetimes() {
 
 void concurrent_port_filter() {
     Channel c;
-    Endpoint tx(c.client, 0);
+    ThreadRings tx(c.client, 0);
     // The next CPU will repeatedly reuse the first slot in its bank.
     // A bogus port index must never read a concurrently changing record.
     const Handle wrong{(1u << 8) | (HandleTable::width + 1)};
@@ -1300,7 +1308,7 @@ void concurrent_routes() {
         }
         require(count_handles() == before.handles, "concurrent port leak");
     }};
-    std::optional<Endpoint> senders[lanes], receivers[lanes], workers[lanes];
+    std::optional<ThreadRings> senders[lanes], receivers[lanes], workers[lanes];
     for (unsigned i = 0; i < lanes; ++i) {
         clients[i].life = servers[i].life = Life::running;
         clients[i].id = i + 1;
@@ -1349,7 +1357,7 @@ void concurrent_routes() {
                 }
             }
             reserved += q.reserved;
-            const auto &box = servers[i].mailbox;
+            const auto &box = servers[i].endpoint.mailbox;
             queued += box.waiting;
             for (auto *r = box.active.first; r; r = r->links.next)
                 require(++active <= lanes * depth && r->token && r->target == &servers[i] &&

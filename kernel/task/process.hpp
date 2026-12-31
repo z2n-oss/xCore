@@ -1,7 +1,8 @@
 #pragma once
 #include "cap/handles.hpp"
 #include "index/local.hpp"
-#include "ipc/state.hpp"
+#include "device/device.hpp"
+#include "ipc/endpoint.hpp"
 #include "limits.hpp"
 #include "lock.hpp"
 #include "wait.hpp"
@@ -17,8 +18,7 @@ struct Process {
     Life life;
     u32 id;
     bool supervisor;
-    arch::IoRange io;
-    u32 devices;
+    DeviceState devices;
     u32 thread_count, live_threads;
     Slots<max_threads, false> members;
     index::Signals<max_threads> word_waits;
@@ -33,17 +33,9 @@ struct Process {
     Thread *waiter;
     Slots<max_processes, false> children;
     u32 image;
-    Port *listener;
-    // Participants may only try these locks. Ordered control transactions
-    // have already excluded all participants before touching this state.
-    alignas(64) ClaimLock route_lock{contention::Group::route};
-    // Keep a busy reader off the cache line shared by mailbox writers.
-    alignas(64) Waiters receivers;
-    u32 departures; // Counted once, at the boundary to Life::stopping.
-    Mailbox mailbox;
-    u32 interrupts;
-    u64 notifications;
-    bool incoming; // Conservative hint, cleared only after an empty receive.
+    u32 departures; // Counted once on entry to Life::stopping.
+    // The cold exit record can share the padding after the final receive hint.
+    [[no_unique_address]] Endpoint endpoint;
     abi::Event death;
 
     Capability *lookup(Handle handle, Object type = Object::none) {
@@ -54,7 +46,7 @@ struct Process {
     Handle authority();
     Handle grant(Device &device);
     [[nodiscard]] Result<Handle> claim(const abi::Resource &resource);
-    i64 use_device(Handle handle, Object kind, TaskGuard &state);
+    Status use_device(Handle handle, Object kind, TaskGuard &state);
     Handle grant(Port &port, u32 badge, Rights rights);
     Handle grant(Region &region, Rights rights);
     Region *export_region(Handle handle, Rights rights);

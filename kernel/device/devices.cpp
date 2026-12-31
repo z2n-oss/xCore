@@ -1,7 +1,6 @@
 #include "device.hpp"
 #include "ipc/route.hpp"
 #include "task/process.hpp"
-#include "task/syscall.hpp"
 
 namespace kernel {
 using namespace xc::abi;
@@ -85,25 +84,25 @@ Result<Handle> Process::claim(const Resource &range) {
     return handle;
 }
 
-i64 Process::use_device(Handle handle, Object kind, TaskGuard &state) {
+Status Process::use_device(Handle handle, Object kind, TaskGuard &state) {
     auto *cap = lookup(handle, kind);
     if (!cap || !has(cap->rights, Rights::use))
-        return result(Status::denied);
+        return Status::denied;
     auto &device = *cap->device;
     if (device.owner && (device.owner != this || device.lease != handle))
-        return result(Status::busy);
+        return Status::busy;
     bool reload = false;
     if (kind == Object::io_ports) {
-        if (io.count && device.owner != this)
-            return result(Status::conflict);
-        if (!io.count) {
-            io = {device.range.first, device.range.count};
+        if (devices.io.count && device.owner != this)
+            return Status::conflict;
+        if (!devices.io.count) {
+            devices.io = {device.range.first, device.range.count};
             reload = true;
         }
     } else {
         // A second edge may already be queued while the driver handles
         // the first one. Keep that line masked until the queued delivery.
-        if (!(interrupts & (1u << device.range.first)))
+        if (!(devices.interrupts & (1u << device.range.first)))
             arch::route_interrupt(device.range.first, true);
     }
     device.owner = this;
@@ -114,7 +113,7 @@ i64 Process::use_device(Handle handle, Object kind, TaskGuard &state) {
         state.reset();
         space.residents().revoke();
     }
-    return 0;
+    return Status::ok;
 }
 
 void release_device(Device &device, Process &p, Handle handle) {
@@ -122,11 +121,11 @@ void release_device(Device &device, Process &p, Handle handle) {
         if (device.range.kind == Object::io_ports) {
             if (p.space.residents().readers())
                 panic("resident CPU at I/O lease release");
-            p.io = {};
+            p.devices.io = {};
         } else {
             const auto line = device.range.first;
             arch::route_interrupt(line, false);
-            p.interrupts &= ~(1u << line);
+            p.devices.interrupts &= ~(1u << line);
         }
         device.owner = nullptr;
         device.lease = {};
@@ -140,15 +139,15 @@ void interrupt(unsigned line) {
     if (!device || !device->owner)
         return;
     arch::route_interrupt(line, false);
-    device->owner->interrupts |= 1u << line;
+    device->owner->devices.interrupts |= 1u << line;
     pump(*device->owner);
 }
 
 bool take_interrupt(Process &p, Event &event) {
-    if (!p.interrupts)
+    if (!p.devices.interrupts)
         return false;
-    const auto line = __builtin_ctz(p.interrupts);
-    p.interrupts &= p.interrupts - 1;
+    const auto line = __builtin_ctz(p.devices.interrupts);
+    p.devices.interrupts &= p.devices.interrupts - 1;
     event = {};
     event.kind = Kind::interrupt;
     event.badge = lines[line]->lease.value;
