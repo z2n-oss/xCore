@@ -190,7 +190,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | K4 control | Extracted the post-call scheduler decision. Scope destruction drops the task guard before the VM guard. A call carries its pinned pre-exit owner through the final departure. KVM passed 18/18, including 12 joins, 12 racing stops and 144 replies per retire run. |
 | K4 | One word operation now validates comparison, zero timeout, wait insertion and matching wakes under either a bucket claim or control. Only a held VM guard permits reuse of a resolved translation across retries. The KVM and TCG release suites passed 18/18 each, including aliases, remapping, COW, affinity, wake and timeout checks. |
 | K5 wait decision | The no-work syscall, claimed IPC and ordered submission share the completion, block, backpressure and timeout rule. Reply and enter return Status internally. Added compile-time precedence checks and ran KVM 18/18. |
+| K5 handoff | IPC handoff now owns the empty-ring check, one freeze of the submission prefix, bounded claims, transfer and ordered fallback. A completed transfer releases the route claims before selecting a root. KVM passed 18/18 and all 84 headers passed the layout check. |
 
 ## Agent handoff
 
-Extract IPC handoff and trap dispatch without changing the global admission protocol. Capture its cost separately in K6 for the next round.
+Route trap vectors to independent kernel operations. Keep the no-current idle return, delayed interrupts, fault diagnostics and deferred VM activation under test.
