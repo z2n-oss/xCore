@@ -3,8 +3,9 @@
 ## Goal
 
 Support native C++26 and a future libc runtime on the same process, VM and
-event mechanisms. The ABI may change during initial development. The first
-adapter for a foreign runtime will target POSIX source compatibility.
+event mechanisms. The ABI may change during initial development. The
+[libc roadmap](../plans/libc.md) targets C and POSIX source compatibility
+through a native implementation.
 
 ## Scope
 
@@ -47,7 +48,7 @@ adapter for a foreign runtime will target POSIX source compatibility.
   loop and exercise synchronization under timer preemption.
 
 Runtime loading after startup, a deployed pager, the full POSIX process
-contract, porting Bash and porting a third-party libc remain future work.
+contract, a native libc and porting Bash remain future work.
 
 ## Current native interface
 

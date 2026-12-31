@@ -37,10 +37,32 @@ address plan. A kernel dynamic linker would need library search policy and
 language runtime support inside the privilege boundary. Dedicating FS.base
 to IPC would require a private compiler ABI for TLS.
 
+### Thread pointer choices on x86-64
+
+The deciding constraint is the code generated for ordinary C++.
+Clang 23.1.7 compiling a single `constinit thread_local unsigned long`
+with `--target=x86_64-unknown-none-elf -ffreestanding -nostdinc -fpie
+-ftls-model=local-exec -O2` reads FS:0 and uses a TPOFF32 displacement.
+The same input with emulated TLS calls `__emutls_get_address`. It would
+require a lookup implementation and a way to find the current thread.
+The [LLVM thread pointer](https://llvm.org/docs/LangRef.html#llvm-thread-pointer-intrinsic)
+is target specific.
+
+Passing a context as an ordinary argument is useful inside a batch.
+Doing so everywhere requires control over every caller and library.
+A reserved general register consumes a register across all calls and
+requires compatible code generation at each boundary. Explicit FS or GS
+address-space accesses are available for architecture-specific code.
+They do not redirect compiler-generated TLS. The kernel already uses
+GS for CPU-local entry state. Keep the x86-64 choice in the runtime
+and architecture layer. Keep service protocol and IPC logic independent
+of the thread pointer implementation.
+
 ## Consequences
 
 Startup can use the archive before the file service is running. Static
 programs are independent of the interpreter. Dynamic programs must be built
-for the native startup ABI and supported x86-64 relocations. A future libc
-can adapt its startup objects, thread layout and POSIX-facing entry points
-independently. See the [port plan](../plans/libc.md).
+for the native startup ABI and supported x86-64 relocations. The planned
+[native libc](../plans/libc.md) targets source compatibility. The CRT and
+compiler already use FS-relative TLS. The scheduler preserves the base
+independently of the C library chosen by an application.

@@ -1,16 +1,35 @@
-# Plan for a libc port
+# Native libc and source compatibility
 
 ## Objective
 
-Build a POSIX-facing runtime above the [native ABI](../specs/runtime.md)
-without tying the microkernel to a Linux syscall table or a particular libc's
-private layouts. Preserve the native C++ library for services and applications.
+Prefer a small native libc over the [xCore ABI](../specs/runtime.md). The
+target is to recompile application source using documented C and POSIX APIs.
+The system can change its syscall records, thread control block and library
+internals during development. Existing Linux binaries, symbol versions and
+the private layouts of glibc or musl are outside the compatibility contract.
+No port of a particular libc is a prerequisite.
+
+Keep C++ a first-class client. The native C++ and C interfaces should share
+the CRT, TLS setup, allocator, loader and async services. Translate status
+values to `errno` at the C API boundary. Keep typed errors and ownership
+inside xCore. A C declaration, its types and the behavior applications
+observe are part of source compatibility.
+
+## Thread pointer
+
+On x86-64 the current compiler uses FS-relative TLS accesses. The native
+CRT sets the self pointer at FS:0 and places static TLS before it. The
+kernel restores the thread pointer across a switch and treats the data it
+points to as opaque. The event loop and coroutine executor can store their
+bindings in TLS like other C++ objects. They never reserve the segment
+register for transport. A different libc does not remove the compiler's
+need for a per-thread base.
 
 ## Steps
 
-- [ ] Select a first libc after evaluating a source port of musl and an
-      xCore-specific implementation against the same C and POSIX smoke suite.
-      Audit licensing and toolchain support before importing any code.
+- [ ] Define a versioned list of supported C and POSIX source interfaces.
+      Start with freestanding C programs and compare observable behavior
+      with a reference implementation. Test C and C++ inclusion separately.
 - [ ] Provide a target triple, sysroot, C-compatible declarations, errno
       translation and CRT entry objects. Convert startup data to argc, argv,
       envp and auxiliary entries such as page size, program headers, interpreter
@@ -35,5 +54,7 @@ private layouts. Preserve the native C++ library for services and applications.
 
 ## Verification
 
-The current milestone covers native prerequisites. A libc port needs its own
-conformance results. Native tests do not establish POSIX or libc compatibility.
+The current milestone covers native prerequisites. Publish conformance
+results per supported interface before claiming C or POSIX compatibility.
+Build the same smoke-test sources against the target sysroot and run the
+resulting xCore programs in KVM.
