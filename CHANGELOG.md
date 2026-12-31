@@ -87,6 +87,8 @@
 
 ### Changed
 
+- The supervisor sizes its instances, pending controls and dependency index from the [compiled service graph](docs/specs/services.md#compiled-service-graph). An optional application quota keeps service restarts independent of the number of ordinary jobs.
+
 - Process records now grow on demand. A parent tracks its own children and the supervisor receives a FIFO of fork and exit events. `population` checks simultaneous families, shared wakeups, stale identities and memory transfers.
 
 - Device records grow with live grants. A failed claim releases both the hardware reservation and any private storage before returning.

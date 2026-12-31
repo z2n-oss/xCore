@@ -18,6 +18,15 @@ image policy both at packaging and in the first user process. Bind hardware,
 privileged handles and control badges through a separate trusted
 [policy](../../user/supervisor/policy.hpp).
 
+Size service state from the [validated graph](../specs/services.md#compiled-service-graph).
+Borrow definitions from the read-only archive. Build reverse edges and
+missing-prerequisite counts once. A readiness change touches only direct
+dependents. Traverse prerequisites iteratively when activating a job and
+keep a tree of minimum deadlines in topological order. This preserves
+the launch order while avoiding a sweep over idle units. Pending controls
+link only active requests. Polling them costs work per outstanding
+command and needs no allocation on the event loop.
+
 Reserve a recovery path in the validated graph. Start serial independently
 and allow the shell to depend only on serial. Keep the file service and echo
 probe outside that path. Allocate the [tmpfs backing store](0003-tmpfs-lifetime.md)

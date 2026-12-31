@@ -259,6 +259,7 @@ void services(Guest &guest) {
     contains(list, "tmpfs  service  inactive");
     contains(list, "echo  service  inactive");
     contains(list, "sample  periodic  inactive");
+    contains(list, "manual96  oneshot  inactive");
     const auto cold = guest.command("stats");
     require(field(cold, "processes=") == 3 && field(cold, "regions=") == 0,
             "unexpected service or backing store on cold boot\n" + cold);
@@ -269,6 +270,7 @@ void services(Guest &guest) {
     guest.expect("svc start boot-check", "failed  last=exit code=2");
     guest.expect("svc start echo", "echo  service  running");
     guest.expect("svc start boot-check", "complete  last=success");
+    guest.expect("svc start manual96", "complete  last=success");
     guest.expect("svc status shell", "runs=1 restarts=0 failures=0 kills=0");
     guest.expect("svc status missing", "error: not found");
     guest.expect("svc stop shell", "error: permission denied");

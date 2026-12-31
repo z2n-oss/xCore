@@ -56,8 +56,7 @@ Buffer pack(int argc, char **argv) {
     if (config >= 0) {
         const auto &entry = archive.entries[config];
         units::Manifest manifest;
-        u32 order[units::capacity]{};
-        if (!manifest.decode({image.data() + entry.offset, entry.size}, order))
+        if (!manifest.decode({image.data() + entry.offset, entry.size}))
             throw std::runtime_error("invalid service records");
         if (const auto *error = units::check_policy(manifest, archive))
             throw std::runtime_error(error);
@@ -199,7 +198,7 @@ int main(int argc, char **argv) try {
         auto source = read_file(argv[3]);
         const auto manifest = units_compiler::compile(std::string(source.begin(), source.end()));
         std::ofstream out(argv[2], std::ios::binary);
-        out.write(reinterpret_cast<const char *>(&manifest), manifest.size());
+        out.write(reinterpret_cast<const char *>(manifest.data()), manifest.size());
         out.close();
         if (!out)
             throw std::runtime_error("cannot save service records");

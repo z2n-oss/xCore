@@ -46,21 +46,33 @@ class Fixtures {
         require(slot >= 0, "missing service manifest");
         const auto &old = index_.entries[slot];
         Manifest manifest;
-        xc::u32 order[capacity]{};
-        require(manifest.decode({bytes_.data() + old.offset, old.size}, order), "bad manifest");
+        require(manifest.decode({bytes_.data() + old.offset, old.size}), "bad manifest");
+        units_compiler::Source source;
+        source.max_applications = manifest.header.max_applications;
+        for (xc::u32 i = 0; i < manifest.header.count; ++i) {
+            auto &record = source.records.emplace_back();
+            record.unit = manifest.units[i];
+            for (const auto prior : manifest.after(i))
+                record.after.append(manifest.units[prior].name).append(" ");
+        }
         // Force the real probe to fail once on a cold boot. The operator
         // must be able to bring up both services from the same shell.
         for (const auto *name : {"tmpfs", "echo"}) {
             const auto i = manifest.find(name);
-            require(i >= 0, "missing optional test service");
-            manifest.units[i].autostart = 0;
+            require(i < manifest.header.count, "missing optional test service");
+            source.records[i].unit.autostart = 0;
         }
         const auto probe = manifest.find("boot-check");
-        require(probe >= 0, "missing boot probe");
-        manifest.units[probe].after = 0;
-        manifest.units[probe].restart = Restart::never;
+        require(probe < manifest.header.count, "missing boot probe");
+        source.records[probe].after.clear();
+        source.records[probe].unit.restart = Restart::never;
 
-        auto extra = units_compiler::compile(R"(
+        // Place the fault and dependency probes beyond the old unit
+        // and bitmap boundaries. Only the services test archive grows.
+        std::string jobs;
+        for (unsigned i = 0; i < 97; ++i)
+            jobs += "[manual" + std::to_string(i) + "]\nimage=probe\ntype=oneshot\nautostart=no\n";
+        auto extra = units_compiler::parse(jobs + R"(
 [not-ready]
 image=spin
 autostart=no
@@ -90,14 +102,10 @@ period_ms=50
 timeout_ms=50
 stop_ms=30
 )");
-        const auto start = manifest.header.count;
-        require(start + extra.header.count <= capacity, "no space for service fixtures");
-        for (xc::u32 i = 0; i < extra.header.count; ++i) {
-            auto unit = extra.units[i];
-            unit.after <<= start;
-            manifest.units[manifest.header.count++] = unit;
-        }
-        require(!manifest.validate(order) && !check_policy(manifest, index_),
+        for (auto &item : extra.records)
+            source.records.push_back(std::move(item));
+        const auto bytes = units_compiler::compile(source);
+        require(manifest.decode({bytes.data(), bytes.size()}) && !check_policy(manifest, index_),
                 "invalid test services");
         // Repack in directory order. Each entry starts on its own page.
         Buffer next(xc::page_size);
@@ -105,8 +113,8 @@ stop_ms=30
             auto &record = index_.entries[i];
             const auto *data = bytes_.data() + record.offset;
             if (i == xc::u32(slot)) {
-                data = reinterpret_cast<const xc::u8 *>(&manifest);
-                record.size = manifest.size();
+                data = bytes.data();
+                record.size = bytes.size();
             }
             record.offset = next.size();
             next.insert(next.end(), data, data + record.size);

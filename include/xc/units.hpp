@@ -1,9 +1,10 @@
 #pragma once
 #include <xc/boot/archive.hpp>
 #include <xc/boot/roles.hpp>
+#include <xc/memory.hpp>
+#include <span>
 
 namespace xc::units {
-inline constexpr u32 capacity = 24;
 inline constexpr u32 max_burst = 8;
 inline constexpr char filename[] = "services.bin";
 
@@ -14,7 +15,7 @@ struct Unit {
     char name[24]{};
     char image[32]{};
     char args[72]{};
-    u32 after{};
+    u32 end{}, rank{};
     u32 timeout_ms{3000};
     u32 stop_ms{250};
     u32 period_ms{};
@@ -28,13 +29,13 @@ struct Unit {
 
 struct Header {
     u32 magic{0x55534358}; // XCSU
-    u16 version{1};
+    u16 version{2};
     u16 size{sizeof(Unit)};
-    u32 count{};
-    u32 reserved{};
+    u32 count{}, edges{};
+    u32 max_applications{};
 };
 
-static_assert(sizeof(Unit) == 156 && sizeof(Header) == 16);
+static_assert(sizeof(Unit) == 160 && sizeof(Header) == 20);
 
 constexpr bool identifier(const char *text) {
     if (!*text || *text == '.' || *text == '-')
@@ -48,87 +49,130 @@ constexpr bool identifier(const char *text) {
     return true;
 }
 
-struct Manifest {
-    Header header;
-    Unit units[capacity];
+// Keep declaration IDs stable. The two permutations index the same records
+// by readiness order and by name. Each record ends one sorted range of edges.
+// Views borrow immutable, aligned storage for the life of the archive.
+class Manifest {
+    std::span<const u32> edges_, order_, names_;
 
-    usize size() const { return sizeof(Header) + sizeof(Unit) * header.count; }
-
-    i32 find(const char *name) const {
-        for (u32 i = 0; i < header.count; ++i)
-            if (equal(name, units[i].name))
-                return i;
-        return -1;
+    static int compare(const char *a, const char *b) {
+        while (*a && *a == *b) {
+            ++a;
+            ++b;
+        }
+        return int(u8(*a)) - int(u8(*b));
     }
 
-    // Construct a topological order without trusting either producer or
-    // input order. Edges name prerequisites of an activation.
-    const char *validate(u32 (&order)[capacity]) const {
-        if (header.magic != Header{}.magic || header.version != Header{}.version ||
-            header.reserved || header.size != sizeof(Unit) || !header.count ||
-            header.count > capacity)
-            return "unknown or empty service manifest";
-        const u32 all = (1u << header.count) - 1;
+    bool valid() const {
+        u32 start = 0;
         for (u32 i = 0; i < header.count; ++i) {
-            const auto &unit = units[i];
-            if (unit.name[sizeof(unit.name) - 1] || unit.image[sizeof(unit.image) - 1] ||
-                unit.args[sizeof(unit.args) - 1] || !identifier(unit.name) ||
-                !identifier(unit.image))
-                return "invalid service name, image or arguments";
-            for (u32 j = 0; j < i; ++j)
-                if (equal(unit.name, units[j].name))
-                    return "duplicate service name";
-            if (unit.after & ~all)
-                return "invalid dependency index";
-            for (auto bits = unit.after; bits; bits &= bits - 1)
-                if (units[__builtin_ctz(bits)].type == Type::periodic)
-                    return "a periodic task cannot be a readiness dependency";
-            if (unit.type > Type::periodic || unit.restart > Restart::always ||
-                unit.autostart > 1 || !unit.burst || unit.burst > max_burst || !unit.window_ms ||
-                unit.backoff_ms < 5 || unit.timeout_ms < 5 || unit.stop_ms < 5 ||
-                (unit.type == Type::periodic ? unit.period_ms < 5 : unit.period_ms != 0) ||
-                (unit.type != Type::daemon && unit.restart == Restart::always))
-                return "invalid service policy or interval";
+            const auto &s = units[i];
+            if (s.name[sizeof(s.name) - 1] || s.image[sizeof(s.image) - 1] ||
+                s.args[sizeof(s.args) - 1] || !identifier(s.name) || !identifier(s.image))
+                return false;
+            if (s.type > Type::periodic || s.restart > Restart::always || s.autostart > 1 ||
+                !s.burst || s.burst > max_burst || !s.window_ms || s.backoff_ms < 5 ||
+                s.timeout_ms < 5 || s.stop_ms < 5 ||
+                (s.type == Type::periodic ? s.period_ms < 5 : s.period_ms != 0) ||
+                (s.type != Type::daemon && s.restart == Restart::always))
+                return false;
+            if (s.end < start || s.end > header.edges || s.rank >= header.count ||
+                order_[s.rank] != i || names_[i] >= header.count)
+                return false;
+            // Every edge goes to a strictly earlier rank. This proves
+            // acyclicity without trusting the compiler's traversal.
+            for (u32 j = start; j < s.end; ++j) {
+                const auto id = edges_[j];
+                if (id >= header.count || (j > start && edges_[j - 1] >= id) ||
+                    units[id].rank >= s.rank || units[id].type == Type::periodic)
+                    return false;
+            }
+            start = s.end;
         }
-        u32 done = 0;
-        for (u32 slot = 0; slot < header.count; ++slot) {
-            u32 i = 0;
-            while (i < header.count && ((done & (1u << i)) || (units[i].after & ~done)))
-                ++i;
-            if (i == header.count)
-                return "dependency cycle";
-            order[slot] = i;
-            done |= 1u << i;
-        }
-        return nullptr;
+        if (start != header.edges)
+            return false;
+        // Validate strings and every index before comparing names.
+        for (u32 i = 1; i < header.count; ++i)
+            if (compare(units[names_[i - 1]].name, units[names_[i]].name) >= 0)
+                return false;
+        return true;
     }
 
-    bool decode(Bytes bytes, u32 (&order)[capacity]) {
-        if (bytes.size < sizeof(Header) || bytes.size > sizeof(Manifest))
+  public:
+    Header header{};
+    std::span<const Unit> units;
+
+    bool decode(Bytes bytes) {
+        Header next{};
+        if (!bytes.data || bytes.size < sizeof(next) ||
+            reinterpret_cast<usize>(bytes.data) % alignof(Unit))
             return false;
-        __builtin_memcpy(&header, bytes.data, sizeof(header));
-        if (header.count > capacity || size() != bytes.size)
+        __builtin_memcpy(&next, bytes.data, sizeof(next));
+        if (next.magic != Header{}.magic || next.version != Header{}.version ||
+            next.size != sizeof(Unit) || !next.count)
             return false;
-        __builtin_memcpy(units, bytes.data + sizeof(header), bytes.size - sizeof(header));
-        return !validate(order);
+        // Both lengths originate in 32-bit fields. Size the entire
+        // layout in 64 bits before forming any view.
+        const auto length = sizeof(Header) + sizeof(Unit) * u64(next.count) +
+                            sizeof(u32) * (u64(next.edges) + 2ull * next.count);
+        if (length != bytes.size)
+            return false;
+        const auto *records = reinterpret_cast<const Unit *>(bytes.data + sizeof(next));
+        const auto *edges = reinterpret_cast<const u32 *>(records + next.count);
+        Manifest view;
+        view.header = next;
+        view.units = {records, next.count};
+        view.edges_ = {edges, next.edges};
+        view.order_ = {edges + next.edges, next.count};
+        view.names_ = {edges + next.edges + next.count, next.count};
+        if (!view.valid())
+            return false;
+        *this = view;
+        return true;
+    }
+
+    u32 ordered(u32 slot) const { return order_[slot]; }
+
+    std::span<const u32> after(u32 i) const {
+        const auto start = i ? units[i - 1].end : 0;
+        return edges_.subspan(start, units[i].end - start);
+    }
+
+    u32 find(const char *name) const {
+        u32 lo = 0, hi = header.count;
+        while (lo != hi) {
+            const u32 middle = lo + (hi - lo) / 2;
+            const auto id = names_[middle];
+            const int order = compare(units[id].name, name);
+            if (!order)
+                return id;
+            if (order < 0)
+                lo = middle + 1;
+            else
+                hi = middle;
+        }
+        return header.count;
     }
 };
 
-static_assert(offsetof(Manifest, units) == sizeof(Header));
-
-inline const char *check_policy(const Manifest &manifest, const boot::Archive &archive) {
+template <class Index>
+inline const char *check_policy(const Manifest &manifest, const boot::Archive &archive,
+                                Index index) {
     const auto serial = manifest.find("serial");
     const auto shell = manifest.find("shell");
-    if (serial < 0 || shell < 0)
+    if (serial == manifest.header.count || shell == manifest.header.count)
         return "missing console service";
-    const auto &driver = manifest.units[serial];
-    const auto &console = manifest.units[shell];
-    if (!driver.autostart || driver.after || !console.autostart || console.after != (1u << serial))
+    const auto prerequisites = manifest.after(shell);
+    if (!manifest.units[serial].autostart || !manifest.after(serial).empty() ||
+        !manifest.units[shell].autostart || prerequisites.size() != 1 ||
+        prerequisites.front() != serial)
         return "serial must start independently and shell must depend on serial alone";
     for (u32 i = 0; i < manifest.header.count; ++i) {
         const auto &unit = manifest.units[i];
-        if (archive.find(unit.image) < 0)
+        const auto image = archive.find(unit.image);
+        if (image < 0)
             return "service image missing from boot archive";
+        index(i, u32(image));
         if (profile(unit.name) != Profile::regular) {
             if (!equal(unit.image, unit.name) || unit.type != Type::daemon || unit.args[0])
                 return "incompatible bootstrap service";
@@ -136,5 +180,9 @@ inline const char *check_policy(const Manifest &manifest, const boot::Archive &a
             return "privileged service image cannot be reused";
     }
     return nullptr;
+}
+
+inline const char *check_policy(const Manifest &manifest, const boot::Archive &archive) {
+    return check_policy(manifest, archive, [](u32, u32) {});
 }
 } // namespace xc::units

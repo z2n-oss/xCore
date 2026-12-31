@@ -11,10 +11,10 @@ class Supervisor {
     const boot::Archive &archive_;
     Policy policy_;
     ServiceLoop<> loop_;
-    Lifecycle services_;
+    Lifecycle &services_;
     Children children_;
     Foreground foreground_;
-    Controls controls_;
+    Controls &controls_;
 
     Result<u64> start(u32 image, const char *args, u32 unit = Child::application) {
         const auto *definition = unit == Child::application ? nullptr : &services_.unit(unit);
@@ -93,7 +93,7 @@ class Supervisor {
         const auto op = ManagerOp(m.op);
         const auto now = clock_ms();
         if (op == ManagerOp::unit_status && !m.text[0]) {
-            loop_.respond(event.token(), Status::ok, unit_row(services_, u32(m.args[0]), now));
+            loop_.respond(event.token(), Status::ok, unit_row(services_, m.args[0], now));
             return;
         }
         const auto index = services_.catalog.find(m.text);
@@ -112,7 +112,7 @@ class Supervisor {
                 services_.command(*index, Command::restart, now);
             return;
         }
-        const auto status = controls_.submit(services_, *index, event, now);
+        const auto status = controls_.submit(*index, event, now);
         if (status != Status::ok)
             loop_.respond(event.token(), status);
     }
@@ -220,8 +220,9 @@ class Supervisor {
     }
 
   public:
-    Supervisor(const boot::Archive &archive, const Catalog &catalog)
-        : archive_(archive), services_(catalog) {}
+    Supervisor(const boot::Archive &archive, Lifecycle &services, Controls &controls)
+        : archive_(archive), services_(services), children_(services.catalog.application_limit()),
+          controls_(controls) {}
 
     int run() {
         if (!policy_.initialize())
@@ -229,13 +230,12 @@ class Supervisor {
         for (;;) {
             drive();
             const auto now = clock_ms();
-            const auto pending =
-                controls_.poll(services_, now, [&](abi::ReplyToken token, Status rc, u32 i) {
-                    if (rc == Status::ok)
-                        loop_.respond(token, rc, unit_row(services_, i, now));
-                    else
-                        loop_.respond(token, rc);
-                });
+            const auto pending = controls_.poll(now, [&](abi::ReplyToken token, Status rc, u32 i) {
+                if (rc == Status::ok)
+                    loop_.respond(token, rc, unit_row(services_, i, now));
+                else
+                    loop_.respond(token, rc);
+            });
             Event event;
             const auto status = loop_.wait(event, min(pending, services_.delay(now)));
             if (status == Status::timeout)
@@ -261,5 +261,11 @@ int app_main(const xc::abi::Startup &info) {
     const auto catalog = supervision::Catalog::decode(archive.file(index), archive);
     if (!catalog)
         return 1;
-    return Supervisor(archive, *catalog).run();
+    auto services = supervision::Lifecycle::create(*catalog);
+    if (!services)
+        return 1;
+    auto controls = supervision::Controls::create(*services);
+    if (!controls)
+        return 1;
+    return Supervisor(archive, *services, *controls).run();
 }

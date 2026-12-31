@@ -123,6 +123,8 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.3 Task storage** Processes now have stable directory gates, disposable payloads, direct-child links and a FIFO for supervisor delivery. Process and thread payloads use 3,840 and 2,368 bytes on this target. The 4-CPU KVM population check held 40 children, 80 clients and 24 local workers for three waves with 240 grants. The 8-CPU SMP run exhausted an explicit budget of 67 children, kept every other child live during replacement and verified exact warm recovery. Requests, volume and service recovery passed. The host IPC test exposed a missing base value initialization in its new fixture. With that fixed both local and IPC passed normally and under TSan, ASan, UBSan and leak checking. An analyzer warning prompted the parent to supply its own child list and check the back pointer before unlinking. Both affected KVM suites, all 115 header checks and xmake lint passed.
 
+**P0.4 service graph** Compiled XCSU version 2 stores the actual graph, topological order, sorted names and an optional application quota. The console continues to require only serial. Init builds instance storage, reverse edges, deadline minima and pending records from validated counts. A host exercise covered 2,048 prerequisites, a deep chain, 129 active controls, bad references, quota and allocation rollback. The service-only KVM fixture added 97 manual jobs. It launched the last one, then exercised service faults, console control and shutdown. The service contract, service recovery, population and SMP passed.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -131,4 +133,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes dynamic service manifests, then machine resources and cross-stage comparisons.
+Next work includes review of child index ownership and graph update costs, then machine capacity. Task timing remains open.

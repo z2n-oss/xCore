@@ -12,12 +12,15 @@
 
 namespace {
 bool fail_storage;
+xc::usize budget = ~xc::usize{};
 xc::usize allocations;
 } // namespace
 
 void *xc::allocate_bytes(usize bytes, usize alignment) {
-    if (fail_storage || alignment > alignof(max_align_t))
+    if (fail_storage || !budget || alignment > alignof(max_align_t))
         return nullptr;
+    if (budget != ~usize{})
+        --budget;
     auto *allocation = std::malloc(bytes);
     allocations += allocation != nullptr;
     return allocation;
@@ -114,8 +117,8 @@ boot::Archive archive() {
     return files;
 }
 
-Result<Catalog> load(const Manifest &manifest) {
-    return Catalog::decode({reinterpret_cast<const u8 *>(&manifest), manifest.size()}, archive());
+Result<Catalog> load(const std::vector<u8> &data) {
+    return Catalog::decode({data.data(), data.size()}, archive());
 }
 
 void parsing() {
@@ -136,52 +139,73 @@ void parsing() {
     invalid("[a]\nimage=a\nafter=b\n[b]\nimage=b\ntype=periodic\nperiod_ms=100");
     invalid("[a]\nimage=a\nburst=256");
 
-    auto clean = compile(source);
+    invalid("max_applications=-1\n[a]\nimage=probe");
+    invalid("max_applications=1\nmax_applications=1\n[a]\nimage=probe");
+    invalid("[a]\nmax_applications=1\nimage=probe");
+    const auto clean = compile(source);
     check(load(clean).has_value(), "valid input rejected");
     Manifest decoded;
-    u32 order[capacity]{};
-    const auto *data = reinterpret_cast<const u8 *>(&clean);
+    const auto *data = clean.data();
     for (usize size = 0; size < clean.size(); ++size)
-        check(!decoded.decode({data, size}, order), "truncated input");
-    check(!decoded.decode({data, clean.size() + 1}, order), "trailing data");
-    auto bad = clean;
-    bad.header.version++;
-    check(!load(bad), "unsupported version");
-    bad = clean;
-    bad.units[0].after |= 1;
-    check(!load(bad), "cycle in binary");
-    bad = clean;
-    bad.units[1].after |= 1u << 31;
-    check(!load(bad), "invalid edge");
-    bad = clean;
-    std::memset(bad.units[1].args, 'a', sizeof(Unit::args));
-    check(!load(bad), "unterminated arguments");
-    bad = clean;
-    copy_string(bad.units[2].image, sizeof(Unit::image), "probe");
-    check(!load(bad), "bootstrap role substitution");
-    bad = clean;
-    copy_string(bad.units[1].image, sizeof(Unit::image), "shell");
-    check(!load(bad), "privileged program alias");
-    bad = clean;
-    copy_string(bad.units[1].image, sizeof(Unit::image), "missing");
-    check(!load(bad), "missing executable");
-
-    for (const auto *name : {"serial", "shell"}) {
-        bad = clean;
-        bad.units[bad.find(name)].autostart = 0;
-        check(!load(bad), "disabled console service");
-        bad = clean;
-        bad.units[bad.find(name)].after |= 1u << bad.find("once");
-        check(!load(bad), "extra console dependency");
-    }
-    bad = clean;
-    bad.units[bad.find("shell")].after = 0;
-    check(!load(bad), "shell without serial dependency");
-    bad = clean;
-    auto &tmp = bad.units[bad.find("tmpfs")];
-    tmp.autostart = 0;
-    copy_string(tmp.image, sizeof(tmp.image), "probe");
-    check(!load(bad), "substitution of a manual service image");
+        check(!decoded.decode({data, size}), "truncated input");
+    check(!decoded.decode({data, clean.size() + 1}), "trailing data");
+    check(!decoded.decode({data + 1, clean.size() - 1}), "unaligned input");
+    check(decoded.decode({data, clean.size()}), "valid records rejected");
+    auto reject = [&](usize offset, auto edit) {
+        auto bad = clean;
+        edit(bad.data() + offset);
+        check(!load(bad), "malformed graph accepted");
+    };
+    auto header = [&](auto edit) {
+        reject(0, [&](u8 *at) {
+            Header h{};
+            std::memcpy(&h, at, sizeof(h));
+            edit(h);
+            std::memcpy(at, &h, sizeof(h));
+        });
+    };
+    header([](Header &h) { --h.version; });
+    header([](Header &h) { h.count = ~u32{}; });
+    header([](Header &h) { h.edges = ~u32{}; });
+    auto change = [&](const char *name, auto edit) {
+        const auto id = decoded.find(name);
+        check(id < decoded.header.count, "bad graph fixture");
+        reject(sizeof(Header) + id * sizeof(Unit), [&](u8 *at) {
+            Unit unit{};
+            std::memcpy(&unit, at, sizeof(unit));
+            edit(unit);
+            std::memcpy(at, &unit, sizeof(unit));
+        });
+    };
+    change("shell", [](Unit &s) { s.rank = ~u32{}; });
+    change("serial", [](Unit &s) { s.end = 0; });
+    change("echo", [](Unit &s) { s.end = ~u32{}; });
+    change("once", [](Unit &s) { std::memset(s.args, 'a', sizeof(s.args)); });
+    change("serial", [](Unit &s) { copy_string(s.image, sizeof(s.image), "probe"); });
+    change("once", [](Unit &s) { copy_string(s.image, sizeof(s.image), "shell"); });
+    change("once", [](Unit &s) { copy_string(s.image, sizeof(s.image), "missing"); });
+    change("serial", [](Unit &s) { s.autostart = 0; });
+    change("shell", [](Unit &s) { s.autostart = 0; });
+    change("tmpfs", [](Unit &s) {
+        s.autostart = 0;
+        copy_string(s.image, sizeof(s.image), "probe");
+    });
+    // Inject invalid prerequisite, topological and lexical indexes.
+    const auto edges = sizeof(Header) + decoded.header.count * sizeof(Unit);
+    const auto order = edges + decoded.header.edges * sizeof(u32);
+    const auto names = order + decoded.header.count * sizeof(u32);
+    for (const auto offset : {edges, order, names})
+        reject(offset, [](u8 *at) { std::memset(at, 0xff, sizeof(u32)); });
+    reject(edges, [](u8 *at) { std::memset(at, 0, sizeof(u32)); });
+    for (const auto offset : {order, names})
+        reject(offset, [](u8 *at) { std::memcpy(at, at + sizeof(u32), sizeof(u32)); });
+    check(!load(compile("[serial]\nimage=serial\n[shell]\nimage=shell")), "shell without serial");
+    check(!load(compile("[serial]\nimage=serial\n[shell]\nimage=shell\nafter=serial tmpfs\n"
+                        "[tmpfs]\nimage=tmpfs")),
+          "extra console dependency");
+    check(!load(compile("[serial]\nimage=serial\nafter=tmpfs\n[shell]\nimage=shell\nafter=serial\n"
+                        "[tmpfs]\nimage=tmpfs")),
+          "serial dependency");
     check(!load(compile("[serial]\nimage=serial")), "missing shell");
     check(!load(compile("[shell]\nimage=shell")), "missing serial");
     const auto minimal = compile("[serial]\nimage=serial\n[shell]\nimage=shell\nafter=serial");
@@ -189,9 +213,16 @@ void parsing() {
 }
 
 Catalog fixture() {
-    auto model = load(compile(source));
+    static const auto data = compile(source);
+    auto model = load(data);
     check(model.has_value(), "cannot load fixture");
-    return *model;
+    return std::move(*model);
+}
+
+Lifecycle simulation(const Catalog &config) {
+    auto manager = Lifecycle::create(config);
+    check(manager.has_value(), "cannot allocate service state");
+    return std::move(*manager);
 }
 
 void readiness() {
@@ -199,7 +230,7 @@ void readiness() {
     static_assert(Policy::manager_badge(Profile::terminal) == Badge::lifecycle);
     static_assert(Policy::manager_badge(Profile::regular) == Badge::lifecycle);
     const auto catalog = fixture();
-    Lifecycle manager(catalog);
+    auto manager = simulation(catalog);
     const auto [action, serial] = manager.next(100);
     check(action == Action::launch && serial == *catalog.find("serial"), "first launch");
     check(catalog.image(serial) == u32(archive().find("serial")) &&
@@ -238,7 +269,7 @@ void readiness() {
     check(s.state == State::running && s.deadline == forever && !manager.blocked(catalog.shell()),
           "successful publication did not commit");
     for (const auto failure : {Status::denied, Status::missing}) {
-        Lifecycle stalled(catalog);
+        auto stalled = simulation(catalog);
         const auto first = stalled.next(100);
         stalled.launched(first.index, 22, 100);
         const auto rc = stalled.ready(
@@ -344,7 +375,7 @@ void children() {
 
 struct Simulation {
     const Catalog catalog = fixture();
-    Lifecycle manager{catalog};
+    Lifecycle manager = simulation(catalog);
     u64 now{100};
     u32 serial{}, tmp{}, echo{}, once{}, shell{}, periodic{};
 
@@ -404,6 +435,193 @@ struct Simulation {
 
 constexpr abi::ReplyToken caller(u64 sequence) {
     return {(1ull << 40) | 9, sequence};
+}
+
+void allocation_failure() {
+    const auto bytes = compile(source);
+    for (usize granted = 0; granted < 5; ++granted) {
+        budget = granted;
+        const auto build = [&]() {
+            auto catalog = load(bytes);
+            if (!catalog)
+                return catalog.error();
+            auto lifecycle = Lifecycle::create(*catalog);
+            if (!lifecycle)
+                return lifecycle.error();
+            auto pending = Controls::create(*lifecycle);
+            return pending ? Status::ok : pending.error();
+        };
+        check(build() == Status::no_memory && !allocations, "partial graph retained storage");
+    }
+    budget = ~usize{};
+}
+
+void minimal_graph() {
+    // Reverse declaration order exercises the graph independently of its
+    // wire order. A failed serial launch must leave the shell blocked.
+    const auto bytes = compile("[shell]\nimage=shell\nafter=serial\nrestart=always\n"
+                               "[serial]\nimage=serial\nrestart=always\n");
+    const auto graph = load(bytes);
+    check(graph && graph->count() == 2, "console graph");
+    auto manager = simulation(*graph);
+    const auto shell = graph->shell(), serial = *graph->find("serial");
+    auto action = [&](u64 now, Action expected, u32 target) {
+        const auto work = manager.next(now);
+        check(work.action == expected && work.index == target, "minimal console activation order");
+    };
+    action(0, Action::launch, serial);
+    manager.launched(serial, std::unexpected(Status::no_memory), 0);
+    check(manager.next(0).action == Action::idle && manager.delay(0) == 25 &&
+              manager.blocked(shell),
+          "allocation failure admitted shell");
+    u64 pid = 1ull << 41;
+    auto ready = [&](u64 now, u32 unit) {
+        action(now, Action::launch, unit);
+        manager.launched(unit, ++pid, now);
+        check(manager.ready(
+                  unit, pid, now, [](Status rc) { return rc; }, [] { return Status::ok; }) ==
+                  Status::ok,
+              "minimal console ready");
+    };
+    ready(25, serial);
+    ready(25, shell);
+    const auto first = pid;
+    manager.exited(shell, first, true, 6, 35);
+    check(manager.delay(35) == 25, "missing shell recovery delay");
+    ready(60, shell);
+    manager.exited(shell, first, true, 6, 61);
+    check(manager.instance(shell).pid == pid, "old exit replaced shell");
+    manager.shutdown();
+    action(62, Action::notify, shell);
+    check(manager.next(63).action == Action::idle, "serial stopped before shell");
+    manager.exited(shell, pid, false, 0, 63);
+    action(64, Action::notify, serial);
+    manager.exited(serial, manager.instance(serial).pid, false, 0, 65);
+    action(65, Action::power, 0);
+}
+
+void independent_units() {
+    constexpr unsigned count = 97;
+    std::string text = "[serial]\nimage=serial\n[shell]\nimage=shell\nafter=serial\n";
+    for (unsigned i = 0; i < count; ++i)
+        text += "[independent" + std::to_string(i) + "]\nimage=probe\n";
+    const auto bytes = compile(text);
+    const auto graph = load(bytes);
+    check(bool(graph), "independent graph");
+    auto manager = simulation(*graph);
+    // Every independent service may start before serial becomes ready.
+    for (u32 i = 0; i < graph->count(); ++i) {
+        if (i == graph->shell())
+            continue;
+        const auto work = manager.next(0);
+        check(work.action == Action::launch && work.index == i, "unexpected dependency");
+        manager.launched(i, i + 10, 0);
+    }
+    check(manager.next(0).action == Action::idle && manager.delay(0) == 3000,
+          "unsupported shell startup");
+    // A shutdown while daemon starts are still pending must skip the shell.
+    manager.shutdown();
+    for (u32 i = graph->count(); i-- > 0;) {
+        if (i == graph->shell())
+            continue;
+        const auto work = manager.next(10);
+        check(work.action == Action::notify && work.index == i, "independent shutdown order");
+        manager.exited(i, i + 10, false, 0, 10);
+    }
+    check(manager.next(10).action == Action::power, "incomplete independent shutdown");
+}
+
+void large_graph() {
+    constexpr u32 levels = 2048, workers = 129;
+    std::string text = "max_applications=7\n";
+    std::string all;
+    for (u32 i = 0; i < levels; ++i) {
+        const auto name = "job" + std::to_string(i);
+        const auto after = i + 1 < levels ? "job" + std::to_string(i + 1) : "serial";
+        text += "[" + name + "]\nimage=probe\ntype=oneshot\nautostart=no\nafter=" + after + "\n";
+        all += " " + name;
+    }
+    text += "[collector]\nimage=probe\ntype=oneshot\nafter=" + all +
+            "\n[shell]\nimage=shell\nafter=serial\n[serial]\nimage=serial\n";
+    for (u32 i = 0; i < workers; ++i)
+        text += "[worker" + std::to_string(i) + "]\nimage=probe\nautostart=no\n";
+    const auto bytes = compile(text);
+    const auto catalog = load(bytes);
+    check(catalog && catalog->count() == levels + 3 + workers && catalog->application_limit() == 7,
+          "service count and quota");
+    auto manager = simulation(*catalog);
+    auto controls = Controls::create(manager);
+    check(bool(controls), "large graph control storage");
+    const u32 serial = *catalog->find("serial"), shell = *catalog->find("shell");
+    constexpr u64 now = 100;
+    auto pid = [](u32 i) { return (1ull << 42) + i + 1; };
+    auto launch = [&](u32 i) {
+        const auto work = manager.next(now);
+        check(work.action == Action::launch && work.index == i, "topological launch");
+        manager.launched(i, pid(i), now);
+    };
+    auto ready = [&](u32 i) {
+        check(manager.ready(
+                  i, pid(i), now, [](Status rc) { return rc; }, [] { return Status::ok; }) ==
+                  Status::ok,
+              "publish ready");
+    };
+    launch(serial);
+    check(manager.next(now).action == Action::idle && manager.delay(now) == 3000,
+          "blocked graph advanced before serial");
+    ready(serial);
+    for (u32 i = levels; i-- > 0;) {
+        check(manager.blocked(levels), "fan-in released too soon");
+        launch(i);
+        manager.exited(i, pid(i), false, 0, now);
+    }
+    check(!manager.blocked(levels), "lost final dependency");
+    launch(levels);
+    manager.exited(levels, pid(levels), false, 0, now);
+    launch(shell);
+    ready(shell);
+    check(manager.next(now).action == Action::idle && manager.delay(now) == forever,
+          "unexpected work after graph completion");
+
+    // Remove alternating live controls in place, then cancel the rest.
+    const u32 first = levels + 3;
+    for (u32 i = first; i < catalog->count(); ++i) {
+        abi::Event request{};
+        request.kind = abi::Kind::request;
+        request.message.op = u32(ManagerOp::unit_start);
+        request.origin = caller(i).origin;
+        request.correlation = caller(i).value;
+        check(controls->submit(i, request, now) == Status::ok &&
+                  controls->submit(i, request, now) == Status::busy,
+              "duplicate active control");
+        launch(i);
+        if (i % 2)
+            ready(i);
+    }
+    u32 replies = 0;
+    const auto delay = controls->poll(now, [&](abi::ReplyToken token, Status rc, u32 i) {
+        check(token == caller(i) && i % 2 && rc == Status::ok, "wrong pending control removed");
+        ++replies;
+    });
+    check(delay == 15000 && replies == (workers + 1) / 2, "lost active controls");
+    controls->clear([&](abi::ReplyToken token) {
+        check(token == caller(token.value) && !(token.value % 2), "cancelled completed control");
+        ++replies;
+    });
+    check(replies == workers, "not all control credits returned");
+    manager.shutdown();
+    auto stop = [&](u32 i) {
+        auto work = manager.next(now);
+        check(work.action == Action::notify && work.index == i &&
+                  manager.next(now).action == Action::idle,
+              "wrong shutdown order");
+        manager.exited(i, pid(i), false, 0, now);
+    };
+    for (u32 i = catalog->count(); i-- > first;)
+        stop(i);
+    stop(shell);
+    stop(serial);
+    check(manager.next(now).action == Action::power, "incomplete graph shutdown");
 }
 
 void foreground() {
@@ -473,7 +691,9 @@ void foreground() {
 
 void controls() {
     Simulation s;
-    Controls pending;
+    auto controls = Controls::create(s.manager);
+    check(controls.has_value(), "control allocation");
+    auto &pending = *controls;
     auto &m = s.manager;
     auto submit = [&](u32 i, ManagerOp op, u64 token, u64 previous = 0) {
         abi::Event event{};
@@ -482,7 +702,7 @@ void controls() {
         event.correlation = caller(token).value;
         event.message.op = u32(op);
         event.message.args[0] = previous;
-        return pending.submit(m, i, event, s.now);
+        return pending.submit(i, event, s.now);
     };
     auto none = [](abi::ReplyToken, Status, u32) { throw std::runtime_error("unexpected reply"); };
     auto expect = [&](u64 token, Status result, u32 unit) {
@@ -492,8 +712,8 @@ void controls() {
                   "wrong control result");
             replied = true;
         };
-        check(pending.poll(m, s.now, finish) == forever && replied &&
-                  pending.poll(m, s.now, none) == forever,
+        check(pending.poll(s.now, finish) == forever && replied &&
+                  pending.poll(s.now, none) == forever,
               "unterminated or duplicate control");
     };
     check(submit(s.tmp, ManagerOp::wait_ready, 1) == Status::ok, "current instance wait");
@@ -503,20 +723,21 @@ void controls() {
     expect(2, Status::ok, s.tmp);
     check(submit(s.tmp, ManagerOp::wait_ready, 1, 1ull << 63) == Status::invalid &&
               submit(s.serial, ManagerOp::unit_stop, 2) == Status::denied &&
-              pending.poll(m, s.now, none) == forever,
+              pending.poll(s.now, none) == forever,
           "invalid request retained a waiter");
 
     check(submit(s.tmp, ManagerOp::wait_ready, 3, 2) == Status::ok &&
               submit(s.tmp, ManagerOp::unit_stop, 4) == Status::busy &&
-              pending.poll(m, s.now, none) == 15000,
+              pending.poll(s.now, none) == 15000,
           "replacement admitted a second request");
     m.exited(s.tmp, 2, true, 6, s.now);
     check(m.delay(s.now) == 20, "readiness erased the previous launch failure");
     s.now += 20;
     s.launch("tmpfs", 7);
-    check(pending.poll(m, s.now, none) == 14980, "replacement released before readiness");
+    check(pending.poll(s.now, none) == 14980, "replacement released before readiness");
     s.ready(s.tmp, 7);
     expect(3, Status::ok, s.tmp);
+    check(!unit_row(m, (1ull << 32) + s.tmp, s.now).length, "truncated service cursor");
     const auto row = unit_row(m, s.tmp, s.now);
     check(row.args[0] == 7 && row.op == s.tmp + 1 &&
               equal(row.text, "tmpfs  service  running  last=fault vector=6"),
@@ -524,7 +745,7 @@ void controls() {
 
     check(submit(s.periodic, ManagerOp::unit_start, 5) == Status::ok, "start periodic control");
     s.launch("recurring", 8);
-    check(pending.poll(m, s.now, none) == 15000, "job replied before completion");
+    check(pending.poll(s.now, none) == 15000, "job replied before completion");
     m.exited(s.periodic, 8, false, 0, s.now);
     expect(5, Status::ok, s.periodic);
     check(submit(s.periodic, ManagerOp::unit_stop, 6) == Status::ok, "stop periodic control");
@@ -533,7 +754,7 @@ void controls() {
     s.now = forever - 20;
     check(submit(s.tmp, ManagerOp::wait_ready, 7, 7) == Status::ok, "wrap test start");
     s.now += 14999;
-    check(pending.poll(m, s.now, none) == 1, "premature control timeout across wrap");
+    check(pending.poll(s.now, none) == 1, "premature control timeout across wrap");
     ++s.now;
     expect(7, Status::timeout, s.tmp);
     check(m.satisfied(s.tmp), "timed out wait changed service state");
@@ -546,7 +767,7 @@ void controls() {
         check(token == caller(token.value), "cancelled another thread's request");
         cancelled |= 1u << token.value;
     });
-    check(cancelled == ((1u << 8) | (1u << 9)) && pending.poll(m, s.now, none) == forever,
+    check(cancelled == ((1u << 8) | (1u << 9)) && pending.poll(s.now, none) == forever,
           "leaked shell control replies");
     check(submit(s.tmp, ManagerOp::wait_ready, 10, 7) == Status::ok,
           "new shell blocked by stale waiter");
@@ -647,10 +868,16 @@ int main() try {
     readiness();
     children();
     check(!allocations, "child table leaked after failed launch or destruction");
+    allocation_failure();
+    minimal_graph();
+    independent_units();
+    large_graph();
+    check(!allocations, "service storage leak");
     foreground();
     controls();
     timing();
     stop();
+    check(!allocations, "service shutdown leak");
     std::cout << "service manifest and lifecycle checks passed\n";
     return 0;
 } catch (const std::exception &error) {

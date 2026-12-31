@@ -39,7 +39,15 @@ change to that file rebuilds the records, boot archive and both images.
 It leaves the kernel and supervisor binaries unchanged. Definitions are
 immutable for the duration of a boot. The grammar is a small line-oriented
 subset of INI. Each section names one unit. Blank lines and whole-line
-comments beginning with `#` are ignored. Values are literal text.
+comments beginning with `#` are ignored. Values are literal text. A unit
+name can use up to 23 bytes.
+
+To limit the number of ordinary applications tracked by init, put
+`max_applications = 128` (or another unsigned 32-bit value) before the
+first section. Zero, the default, leaves admission to available resources.
+The quota includes foreground jobs, background processes and forked
+children. It excludes service instances and their scheduled jobs so a
+full quota cannot prevent a recovery restart. It does not reserve memory.
 
 ```ini
 [sample]
@@ -69,11 +77,30 @@ restart = on-failure
 Time is monotonic. All durations are unsigned 32-bit milliseconds. Use at
 least 5 ms for the timeout, grace interval, period and initial delay. The
 window must be positive. The host [compiler](../../tools/manifest.hpp)
-checks names, policy fields, missing dependencies and cycles. Each binary
-record is 156 bytes. The 16-byte XCSU header carries a version, record size
-and count. A manifest can contain at most 24 units. A name is at most
-23 bytes. The [decoder](../../include/xc/units.hpp) repeats the structural,
-dependency and role checks at startup.
+checks names, policy fields, missing dependencies and cycles.
+
+## Compiled service graph
+
+The boot archive contains `services.bin`. Many units may use one ordinary
+program. The number of definitions is independent of the number of archive
+entries. The compiler writes XCSU version 2 in little-endian order.
+
+| Part | Layout |
+| --- | --- |
+| Header | 20 bytes. The four-byte magic `XCSU` precedes the 16-bit version and record size, then 32-bit unit count, edge count and application quota. |
+| Definitions | One 160-byte record per declaration. The zero-based declaration index identifies the unit. Each record stores its topological rank and the exclusive end of its dependency list. |
+| Dependencies | Sorted 32-bit prerequisite IDs per unit. The first list starts at zero. Each subsequent list starts where the previous one ends. |
+| Topological order | One 32-bit unit ID per rank. The compiler chooses the earliest declaration among eligible units at each step. |
+| Name index | One 32-bit unit ID per name, in increasing byte order. |
+
+The [decoder](../../include/xc/units.hpp) checks the exact length, strings,
+IDs, both permutations and the role policy. Every dependency must point to
+an earlier rank. Init borrows the validated archive for its lifetime and
+allocates state, reverse edges and a deadline index for the actual graph.
+If it cannot allocate this state, startup stops before any service launches.
+A later process launch reserves one tracking record before asking the
+kernel to start the child. If a fork notification arrives without quota
+or memory for the new record, init asks the kernel to stop that child.
 
 ## How an instance runs
 
@@ -98,7 +125,13 @@ an earlier instance. Long jobs do not accumulate missed runs.
 
 The [supervisor](../../user/supervisor/init.cpp) owns all policy transitions in one
 event loop. It blocks until an event or the earliest pending deadline.
-Independent services can start in parallel. A service calls
+Independent services can start in parallel. Each change to a readiness
+condition updates only direct dependents. A tree of minimum deadlines
+lets init check for pending work in constant time and select the first
+eligible unit in topological order in logarithmic time. During shutdown,
+a single cursor walks the same order backwards.
+
+A service calls
 `announce_ready()` after initialization and handles `stopping(event)` in
 its event loop. Init checks the source PID, badge and startup deadline.
 It acknowledges the service before opening the port. Only successful

@@ -62,48 +62,110 @@ struct Instance {
     u32 runs{}, restarts{}, failures{}, kills{};
     u64 deadline{forever};
     u64 recent[max_burst]{};
-    u32 retries{};
-
-    void transition(State target, u64 when = forever) {
-        state = target;
-        deadline = when;
-    }
+    u32 retries{}, missing{}, next{};
 };
 
 // A single event loop owns the state machine. The host tests use a simulated
 // clock and the guest uses the monotonic kernel clock. Only the adapter can
 // start a process, send a notification or issue a forced stop.
 class Lifecycle {
-    Instance instances_[capacity]{};
+    Storage<Instance> instances_;
+    Storage<u64> due_;
+    usize leaves_{1};
+    u32 remaining_{};
     bool shutdown_{};
 
+    explicit Lifecycle(const Catalog &config) : catalog(config) {}
+
+    // Index by topological rank. Each subtree stores the earliest time
+    // any member can advance. Immediate work has time zero. Choose the
+    // first eligible rank even when several deadlines have elapsed.
+    void schedule(u32 i) {
+        if (shutdown_)
+            return;
+        const auto &s = instance(i);
+        const bool ready =
+            (s.state == State::waiting && !s.missing) || (s.state == State::stopping && s.notify);
+        auto *times = due_.get();
+        const auto slot = leaves_ + unit(i).rank;
+        times[slot] = ready ? 0 : s.deadline;
+        for (auto node = slot / 2; node; node /= 2) {
+            const auto next = min(times[2 * node], times[2 * node + 1]);
+            if (next == times[node])
+                break;
+            times[node] = next;
+        }
+    }
+
+    u32 due(u64 now) const {
+        const auto *times = due_.get();
+        if (times[1] == forever || times[1] > now)
+            return catalog.count();
+        usize node = 1;
+        while (node < leaves_) {
+            node *= 2;
+            if (times[node] == forever || times[node] > now)
+                ++node;
+        }
+        return catalog.ordered(node - leaves_);
+    }
+
+    void transition(u32 i, State state, u64 deadline = forever) {
+        const bool before = satisfied(i);
+        auto &s = instances_.get()[i];
+        s.state = state;
+        s.deadline = deadline;
+        schedule(i);
+        if (before == satisfied(i))
+            return;
+        for (auto j : catalog.followers(i)) {
+            auto &child = instances_.get()[j];
+            if (before)
+                ++child.missing;
+            else
+                --child.missing;
+            if (child.state == State::waiting)
+                schedule(j);
+        }
+    }
+
+    // Mark on insertion so a shared prerequisite is visited only once.
+    // The transient list consumes no stack per level of the graph.
     void activate(u32 index) {
-        auto &s = instances_[index];
-        s.retries = 0;
-        s.transition(State::waiting);
-        for (auto bits = unit(index).after; bits; bits &= bits - 1) {
-            const auto other = __builtin_ctz(bits);
-            if (instances_[other].state == State::inactive)
-                activate(other);
+        u32 head = catalog.count();
+        auto push = [&](u32 i) {
+            auto &s = instances_.get()[i];
+            s.retries = 0;
+            s.next = head;
+            head = i;
+            transition(i, State::waiting);
+        };
+        push(index);
+        while (head != catalog.count()) {
+            const auto i = head;
+            head = instance(i).next;
+            for (auto prior : catalog.after(i))
+                if (instance(prior).state == State::inactive)
+                    push(prior);
         }
     }
 
     void stop(u32 i, Cause cause, bool restart, u64 now) {
-        auto &s = instances_[i];
+        auto &s = instances_.get()[i];
         if (s.pid) {
             s.notify = true;
             s.forced = false;
             s.restart = restart;
             s.stopping = cause;
-            s.transition(State::stopping, now + unit(i).stop_ms);
+            transition(i, State::stopping, now + unit(i).stop_ms);
         } else if (restart)
             activate(i);
         else
-            s.transition(State::inactive);
+            transition(i, State::inactive);
     }
 
     void finish(u32 i, Cause cause, i32 code, u64 now) {
-        auto &s = instances_[i];
+        auto &s = instances_.get()[i];
         const auto &spec = unit(i);
         s.pid = 0;
         s.last = cause;
@@ -112,18 +174,18 @@ class Lifecycle {
         if (failed)
             ++s.failures;
         if (shutdown_) {
-            s.transition(State::inactive);
+            transition(i, State::inactive);
             return;
         }
         if (!failed && spec.type != Type::daemon) {
             if (spec.type == Type::periodic)
-                s.transition(State::scheduled, now + spec.period_ms);
+                transition(i, State::scheduled, now + spec.period_ms);
             else
-                s.transition(State::complete);
+                transition(i, State::complete);
             return;
         }
         if (spec.restart == Restart::never || (!failed && spec.restart != Restart::always)) {
-            s.transition(failed ? State::failed : State::inactive);
+            transition(i, failed ? State::failed : State::inactive);
             return;
         }
         // Rate limit retries over a sliding window. Reaching ready does not
@@ -139,50 +201,63 @@ class Lifecycle {
             // cooldown instead of leaving the only console unreachable.
             const auto role = profile(spec.name);
             if (console_role(role))
-                s.transition(State::backoff, now + spec.window_ms);
+                transition(i, State::backoff, now + spec.window_ms);
             else
-                s.transition(State::failed);
+                transition(i, State::failed);
             return;
         }
         s.recent[s.retries++] = now;
-        s.transition(State::backoff, now + (u64(spec.backoff_ms) << count));
+        transition(i, State::backoff, now + (u64(spec.backoff_ms) << count));
     }
 
   public:
     const Catalog &catalog;
 
-    explicit Lifecycle(const Catalog &config) : catalog(config) {
-        for (u32 i = 0; i < catalog.count(); ++i)
-            if (unit(i).autostart)
-                activate(i);
+    [[nodiscard]] static Result<Lifecycle> create(const Catalog &config) {
+        Lifecycle manager(config);
+        const auto count = config.count();
+        while (manager.leaves_ < count)
+            manager.leaves_ *= 2;
+        manager.instances_ = records<Instance>(count);
+        manager.due_ = records<u64>(2 * manager.leaves_);
+        if (!manager.instances_ || !manager.due_)
+            return std::unexpected(Status::no_memory);
+        for (usize i = 0; i < 2 * manager.leaves_; ++i)
+            manager.due_.get()[i] = forever;
+        for (u32 i = 0; i < count; ++i)
+            manager.instances_.get()[i].missing = config.after(i).size();
+        for (u32 i = 0; i < count; ++i)
+            if (config.unit(i).autostart && manager.instance(i).state == State::inactive)
+                manager.activate(i);
+        return manager;
     }
 
+    static Result<Lifecycle> create(Catalog &&) = delete;
+    Lifecycle(Lifecycle &&) = default;
     Lifecycle(const Lifecycle &) = delete;
     Lifecycle &operator=(const Lifecycle &) = delete;
-    Lifecycle(Catalog &&) = delete;
 
     const Unit &unit(u32 i) const { return catalog.unit(i); }
 
-    const Instance &instance(u32 i) const { return instances_[i]; }
+    const Instance &instance(u32 i) const { return instances_.get()[i]; }
 
     bool shutting_down() const { return shutdown_; }
 
-    void shutdown() { shutdown_ = true; }
+    void shutdown() {
+        if (!shutdown_)
+            remaining_ = catalog.count();
+        shutdown_ = true;
+    }
 
     bool satisfied(u32 i) const {
-        return instances_[i].state ==
+        return instances_.get()[i].state ==
                (unit(i).type == Type::daemon ? State::running : State::complete);
     }
 
-    bool blocked(u32 i) const {
-        for (auto bits = unit(i).after; bits; bits &= bits - 1)
-            if (!satisfied(__builtin_ctz(bits)))
-                return true;
-        return false;
-    }
+    bool blocked(u32 i) const { return instance(i).missing != 0; }
 
     Status command(u32 i, Command cmd, u64 now) {
-        auto &s = instances_[i];
+        auto &s = instances_.get()[i];
         if (shutdown_ || s.state == State::stopping)
             return Status::conflict;
         if (cmd == Command::stop && console_role(profile(unit(i).name)))
@@ -195,62 +270,64 @@ class Lifecycle {
         return Status::ok;
     }
 
-    // Run until idle after each event. Progress which depends on a process
-    // exit always waits for that exact PID's notification.
+    // During shutdown the cursor advances once through the reverse
+    // dependency order. Wait for each exact PID before moving on.
     Work next(u64 now) {
-        for (u32 slot = 0; slot < catalog.count(); ++slot) {
-            const u32 i = catalog.ordered(slot, shutdown_);
-            auto &s = instances_[i];
-            if (shutdown_ && s.state != State::stopping) {
-                if (!s.pid) {
-                    s.transition(State::inactive);
-                    continue;
+        for (;;) {
+            u32 i;
+            if (shutdown_) {
+                while (remaining_) {
+                    i = catalog.ordered(remaining_ - 1);
+                    if (instance(i).pid)
+                        break;
+                    transition(i, State::inactive);
+                    --remaining_;
                 }
-                stop(i, Cause::stopped, false, now);
+                if (!remaining_)
+                    return {Action::power, 0};
+                if (instance(i).state != State::stopping)
+                    stop(i, Cause::stopped, false, now);
+            } else {
+                i = due(now);
+                if (i == catalog.count())
+                    return {};
             }
-            if (s.deadline <= now) {
-                if (s.state == State::starting || s.state == State::running)
-                    stop(i,
-                         unit(i).type == Type::daemon ? Cause::start_timeout : Cause::run_timeout,
-                         false, now);
-                else if (s.state == State::scheduled || s.state == State::backoff)
-                    s.transition(State::waiting);
-            }
+            auto &s = instances_.get()[i];
+            if (s.state == State::starting || s.state == State::running)
+                stop(i, unit(i).type == Type::daemon ? Cause::start_timeout : Cause::run_timeout,
+                     false, now);
+            else if (s.state == State::scheduled || s.state == State::backoff)
+                transition(i, State::waiting);
             if (s.state == State::stopping) {
                 if (s.notify) {
                     s.notify = false;
+                    schedule(i);
                     return {Action::notify, i};
                 }
-                if (s.deadline <= now) {
-                    s.forced = true;
-                    ++s.kills;
-                    s.deadline = forever;
-                    return {Action::kill, i};
-                }
-                if (shutdown_)
+                if (s.deadline == forever || now < s.deadline)
                     return {};
+                s.forced = true;
+                ++s.kills;
+                transition(i, State::stopping);
+                return {Action::kill, i};
             }
-            if (s.state == State::waiting && !blocked(i)) {
-                s.transition(State::starting, now + unit(i).timeout_ms);
+            if (!blocked(i)) {
+                transition(i, State::starting, now + unit(i).timeout_ms);
                 return {Action::launch, i};
             }
         }
-        return {shutdown_ ? Action::power : Action::idle, 0};
     }
 
     u64 delay(u64 now) const {
-        u64 deadline = forever;
-        for (u32 slot = 0; slot < catalog.count(); ++slot) {
-            const auto &s = instances_[catalog.ordered(slot, shutdown_)];
-            deadline = min(deadline, s.deadline);
-            if (shutdown_ && s.pid)
-                break;
-        }
+        if (shutdown_ && !remaining_)
+            return forever;
+        const auto deadline =
+            shutdown_ ? instance(catalog.ordered(remaining_ - 1)).deadline : due_.get()[1];
         return deadline == forever ? forever : (deadline > now ? deadline - now : 0);
     }
 
     void launched(u32 i, Result<u64> pid, u64 now) {
-        auto &s = instances_[i];
+        auto &s = instances_.get()[i];
         if (!pid) {
             finish(i, Cause::launch, i32(pid.error()), now);
             return;
@@ -260,7 +337,7 @@ class Lifecycle {
         ++s.runs;
         s.pid = *pid;
         if (unit(i).type != Type::daemon)
-            s.state = State::running;
+            transition(i, State::running, s.deadline);
     }
 
     // No event dispatch between validation and commit. Clients can enter a
@@ -268,7 +345,7 @@ class Lifecycle {
     // A failed acknowledgement or publication preserves the startup deadline.
     template <class Ack, class Publish>
     Status ready(u32 i, u64 pid, u64 now, Ack acknowledge, Publish publish) {
-        auto &s = instances_[i];
+        auto &s = instances_.get()[i];
         const bool valid = pid && s.pid == pid && s.state == State::starting &&
                            unit(i).type == Type::daemon && now < s.deadline && !shutdown_;
         if (const auto rc = acknowledge(valid ? Status::ok : Status::conflict); rc != Status::ok)
@@ -277,12 +354,12 @@ class Lifecycle {
             return Status::conflict;
         if (const auto rc = publish(); rc != Status::ok)
             return rc;
-        s.transition(State::running);
+        transition(i, State::running);
         return Status::ok;
     }
 
     void exited(u32 i, u64 pid, bool fault, i32 code, u64 now) {
-        auto &s = instances_[i];
+        auto &s = instances_.get()[i];
         if (!pid || s.pid != pid)
             return;
         auto cause = fault                                ? Cause::fault
@@ -297,7 +374,7 @@ class Lifecycle {
                 if (s.restart && !shutdown_)
                     activate(i);
                 else
-                    s.transition(State::inactive);
+                    transition(i, State::inactive);
                 return;
             }
         }

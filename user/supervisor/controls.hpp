@@ -16,9 +16,10 @@ inline bool can_control(const Lifecycle &services, u64 pid, u32 badge) {
            shell.state == State::running && !services.shutting_down();
 }
 
-inline abi::Message unit_row(const Lifecycle &services, u32 i, u64 now) {
-    if (i >= services.catalog.count())
+inline abi::Message unit_row(const Lifecycle &services, u64 cursor, u64 now) {
+    if (cursor >= services.catalog.count())
         return {};
+    const auto i = u32(cursor);
     const auto &unit = services.unit(i);
     const auto &s = services.instance(i);
     abi::Message out{};
@@ -37,8 +38,7 @@ inline abi::Message unit_row(const Lifecycle &services, u32 i, u64 now) {
     else if (s.code)
         row.append(" code=").decimal(u32(s.code));
     if (s.state == State::waiting) {
-        for (auto bits = unit.after; bits; bits &= bits - 1) {
-            const auto j = __builtin_ctz(bits);
+        for (auto j : services.catalog.after(i)) {
             if (!services.satisfied(j)) {
                 row.append(" waiting_for=").append(services.unit(j).name);
                 break;
@@ -65,34 +65,48 @@ class Controls {
         Deadline deadline{};
         u64 previous{};
         bool require_ready{};
+        u32 next{};
     };
 
     static constexpr u64 timeout = 15000;
-    Pending pending_[capacity]{};
-    u32 active_{};
+    static constexpr u32 end = ~u32{};
+    Lifecycle &services_;
+    Storage<Pending> pending_;
+    u32 active_{end};
 
-    abi::ReplyToken release(u32 i) {
-        active_ &= ~(1u << i);
-        return std::exchange(pending_[i], {}).token;
+    explicit Controls(Lifecycle &services) : services_(services) {}
+
+    abi::ReplyToken release(u32 &link) {
+        const auto entry = std::exchange(pending_.get()[link], {});
+        link = entry.next;
+        return entry.token;
     }
 
   public:
-    Controls() = default;
+    [[nodiscard]] static Result<Controls> create(Lifecycle &services) {
+        Controls controls(services);
+        controls.pending_ = records<Pending>(services.catalog.count());
+        if (!controls.pending_)
+            return std::unexpected(Status::no_memory);
+        return controls;
+    }
+
+    Controls(Controls &&) = default;
     Controls(const Controls &) = delete;
     Controls &operator=(const Controls &) = delete;
 
-    [[nodiscard]] Status submit(Lifecycle &services, u32 i, const abi::Event &event, u64 now) {
-        if (i >= services.catalog.count() || !event.token())
+    [[nodiscard]] Status submit(u32 i, const abi::Event &event, u64 now) {
+        if (i >= services_.catalog.count() || !event.token())
             return Status::invalid;
-        if (services.shutting_down())
+        if (services_.shutting_down())
             return Status::conflict;
-        if (active_ & (1u << i))
+        if (pending_.get()[i].token)
             return Status::busy;
         const auto op = ManagerOp(event.message.op);
         u64 previous = 0;
         if (op == ManagerOp::wait_ready) {
             const auto pid = event.message.args[0];
-            if (pid >> 63 || services.unit(i).type != Type::daemon)
+            if (pid >> 63 || services_.unit(i).type != Type::daemon)
                 return Status::invalid;
             previous = pid;
         } else {
@@ -110,43 +124,47 @@ class Controls {
             default:
                 return Status::unsupported;
             }
-            if (const auto rc = services.command(i, command, now); rc != Status::ok)
+            if (const auto rc = services_.command(i, command, now); rc != Status::ok)
                 return rc;
         }
-        pending_[i] = {event.token(), Deadline::after(now, timeout), previous,
-                       op == ManagerOp::wait_ready};
-        active_ |= 1u << i;
+        pending_.get()[i] = {event.token(), Deadline::after(now, timeout), previous,
+                             op == ManagerOp::wait_ready, active_};
+        active_ = i;
         return Status::ok;
     }
 
-    template <class Complete> u64 poll(const Lifecycle &services, u64 now, Complete complete) {
+    template <class Complete> u64 poll(u64 now, Complete complete) {
         u64 delay = forever;
-        for (auto bits = active_; bits; bits &= bits - 1) {
-            const auto i = __builtin_ctz(bits);
-            const auto &s = services.instance(i);
-            const auto &pending = pending_[i];
+        // Only active controls are linked. No event-loop allocation
+        // or scan over idle units is needed to expire a waiter.
+        auto *link = &active_;
+        while (*link != end) {
+            const auto i = *link;
+            const auto &s = services_.instance(i);
+            auto &pending = pending_.get()[i];
             const bool waiting =
                 s.state == State::stopping || s.state == State::backoff ||
                 s.state == State::starting ||
                 (s.state == State::running &&
-                 (s.pid == pending.previous || services.unit(i).type != Type::daemon));
+                 (s.pid == pending.previous || services_.unit(i).type != Type::daemon));
             const auto remaining = pending.deadline.remaining(now);
             if (waiting && remaining) {
                 delay = min(delay, remaining);
+                link = &pending.next;
                 continue;
             }
             const auto status = waiting ? Status::timeout
                                 : pending.require_ready && s.state != State::running
                                     ? Status::peer_closed
                                     : Status::ok;
-            complete(release(i), status, i);
+            complete(release(*link), status, i);
         }
         return delay;
     }
 
     template <class Cancel> void clear(Cancel cancel) {
-        while (active_)
-            cancel(release(__builtin_ctz(active_)));
+        while (active_ != end)
+            cancel(release(active_));
     }
 };
 } // namespace supervision

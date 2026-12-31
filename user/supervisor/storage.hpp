@@ -1,0 +1,22 @@
+#pragma once
+#include <xc/heap.hpp>
+#include <xc/ownership.hpp>
+#include <new>
+
+namespace supervision {
+using namespace xc;
+
+template <class T> using Storage = UniqueResource<T *, free_bytes>;
+
+// The service graph is immutable once decoded. Size its runtime records
+// once, then handle events without growing or moving those records.
+template <class T> [[nodiscard]] Storage<T> records(usize count) {
+    static_assert(__is_trivially_destructible(T));
+    if (!count || count > ~usize{} / sizeof(T))
+        return {};
+    auto *memory = allocate_bytes(count * sizeof(T), alignof(T));
+    if (!memory)
+        return {};
+    return Storage<T>{::new (memory) T[count]{}};
+}
+} // namespace supervision
