@@ -71,7 +71,7 @@ Separate five decisions.
   simultaneous processes and 96 threads, over 16 siblings, delayed
   messages and deadlines after reuse, join, exit, migration, stop and
   accounting against the same policy before and after growth.
-- [ ] **P0.4 Capabilities and services.** Cross the old port, handle
+- [x] **P0.4 Capabilities and services.** Cross the old port, handle
   and supervisor limits. Test grant rollback, duplicate delivery,
   service restart, foreground cancellation, process listing and
   orderly shutdown with many children.
@@ -125,6 +125,8 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.4 service graph** Compiled XCSU version 2 stores the actual graph, topological order, sorted names and an optional application quota. The console continues to require only serial. Init builds instance storage, reverse edges, deadline minima and pending records from validated counts. A host exercise covered 2,048 prerequisites, a deep chain, 129 active controls, bad references, quota and allocation rollback. The service-only KVM fixture added 97 manual jobs. It launched the last one, then exercised service faults, console control and shutdown. The service contract, service recovery, population and SMP passed.
 
+**P0.4 Capabilities and services** The supervisor owns attached AVL records, a private RAII owner holds a detached record, and unchanged subtree height or deadline minimum stops propagation. The service contract passed normally, with TSan, ASan, UBSan and leak checking. KVM services, population and foreground requests passed after the ownership change. Separate capability tests cover large handle and port counts, grant rollback, exhaustion and duplicate replies.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -133,4 +135,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes review of child index ownership and graph update costs, then machine capacity. Task timing remains open.
+Next work includes the service algorithm study, then the remaining machine and boot resources.

@@ -21,20 +21,22 @@ struct Child {
 // A new generation can coexist with an older exit notification. An AVL
 // node stays at the same address until that exact process is removed.
 class Children {
-    struct Node;
-    static void dispose(Node *node);
-    using Link = UniqueResource<Node *, dispose>;
-
+    // A link only describes topology. The registry owns all attached
+    // nodes. A private owner holds a draft or a detached node while
+    // publication and removal change the tree.
     struct Node {
         Child child;
-        Link branch[2];
+        Node *branch[2]{};
         unsigned height{1};
     };
 
-    Link root_;
+    static_assert(__is_trivially_destructible(Node));
+    using Detached = UniqueResource<Node *, free_bytes>;
+
+    Node *root_{};
     usize applications_{}, limit_;
 
-    static unsigned height(const Link &node) { return node ? node->height : 0; }
+    static unsigned height(const Node *node) { return node ? node->height : 0; }
 
     static void refresh(Node &node) {
         node.height = 1 + max(height(node.branch[0]), height(node.branch[1]));
@@ -44,16 +46,19 @@ class Children {
         return int(height(node.branch[1])) - int(height(node.branch[0]));
     }
 
-    static void rotate(Link &root, unsigned side) {
-        auto top = std::move(root->branch[side]);
-        root->branch[side] = std::move(top->branch[!side]);
+    static void rotate(Node *&root, unsigned side) {
+        auto *top = root->branch[side];
+        root->branch[side] = top->branch[!side];
         refresh(*root);
-        top->branch[!side] = std::move(root);
+        top->branch[!side] = root;
         refresh(*top);
-        root = std::move(top);
+        root = top;
     }
 
-    static void balance(Link &root) {
+    // Each update reports whether the subtree height changed. Only
+    // that change can affect an ancestor's balance.
+    static bool balance(Node *&root) {
+        const auto before = root->height;
         const int delta = skew(*root);
         if (delta < -1 || delta > 1) {
             const unsigned side = delta > 0;
@@ -63,49 +68,49 @@ class Children {
             rotate(root, side);
         } else
             refresh(*root);
+        return before != root->height;
     }
 
-    static bool insert(Link &root, Link &fresh) {
+    static bool insert(Node *&root, Detached &fresh) {
         if (!root) {
-            root = std::move(fresh);
+            root = fresh.release();
             return true;
         }
         const auto id = fresh->child.pid;
-        if (id == root->child.pid || !insert(root->branch[id > root->child.pid], fresh))
-            return false;
-        balance(root);
+        return id != root->child.pid && insert(root->branch[id > root->child.pid], fresh) &&
+               balance(root);
+    }
+
+    static bool first(Node *&root, Node *&entry) {
+        if (root->branch[0])
+            return first(root->branch[0], entry) && balance(root);
+        entry = std::exchange(root, root->branch[1]);
         return true;
     }
 
-    static Link first(Link &root) {
-        if (!root->branch[0]) {
-            auto entry = std::move(root);
-            root = std::move(entry->branch[1]);
-            return entry;
+    static bool erase(Node *&root, u64 pid, Detached &entry) {
+        if (!root)
+            return false;
+        if (root->child.pid != pid)
+            return erase(root->branch[pid > root->child.pid], pid, entry) && balance(root);
+        entry.reset(root);
+        if (!entry->branch[0] || !entry->branch[1]) {
+            root = entry->branch[!entry->branch[0]];
+            return true;
         }
-        auto entry = first(root->branch[0]);
-        balance(root);
-        return entry;
+        const bool shrank = first(entry->branch[1], root);
+        root->branch[0] = entry->branch[0];
+        root->branch[1] = entry->branch[1];
+        root->height = entry->height;
+        return shrank && balance(root);
     }
 
-    static Child erase(Link &root, u64 pid) {
-        if (!root)
-            return {};
-        if (root->child.pid != pid) {
-            const auto result = erase(root->branch[pid > root->child.pid], pid);
-            if (result.pid)
-                balance(root);
-            return result;
+    static void clear(Node *node) {
+        if (node) {
+            clear(node->branch[0]);
+            clear(node->branch[1]);
+            free_bytes(node);
         }
-        auto entry = std::move(root);
-        if (entry->branch[0] && entry->branch[1]) {
-            root = first(entry->branch[1]);
-            root->branch[0] = std::move(entry->branch[0]);
-            root->branch[1] = std::move(entry->branch[1]);
-            balance(root);
-        } else
-            root = std::move(entry->branch[!entry->branch[0]]);
-        return entry->child;
     }
 
   public:
@@ -115,23 +120,25 @@ class Children {
     Children(const Children &) = delete;
     Children &operator=(const Children &) = delete;
 
+    ~Children() { clear(root_); }
+
     bool empty() const { return !root_; }
 
     const Child *find(u64 pid) const {
-        auto *node = root_.get();
+        auto *node = root_;
         while (node && node->child.pid != pid)
-            node = node->branch[pid > node->child.pid].get();
+            node = node->branch[pid > node->child.pid];
         return node ? &node->child : nullptr;
     }
 
     // The cursor survives removal of a previously returned process.
     const Child *next(u64 &cursor) const {
         const Child *next = nullptr;
-        for (auto *node = root_.get(); node;) {
+        for (auto *node = root_; node;) {
             const bool passed = node->child.pid <= cursor;
             if (!passed)
                 next = &node->child;
-            node = node->branch[passed].get();
+            node = node->branch[passed];
         }
         if (next)
             cursor = next->pid;
@@ -146,12 +153,14 @@ class Children {
         auto *storage = allocate_bytes(sizeof(Node), alignof(Node));
         if (!storage)
             return std::unexpected(Status::no_memory);
-        Link draft{::new (storage) Node{}};
+        Detached draft{::new (storage) Node{}};
         auto pid = start();
         if (!pid)
             return std::unexpected(pid.error());
         draft->child = {*pid, image, unit};
-        if (!*pid || !insert(root_, draft))
+        if (*pid)
+            insert(root_, draft);
+        if (draft)
             return std::unexpected(Status::conflict);
         applications_ += unit == Child::application;
         return *pid;
@@ -167,14 +176,13 @@ class Children {
     }
 
     [[nodiscard]] Child remove(u64 pid) {
-        auto child = erase(root_, pid);
-        applications_ -= child.pid && child.ordinary();
-        return child;
+        Detached entry;
+        erase(root_, pid, entry);
+        if (!entry)
+            return {};
+        applications_ -= entry->child.ordinary();
+        return entry->child;
     }
 };
 
-inline void Children::dispose(Node *node) {
-    node->~Node();
-    free_bytes(node);
-}
 } // namespace supervision

@@ -87,13 +87,14 @@ class Lifecycle {
         const bool ready =
             (s.state == State::waiting && !s.missing) || (s.state == State::stopping && s.notify);
         auto *times = due_.get();
-        const auto slot = leaves_ + unit(i).rank;
-        times[slot] = ready ? 0 : s.deadline;
-        for (auto node = slot / 2; node; node /= 2) {
-            const auto next = min(times[2 * node], times[2 * node + 1]);
-            if (next == times[node])
-                break;
+        auto node = leaves_ + unit(i).rank;
+        auto next = ready ? 0 : s.deadline;
+        while (next != times[node]) {
             times[node] = next;
+            if (node == 1)
+                break;
+            next = min(next, times[node ^ 1]);
+            node /= 2;
         }
     }
 
@@ -136,8 +137,10 @@ class Lifecycle {
         auto push = [&](u32 i) {
             auto &s = instances_.get()[i];
             s.retries = 0;
-            s.next = head;
-            head = i;
+            if (s.missing) {
+                s.next = head;
+                head = i;
+            }
             transition(i, State::waiting);
         };
         push(index);
