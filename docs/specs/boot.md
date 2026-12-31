@@ -19,29 +19,42 @@ The other processors must be available for INIT/SIPI startup.
   starts on a page boundary. Load segments are sorted, disjoint and readable.
   Zero the memory following file contents in each segment. Only executable
   bytes in the file may contain the entry. Reject writable executable pages.
-- Map the first 4 GiB at `0xffff800000000000` for supervisor access with NX.
-  Map the same physical range temporarily at identity addresses for startup.
-  Process page tables must exclude the low identity mapping.
-- All physical pointers fit below 4 GiB. The boot record occupies a reserved,
-  zero-initialized 4 KiB page. Reserve the active table hierarchy, kernel,
-  boot module, AP trampoline and ACPI data outside the usable list.
+- The supervisor direct map starts at `0xffff800000000000`. Map the first
+  4 GiB and every usable RAM range writable and non-executable. The direct
+  window covers PML4 entries 256 through 508. Usable ranges must end at or
+  below the exclusive physical limit of 126.5 TiB. Leave entries 509 and
+  510 empty for kernel objects and frame metadata. Entry 511 holds the kernel.
+- Map the first 4 GiB temporarily at identity addresses for AP startup.
+  The adapter may also identity map its final transition instructions.
+  Process page tables must exclude these identity mappings.
+- The adapter reserves the boot record in a zero-initialized 4 KiB page.
+  Place the record, inventory, startup PML4, kernel, boot module and ACPI
+  data below 4 GiB. The AP trampoline needs a page below 1 MiB. Exclude
+  all of these and every page of the active table hierarchy from usable RAM.
+  The kernel may allocate its own supervisor root anywhere in usable RAM.
 
 ## Record
 
 | Offset | Field | Contract |
 | ---: | --- | --- |
 | 0 | magic, u64 | ASCII XCBP followed by four zero bytes |
-| 8 | major, minor, u16 each | Major 1. Additive minor updates keep the prefix and its semantics. |
-| 12 | bytes, u32 | Covers the last included range and fits one page |
+| 8 | major, minor, u16 each | Major 2. Additive minor updates keep the prefix and its semantics. |
+| 12 | bytes, u32 | Header length in bytes, at least 128 and at most 4096 |
 | 16 | page_table, u64 | Physical PML4 address |
 | 24 | trampoline, u64 | Reserved nonzero page below 1 MiB |
 | 32 | rsdp, u64 | Physical ACPI 2.0+ root pointer |
 | 40 | kernel, two u64 | Physical base and page-rounded byte count, at most 64 MiB |
 | 56 | archive, two u64 | Physical base and page-rounded byte count of the read-only boot module |
 | 72 | init, 32 bytes | Nonempty NUL-terminated name of the initial image |
-| 104 | count, u32 | Between 1 and 240 free ranges |
+| 104 | count, u32 | Nonzero number of free ranges in the inventory |
 | 108 | reserved, u32 | Producers write zero |
-| 112 | usable, pairs of u64 | Physical start and byte count, page-aligned, nonempty, ascending and disjoint, at or above 1 MiB |
+| 112 | inventory, two u64 | Physical base and reserved byte count of a page-aligned, page-rounded buffer |
+
+The inventory starts with `count` consecutive 16-byte records. Each is a
+pair of u64 values giving a physical start and byte count. Ranges must be
+page-aligned, nonempty, ascending and disjoint, at or above 1 MiB. The
+complete list must fit in the reserved buffer. Ignore padding after the
+last entry. Validate the header and inventory extent before reading entries.
 
 Reject unknown major versions, truncation and inconsistent ranges before
 allocating memory. A loader is trusted to supply the mappings, backing memory
@@ -58,12 +71,18 @@ boundaries after the header. The offset is relative to the archive.
 The [UEFI adapter](../../boot/uefi/main.cpp) opens `\XCORE.CFG` on its own
 volume, reads the configured kernel and archive, allocates the tables and
 departs boot services. It accepts only conventional, unallocated RAM for
-the free list. It ignores the firmware descriptor padding using the returned
-stride. An alternative boot source such as Multiboot2 would translate its
-modules and memory tags into the same record and establish the CPU state.
+the free list. It grows the inventory buffer to fit the firmware map, reads
+each descriptor at the firmware-provided stride and compacts the list in
+place. It maps high RAM using 2 MiB leaves, then obtains a fresh map key
+after any page-table allocations. An alternative boot source such as
+Multiboot2 would translate its modules and memory tags into the same record
+and establish the CPU state.
 
-Run `xmake test contracts/boot` for host-side input checks. Boot the generated
-image to check actual firmware, page tables and the entry stub together.
+Run `xmake test contracts/boot` for host-side input checks, including
+padded and unordered firmware descriptors and RAM above 4 GiB.
+`XCORE_ACCEL=kvm xmake test system/ram` boots a 5 GiB guest, checks that
+the supervisor root resides in high RAM and verifies demand-zero mapping,
+frame recovery, sparse mappings and copy-on-write.
 
 ## Firmware media
 

@@ -19,7 +19,7 @@ struct [[gnu::packed]] Table {
 };
 
 const u8 *physical(u64 pa, usize bytes) {
-    if (!pa || pa >= boot::physical_limit || bytes > boot::physical_limit - pa)
+    if (!pa || pa >= boot::startup_limit || bytes > boot::startup_limit - pa)
         panic("ACPI table outside direct map");
     return reinterpret_cast<const u8 *>(boot::direct_base + pa);
 }
@@ -120,7 +120,7 @@ Topology discover(u64 rsdp) {
         pos += size;
     }
     if (!topology.count || !topology.ioapic || !topology.lapic || topology.ioapic % page_size ||
-        topology.lapic % page_size || topology.lapic >= boot::physical_limit)
+        topology.lapic % page_size || topology.lapic >= boot::startup_limit)
         panic("unsupported APIC configuration");
     return topology;
 }

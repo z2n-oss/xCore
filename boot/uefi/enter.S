@@ -19,3 +19,5 @@ enter_kernel:
     orq $(1 << 16), %rax
     movq %rax, %cr0
     jmp *%r10
+.globl enter_kernel_end
+enter_kernel_end:

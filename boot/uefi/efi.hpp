@@ -8,6 +8,7 @@ using namespace xc;
 using Status = u64;
 using Handle = void *;
 constexpr Status invalid_parameter = (1ull << 63) | 2;
+constexpr Status buffer_too_small = (1ull << 63) | 5;
 constexpr Status load_error = (1ull << 63) | 1;
 
 struct Guid {
@@ -47,7 +48,7 @@ struct FileSystem {
 struct Services {
     u64 header[3], priority[2];
     Status (*allocate_pages)(u32, u32, usize, u64 *);
-    void *free_pages;
+    Status (*free_pages)(u64, usize);
     Status (*get_map)(usize *, void *, u64 *, usize *, u32 *);
     void *unused1[11];
     Status (*protocol)(Handle, const Guid *, void **);

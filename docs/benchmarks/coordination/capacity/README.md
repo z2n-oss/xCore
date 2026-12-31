@@ -190,3 +190,29 @@ the original workloads.
 The [supervisor study](services.md) measures PID churn, misses, list
 walks, idle scheduling and dependency updates with up to 1,021 live
 records. It includes the costs of losing a small, fixed table.
+
+## Physical frame bands
+
+Both images use the original low-memory boot protocol, the same boot
+archive and identical timing binaries. Compare `cinormal` at `2a2d1d7`
+with `cibands` at `5be63e7`. The latter replaces the whole-PFN index
+with mapped metadata and links only nonempty groups within each arena.
+The alternate order, three topologies and two separate lock workloads
+produced 84 verified boots. The local `bands.sha256` covers 356 files.
+
+| Median change | 2 CPUs | 4 CPUs | 8 CPUs |
+| --- | ---: | ---: | ---: |
+| [Sparse stride time](../bands/stride.csv) | −1.3% | −2.5% | −12.3% |
+| Sparse unmap p99 | +0.6% | −2.2% | −14.3% |
+| [Parallel reclaim time](../bands/reclaim.csv) | −0.6% | +1.1% | −3.8% |
+| Dense reclaim p99 | +6.4% | +5.7% | +2.7% |
+| [Lifetime rate](../bands/lifegroup.csv) | −0.7% | −2.6% | −2.0% |
+| [Cross-CPU rate](../bands/channels.csv) | +11.8% | +0.3% | −0.3% |
+| [Echo and tmpfs elapsed](../bands/streams.csv) | −1.9% | −2.0% | +1.2% |
+
+Dense p99 rose in all six pairs. The [allocator lock](../bands/locks.csv)
+saw nearly the same number of acquisitions. Mean hold time fell from
+84, 84 and 95 ticks to 79, 79 and 92 ticks. Four and eight CPUs queued
+more often, while two queued less. Separate grouping and metadata
+traffic from lock effects when testing the CPU-sized version. The
+two-CPU channel result also warrants a control for address placement.

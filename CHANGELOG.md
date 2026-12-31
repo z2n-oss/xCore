@@ -89,6 +89,8 @@
 
 ### Changed
 
+- XCBP major 2 carries a variable-size RAM inventory. Both UEFI packaging modes can supply high memory, including a kernel page-table root above 4 GiB.
+
 - Physical memory uses sparse reference metadata and a list of nonempty 64-page bands in each allocation arena. Large gaps between RAM ranges need no page of counters for the missing frames.
 
 - The supervisor sizes its instances, pending controls and dependency index from the [compiled service graph](docs/specs/services.md#compiled-service-graph). An optional application quota keeps service restarts independent of the number of ordinary jobs.

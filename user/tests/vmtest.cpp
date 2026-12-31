@@ -8,6 +8,25 @@
 namespace {
 using namespace services;
 
+[[gnu::noinline]] bool frame_pass(bool measured) {
+    constexpr usize pages = 257;
+    constexpr usize length = pages * page_size;
+    const auto before = statistics().free_pages;
+    auto memory = Mapping::create({.length = length});
+    if (!memory)
+        return false;
+    auto *data = memory->data<volatile u64>();
+    for (usize i = 0; i < length / sizeof(u64); ++i) {
+        if (data[i])
+            return false;
+        data[i] = ~u64{i};
+    }
+    if (statistics().free_pages + pages > before || memory->unmap() != Status::ok)
+        return false;
+    const auto after = statistics().free_pages;
+    return !measured || after == before;
+}
+
 [[gnu::noinline]] bool sparse_pass(bool measured) {
     constexpr u64 span = 1ull << 40;
     constexpr u64 alignment = 1ull << 21;
@@ -374,6 +393,16 @@ int app_main(const abi::Startup &startup) {
 
     if (equal(startup.args, "tables"))
         return tables() ? 0 : 4;
+    if (equal(startup.args, "frames")) {
+        const auto mask = affinity();
+        if (!mask || set_affinity(1) != Status::ok)
+            return 5;
+        ScopeExit restore{[&] { (void)set_affinity(mask); }};
+        if (!frame_pass(false) || !frame_pass(true))
+            return 5;
+        line("FRAMES PASS");
+        return 0;
+    }
 
     const struct Check {
         const char *name;

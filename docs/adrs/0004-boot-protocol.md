@@ -15,6 +15,13 @@ Define the [xCore Boot Protocol](../specs/boot.md) with a versioned record
 and architecture-specific entry state. The first adapter uses UEFI and a
 configuration file. Test the adapter and the common record separately.
 
+Separate the low addresses required by the startup code from physical
+memory managed after entry. XCBP major 2 carries a validated extent for
+the sorted usable ranges. The UEFI adapter compacts its final descriptor
+buffer in place, without retaining firmware types. Growing the direct
+map can allocate page tables. Obtain a fresh map and key after any such
+growth. Keep the low transition root until secondary CPUs have started.
+
 ## Alternatives
 
 Consuming firmware tables directly in the allocator would tie memory management

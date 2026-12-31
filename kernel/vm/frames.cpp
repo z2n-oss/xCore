@@ -123,7 +123,7 @@ void protect_alias(const boot::Range range) {
 } // namespace
 
 void initialize(const boot::Info &info) {
-    const auto *ranges = info.usable;
+    const auto *ranges = direct<boot::Range>(info.inventory.start);
     Bootstrap memory(ranges, info.count);
     supervisor = memory.page();
     auto *root = direct<u64>(supervisor);

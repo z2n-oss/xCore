@@ -109,13 +109,13 @@ The [IPC handoff](../kernel/sched/handoff.cpp) can reuse an assignment on
 the same CPU. The [timer](../kernel/sched/timer.cpp) and [address wait](../kernel/sched/words.cpp)
 code share the same runnable-slot publication step.
 
-Each CPU owns a ready queue, a timer tree and a current thread. Two
-runnable siblings can alternate without taking a shared lock. To move a
-thread, the owner saves its registers and posts its slot to the other
-CPU. A busy CPU can share work with an idle peer when affinity permits.
-A sleeping thread stays on its original CPU's timer tree. A reply from
-another CPU can invalidate the pending timeout by clearing a tag. The
-original CPU discards the stale entry when it reaches the front.
+Each CPU owns a ready queue, a deadline heap and a current thread.
+Runnable siblings can alternate without taking a shared lock. To move
+a thread, the owner saves its registers and posts the thread to the
+other CPU. A busy CPU can share work with an idle peer when affinity
+permits. A timed wait puts a node into the local heap. A reply from
+another CPU removes the node before waking the thread. Expiry checks
+the TID and timer owner again before acting.
 
 [IPC entry](adrs/0006-async-rings.md) freezes the submitted prefix and
 wait policy once. Requests extend admission to the current port owner.
@@ -126,16 +126,18 @@ frozen data and recheck authority before committing. A waiting peer
 receives the completed batch directly. A busy server drains accepted
 requests from its mailbox later.
 A stop, device lease change or persistent conflict takes a writer
-ticket. The writer names the affected processes and waits only for CPUs
-working on those slots. Other clients can continue exchanging messages.
-An exact system snapshot and final shutdown still cover all slots. Each
-address space has its own VM lock. Faults and snapshots in different processes can overlap. Submitting
-requests from an existing thread's rings needs no VM lock.
+ticket. The writer closes gates for the affected processes and drains
+CPUs working on those processes. Other clients can continue exchanging
+messages. Exact system statistics and final shutdown still need all
+CPUs to leave admission. Each address space has its own VM lock. Faults
+and snapshots in different processes can overlap. Submitting requests
+from an existing thread's rings needs no VM lock.
 
-The process's [handle table](../kernel/cap/handles.hpp) has a preferred bank
-for each CPU. A thread can allocate in another bank when its own is full.
-Any CPU can look up or close that handle directly. The bank protects a
-slot until the caller takes its own reference or copies the metadata.
+The process's [handle table](../kernel/cap/handles.hpp) starts with one
+page of banks. A CPU starts in its preferred bank and can use another.
+Additional pages grow on demand. Any CPU can look up or close a handle
+directly. The bank protects a slot until the caller takes its own
+reference or copies the metadata.
 
 A CPU can keep the same address space across a short call and while
 briefly polling for a reply. While queued for its own VM lock it continues
@@ -196,16 +198,21 @@ of the private tmpfs tree.
 A process can call `create_channel()` and then `fork_process()`. The
 creator receives requests. Its child keeps a send-only handle. Closing the
 listener disconnects outstanding calls. Anonymous channels and managed
-service ports have independent quotas. Try `channels` for same-CPU pairs,
+service ports share page-backed storage. Try `channels` for same-CPU pairs,
 `channels cross` for a ring of cross-CPU pairs or `channels cancel` to see
 a worker hand off one request and exit with unread requests.
 
 ## Limits of this baseline
 
-The initial system targets QEMU q35, x86-64, UEFI and a direct map of the
-first 4 GiB. It uses 4 KiB pages, a 5 ms timer quantum, up to 32 process
-slots, 96 thread slots, 16 threads per process and 48 capability slots per
-process. The RAM tree contains 64 slots including the root, boot and tmp
+The initial system targets QEMU q35, x86-64 and UEFI. It uses 4 KiB
+pages and a 5 ms timer quantum. [XCBP](specs/boot.md) places the startup
+objects below 4 GiB and describes usable RAM across a 126.5 TiB direct
+window. Process, thread, handle and device storage grows on demand.
+A [launch budget](specs/runtime.md#resource-policy) can limit the
+resources a single process can use. Directory metadata preserves
+generations even after payloads are released.
+
+The RAM tree contains 64 slots including the root, boot and tmp
 directories. A writable file holds up to 4096 bytes.
 
 The supervisor is the root of the service tree. Losing it or taking a fatal

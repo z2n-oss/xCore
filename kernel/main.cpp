@@ -9,7 +9,8 @@
 using namespace kernel;
 
 extern "C" [[noreturn]] void kernel_main(const xc::boot::Info *info) {
-    if (!info->valid())
+    if (!info->valid(reinterpret_cast<xc::u64>(info) - xc::boot::direct_base,
+                     vm::direct<xc::boot::Range>(info->inventory.start)))
         panic("invalid XCBP handoff");
     log("xCore: XCBP accepted, ranges=");
     hex(info->count);

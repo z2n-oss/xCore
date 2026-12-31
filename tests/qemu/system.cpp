@@ -373,6 +373,29 @@ void invalid_images(Guest &guest) {
     guest.expect("hello after-errors", "Hello, after-errors!");
 }
 
+void high_memory(Guest &guest, const Config &config) {
+    constexpr uint64_t low_limit = uint64_t{1} << 32;
+    constexpr std::string_view marker = " kernel root=0x";
+    std::ifstream log(config.path(".log"));
+    uint64_t root{};
+    for (std::string line; std::getline(log, line);) {
+        const auto index = line.find(marker);
+        if (index == std::string::npos)
+            continue;
+        const auto *start = line.data() + index + marker.size();
+        const auto *end = line.data() + line.size();
+        const auto [next, error] = std::from_chars(start, end, root, 16);
+        require(error == std::errc{} && next == end, "invalid supervisor root");
+        break;
+    }
+    require(root >= low_limit, "supervisor root did not exercise high physical memory");
+    require(field(guest.command("stats"), "free_pages=") > low_limit / 4096,
+            "less than 4 GiB available in a 5 GiB guest");
+    guest.expect("vmtest frames", "FRAMES PASS");
+    guest.expect("vmtest stress", "VM PASS");
+    guest.expect("forktest", "FORK PASS");
+}
+
 void run(const Config &config) {
     if (config.mode == "loader" || config.mode == "services")
         Fixtures{}.build(config);
@@ -383,7 +406,9 @@ void run(const Config &config) {
         guest.boot(config.cpus);
     guest.expect("help", "shutdown");
     guest.expect("hello Alice", "Hello, Alice!");
-    if (config.mode == "loader") {
+    if (config.mode == "ram") {
+        high_memory(guest, config);
+    } else if (config.mode == "loader") {
         invalid_images(guest);
     } else if (config.mode == "services") {
         services(guest);

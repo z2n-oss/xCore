@@ -45,8 +45,9 @@ function main(target, opt)
     elseif mode == "loader" or mode == "services" then
         drive = path.join(logs, tag .. ".img")
     end
+    local memory = testing and opt.runargs[3] or "256M"
     local args = {"-machine", "q35", "-accel", accel == "kvm" and "kvm" or "tcg,thread=multi",
-        "-cpu", accel == "kvm" and "host" or "max", "-smp", cpus, "-m", "256M",
+        "-cpu", accel == "kvm" and "host" or "max", "-smp", cpus, "-m", memory,
         "-nic", "none", "-display", "none", "-monitor", "none", "-serial", "stdio",
         "-bios", path.absolute(firmware), "-drive", "if=virtio,format=raw,readonly=on,file=" .. drive,
         "-debugcon", "file:" .. path.join(logs, tag .. ".log"), "-no-reboot"}

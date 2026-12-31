@@ -6,16 +6,19 @@ namespace xc::boot {
 // The only firmware-specific translation lives in the selected adapter.
 inline constexpr u64 kernel_base = 0xffffffff80000000ull;
 inline constexpr u64 direct_base = 0xffff800000000000ull;
-inline constexpr u64 physical_limit = 1ull << 32;
 inline constexpr u64 kernel_limit = kernel_base + (64ull << 20);
+// Only the transition objects must be addressable by the startup code.
+// RAM may occupy the whole direct window in PML4 entries 256 through 508.
+inline constexpr u64 startup_limit = 1ull << 32;
+inline constexpr u64 physical_limit = (509ull - 256) << 39;
 
 struct Range {
     u64 start;
     u64 size;
 
-    bool valid() const {
-        return start && size && start % page_size == 0 && size % page_size == 0 &&
-               start < physical_limit && size <= physical_limit - start;
+    bool valid(u64 limit = physical_limit) const {
+        return start && size && start % page_size == 0 && size % page_size == 0 && start < limit &&
+               size <= limit - start;
     }
 
     bool overlaps(Range b) const { return start < b.start + b.size && b.start < start + size; }
@@ -23,8 +26,7 @@ struct Range {
 
 struct Info {
     static constexpr u64 signature = 0x50424358; // XCBP
-    static constexpr u16 revision = 1;
-    static constexpr usize capacity = 240;
+    static constexpr u16 revision = 2;
 
     u64 magic;
     u16 major, minor;
@@ -37,23 +39,32 @@ struct Info {
     char init[32];
     u32 count;
     u32 reserved;
-    Range usable[capacity];
+    Range inventory;
 
-    bool valid() const {
-        if (magic != signature || major != revision || count == 0 || count > capacity ||
-            bytes < offsetof(Info, usable) + count * sizeof(Range) || bytes > page_size ||
-            !Range{page_table, page_size}.valid() || !Range{trampoline, page_size}.valid() ||
-            trampoline >= 0x100000 || !rsdp || rsdp >= physical_limit || !kernel.valid() ||
-            !archive.valid() || !init[0] || init[31] || kernel.size > kernel_limit - kernel_base)
+    // The adapter uses its identity mapping. The kernel uses the direct
+    // mapping. Validate the full extent before reading the first range.
+    bool valid(u64 address, const Range *ranges) const {
+        if (magic != signature || major != revision || bytes < sizeof(Info) || bytes > page_size ||
+            !count || !ranges || count > inventory.size / sizeof(Range) || trampoline >= 0x100000 ||
+            !rsdp || rsdp >= startup_limit || !init[0] || init[31] ||
+            kernel.size > kernel_limit - kernel_base)
             return false;
-        const Range pinned[] = {kernel, archive, {page_table, page_size}, {trampoline, page_size}};
-        for (usize i = 0; i < 4; ++i)
+        const Range pinned[] = {kernel,
+                                archive,
+                                {page_table, page_size},
+                                {trampoline, page_size},
+                                {address, page_size},
+                                inventory};
+        for (usize i = 0; i < sizeof(pinned) / sizeof(Range); ++i) {
+            if (!pinned[i].valid(startup_limit) || pinned[i].overlaps({rsdp, 1}))
+                return false;
             for (usize j = 0; j < i; ++j)
                 if (pinned[i].overlaps(pinned[j]))
                     return false;
+        }
         u64 last = 0x100000;
         for (u32 i = 0; i < count; ++i) {
-            const auto range = usable[i];
+            const auto range = ranges[i];
             if (!range.valid() || range.start < last)
                 return false;
             for (auto p : pinned)
@@ -67,5 +78,5 @@ struct Info {
     }
 };
 
-static_assert(sizeof(Info) <= page_size && offsetof(Info, usable) == 112);
+static_assert(sizeof(Info) == 128 && offsetof(Info, inventory) == 112);
 } // namespace xc::boot

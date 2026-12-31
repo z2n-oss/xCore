@@ -135,6 +135,8 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.5 frame availability** The allocator seeds 64-page bands for actual usable PFNs. An arena links only bands that can satisfy a request and zeroes the acquired frame after dropping its lock. The supervisor root maps reference counts and availability metadata only where the firmware supplied usable RAM. Ownership contracts passed sparse allocation, mixed return and 1,025 live regions. KVM EFI and population passed under the existing boot handoff. This checkpoint keeps the legacy arena count pending CPU discovery.
 
+**P0.5 high memory** XCBP major 2 moves the normalized, sorted inventory out of the fixed header. Host contracts covered 641 shuffled padded records, invalid layouts and high ranges. The 5 GiB KVM boot installed a supervisor root at 0x1bffff000, reported 1,296,085 free pages and passed demand-zero, sparse VM and fork tests. The volume and self-contained EFI suites passed. The preceding [84-boot allocator study](../benchmarks/coordination/capacity/README.md#physical-frame-bands) shows higher dense p99 in every pair. Keep this open alongside the IPC and lifetime losses.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -143,4 +145,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes a paired allocator measurement, extended physical ranges and CPU-local storage.
+Next work includes growing the boot directory and dynamic loader graph, then removing the CPU cap.

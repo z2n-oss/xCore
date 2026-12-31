@@ -4,6 +4,7 @@
 #include <xc/boot/archive.hpp>
 #include <xc/elf/format.hpp>
 #include "config.hpp"
+#include "inventory.hpp"
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -72,6 +73,7 @@ void block_copies() {
 }
 
 void handoff() {
+    constexpr u64 record = 0x102000;
     boot::Info good{};
     good.magic = boot::Info::signature;
     good.major = boot::Info::revision;
@@ -81,28 +83,67 @@ void handoff() {
     good.rsdp = 0x101000;
     good.kernel = {0x200000, 0x100000};
     good.archive = {0x300000, 0x2000};
+    good.inventory = {0x103000, page_size};
     std::memcpy(good.init, "init", 5);
     good.count = 2;
-    good.usable[0] = {0x400000, 0x1000};
-    good.usable[1] = {0x500000, 0x1000};
-    require(good.valid(), "valid XCBP");
+    std::array<boot::Range, 2> ranges{{{0x400000, 0x1000}, {0x500000, 0x1000}}};
+    require(good.valid(record, ranges.data()), "valid XCBP");
     ++good.minor;
-    require(good.valid(), "compatible minor");
+    require(good.valid(record, ranges.data()), "compatible minor");
     const auto reject = [&](auto mutate, const char *what) {
         auto candidate = good;
         mutate(candidate);
-        require(!candidate.valid(), what);
+        require(!candidate.valid(record, ranges.data()), what);
     };
     reject([](auto &h) { h.magic ^= 1; }, "magic");
-    reject([](auto &h) { ++h.major; }, "major version");
-    reject([](auto &h) { h.bytes = 112; }, "truncated range list");
-    reject([](auto &h) { h.count = 241; }, "range count");
-    reject([](auto &h) { h.usable[1] = h.usable[0]; }, "overlapping memory");
-    reject([](auto &h) { h.usable[0] = h.kernel; }, "kernel alias");
+    reject([](auto &h) { --h.major; }, "major version");
+    reject([](auto &h) { h.bytes = 112; }, "truncated header");
+    reject([](auto &h) { h.count = 257; }, "truncated inventory");
+    reject([](auto &h) { h.inventory.start = record; }, "mutable handoff");
+    reject([](auto &h) { h.inventory.start = h.page_table; }, "inventory alias");
     reject([](auto &h) { h.archive = h.kernel; }, "module overlap");
     reject([](auto &h) { h.trampoline = 0x100000; }, "SIPI address");
-    reject([](auto &h) { h.usable[0].size = -4096ull; }, "range overflow");
+    reject([](auto &h) { h.page_table = boot::startup_limit; }, "AP root above 4 GiB");
     reject([](auto &h) { h.init[31] = 'x'; }, "unterminated init");
+    const auto reject_range = [&](boot::Range range, const char *what) {
+        auto copy = ranges;
+        copy[0] = range;
+        require(!good.valid(record, copy.data()), what);
+    };
+    reject_range(ranges[1], "overlapping memory");
+    reject_range(good.kernel, "kernel alias");
+    reject_range(good.inventory, "allocator freed the inventory");
+    reject_range({record, page_size}, "allocator freed the header");
+    reject_range({0x400000, ~u64{} - page_size + 1}, "range overflow");
+    ranges[1] = {boot::physical_limit - page_size, page_size};
+    require(good.valid(record, ranges.data()), "last direct page");
+    ranges[1].size *= 2;
+    require(!good.valid(record, ranges.data()), "memory past direct map");
+
+    // Pad each descriptor, scramble the order and cross both old limits.
+    constexpr usize stride = sizeof(efi::Descriptor) + 8, total = 641;
+    std::array<boot::Range, total * stride / sizeof(boot::Range)> storage{};
+    auto *map = reinterpret_cast<u8 *>(storage.data());
+    for (usize i = 0; i < total; ++i) {
+        const auto pa = boot::startup_limit + (i * 37 % total) * 2 * page_size;
+        const efi::Descriptor descriptor{7, 0, pa, 0, 1, 0};
+        std::memcpy(map + i * stride, &descriptor, sizeof(descriptor));
+    }
+    good.inventory.size = align_up(sizeof(storage));
+    require(efi::normalize(storage.data(), sizeof(storage), stride, good.count) &&
+                good.count == total && good.valid(record, storage.data()),
+            "multi-page firmware inventory");
+    for (usize i = 0; i < total; ++i)
+        require(storage[i].start == boot::startup_limit + i * 2 * page_size &&
+                    storage[i].size == page_size,
+                "high range sorting");
+    require(!efi::normalize(storage.data(), sizeof(storage) - 1, stride, good.count) &&
+                !efi::normalize(storage.data(), sizeof(storage), 0, good.count),
+            "descriptor truncation");
+    const efi::Descriptor bad{7, 0, boot::physical_limit, 0, 1, 0};
+    std::memcpy(map, &bad, sizeof(bad));
+    require(!efi::normalize(storage.data(), stride, stride, good.count),
+            "unaddressable firmware RAM");
 }
 
 void archive() {
