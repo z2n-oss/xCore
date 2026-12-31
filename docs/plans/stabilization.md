@@ -163,9 +163,10 @@ or enforce an ownership transition without adding a dispatch table.
 
 ## Verification
 
-Run relevant host tests and KVM scenarios at each change. For checkpoints
-use `xmake build system`, `XCORE_ACCEL=kvm xmake test`,
-`XCORE_ACCEL=tcg xmake test` and `xmake lint`. Use Clang address,
+Select tests for the affected behavior. Use `XCORE_ACCEL=kvm xmake test`
+with the relevant test names for guest development. Reuse verified results
+when the image, driver and test inputs are byte-identical. Reserve the full
+matrix for changes spanning the system. Use `xmake lint` and Clang address,
 undefined behavior and leak checks on host models. Run ThreadSanitizer
 separately for concurrent tests. Verify internal links and build from
 fresh objects after path changes.
@@ -175,7 +176,7 @@ Alternate control and candidate order. Include independent and shared
 grant receivers, ordinary cross-CPU traffic, handle churn, scheduling,
 wake latency and real service traffic. Record throughput, per-run p99,
 resource return and separate lock profiles. Investigate repeated losses
-with fresh boots. Avoid timing gates on TCG. Save raw inputs, failures,
+with fresh boots. Save raw inputs, failures,
 logs and checksums in `artifacts/benchmarks/stabilization/`.
 
 | Check | Result |

@@ -26,8 +26,9 @@ and p99 per operation or batch, throughput, failed claims, wait cycles
 and held cycles. Include a lightly loaded service, saturating traffic,
 many independent destinations and one shared destination. Record the
 affected controls and rejected candidates as well as gains. Recheck any
-repeatable losses against boot variation and code layout. Keep TCG for
-functional coverage. Keep the tracked CSVs, command lines and summary
+repeatable losses against boot variation and code layout. Use KVM for
+all development runs and reuse results for byte-identical builds with
+unchanged inputs. Keep the tracked CSVs, command lines and summary
 sufficient to inspect a decision without the chat.
 
 ## Steps
@@ -103,7 +104,7 @@ Keep failure evidence and retest the repair before measuring again.
   grants, outstanding calls or abandoned replies. Compare representative
   workloads with both the stabilized baseline and the preceding best
   candidate. Re-read the final ownership graph, remove redundant variants,
-  rerun lint, sanitizers, KVM and TCG, and record residual trade-offs.
+  run relevant lint, sanitizer and KVM checks and record residual trade-offs.
 
 ## Verification for coding agents
 

@@ -8,14 +8,15 @@ invalid programs to a private copy of the archive.
 
 ```sh
 xmake
-xmake test
+XCORE_ACCEL=kvm xmake test
 xmake lint
 ```
 
-Use `XCORE_ACCEL=kvm xmake test` for the primary regression suite. The
-explicit setting fails if KVM is unavailable. Use `XCORE_ACCEL=tcg xmake test`
-for the software fallback when hardware acceleration is unavailable.
-You can also run one case, for example `xmake test system/volume`.
+Use KVM for development. Select the scenarios affected by the change,
+for example `XCORE_ACCEL=kvm xmake test system/services`. If the guest
+image, driver and inputs match a verified build byte for byte, reuse that
+result. The explicit setting fails if KVM is unavailable. TCG remains a
+software fallback for hosts without hardware acceleration.
 
 For a source move, run `python3 scripts/check_layout.py --compile`.
 The optional host check follows literal includes across kernel, user and

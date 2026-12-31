@@ -3,6 +3,7 @@
 - Write repository content and commit messages in English.
 - Keep build targets, dependencies and compiler settings in xmake. Use Python or Bash for standalone host scripts.
 - Run `xmake lint` for [clang-format](.clang-format) and [clang-tidy](.clang-tidy). Keep pointers right-aligned (`Type *name`).
+- Use KVM for guest development tests. Run the relevant checks and reuse results for byte-identical artifacts with unchanged test inputs. TCG is a fallback.
 - Prefer RAII for ownership and rollback. Keep explicit transfers at resource boundaries.
 - Start with the [documentation map](docs/README.md). Save decisions, progress, and check results as you work so others can resume without the chat.
 - Keep reader guides separate from agent instructions. Label agent-only sections and handoff notes explicitly.
