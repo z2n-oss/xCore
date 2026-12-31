@@ -16,6 +16,7 @@ enum class Life : u8 { unused, constructing, running, stopping, zombie };
 
 struct Process {
     Life life;
+    u8 slot{};
     u32 id;
     bool supervisor;
     DeviceState devices;
@@ -65,6 +66,8 @@ struct Process {
     void reclaim(TaskGuard &state);
     void reset(TaskGuard &state, RetiredRegions &retired);
 };
+
+inline Owners::Owners(const Process &process) : Owners(slot(process.slot)) {}
 
 extern Process processes[max_processes];
 extern Process *supervisor;

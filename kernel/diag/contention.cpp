@@ -77,11 +77,13 @@ void Probe::released() {
     maximum(counter.longest_hold, elapsed);
 }
 
-void closed(u64 elapsed, unsigned observed) {
+void closed(u64 elapsed, unsigned observed, bool extending) {
     if (!enabled)
         return;
     auto &row = cpus[arch::cpu()].drain;
     add(row.closures);
+    if (extending)
+        add(row.extensions);
     if (observed) {
         add(row.contended);
         add(row.observed, observed);
@@ -107,9 +109,9 @@ void dump() {
     Drain rows[arch::max_cpus];
     for (unsigned i = 0; i < header.cpu_count; ++i) {
         const auto &d = cpus[i].drain;
-        rows[i] = {read(d.closures),      read(d.contended),     read(d.observed),
-                   read(d.close_tsc),     read(d.max_close_tsc), read(d.try_close_busy),
-                   read(d.admission_busy)};
+        rows[i] = {read(d.closures),       read(d.contended),     read(d.observed),
+                   read(d.close_tsc),      read(d.max_close_tsc), read(d.try_close_busy),
+                   read(d.admission_busy), read(d.extensions)};
     }
     Report report;
     for (const auto &cpu : cpus)

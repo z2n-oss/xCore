@@ -19,9 +19,11 @@ struct Report {
 };
 
 // The closure report precedes XCLOCKS. Each row belongs to one CPU.
+// Count each intersecting CPU once per closure. Extending an existing
+// ticket is a new closure, even if its initial owner set was empty.
 struct Drain {
     u64 closures, contended, observed, close_tsc, max_close_tsc;
-    u64 try_close_busy, admission_busy;
+    u64 try_close_busy, admission_busy, extensions;
 };
 
 struct DrainHeader {
@@ -30,7 +32,7 @@ struct DrainHeader {
     u32 cpu_count;
 };
 
-static_assert(sizeof(Drain) == 7 * sizeof(u64) && sizeof(DrainHeader) == 16);
+static_assert(sizeof(Drain) == 8 * sizeof(u64) && sizeof(DrainHeader) == 16);
 
 #ifdef XCORE_LOCK_PROFILE
 inline constexpr bool profiling = true;
@@ -49,7 +51,7 @@ class Probe {
 };
 
 void begin();
-void closed(u64 elapsed, unsigned observed);
+void closed(u64 elapsed, unsigned observed, bool extending);
 void try_close_busy();
 void admission_busy();
 void dump();
@@ -70,7 +72,7 @@ struct Probe {
 
 inline void begin() {}
 
-inline void closed(u64, unsigned) {}
+inline void closed(u64, unsigned, bool) {}
 
 inline void try_close_busy() {}
 

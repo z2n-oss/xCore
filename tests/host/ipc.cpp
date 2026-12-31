@@ -1138,7 +1138,8 @@ void mixed_senders() {
 void route(ThreadRings &endpoint, bool block, Thread *wake) {
     PendingBatch batch(endpoint.thread);
     for (unsigned attempt = 0; attempt < 100000; ++attempt, std::this_thread::yield()) {
-        TaskLock::Domain::Participant participant(scheduler_lock.domain, arch::cpu());
+        TaskLock::Domain::Participant participant(scheduler_lock.domain, arch::cpu(),
+                                                  Owners::all());
         if (!participant)
             continue;
         RouteClaims claims;
@@ -1175,7 +1176,7 @@ void exclusive_call(bool claimed) {
     const auto refuse = [&] {
         const auto before = tx.cq.submitted;
         {
-            TaskLock::Domain::Participant local(scheduler_lock.domain, arch::cpu());
+            TaskLock::Domain::Participant local(scheduler_lock.domain, arch::cpu(), Owners::all());
             RouteClaims claims;
             require(!PendingBatch(tx.thread).try_route(claims, call), "claim took a busy ring");
         }
@@ -1196,7 +1197,7 @@ void exclusive_call(bool claimed) {
     // cannot select this waiter even when it has spare completion space.
     c.client.endpoint.signal();
     if (claimed) {
-        TaskLock::Domain::Participant local(scheduler_lock.domain, arch::cpu());
+        TaskLock::Domain::Participant local(scheduler_lock.domain, arch::cpu(), Owners::all());
         RouteClaims claims;
         auto delivery = PendingBatch(tx.thread).try_route(claims, call);
         require(delivery && delivery->action == EventAction::block && !delivery->wake,
@@ -1381,7 +1382,8 @@ void rejected_grants() {
         const auto before = collect_stats();
         const auto head = tx.cq.submitted;
         {
-            TaskLock::Domain::Participant participant(scheduler_lock.domain, arch::cpu());
+            TaskLock::Domain::Participant participant(scheduler_lock.domain, arch::cpu(),
+                                                      Owners::all());
             RouteClaims claims;
             require(bool(participant), "admission refused");
             auto exchange = batch.try_route(claims, {EnterMode::flush, 0});
@@ -1659,7 +1661,8 @@ void concurrent_port_filter() {
     });
     for (unsigned round = 0; round < rounds; ++round) {
         phase.arrive_and_wait();
-        TaskLock::Domain::Participant participant(scheduler_lock.domain, arch::cpu());
+        TaskLock::Domain::Participant participant(scheduler_lock.domain, arch::cpu(),
+                                                  Owners::all());
         RouteClaims claims;
         require(bool(participant) && batch.try_route(claims, {EnterMode::flush, 0}) ==
                                          std::unexpected(Status::unsupported),

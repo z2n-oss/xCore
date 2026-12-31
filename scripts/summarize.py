@@ -39,7 +39,7 @@ def measurements(serial):
 
 
 DRAIN_FIELDS = ["accelerator", "cpus", "cpu", "closures", "contended", "observed",
-                "close_tsc", "max_close_tsc", "try_close_busy", "admission_busy"]
+                "close_tsc", "max_close_tsc", "try_close_busy", "admission_busy", "extensions"]
 
 
 def drain_rows(prefix, cpus, acquired):
@@ -47,16 +47,23 @@ def drain_rows(prefix, cpus, acquired):
     _, signature, payload = prefix.partition(b"XCDRAIN\0")
     if not signature:
         return []
-    record = struct.Struct("<7Q")
-    require(len(payload) == 8 + cpus * record.size, "truncated closure report")
-    require(struct.unpack_from("<II", payload) == (record.size, cpus), "closure header mismatch")
+    require(len(payload) >= 8, "truncated closure header")
+    width, count = struct.unpack_from("<II", payload)
+    require(width in (56, 64) and count == cpus > 0, "closure header mismatch")
+    require(len(payload) == 8 + cpus * width, "truncated closure report")
+    record = struct.Struct("<7Q" if width == 56 else "<8Q")
     rows = []
+    tickets = 0
     for cpu, values in enumerate(record.iter_unpack(payload[8:])):
-        total, busy, active, elapsed, longest, _, _ = values
-        require(busy <= total and busy <= active <= busy * (cpus - 1) and
-                longest <= elapsed and (total or not elapsed), "inconsistent closure counts")
+        if width == 56:
+            values = (*values, 0)  # C1 closed the entire domain once per ticket.
+        total, busy, active, elapsed, longest, failed, _, extensions = values
+        require((not extensions or extensions < total) and
+                busy <= total and busy <= active <= busy * (cpus - 1) and
+                longest <= elapsed <= longest * total, "inconsistent closure counts")
+        tickets += total - extensions + failed
         rows.append(["kvm", cpus, cpu, *values])
-    require(sum(row[3] + row[8] for row in rows) == acquired, "scheduler count mismatch")
+    require(tickets == acquired > 0, "scheduler count mismatch")
     return rows
 
 

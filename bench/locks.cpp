@@ -2,6 +2,7 @@
 #include "../tests/qemu/contention.hpp"
 #include "../tests/qemu/interference.hpp"
 #include "../tests/qemu/threadlife.hpp"
+#include <cstddef>
 #include <cstring>
 #include <cstdlib>
 
@@ -13,30 +14,36 @@ Report read_report(std::string_view bytes, unsigned cpus) {
     const auto start = bytes.find(std::string_view("XCDRAIN", 8));
     require(start != bytes.npos, "missing closure report");
     bytes.remove_prefix(start);
-    const auto read = [&](auto &record) {
-        require(bytes.size() >= sizeof(record), "truncated lock profile");
-        std::memcpy(&record, bytes.data(), sizeof(record));
-        bytes.remove_prefix(sizeof(record));
+    const auto read = [&]<class T>(T &record, usize count = sizeof(T)) {
+        require(count <= sizeof(T) && bytes.size() >= count, "truncated lock profile");
+        std::memcpy(&record, bytes.data(), count);
+        bytes.remove_prefix(count);
     };
 
     DrainHeader header;
     read(header);
-    require(cpus && header.cpu_count == cpus && header.row_bytes == sizeof(Drain),
-            "invalid closure header");
-    u64 acquisitions = 0;
+    // The C1 report ended just before the extension counter.
+    require(
+        cpus && header.cpu_count == cpus &&
+            (header.row_bytes == offsetof(Drain, extensions) || header.row_bytes == sizeof(Drain)),
+        "invalid closure header");
+    using Count = unsigned __int128;
+    Count acquisitions = 0;
     for (unsigned i = 0; i < cpus; ++i) {
-        Drain row;
-        read(row);
-        require(row.contended <= row.closures && row.contended <= row.observed &&
-                    row.observed <= row.contended * (cpus - 1) &&
-                    row.max_close_tsc <= row.close_tsc && (row.closures || !row.close_tsc),
+        Drain row{};
+        read(row, header.row_bytes);
+        require((!row.extensions || row.extensions < row.closures) &&
+                    row.contended <= row.closures && row.contended <= row.observed &&
+                    row.observed <= Count(row.contended) * (cpus - 1) &&
+                    row.max_close_tsc <= row.close_tsc &&
+                    row.close_tsc <= Count(row.max_close_tsc) * row.closures,
                 "inconsistent closure counts");
-        acquisitions += row.closures + row.try_close_busy;
+        acquisitions += Count(row.closures - row.extensions) + row.try_close_busy;
     }
     Report report;
     read(report);
     require(!std::memcmp(report.signature, "XCLOCKS", 8) && bytes.empty(), "invalid lock report");
-    // Every granted ticket leads to a closure or a failed try_close.
+    // Every granted ticket leads to one initial closure or a failed try_close.
     // The shutdown ticket is held during the dump, so its hold time
     // is still open even though its closure is already accounted for.
     require(acquisitions && acquisitions == report.metrics[unsigned(Group::scheduler)].taken,

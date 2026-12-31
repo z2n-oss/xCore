@@ -11,7 +11,7 @@ template <class F> auto participate(Cpu &local, F operation) -> decltype(operati
             cooperate(local);
             arch::relax();
         }
-        TaskLock::Domain::Participant participant(scheduler_lock.domain, local.id());
+        TaskLock::Domain::Participant participant(scheduler_lock.domain, local.id(), Owners::all());
         if (!participant) {
             contention::admission_busy();
             continue;

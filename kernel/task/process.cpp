@@ -265,6 +265,8 @@ bool take_lifecycle(Event &event) {
 }
 
 void bootstrap(const boot::Info &info) {
+    for (unsigned i = 0; i < max_processes; ++i)
+        processes[i].slot = u8(i);
     clock_page.reset(vm::allocate());
     if (!clock_page)
         panic("cannot allocate clock page");

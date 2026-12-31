@@ -32,7 +32,7 @@ constinit HandleDelta deltas[arch::max_cpus]{};
 // operation on another CPU. Refusal leaves the table unchanged.
 class [[nodiscard]] LocalTable {
     Guard table_;
-    TaskLock::Domain::Participant admitted_{scheduler_lock.domain, arch::cpu()};
+    TaskLock::Domain::Participant admitted_{scheduler_lock.domain, arch::cpu(), Owners::all()};
 
   public:
     explicit LocalTable(TicketLock &lock) : table_(lock) {

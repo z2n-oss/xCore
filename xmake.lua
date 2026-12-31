@@ -113,6 +113,7 @@ host_tool("local-contracts", "tests/host/local.cpp")
 target_end()
 
 host_tool("quiescence-contracts", "tests/host/quiescence.cpp")
+    add_includedirs("kernel")
     add_tests("quiescence")
 target_end()
 
