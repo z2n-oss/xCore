@@ -4,6 +4,8 @@
 
 ### Added
 
+- Ctrl+C stops the active foreground application. The shell preserves queued commands and waits for a readiness event when the serial driver is replaced.
+
 - The serial driver accepts a control-only interrupt watch. It keeps ordinary input buffered and reports overflow without executing a truncated command.
 
 - A request can be withdrawn before or after submission. Each cancellation reuses the original ticket and completion credit, including under full ring pressure.

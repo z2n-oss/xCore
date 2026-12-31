@@ -29,6 +29,7 @@ and public header in isolation with its freestanding Clang search paths.
 | `contracts/boot` | XCBP records, the boot archive and adapter configuration |
 | `runtime-contracts/elf` | ELF layout, dynamic metadata, relocations and TLS |
 | `service-contracts/services` | Manifest validation, dependencies, simulated time, retries, stale events and shutdown order |
+| `job-contracts/foreground` | Exit before or after ETX, late acknowledgement, serial replacement and failed recovery |
 | `serial-contracts/uart` | UART service queue and interrupt behavior |
 | `ipc-contracts/ipc` | Ring credits, cancellation, mixed grants, stale slots, partial delivery, concurrent transfers, capability lifetime and reply tokens |
 | `local-contracts/local` | CPU-owned FIFO and concurrent remote posts |
@@ -37,7 +38,7 @@ and public header in isolation with its freestanding Clang search paths.
 | `ownership/rollback` | VM rollback, reclamation and shared page publication |
 | `index-bench/indexes`, `scheduler-bench/scheduler` | Compare range, ready and timer indexes with reference models |
 | `pages-bench/pages`, `frames-bench/frames` | Validate page storage and frame allocator candidates |
-| `system/requests` | Four CPUs, ring pressure, local and admitted cancellation, grant ownership and late replies |
+| `system/requests` | Four CPUs, ring pressure, local and admitted cancellation, grant ownership, foreground ETX, surviving background process and resource return |
 | `system/services` | Cold boot with tmpfs and echo inactive, failed probe, recovery from the same shell, storage retention, jobs, deadlines and repeated failures |
 | `system/volume` | Two CPUs, separate files, shell and tmpfs operations, recovery, preemption, SMP stress, measurement and a second clean boot |
 | `system/efi` | Four CPUs, embedded boot resources, applications, parallel work and reclamation |
@@ -45,7 +46,7 @@ and public header in isolation with its freestanding Clang search paths.
 | `system/loader` | Truncated and incompatible ELF files, missing interpreter or library, a missing symbol and an invalid relocation, followed by valid launches |
 
 The test and benchmark drivers run one guest at a time in each build
-directory. Five simultaneous guests would request 18 vCPUs. Oversubscription
+directory. Oversubscription
 can prevent two snapshot walks from overlapping even when the guest
 has made both workers runnable. KVM tests require an observed overlap
 and work best on a host with at least two available CPUs. Host contract

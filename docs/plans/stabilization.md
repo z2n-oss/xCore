@@ -91,7 +91,7 @@ local and preserve raw control images independently of the working tree.
   cancellation and disconnect. Bound deadlines across retries. Verify
   duplicate cookies, late replies, a full ring, grant ownership, timeout
   followed by a response and exactly one completion on cancellation.
-- [ ] **U5.** Keep the shell responsive to Ctrl+C during a foreground run.
+- [x] **U5.** Keep the shell responsive to Ctrl+C during a foreground run.
   Bind stop authority to the current foreground job. Check natural exit
   racing interruption, queued input, a surviving background process, shell
   replacement and subsequent commands. Document the supported controls.
@@ -144,8 +144,9 @@ local and preserve raw control images independently of the working tree.
 3. The shell posts a run and a watch. Interrupt only the job bound to
    that run, using a separate management request. Drain outstanding
    tickets before returning to synchronous console I/O. If the terminal
-   disappears, retry with bounded backoff and then stop the job so that
-   recovery remains possible. Check ETX both with and after the command,
+   disappears, wait for a readiness event within the supervisor's existing
+   deadline. Reinstall the watch on success. Otherwise stop the job so
+   that recovery remains possible. Check ETX both with and after the command,
    subsequent input, process counts and natural completion on KVM.
 
 ### Follow-through after stabilization
@@ -247,7 +248,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | U4 | Exclusive synchronous waits leave unrelated events in the inbox. Timed retries share an elapsed budget. The IPC model passed normal, TSan, ASan, UBSan and leak checks. Four-CPU KVM requests and two-CPU service recovery passed 2/2, including a busy ring, same-process call, zero deadline and earlier reply. |
 | U5 terminal | The serial model passed wrap, denied acknowledgements, preserved typeahead and saturated interrupts. The four-CPU KVM requests scenario confirmed that ordinary applications cannot watch for console interrupts. |
 | U6 | The supervisor now tracks opaque PIDs, shell-owned jobs and active control waits independently of service state. Service contracts and the KVM recovery scenario passed 2/2. The serial and service models passed TSan, ASan, UBSan and leak detection. Tests cover failed readiness publication, deadline wrap, stale commands and slot reuse. |
+| U5 | Seven deterministic foreground event orders passed. The service model and KVM service replacement passed. Four-CPU KVM requests and two-CPU KVM volume passed, including two ETX timings, queued commands, background survival, shell replacement, faults and reboot. A debug probe traced the first extra page to a shell stack write at 0x102ff0 next to RSP 0x102fe0. The probe was removed. After first use all six resource counts match exactly. The result now carries only exit fields. All 102 headers compiled and 297 links resolved. |
 
 ## Agent handoff
 
-The server side of U5 landed together with U6 so a single component owns shell departure. Finish the asynchronous shell client, guest interruption and recovery checks before U7.
+U7 separates tmpfs publication from path lookup and message handling. Compare old and new backing semantics, retain read-only boot files and within-boot recovery. Use the dedicated concurrency stage for throughput and index comparisons.

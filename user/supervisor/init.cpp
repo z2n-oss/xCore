@@ -199,7 +199,7 @@ class Supervisor {
         case ManagerOp::unit_start:
         case ManagerOp::unit_stop:
         case ManagerOp::unit_restart:
-        case ManagerOp::wait_replacement:
+        case ManagerOp::wait_ready:
             control_unit(event);
             return;
         case ManagerOp::shutdown: {

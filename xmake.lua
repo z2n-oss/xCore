@@ -83,6 +83,11 @@ host_tool("service-contracts", "tests/host/services.cpp")
     add_tests("services")
 target_end()
 
+host_tool("job-contracts", "tests/host/jobs.cpp")
+    add_includedirs("user")
+    add_tests("foreground")
+target_end()
+
 host_tool("runtime-contracts", "tests/host/runtime.cpp")
     add_tests("elf")
 target_end()

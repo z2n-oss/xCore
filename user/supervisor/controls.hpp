@@ -64,6 +64,7 @@ class Controls {
         u64 token{};
         Deadline deadline{};
         u32 previous{};
+        bool require_ready{};
     };
 
     static constexpr u64 timeout = 15000;
@@ -89,9 +90,9 @@ class Controls {
             return Status::busy;
         const auto op = ManagerOp(event.message.op);
         u32 previous = 0;
-        if (op == ManagerOp::wait_replacement) {
+        if (op == ManagerOp::wait_ready) {
             const auto pid = event.message.args[0];
-            if (!pid || pid > ~u32{} || services.unit(i).type != Type::daemon)
+            if (pid > ~u32{} || services.unit(i).type != Type::daemon)
                 return Status::invalid;
             previous = u32(pid);
         } else {
@@ -112,7 +113,8 @@ class Controls {
             if (const auto rc = services.command(i, command, now); rc != Status::ok)
                 return rc;
         }
-        pending_[i] = {event.token(), Deadline::after(now, timeout), previous};
+        pending_[i] = {event.token(), Deadline::after(now, timeout), previous,
+                       op == ManagerOp::wait_ready};
         active_ |= 1u << i;
         return Status::ok;
     }
@@ -134,7 +136,7 @@ class Controls {
                 continue;
             }
             const auto status = waiting ? Status::timeout
-                                : pending.previous && s.state != State::running
+                                : pending.require_ready && s.state != State::running
                                     ? Status::peer_closed
                                     : Status::ok;
             complete(release(i), status, i);

@@ -18,11 +18,14 @@ enum class ManagerOp : u32 {
     unit_start = 23,
     unit_stop = 24,
     unit_restart = 25,
-    wait_replacement = 26,
+    // A previous PID in argument 0 excludes that incarnation. Zero
+    // accepts the currently running instance as well as a replacement.
+    wait_ready = 26,
     // Argument 1 names this shell's foreground job. The run reply still
     // reports the child's exit, even if its interrupt was accepted.
     interrupt = 29
 };
 
 inline constexpr u64 stop_requested = 1;
+inline constexpr u64 forced_exit = 137;
 } // namespace services

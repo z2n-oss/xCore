@@ -417,13 +417,14 @@ void controls() {
                   pending.poll(m, s.now, none) == forever,
               "unterminated or duplicate control");
     };
-    check(submit(s.tmp, ManagerOp::wait_replacement, 1) == Status::invalid &&
-              submit(s.tmp, ManagerOp::wait_replacement, 1, 1ull << 32) == Status::invalid &&
+    check(submit(s.tmp, ManagerOp::wait_ready, 1) == Status::ok, "current instance wait");
+    expect(1, Status::ok, s.tmp);
+    check(submit(s.tmp, ManagerOp::wait_ready, 1, 1ull << 32) == Status::invalid &&
               submit(s.serial, ManagerOp::unit_stop, 2) == Status::denied &&
               pending.poll(m, s.now, none) == forever,
           "invalid request retained a waiter");
 
-    check(submit(s.tmp, ManagerOp::wait_replacement, 3, 2) == Status::ok &&
+    check(submit(s.tmp, ManagerOp::wait_ready, 3, 2) == Status::ok &&
               submit(s.tmp, ManagerOp::unit_stop, 4) == Status::busy &&
               pending.poll(m, s.now, none) == 15000,
           "replacement admitted a second request");
@@ -448,21 +449,21 @@ void controls() {
     expect(6, Status::ok, s.periodic);
 
     s.now = forever - 20;
-    check(submit(s.tmp, ManagerOp::wait_replacement, 7, 7) == Status::ok, "wrap test start");
+    check(submit(s.tmp, ManagerOp::wait_ready, 7, 7) == Status::ok, "wrap test start");
     s.now += 14999;
     check(pending.poll(m, s.now, none) == 1, "premature control timeout across wrap");
     ++s.now;
     expect(7, Status::timeout, s.tmp);
     check(m.satisfied(s.tmp), "timed out wait changed service state");
 
-    check(submit(s.tmp, ManagerOp::wait_replacement, 8, 7) == Status::ok &&
-              submit(s.echo, ManagerOp::wait_replacement, 9, 3) == Status::ok,
+    check(submit(s.tmp, ManagerOp::wait_ready, 8, 7) == Status::ok &&
+              submit(s.echo, ManagerOp::wait_ready, 9, 3) == Status::ok,
           "independent waits");
     u32 cancelled = 0;
     pending.clear([&](u64 token) { cancelled |= 1u << token; });
     check(cancelled == ((1u << 8) | (1u << 9)) && pending.poll(m, s.now, none) == forever,
           "leaked shell control replies");
-    check(submit(s.tmp, ManagerOp::wait_replacement, 10, 7) == Status::ok,
+    check(submit(s.tmp, ManagerOp::wait_ready, 10, 7) == Status::ok,
           "new shell blocked by stale waiter");
     m.command(s.tmp, Command::stop, s.now);
     s.action(Action::notify, "tmpfs");

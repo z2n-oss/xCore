@@ -320,6 +320,28 @@ void services(Guest &guest) {
     guest.expect("bg spin", "started pid=");
 }
 
+void foreground(Guest &guest) {
+    // First use can populate another demand-backed shell stack page.
+    contains(guest.interrupt("spin", "hello queued"), "Hello, queued!");
+    guest.expect("ps", "shell  system");
+    const auto before = guest.command("stats");
+    const auto background = field(guest.command("bg spin"), "started pid=");
+    contains(guest.interrupt("run spin ready", "hello later", "spin ready to interrupt"),
+             "Hello, later!");
+    const auto tasks = guest.command("ps");
+    contains(tasks, std::to_string(background) + "  spin  app");
+    require(field(guest.command("stats"), "processes=") == field(before, "processes=") + 1,
+            "foreground process survived interrupt");
+    guest.quiet("kill " + std::to_string(background));
+    const auto [first, second] = guest.pipeline("hello first", "hello next");
+    contains(first, "Hello, first!");
+    contains(second, "Hello, next!");
+    const auto after = guest.command("stats");
+    require(resources(before) == resources(after), "foreground resource change\n" + before + after);
+    guest.expect("crash shell", "Type 'help' for commands.");
+    contains(guest.interrupt("spin", "hello new-shell"), "Hello, new-shell!");
+}
+
 void invalid_images(Guest &guest) {
     for (const auto *file : {"short-elf", "wrong-machine", "libseed.so"})
         guest.expect(file, "error: invalid executable");
@@ -352,6 +374,7 @@ void run(const Config &config) {
     } else if (config.mode == "requests") {
         contains(guest.expect("selftest", "SELFTEST PASS"), "PASS cancellation");
         guest.expect("channels cancel", "CHANNELS CANCEL PASS replied=1 cancelled=15");
+        foreground(guest);
     } else if (config.mode == "efi" || config.mode == "smp") {
         guest.expect("cat /boot/NOTICE", "Z2N Open Source");
         stress(guest, config);

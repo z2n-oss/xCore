@@ -116,7 +116,7 @@ class Policy {
 
     static Status stop(u32 pid, bool force) {
         return as_status(detail::invoke(force ? Call::stop : Call::notify, pid,
-                                        force ? 137 : stop_requested, authority()));
+                                        force ? forced_exit : stop_requested, authority()));
     }
 
     static void power_off() { detail::invoke(Call::shutdown, authority()); }

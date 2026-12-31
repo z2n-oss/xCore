@@ -1,3 +1,4 @@
+#include "foreground.hpp"
 #include "client/console.hpp"
 #include "client/lifecycle.hpp"
 #include "client/files.hpp"
@@ -159,28 +160,38 @@ class Shell {
             return;
         }
         m.length = length(command);
-        m.args[0] = background;
-        if (!background) {
-            if (last_job_.value == ~u64{}) {
-                report(Status::limit);
-                return;
-            }
-            m.args[1] = ++last_job_.value;
-        }
-        auto response = request(service(Slot::manager), m);
-        const auto &r = response.message;
         Text<140> text;
-        if (response.status == Status::fault) {
-            text.append("fault vector=").decimal(r.op).append(" rip=").hex(r.args[1]);
-            if (r.op == 14)
-                text.append(" address=").hex(r.args[2]);
+        if (background) {
+            m.args[0] = 1;
+            const auto response = request(service(Slot::manager), m);
+            if (response.status == Status::ok)
+                line(text.append("started pid=").decimal(response.message.args[0]).c_str());
+            else
+                report(response.status);
+            return;
+        }
+        if (last_job_.value == ~u64{}) {
+            report(Status::limit);
+            return;
+        }
+        m.args[1] = ++last_job_.value;
+        EventLoop loop;
+        auto job = shell::foreground(loop, service(Slot::manager), service(Slot::terminal), m);
+        if (!job) {
+            quitting_ = true;
+            return;
+        }
+        if (job->status == Status::fault) {
+            text.append("fault vector=").decimal(job->vector).append(" rip=").hex(job->ip);
+            if (job->vector == 14)
+                text.append(" address=").hex(job->address);
             line(text.c_str());
-        } else if (response.status != Status::ok) {
-            report(response.status);
-        } else if (background) {
-            line(text.append("started pid=").decimal(r.args[0]).c_str());
-        } else if (r.args[0]) {
-            line(text.append("exit=").decimal(r.args[0]).c_str());
+        } else if (job->status != Status::ok) {
+            report(job->status);
+        } else if (job->stop != shell::Stop::none && job->code == forced_exit) {
+            line(job->stop == shell::Stop::interrupt ? "^C" : "terminal lost, job stopped");
+        } else if (job->code) {
+            line(text.append("exit=").decimal(job->code).c_str());
         }
     }
 
@@ -261,7 +272,7 @@ class Shell {
             report(event.status);
             return;
         }
-        auto ready = manager::unit(ManagerOp::wait_replacement, name, old->pid());
+        auto ready = manager::unit(ManagerOp::wait_ready, name, old->pid());
         if (ready) {
             Text<96> text;
             line(text.append(name)
@@ -385,7 +396,8 @@ class Shell {
             return;
         if (equal(cmd, "help")) {
             print("Files    pwd  cd  ls  mkdir  touch  write  append  cat  rm  rmdir\n"
-                  "Tasks    ps  run NAME [ARGS]  bg NAME [ARGS]  kill PID\n"
+                  "Tasks    ps  run NAME [ARGS]  bg NAME [ARGS]  kill PID  Ctrl+C to stop "
+                  "foreground\n"
                   "Services svc [list|status [NAME]|start NAME|stop NAME|restart NAME]\n"
                   "System   stats  crash tmpfs|serial [revoke]|echo|shell  shutdown\n"
                   "Checks   selftest  vmtest  forktest  dynamic  smp [stress]  bench\n"
@@ -496,10 +508,16 @@ class Shell {
                 print(prompt);
                 continue;
             }
-            if (event.status != Status::ok) {
-                sleep_ms(10);
+            if (event.status == Status::peer_closed) {
+                if (!manager::unit(ManagerOp::wait_ready, "serial"))
+                    return;
+                used_ = 0;
+                overflow_ = previous_cr_ = false;
+                print(prompt);
                 continue;
             }
+            if (event.status != Status::ok)
+                return;
             for (u32 i = 0; i < event.message.length && !quitting_; ++i)
                 consume(event.message.text[i]);
         }

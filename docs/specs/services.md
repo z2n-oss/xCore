@@ -143,6 +143,22 @@ it reports the overflow after the retained prefix. The shell clears its
 partial line and the driver skips the damaged suffix up to a line break
 or an interrupt.
 
+## Foreground applications
+
+Each shell numbers its foreground launches from one. Init binds the number
+to the active shell PID, the application PID and the original run token.
+Only that shell's management grant can interrupt the current number.
+Background launches and forked descendants have independent lifetimes.
+A replacement shell starts a new sequence. Init detaches the old binding
+and asks the old foreground process to stop.
+
+The shell waits for both exit and Ctrl+C on one event loop. A normal exit
+withdraws the input watch. An interrupt asks init to stop that exact job.
+The run reply reports the exit, including a fault if one occurred first.
+The shell drains both tickets before printing another prompt. If serial
+disconnects, the shell waits for readiness through init and reinstalls
+the watch. A failed recovery requests a stop for the foreground job.
+
 ## Authority
 
 Only the active shell has a management badge. An ordinary service can report

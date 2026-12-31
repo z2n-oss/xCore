@@ -317,6 +317,22 @@ class Guest {
         return {receive(first), receive(next)};
     }
 
+    // Exercise both buffered ETX and a control character sent after the
+    // application has started. In either case, queue the next command too.
+    std::string interrupt(const std::string &line, const std::string &next,
+                          std::string_view started = {}) {
+        if (started.empty()) {
+            send(line + "\r\n\003" + next);
+            contains(receive(line), "^C\n");
+        } else {
+            send(line);
+            contains(until(started, 5s), line + '\n');
+            send("\003" + next);
+            contains(until(prompt, 5s), "^C\n");
+        }
+        return receive(next);
+    }
+
     std::string expect(const std::string &line, const std::string &part) {
         auto text = command(line);
         contains(text, part);
