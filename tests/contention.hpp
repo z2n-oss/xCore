@@ -4,7 +4,9 @@
 #include <vector>
 
 namespace checks {
-inline auto channel_sample(std::string_view text, uint64_t cpus, bool cross) {
+inline auto channel_sample(std::string_view text, uint64_t cpus, bool cross, bool grants = false) {
+    if (grants)
+        require(field(text, "grants=") == cpus * 4096, "incomplete grant workload");
     const auto elapsed = field(text, "elapsed_tsc=");
     const auto rate = field(text, "rpc_per_gtsc=");
     const auto completed = field(text, "completed=");
@@ -23,14 +25,15 @@ inline constexpr const char *alias_groups[] = {
     "map",        "unmap",       "tiny_first", "tiny_hot",     "direct_first",
     "direct_hot", "radix_first", "radix_hot",  "sparse_first", "sparse_hot"};
 
+inline constexpr const char *handle_groups[]{"create", "close"};
 inline constexpr const char *reclaim_groups[]{"short", "dense", "mixed", "shared"};
 
 inline constexpr const char *sparse_groups[]{"first", "remap", "hot", "hit", "map", "unmap"};
 
 template <size_t N>
 inline auto mapping_sample(std::string_view text, uint64_t cpus, const char *const (&groups)[N],
-                           uint64_t maps = 768) {
-    require(field(text, "maps=") == cpus * maps && field(text, "elapsed_tsc="),
+                           uint64_t maps = 768, const char *counter = "maps=") {
+    require(field(text, counter) == cpus * maps && field(text, "elapsed_tsc="),
             "incomplete shared mappings");
     std::array<uint64_t, N * 3> sample{};
     unsigned pos = 0;
@@ -48,6 +51,10 @@ inline auto mapping_sample(std::string_view text, uint64_t cpus, const char *con
 inline auto alias_sample(std::string_view text, uint64_t cpus) {
     require(field(text, "offsets=") == 384, "missing alias offsets");
     return mapping_sample(text, cpus, alias_groups);
+}
+
+inline auto handle_sample(std::string_view text, uint64_t cpus) {
+    return mapping_sample(text, cpus, handle_groups, 2048, "cycles=");
 }
 
 inline auto reclaim_sample(std::string_view text, uint64_t cpus) {

@@ -18,6 +18,7 @@ enum class Mode { local, cross, cancel };
 struct Team {
     static constexpr u32 cancelled = 1u << 31;
     u32 cpus;
+    bool grants{};
     u32 flags[phases]{};
     u32 failed{};
     char reason[48]{};
@@ -108,6 +109,7 @@ struct Channel {
     u32 id, server, client;
     Handle port;
     EventLoop loop{};
+    UniqueHandle memory{};
 
     u64 base(u32 batch) const { return (u64(client) << 32) | (batch * width); }
 
@@ -123,7 +125,7 @@ struct Channel {
     bool submit(u32 batch) {
         for (u32 slot = 0; slot < width; ++slot) {
             const auto cookie = base(batch) + slot;
-            if (loop.post(port, cookie, payload(cookie, client)) != Status::ok)
+            if (loop.post(port, cookie, payload(cookie, client), memory.get()) != Status::ok)
                 return team.fail("submission");
         }
         return true;
@@ -146,7 +148,9 @@ struct Channel {
 
     template <bool requests>
     bool check(const Event &event, u32 batch, u32 &seen, Status status = Status::ok) const {
-        if (event.status != status || event.memory || event.badge || event.reserved)
+        UniqueHandle grant{event.memory};
+        if (event.status != status || bool(grant) != (requests && team.grants) || event.badge ||
+            event.reserved)
             return team.fail("event metadata");
         if constexpr (requests) {
             if (event.kind != Kind::request || !event.token || event.cookie ||
@@ -161,6 +165,19 @@ struct Channel {
         if (slot >= width || (seen & (1u << slot)))
             return team.fail("cookie");
         seen |= 1u << slot;
+        if (grant) {
+            auto info = inspect(grant.get());
+            if (!info || info->resource.kind != Object::region || info->rights != Rights::read)
+                return team.fail("grant rights");
+            if (!slot) {
+                auto view = Mapping::map(grant.get());
+                if (!view || view->size() != page_size ||
+                    *view->data<u64>() != (u64(client) << 32 | id))
+                    return team.fail("grant contents");
+                if (batch < 2 && Mapping::map(grant.get(), true) != std::unexpected(Status::denied))
+                    return team.fail("writable grant");
+            }
+        }
         if (status == Status::ok &&
             (m.op != u32(Op::ping) || m.length || m.args[0] != cookie || m.args[1] != ~cookie ||
              m.args[2] != id || m.args[3] != (requests ? client : server)))
@@ -173,8 +190,14 @@ struct Channel {
         u32 seen = 0;
         Event event;
         for (u32 i = 0; i < width; ++i) {
-            if (!(i ? loop.try_pop(event) : receive(event)))
+            // A service can receive the first grant immediately with
+            // the remaining requests still waiting in its mailbox.
+            if (!i || (requests && team.grants)) {
+                if (!receive(event))
+                    return false;
+            } else if (!loop.try_pop(event)) {
                 return team.fail("partial batch");
+            }
             if (!check<requests>(event, batch, seen))
                 return false;
             if constexpr (requests)
@@ -209,6 +232,16 @@ struct Channel {
     }
 
     bool run_client() {
+        if (team.grants) {
+            auto object = create_memory(1);
+            if (!object)
+                return team.fail("grant allocation");
+            auto view = Mapping::map(object->get(), true);
+            if (!view)
+                return team.fail("grant mapping");
+            *view->data<u64>() = (u64(client) << 32) | id;
+            memory = static_cast<UniqueHandle &&>(*object);
+        }
         // Each fork inherits the shared area with demand-mapped translations.
         // Touch this client's entire sample slice before the start barrier.
         auto *samples = team.times + id * batches;
@@ -565,7 +598,8 @@ bool stress(Team &team, u32 cpus) {
 
 int app_main(const abi::Startup &startup) {
     const auto cpus = statistics().cpus;
-    const auto cross = equal(startup.args, "cross");
+    const auto grants = equal(startup.args, "grants");
+    const auto cross = grants || equal(startup.args, "cross");
     const auto cancel = equal(startup.args, "cancel");
     const auto stressing = equal(startup.args, "stress");
     if ((startup.args[0] && !cross && !cancel && !stressing) || cpus < 2 || cpus > abi::max_cpus) {
@@ -583,7 +617,7 @@ int app_main(const abi::Startup &startup) {
         return 1;
     }
     memory->reset();
-    auto &team = *::new (mapping->data()) Team{cancel || stressing ? 1u : cpus};
+    auto &team = *::new (mapping->data()) Team{cancel || stressing ? 1u : cpus, grants};
     u64 elapsed{};
     Text<256> out;
     if (stressing) {
@@ -614,6 +648,8 @@ int app_main(const abi::Startup &startup) {
         .decimal(cpus)
         .append(" cross=")
         .decimal(cross)
+        .append(" grants=")
+        .decimal(grants ? completed : 0)
         .append(" pairs=")
         .decimal(cpus)
         .append(" batch=")

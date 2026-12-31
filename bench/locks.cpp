@@ -17,6 +17,16 @@ int main(int argc, char **argv) try {
     const auto *selected = std::getenv("XCORE_WORKLOAD");
     const std::string workload = selected ? selected : "mixed";
     for (unsigned round = 0; round < 3; ++round) {
+        if (workload == "grants") {
+            channel_sample(guest.expect("channels grants", "CHANNELS PASS cpus=" + config.cpus),
+                           std::stoul(config.cpus), true, true);
+            continue;
+        }
+        if (workload == "handles") {
+            handle_sample(guest.expect("parallel handles", "HANDLES PASS cpus=" + config.cpus),
+                          std::stoul(config.cpus));
+            continue;
+        }
         if (workload == "channels" || workload == "cross") {
             guest.expect(workload == "channels" ? "channels" : "channels cross",
                          "CHANNELS PASS cpus=" + config.cpus);

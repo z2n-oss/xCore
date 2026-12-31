@@ -63,6 +63,7 @@
 - Sparse shared objects distribute inserts across independent partitions. A remap can find any published frame without entering the writer queue.
 - Batched physical returns group retired private and shared frames by arena. The `parallel reclaim` workload checks local, interleaved and last-mapping returns.
 - Device lease changes and launch argument copies release scheduler ownership before waiting for other CPUs. `crash serial revoke` tests I/O revocation across CPUs and service recovery.
+- The `parallel handles` and `channels grants` workloads check handle reuse, rights and cross-CPU transfers in the system suite and report latency and throughput in the benchmark drivers.
 
 ### Fixed
 

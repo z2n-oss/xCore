@@ -298,6 +298,94 @@ void report_returns(Returns &team, u32 cpus, u64 elapsed) {
         (void)team.fail(0, "report");
 }
 
+constexpr unsigned handle_rounds = 128;
+constexpr unsigned width = abi::depth;
+constexpr unsigned operations = handle_rounds * width;
+
+// Each process creates and closes its own regions. No data pages need
+// to be faulted in for this measurement.
+struct Handles : TeamState<1> {
+    alignas(64) u64 open[abi::max_cpus * operations];
+    alignas(64) u64 close[abi::max_cpus * operations];
+};
+
+bool handles(Handles &team, u32 id, u32 cpus, u64 &elapsed) {
+    const auto original = affinity();
+    if (!original || set_affinity(1ull << id) != Status::ok)
+        return team.fail(id, "pin");
+    ScopeExit restore{[&] {
+        if (set_affinity(original) != Status::ok)
+            team.fail(id, "restore");
+    }};
+    const auto base = id * operations;
+    memset(team.open + base, 0, operations * sizeof(u64));
+    memset(team.close + base, 0, operations * sizeof(u64));
+    UniqueHandle live[width];
+    Handle stale{};
+    if (!team.arrive(1, id, cpus))
+        return false;
+    const auto start = benchmark::timestamp();
+    for (unsigned round = 0; round < handle_rounds; ++round) {
+        const auto offset = base + round * width;
+        for (unsigned i = 0; i < width; ++i) {
+            const auto before = benchmark::timestamp();
+            auto region = create_memory(1 + i % 3);
+            const auto end = benchmark::timestamp();
+            if (!region || before >= end)
+                return team.fail(id, "create");
+            live[i] = static_cast<UniqueHandle &&>(*region);
+            team.open[offset + i] = end - before;
+        }
+        auto info = inspect(live[0].get());
+        if (!info || info->resource.kind != Object::region || info->rights != Rights::memory_all ||
+            (stale && inspect(stale) != std::unexpected(Status::denied)))
+            return team.fail(id, "generation");
+        stale = live[0].get();
+        for (unsigned i = 0; i < width; ++i) {
+            const auto before = benchmark::timestamp();
+            live[i * 5 % width].reset();
+            const auto end = benchmark::timestamp();
+            if (before >= end)
+                return team.fail(id, "close");
+            team.close[offset + i] = end - before;
+        }
+        if (cpu() != id || inspect(stale) != std::unexpected(Status::denied))
+            return team.fail(id, "stale");
+    }
+    if (!team.arrive(2, id, cpus))
+        return false;
+    const auto finish = benchmark::timestamp();
+    elapsed = finish - start;
+    return finish > start || team.fail(id, "clock");
+}
+
+void report_handles(Handles &team, u32 cpus, u64 elapsed) {
+    const auto count = cpus * operations;
+    const auto open = benchmark::percentiles(team.open, count);
+    const auto close = benchmark::percentiles(team.close, count);
+    Text<320> out;
+    out.append("HANDLES PASS cpus=")
+        .decimal(cpus)
+        .append(" cycles=")
+        .decimal(count)
+        .append(" elapsed_tsc=")
+        .decimal(elapsed)
+        .append(" create_p50=")
+        .decimal(open.p50)
+        .append(" create_p95=")
+        .decimal(open.p95)
+        .append(" create_p99=")
+        .decimal(open.p99)
+        .append(" close_p50=")
+        .decimal(close.p50)
+        .append(" close_p95=")
+        .decimal(close.p95)
+        .append(" close_p99=")
+        .decimal(close.p99);
+    if (out.truncated() || print_bytes(out.c_str(), out.size(), true) != Status::ok)
+        team.fail(0, "report");
+}
+
 template <class Group, class Work, class Report> int run(Work work, Report summary) {
     const auto cpus = statistics().cpus;
     auto object = create_memory(align_up(sizeof(Group)) / page_size);
@@ -353,10 +441,12 @@ template <class Group, class Work, class Report> int run(Work work, Report summa
 } // namespace
 
 int app_main(const abi::Startup &startup) {
+    if (equal(startup.args, "handles"))
+        return run<Handles>(handles, report_handles);
     if (equal(startup.args, "reclaim"))
         return run<Returns>(reclaim, report_returns);
     if (startup.args[0]) {
-        line("usage: parallel [reclaim]");
+        line("usage: parallel [reclaim|handles]");
         return 1;
     }
     return run<Team>(worker, [](Team &, u32, u64 elapsed) { report(statistics(), elapsed); });

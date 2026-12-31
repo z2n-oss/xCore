@@ -128,7 +128,11 @@ results at each layer.
 | Published sparse pages | Passed 18 KVM checks, concurrent host publication under TSan, ASan, UBSan and leak checks. Compared 693 guest trial samples, host memory use, 2/4/8 guest lock reports and four extra paired two-CPU boots. See [sparse pages](../benchmarks/README.md#sparse-shared-pages). |
 | Batch retirement | 405 KVM trials per workload plus lock runs at 2/4/8 vCPUs, all 18 KVM checks and TCG SMP passed. ASan found an early teardown of the new host test's result array. Reordered the objects and passed ASan, UBSan, leak detection and TSan. Fixed long serial lines exposed by TCG and checked the last field on both accelerators. See [return trials](../benchmarks/README.md#returning-physical-frames). |
 | Control paths | Full KVM suite and TCG SMP passed. The driver confirmed a peer had I/O access before dropping the lease. The peer faulted on the next read with vector 13 and the replacement reached running state on KVM 2, 4, 8 and TCG 8. |
+| Capability baseline recovery | Preserved the original patch, comparison runs, transcripts, binaries and raw samples under `artifacts/benchmarks/capbase-7b8ea7c/` before rebuilding. Verified all 66 entries in `SHA256SUMS`. The 108 timed observations match the 12 serial transcripts and all six resource counts returned to their warmed values. |
+| Capability workloads | Both KVM and TCG passed all 18 release checks on the recovered patch. The volume, standalone EFI and SMP transcripts include the two new workloads. The first lint run also identified four possible null accesses in the existing scheduler. |
 
 ## Agent handoff
 
-Measure capability mutation and reduce the scheduler dependency on memory-handle operations.
+Verify the recovered workloads on both boot paths. Compare pinned builds for independent
+memory handles and cross-CPU grants, including saturation, cancellation and resource return.
+Keep raw benchmark artifacts outside the build directory. The normalized CSVs belong in Git.

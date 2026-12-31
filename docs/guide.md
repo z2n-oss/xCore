@@ -109,6 +109,7 @@ commands at spaces. It has no pipelines, quoting or redirection.
 | `selftest`, `vmtest`, `forktest` | IPC and access checks, memory checks, process duplication and collection |
 | `dynamic` | Loads two shared libraries and checks TLS and C++ initialization and cleanup |
 | `smp stress` or `bench` | Parallel user work or IPC and scheduling measurements |
+| `parallel handles` or `channels grants` | Measure memory handle churn or cross-CPU read-only grants. See the [benchmark guide](benchmarks/README.md#memory-handles-and-grants). |
 | `shutdown` | Powers off the guest and returns to the host terminal |
 
 ## Troubleshooting

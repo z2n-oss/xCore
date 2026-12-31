@@ -48,6 +48,7 @@ int main(int argc, char **argv) try {
     };
     const auto alias_fields = fields(alias_groups);
     const auto sparse_fields = fields(sparse_groups);
+    const auto handle_fields = fields(handle_groups);
     const auto reclaim_fields = fields(reclaim_groups);
     const auto cpus = std::stoul(config.cpus);
     std::string target_columns;
@@ -58,6 +59,8 @@ int main(int argc, char **argv) try {
             target_columns += "targets" + std::to_string(n) + "_" + key;
         }
     const Scenario scenarios[] = {
+        {"grants", "channels grants", "CHANNELS", "rpc_per_gtsc,p50,p95,p99"},
+        {"handles", "parallel handles", "HANDLES", handle_fields.c_str()},
         {"channels", "channels", "CHANNELS", "rpc_per_gtsc,p50,p95,p99"},
         {"cross", "channels cross", "CHANNELS", "rpc_per_gtsc,p50,p95,p99"},
         {"sparse", "sparse", "SPARSE", sparse_fields.c_str()},
@@ -102,8 +105,12 @@ int main(int argc, char **argv) try {
         samples[i] = field(text, "elapsed_tsc=");
         require(samples[i], "no elapsed ticks");
         std::cout << config.accelerator << ',' << cpus << ',' << i + 1 << ',' << samples[i] << ',';
-        if (workload == "channels" || workload == "cross") {
-            emit(channel_sample(text, cpus, workload == "cross"));
+        if (workload == "handles") {
+            emit(handle_sample(text, cpus));
+            continue;
+        }
+        if (workload == "channels" || workload == "cross" || workload == "grants") {
+            emit(channel_sample(text, cpus, workload != "channels", workload == "grants"));
             continue;
         }
         if (workload == "reclaim") {

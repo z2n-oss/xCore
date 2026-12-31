@@ -127,6 +127,9 @@ void stress(Guest &guest, const Config &config) {
             "translation invalidation accounting\n" + initial + completed);
     guest.expect("channels cancel", "CHANNELS CANCEL PASS replied=1 cancelled=15");
     guest.expect("channels stress", "CHANNELS STRESS PASS cpus=" + config.cpus);
+    handle_sample(guest.expect("parallel handles", "HANDLES PASS cpus=" + config.cpus), cpus);
+    channel_sample(guest.expect("channels grants", "CHANNELS PASS cpus=" + config.cpus), cpus, true,
+                   true);
     auto routing = guest.command("stats");
     for (bool cross : {false, true}) {
         const auto command = cross ? "channels cross" : "channels";

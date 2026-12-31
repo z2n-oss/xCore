@@ -943,3 +943,51 @@ the last reference. Word merging made that case faster, but increased dense
 p99 to 17,668. The hybrid using word merging worked well on eight CPUs and
 cost more on the two-CPU mixed case. Position masks with the single-arena
 shortcut improved all four cases across the tested range.
+
+## Memory handles and grants
+
+Run the [scaling driver](../../bench/scaling.cpp) and the [lock driver](../../bench/locks.cpp)
+separately. Use the first two, four or eight host CPUs from the
+[vCPU map](#cross-cpu-posting-and-parking). Repeat with `grants`, `cross` and `channels`.
+
+```sh
+XCORE_ACCEL=kvm XCORE_CPUS=4 XCORE_VCPU_MAP=0,2,4,6 XCORE_WORKLOAD=handles xmake run scaling
+XCORE_ACCEL=kvm XCORE_CPUS=4 XCORE_VCPU_MAP=0,2,4,6 XCORE_WORKLOAD=handles xmake run locks
+```
+
+[Handles](../../user/parallel.cpp) pins a separate process to each CPU.
+Each process creates 16 private handles to one-, two- and three-page shared
+objects, checks authority and stale generations, then closes the handles in
+a permuted order. Repeat 128 times without touching the data pages. The
+guest times individual creates and closes. Overall elapsed time includes
+checks and synchronization.
+
+[Grants](../../user/channels.cpp) adds a read-only region to every request
+in the cross-CPU channel test. Each server inspects and closes every grant.
+It maps one per batch and verifies the data. During warmup it also checks
+that write access is denied. An early direct delivery can precede the
+queued suffix. Receiving the full batch can therefore take several entries.
+The measured loop covers 256 batches of 16 requests per client. Compare
+the whole exchange with `cross` cautiously. It includes server-side mapping
+and validation costs as well as the transfer itself.
+
+The `recovered` rows are the original KVM observations from kernel `7b8ea7c`
+with these workloads. The original host affinity was not recorded in the
+transcripts. Each cell gives the median of nine per-run values after one
+warmup. Latencies are guest TSC ticks. Rates are completed RPCs per billion
+guest TSC ticks.
+
+| vCPUs | Create p99 | Close p99 | Grants rate | Grants batch p99 | Cross rate |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 710 | 724 | 748,175 | 48,858 | 1,474,590 |
+| 4 | 2,760 | 2,788 | 788,729 | 92,366 | 4,357,905 |
+| 8 | 6,184 | 6,266 | 797,479 | 197,024 | 6,551,825 |
+
+The [handle runs](capability-handles.csv) and [channel runs](capability-channels.csv)
+check process, thread, free page, region, handle and outstanding request
+counts against the warmed guest. The [lock profiles](capability-locks.csv)
+include boot, three runs and shutdown. At eight CPUs, 98,371 of 98,701
+scheduler acquisitions queued during handles, while none of the 107,636
+table acquisitions queued. Grants queued 105,451 of 105,977 scheduler
+acquisitions. The measurements motivate separating independent handle
+changes from process lifecycle operations.
