@@ -14,7 +14,8 @@ struct Object {
     elf::Symbols symbols;
     u64 bias;
     u32 file;
-    bool visited;
+    u32 parent{~u32{}};
+    usize cursor{};
 
     bool open(Bytes data, u32 index, const abi::Startup *program);
     bool seal(bool main) const;

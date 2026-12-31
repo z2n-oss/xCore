@@ -222,7 +222,11 @@ extern "C" [[noreturn]] void efi_main(Handle image, System *system) {
     info.magic = Info::signature;
     info.major = Info::revision;
     info.bytes = sizeof(Info);
-    info.archive = {reinterpret_cast<u64>(archive.data), align_up(archive.size)};
+    // XCBP exposes complete pages. Rounding a short read would let an
+    // archive advertise payload bytes absent from the firmware file.
+    if (archive.size % page_size)
+        fail("UEFI: truncated boot archive");
+    info.archive = {reinterpret_cast<u64>(archive.data), archive.size};
     memcpy(info.init, config.init, sizeof(info.init));
     for (usize i = 0; i < system->count; ++i) {
         const auto &table = system->tables[i];

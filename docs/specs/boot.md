@@ -61,10 +61,36 @@ allocating memory. A loader is trusted to supply the mappings, backing memory
 and correct classification of reserved pages. Validation cannot establish
 these facts from a pointer alone.
 
-The [archive](../../include/xc/boot/archive.hpp) starts with the four bytes XCAR,
-a u32 count and up to 64 records. A record has a 32-byte terminated name,
-u64 byte offset and u64 file length. Contents start on separate 4 KiB
-boundaries after the header. The offset is relative to the archive.
+## Boot archive
+
+The [archive](../../include/xc/boot/archive.hpp) is a separate read-only
+module. XCA2 is independent of the XCBP revision. Regenerate the kernel,
+user programs and archive together.
+
+| Offset | Field |
+| --- | --- |
+| 0 | Four ASCII bytes `XCA2` |
+| 4 | Nonzero little-endian u32 entry count |
+| 8 | One 48-byte record per entry |
+
+Each record contains a 32-byte NUL-terminated name, a little-endian u64
+byte offset from the start of the archive and a little-endian u64 length.
+Names must be nonempty, unique and sorted in unsigned byte order. A name
+cannot contain a slash or equal `.` or `..`. An image ID is its zero-based
+position in this directory. It is valid only in the containing archive.
+The manifest stores names and resolves them after packing.
+
+The directory can span any number of pages that fit the module. Payloads
+follow in directory order, each starting on a 4 KiB boundary after all
+records and after the preceding payload. Empty files may share an offset.
+The module ends at the first page boundary at or after the last byte.
+UEFI rejects a partial last page. Both firmware paths use the same bytes.
+
+The kernel checks the immutable directory once before launching init.
+Consumers validate the declared extent before indexing and check the
+names and payload bounds they access. File lookup uses binary search.
+The interpreter reserves demand-paged scratch space for possible file
+IDs. Only reachable ELF modules appear in the sealed process metadata.
 
 ## Adapters and checks
 

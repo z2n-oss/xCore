@@ -132,7 +132,9 @@ class Supervisor {
             response.args[1] = child->pid;
             response.args[2] = child->ordinary() ? 0 : services_.instance(child->unit).restarts;
             response.args[3] = child->ordinary();
-            name = archive_.entries[child->image].name;
+            name = archive_.entry(child->image).name;
+            if (!name)
+                return {};
         }
         copy_string(response.text, sizeof(response.text), name);
         response.length = length(name);
@@ -254,7 +256,7 @@ class Supervisor {
 } // namespace
 
 int app_main(const xc::abi::Startup &info) {
-    const auto &archive = *reinterpret_cast<const xc::boot::Archive *>(info.archive);
+    const auto archive = xc::boot::Archive::view(info.archive, info.archive_bytes);
     const auto index = archive.find(xc::units::filename);
     if (index < 0)
         return 1;

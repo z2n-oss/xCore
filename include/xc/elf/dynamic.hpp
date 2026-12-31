@@ -142,11 +142,15 @@ class Dynamic {
         return 0;
     }
 
-    template <class F> bool dependencies(F visit) const {
-        for (usize i = 0; i < count_; ++i)
-            if (entries_[i].tag == Tag::needed && !visit(entries_[i].value))
-                return false;
-        return true;
+    bool next_dependency(usize &cursor, u64 &name) const {
+        while (cursor < count_) {
+            const auto &entry = entries_[cursor++];
+            if (entry.tag == Tag::needed) {
+                name = entry.value;
+                return true;
+            }
+        }
+        return false;
     }
 
     template <class F> bool relocations(F visit) const {

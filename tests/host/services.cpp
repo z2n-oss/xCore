@@ -1,4 +1,5 @@
 #include "../../tools/manifest.hpp"
+#include "../../tools/archive.hpp"
 #include "supervisor/children.hpp"
 #include "supervisor/controls.hpp"
 #include "supervisor/foreground.hpp"
@@ -109,12 +110,9 @@ autostart=no
 )";
 
 boot::Archive archive() {
-    boot::Archive files{};
-    for (auto image : {"shell", "serial", "tmpfs", "echo", "probe"}) {
-        auto &entry = files.entries[files.count++];
-        copy_string(entry.name, sizeof(entry.name), image);
-    }
-    return files;
+    static const auto files = packing::encode(
+        {{"shell", {}}, {"serial", {}}, {"tmpfs", {}}, {"echo", {}}, {"probe", {}}});
+    return boot::Archive::view({files.data(), files.size()});
 }
 
 Result<Catalog> load(const std::vector<u8> &data) {

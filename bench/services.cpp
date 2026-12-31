@@ -1,4 +1,5 @@
 #include "../tools/manifest.hpp"
+#include "../tools/archive.hpp"
 #include "supervisor/children.hpp"
 #include "supervisor/lifecycle.hpp"
 #include <xc/heap.hpp>
@@ -56,6 +57,7 @@ void measure(const char *name, unsigned size, unsigned bits, u32 batch, Run run)
 }
 
 void registry(u32 n, unsigned bits, u32 seed) {
+    require(n != 0);
     Children children;
     std::vector<Pid> live(n);
     for (u32 i = 0; i < n; ++i) {
@@ -140,11 +142,8 @@ void service_graph(u32 n) {
     }
     source += "[collect]\nimage=probe\ntype=oneshot\nautostart=no\nafter=" + after;
     const auto bytes = units_compiler::compile(source);
-    boot::Archive files{};
-    for (auto *name : {"serial", "shell", "probe"}) {
-        auto &file = files.entries[files.count++];
-        require(copy_string(file.name, sizeof(file.name), name));
-    }
+    const auto images = packing::encode({{"serial", {}}, {"shell", {}}, {"probe", {}}});
+    const auto files = boot::Archive::view({images.data(), images.size()});
     const auto catalog = Catalog::decode(records_view(bytes), files);
     require(bool(catalog));
     auto services = start<Lifecycle>(*catalog);

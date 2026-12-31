@@ -17,6 +17,9 @@ template <class T> [[nodiscard]] Storage<T> records(usize count) {
     auto *memory = allocate_bytes(count * sizeof(T), alignof(T));
     if (!memory)
         return {};
-    return Storage<T>{::new (memory) T[count]{}};
+    auto *items = static_cast<T *>(memory);
+    for (usize i = 0; i < count; ++i)
+        ::new (items + i) T{};
+    return Storage<T>{items};
 }
 } // namespace supervision

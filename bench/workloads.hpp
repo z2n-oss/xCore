@@ -148,11 +148,20 @@ inline std::vector<Workload> recorded(const std::string &path, const std::string
     require(file && std::string_view(header.signature, 7) == "XCTRACE" &&
                 header.size == sizeof(Record) && header.count <= 65536,
             "trace header");
-    xc::boot::Archive archive{};
-    std::ifstream boot(archive_path, std::ios::binary);
+    // Existing traces retain the XCAR directory order of their own
+    // images. Both formats begin with the same eight-byte count header.
+    xc::boot::Archive::Header archive{};
+    std::ifstream boot(archive_path, std::ios::binary | std::ios::ate);
+    const auto bytes = boot.tellg();
+    boot.seekg(0);
     boot.read(reinterpret_cast<char *>(&archive), sizeof(archive));
-    require(boot && archive.magic == archive.signature && archive.count <= archive.capacity,
+    constexpr u32 legacy = 0x52414358;
+    require(boot && (archive.magic == archive.signature || archive.magic == legacy) &&
+                bytes >= std::streamoff(xc::boot::Archive::payload_start(archive.count)),
             "archive header");
+    std::vector<xc::boot::Entry> entries(archive.count);
+    boot.read(reinterpret_cast<char *>(entries.data()), entries.size() * sizeof(entries[0]));
+    require(bool(boot), "archive directory");
 
     struct Space {
         std::string group;
@@ -169,7 +178,9 @@ inline std::vector<Workload> recorded(const std::string &path, const std::string
         switch (r.op) {
         case Op::open: {
             require(!active.contains(r.source) && r.a < archive.count, "address space id");
-            const std::string image(archive.entries[r.a].name);
+            const auto &name = entries[r.a].name;
+            require(name[0] && !name[sizeof(name) - 1], "archive name");
+            const std::string image(name);
             auto group = image == "smp" || image == "dynamic" || image == "forktest"    ? image
                          : image == "vmtest" || image == "selftest" || image == "hello" ? "apps"
                                                                                         : "boot";

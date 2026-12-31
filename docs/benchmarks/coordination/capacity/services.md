@@ -121,9 +121,10 @@ xmake build supervisor-bench
 taskset -c 11 nice -n 19 build/release/supervisor-bench 1
 ```
 
-Historical runs use the current driver against production headers
-restored from these commits. The Graph and Tuned measurements used
-their staged supervisor sources over `c16dc2d`.
+Historical runs use the driver from `90b4eee` with the production headers
+listed below. That driver builds its catalog with the original XCAR
+format. The Graph and Tuned measurements used their staged supervisor
+sources over `c16dc2d`.
 
 | CSV stage | Restore commit | Change |
 | --- | --- | --- |
@@ -148,7 +149,7 @@ do
     mkdir -p "$dir/bench"
     git archive "${revisions[i]}" include user/supervisor tools/manifest.hpp |
         tar -xf - -C "$dir"
-    cp bench/services.cpp "$dir/bench/"
+    git show 90b4eee:bench/services.cpp > "$dir/bench/services.cpp"
     (
         cd "$dir"
         taskset -c 11 nice -n 19 clang++ -std=c++26 -O2 -Wall -Wextra -Werror \

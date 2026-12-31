@@ -18,6 +18,14 @@ and its requested interpreter. It handles base-relative relocation for static
 images, including the linker itself.
 
 The native interpreter resolves the initial dependency graph in user space.
+Search the [sorted archive](../specs/boot.md#boot-archive) by name.
+Reserve demand-zero scratch space for the archive index and the objects
+reachable from the executable. Construct only the latter. Discovery in
+breadth-first order defines global symbol search. A second, iterative
+walk with a cursor and parent per discovered object emits dependency-first
+initialization order and terminates on cycles. The sealed context has
+one record per loaded module. Discard scratch state after relocation
+or roll back the mappings on an error.
 The native CRT owns TLS and startup and termination callbacks. Pass the startup
 record and both ring addresses in registers. Let the runtime install its own
 thread pointer in FS.base. Provide alignment, load bias and program-header

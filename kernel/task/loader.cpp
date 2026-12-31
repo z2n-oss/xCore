@@ -1,5 +1,4 @@
 #include "process.hpp"
-#include <xc/boot/archive.hpp>
 #include <xc/elf/format.hpp>
 #include "loader.hpp"
 #include <xc/elf/dynamic.hpp>
@@ -64,11 +63,11 @@ Result<u64> map_image(vm::Space &space, const elf::Image &image) {
 }
 } // namespace
 
-Result<u64> load_program(Process &process, boot::Range volume, bool expose_archive, Startup &info) {
-    const auto *archive = vm::direct<boot::Archive>(volume.start);
+Result<u64> load_program(Process &process, boot::Range volume, const boot::Archive &archive,
+                         bool expose_archive, Startup &info) {
     auto &space = process.space;
     elf::Image image;
-    if (!image.parse_user(archive->file(info.image)))
+    if (!image.parse_user(archive.file(info.image)))
         return std::unexpected(Status::bad_image);
     const auto bias = map_image(space, image);
     if (!bias)
@@ -83,11 +82,11 @@ Result<u64> load_program(Process &process, boot::Range volume, bool expose_archi
     constexpr u64 default_stack = 1 << 20;
     process.stack_size = max(default_stack, align_up(image.stack_size()));
     if (image.interpreter()) {
-        const auto index = archive->find(image.interpreter());
+        const auto index = archive.find(image.interpreter());
         if (index < 0)
             return std::unexpected(Status::missing);
         elf::Image interpreter;
-        if (!interpreter.parse_user(archive->file(index), elf::Role::interpreter) ||
+        if (!interpreter.parse_user(archive.file(index), elf::Role::interpreter) ||
             interpreter.tls())
             return std::unexpected(Status::bad_image);
         auto base = map_image(space, interpreter);

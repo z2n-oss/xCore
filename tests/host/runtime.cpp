@@ -130,7 +130,10 @@ void tables() {
           "dynamic tags and symbol bounds");
     check(symbols.find("fun") && !symbols.find("other") && !symbols.at(2) && !symbols.string(12),
           "symbol lookup");
-    check(dynamic.dependencies([&](u64 name) { return equal(symbols.string(name), "dep.so"); }),
+    usize cursor = 0;
+    u64 name;
+    check(dynamic.next_dependency(cursor, name) && equal(symbols.string(name), "dep.so") &&
+              !dynamic.next_dependency(cursor, name),
           "dependency list");
     u64 relocs = 0;
     check(dynamic.relocations([&](const Rela &entry) {

@@ -22,7 +22,7 @@ constinit vm::MetadataPool<WordWaits>::LocalPool word_indexes;
 [[clang::no_destroy]] constinit TaskStorage<Process, ProcessGate> process_storage;
 [[clang::no_destroy]] constinit TaskStorage<Thread, ThreadCell> thread_storage;
 constinit index::List<Lifecycle> lifecycle;
-const boot::Archive *images;
+boot::Archive images;
 boot::Range volume;
 [[clang::no_destroy]] constinit vm::OwnedFrame clock_page;
 
@@ -189,7 +189,7 @@ Result<u64> prepare(Process &p, Process *parent, const Launch &spec, TaskGuard &
         if (!p.space.create(p.supervisor || spec.listen || spec.archive))
             return std::unexpected(Status::no_memory);
         trace::record(trace::Op::open, p.space.root(), p.image);
-        auto address = load_program(p, volume, !parent || spec.archive, start);
+        auto address = load_program(p, volume, images, !parent || spec.archive, start);
         if (address && !publish(p, start))
             return std::unexpected(Status::no_memory);
         return address;
@@ -278,29 +278,26 @@ void bootstrap(const boot::Info &info) {
         panic("cannot allocate clock page");
     configure_scheduler(*vm::direct<abi::Clock>(clock_page.get()));
     volume = info.archive;
-    images = vm::direct<boot::Archive>(volume.start);
-    if (!images->valid(volume.size))
+    images = boot::Archive::view({vm::direct<u8>(volume.start), volume.size});
+    if (!images.valid())
         panic("invalid boot archive");
-    for (u32 i = 0; i < images->count; ++i) {
-        if (memcmp(images->entries[i].name, info.init, sizeof(info.init)))
-            continue;
-        Launch spec{};
-        spec.image = i;
-        TaskGuard state(scheduler_lock, Owner{});
-        if (!launch(nullptr, spec, state))
-            panic("cannot launch initial task");
-        log("xCore: initial task ");
-        log(info.init);
-        log("\n");
-        return;
-    }
-    panic("initial image missing");
+    const auto image = images.find(info.init);
+    if (image < 0)
+        panic("initial image missing");
+    Launch spec{};
+    spec.image = image;
+    TaskGuard state(scheduler_lock, Owner{});
+    if (!launch(nullptr, spec, state))
+        panic("cannot launch initial task");
+    log("xCore: initial task ");
+    log(info.init);
+    log("\n");
 }
 
 Result<u64> launch(Process *parent, const Launch &spec, TaskGuard &state) {
     if (parent && !parent->supervisor)
         return std::unexpected(Status::denied);
-    if (!spec.tasks.threads || spec.image >= images->count || spec.args[max_args - 1])
+    if (!spec.tasks.threads || spec.image >= images.count() || spec.args[max_args - 1])
         return std::unexpected(Status::invalid);
     NewProcess p(state);
     if (!p)

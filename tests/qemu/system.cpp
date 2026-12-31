@@ -359,6 +359,7 @@ void foreground(Guest &guest) {
 }
 
 void invalid_images(Guest &guest) {
+    guest.expect("cat /boot/welcome.txt", "Welcome to xCore");
     for (const auto *file : {"short-elf", "wrong-machine", "libseed.so"})
         guest.expect(file, "error: invalid executable");
     guest.expect("missing-interp", "error: not found");

@@ -12,8 +12,8 @@ int app_main(const abi::Startup &self) {
     auto memory = Mapping::map(service(Slot::storage), true);
     if (!memory || !self.archive)
         return 1;
-    const auto &archive = *reinterpret_cast<const boot::Archive *>(self.archive);
-    if (!archive.valid(self.archive_bytes))
+    const auto archive = boot::Archive::view(self.archive, self.archive_bytes);
+    if (!archive.count())
         return 1;
     auto tree = fs::Tree::attach(memory->data(), memory->size());
     if (!tree)

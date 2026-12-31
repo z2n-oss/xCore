@@ -1,7 +1,7 @@
 #include <xc/boot/protocol.hpp>
 #include <xc/abi.hpp>
 #include <xc/detail/bytes.hpp>
-#include <xc/boot/archive.hpp>
+#include "../../tools/archive.hpp"
 #include <xc/elf/format.hpp>
 #include "config.hpp"
 #include "inventory.hpp"
@@ -147,18 +147,65 @@ void handoff() {
 }
 
 void archive() {
-    boot::Archive a{};
-    a.magic = boot::Archive::signature;
-    a.entries[0] = {"init", page_size, 32};
-    a.count = 1;
-    require(a.valid(2 * page_size), "archive");
-    require(!a.valid(page_size + 31), "partial entry");
-    a.entries[1] = a.entries[0];
-    a.count = 2;
-    require(!a.valid(2 * page_size), "overlapping entries");
-    a.count = 1;
-    a.entries[0].size = ~u64{0};
-    require(!a.valid(2 * page_size), "entry overflow");
+    using boot::Archive;
+    static_assert(Archive::payload_start(85) == page_size &&
+                  Archive::payload_start(86) == 2 * page_size);
+    for (unsigned count : {1u, 64u, 65u, 85u, 86u, 257u, 4097u}) {
+        packing::Files files;
+        for (unsigned i = count; i; --i)
+            files.emplace("e" + std::to_string(99999 + i), packing::Buffer{});
+        files.begin()->second = {1};
+        files.rbegin()->second = {2, 3};
+        auto data = packing::encode(files);
+        auto view = [&] { return Archive::view({data.data(), data.size()}); };
+        const auto index = view();
+        require(index.valid() && index.count() == count, "archive directory");
+        for (unsigned i = 0; i < count; ++i) {
+            auto name = "e" + std::to_string(100000 + i);
+            require(index.find(name.c_str()) == i && index.find(("/boot/" + name).c_str()) == i,
+                    "archive name or path");
+        }
+        const auto last = index.file(count - 1);
+        require(last.data && last.size == 2 && last.data[1] == 3, "archive extent");
+        require(!index.entry(count).name && !index.file(~u32{}).data && index.find("e10000") < 0 &&
+                    index.find("/boot/") < 0 && index.find("/other/e100000") < 0 &&
+                    index.find(nullptr) < 0,
+                "invalid archive lookup");
+        if (count != 257)
+            continue;
+        require(!Archive::view({data.data(), data.size() - 1}).valid() &&
+                    !Archive::view({data.data() + 1, page_size}).valid() &&
+                    !Archive::view({nullptr, page_size}).valid() &&
+                    !Archive::view(~u64{} - 7, page_size).valid(),
+                "truncated, misaligned or wrapped extent");
+        auto &header = *reinterpret_cast<Archive::Header *>(data.data());
+        auto *entries = reinterpret_cast<boot::Entry *>(data.data() + sizeof(header));
+        auto reject = [&](auto change, const char *what) {
+            const auto old = header;
+            const auto first = entries[0];
+            const auto second = entries[1];
+            change();
+            require(!view().valid(), what);
+            header = old;
+            entries[0] = first;
+            entries[1] = second;
+        };
+        reject([&] { header.magic ^= 1; }, "archive signature");
+        reject([&] { header.count = ~u32{}; }, "truncated directory");
+        reject([&] { entries[0].offset = page_size; }, "payload aliases directory");
+        reject([&] { ++entries[0].offset; }, "unaligned payload");
+        reject([&] { entries[0].size = ~u64{}; }, "payload overflow");
+        reject([&] { entries[1].offset = entries[0].offset; }, "overlapping payloads");
+        reject([&] { std::memcpy(entries[1].name, entries[0].name, sizeof(entries[0].name)); },
+               "duplicate name");
+        reject([&] { entries[0].name[0] = 'z'; }, "unsorted directory");
+        reject([&] { entries[0].name[0] = '/'; }, "nested name");
+        reject([&] { std::memset(entries[0].name, 'a', sizeof(entries[0].name)); },
+               "unterminated name");
+        entries[0].offset = ~u64{} - (page_size - 1);
+        require(!index.entry(0).name && !index.file(0).data && index.find("e100000") < 0,
+                "out-of-range payload returned through borrowed view");
+    }
 }
 
 void executable() {

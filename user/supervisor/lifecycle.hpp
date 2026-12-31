@@ -54,7 +54,7 @@ constexpr const char *label(Type type) {
 }
 
 struct Instance {
-    State state{};
+    State state{State::inactive};
     Cause last{}, stopping{};
     bool notify{}, restart{}, forced{};
     i32 code{};

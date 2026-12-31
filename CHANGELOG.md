@@ -89,6 +89,8 @@
 
 ### Changed
 
+- The XCA2 boot archive has a sorted, variable-length directory. The kernel, native linker and tmpfs resolve entries by full image ID. Loaded libraries use an iterative dependency walk and share only the reachable runtime metadata.
+
 - XCBP major 2 carries a variable-size RAM inventory. Both UEFI packaging modes can supply high memory, including a kernel page-table root above 4 GiB.
 
 - Physical memory uses sparse reference metadata and a list of nonempty 64-page bands in each allocation arena. Large gaps between RAM ranges need no page of counters for the missing frames.

@@ -22,19 +22,21 @@ class Loader {
     const boot::Archive &archive_;
     Object *objects_{};
     link::Context *context_{};
-    u32 *order_{};
-    usize ordered_{};
-    u32 ids_[boot::Archive::capacity]{};
+    u32 *ids_{};
+    u32 count_{};
 
     Outcome<u32> module(u32 file) {
+        if (file >= archive_.count())
+            return std::unexpected(LoadError{"invalid dependency index"});
         if (ids_[file])
             return ids_[file] - 1;
-        if (context_->count >= archive_.count)
+        const auto item = archive_.entry(file);
+        if (!item.name || context_ || count_ >= archive_.count())
             return std::unexpected(LoadError{"invalid dependency graph"});
-        const auto id = context_->count++;
+        const auto id = count_++;
         auto *object = ::new (&objects_[id]) Object{};
-        if (!object->open(archive_.file(file), file, id ? nullptr : &startup_))
-            return std::unexpected(LoadError{"invalid ELF image", archive_.entries[file].name});
+        if (!object->open(item.bytes, file, id ? nullptr : &startup_))
+            return std::unexpected(LoadError{"invalid ELF image", item.name});
         ids_[file] = id + 1;
         return id;
     }
@@ -49,29 +51,44 @@ class Loader {
         return module(file);
     }
 
-    Outcome<> dependencies(u32 owner, bool traverse) {
-        Outcome<> status;
-        objects_[owner].dynamic.dependencies([&](u64 name) {
-            auto index = dependency(owner, name);
-            if (!index)
-                status = std::unexpected(index.error());
-            else if (traverse)
-                status = order(*index);
-            return status.has_value();
-        });
-        return status;
+    Outcome<> discover() {
+        for (u32 id = 0; id < count_; ++id) {
+            usize cursor = 0;
+            u64 name;
+            while (objects_[id].dynamic.next_dependency(cursor, name))
+                if (auto child = dependency(id, name); !child)
+                    return std::unexpected(child.error());
+        }
+        return {};
     }
 
-    Outcome<> order(u32 id) {
-        auto &object = objects_[id];
-        if (object.visited)
-            return {};
-        // Mark before descending so cycles terminate.
-        object.visited = true;
-        auto status = dependencies(id, true);
-        if (status)
-            order_[ordered_++] = id;
-        return status;
+    Outcome<> order(u32 *result) {
+        // The parent link marks a discovered module even in a cycle.
+        // Resume its DT_NEEDED walk after visiting each new dependency.
+        // No guest call stack grows with the length of a chain.
+        u32 id = 0, ordered = 0;
+        objects_[0].parent = 0;
+        for (;;) {
+            auto &object = objects_[id];
+            u64 name;
+            if (object.dynamic.next_dependency(object.cursor, name)) {
+                const auto child = dependency(id, name);
+                if (!child)
+                    return std::unexpected(child.error());
+                if (objects_[*child].parent == ~u32{}) {
+                    objects_[*child].parent = id;
+                    id = *child;
+                }
+                continue;
+            }
+            result[ordered++] = id;
+            if (!id)
+                break;
+            id = object.parent;
+        }
+        if (ordered != count_)
+            return std::unexpected(LoadError{"unreachable object"});
+        return {};
     }
 
     bool callable(link::Callback callback) const {
@@ -99,50 +116,56 @@ class Loader {
         : startup_(startup), archive_(archive) {}
 
     [[nodiscard]] Outcome<const link::Context *> load() {
-        if (!archive_.valid(startup_.archive_bytes) || startup_.image >= archive_.count)
+        const auto capacity = archive_.count();
+        if (startup_.image >= capacity)
             return std::unexpected(LoadError{"invalid boot archive"});
-        const auto capacity = archive_.count;
-        auto scratch = Mapping::create({.length = align_up(capacity * sizeof(Object))});
-        const auto length =
-            align_up(sizeof(link::Context) + capacity * (sizeof(link::Module) + sizeof(u32)));
-        auto metadata = Mapping::create({.length = length});
-        if (!scratch || !*scratch || !metadata || !*metadata)
+        // Demand-zero scratch pages cover only touched objects and file
+        // IDs. The sealed metadata below contains exactly the loaded graph.
+        const auto offset = align_up(capacity * sizeof(u32), alignof(Object));
+        auto scratch = Mapping::create({.length = align_up(offset + capacity * sizeof(Object))});
+        if (!scratch || !*scratch)
             return std::unexpected(LoadError{"out of memory"});
-        objects_ = scratch->data<Object>();
-        context_ = ::new (metadata->data()) link::Context{};
+        ids_ = scratch->data<u32>();
+        objects_ = reinterpret_cast<Object *>(scratch->data() + offset);
         ScopeExit cleanup{[&] {
-            for (auto i = context_->count; i; --i)
+            for (auto i = count_; i; --i)
                 objects_[i - 1].~Object();
         }};
-        context_->modules = reinterpret_cast<link::Module *>(context_ + 1);
-        order_ = reinterpret_cast<u32 *>(context_->modules + capacity);
-        context_->order = order_;
 
         // Insertion order is the global symbol search order. Dependencies
         // discovered at the same depth retain their DT_NEEDED order.
         if (auto first = module(startup_.image); !first)
             return std::unexpected(first.error());
+        if (auto status = discover(); !status)
+            return std::unexpected(status.error());
+
+        const auto length =
+            align_up(sizeof(link::Context) + count_ * (sizeof(link::Module) + sizeof(u32)));
+        auto metadata = Mapping::create({.length = length});
+        if (!metadata || !*metadata)
+            return std::unexpected(LoadError{"out of memory"});
+        context_ = ::new (metadata->data()) link::Context{};
+        context_->count = count_;
+        context_->modules = reinterpret_cast<link::Module *>(context_ + 1);
+        auto *initializers = reinterpret_cast<u32 *>(context_->modules + count_);
+        context_->order = initializers;
         link::Layout layout;
         for (u32 i = 0; i < context_->count; ++i) {
             auto &object = objects_[i];
-            if (auto status = dependencies(i, false); !status)
-                return std::unexpected(status.error());
             auto &m = *::new (&context_->modules[i]) link::Module{};
             m.tls = elf::tls_image(object.image, object.bias);
             if (!layout.add(m.tls, m.offset) || !object.lifecycle(m))
                 return std::unexpected(LoadError{"invalid runtime metadata"});
         }
-        if (auto status = order(0); !status)
+        if (auto status = order(initializers); !status)
             return std::unexpected(status.error());
-        if (ordered_ != context_->count)
-            return std::unexpected(LoadError{"unreachable object"});
         Scope scope(objects_, *context_);
         for (usize i = 0; i < context_->count; ++i) {
             if (!scope.relocate(i)) {
                 if (scope.missing())
                     return std::unexpected(LoadError{"undefined symbol", scope.missing()});
                 return std::unexpected(
-                    LoadError{"invalid relocation", archive_.entries[objects_[i].file].name});
+                    LoadError{"invalid relocation", archive_.entry(objects_[i].file).name});
             }
             if (auto status = validate(context_->modules[i]); !status)
                 return std::unexpected(status.error());
@@ -184,7 +207,7 @@ extern "C" [[noreturn]] void _start(const xc::abi::Startup *info, xc::abi::Submi
                                     const xc::abi::Completions *cq) {
     if (!info->archive || !info->entry)
         xc::exit_process(126);
-    auto &archive = *reinterpret_cast<const xc::boot::Archive *>(info->archive);
+    const auto archive = xc::boot::Archive::view(info->archive, info->archive_bytes);
     auto context = linker::Loader(*info, archive).load();
     if (!context) {
         linker::report(info->handles[services::index(services::Slot::terminal)], {sq, cq},

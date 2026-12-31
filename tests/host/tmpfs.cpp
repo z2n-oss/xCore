@@ -1,4 +1,5 @@
 #include "services/tmpfs/request.hpp"
+#include "../../tools/archive.hpp"
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -13,18 +14,19 @@ void check(bool pass, const char *reason) {
         throw std::runtime_error(reason);
 }
 
-struct Image {
-    boot::Archive archive{boot::Archive::signature, 1, {{"notice", page_size, 4}}};
-    alignas(page_size) char bytes[4]{'b', 'o', 'o', 't'};
-} image;
-
-static_assert(offsetof(Image, bytes) == page_size);
+const auto bytes = [] {
+    packing::Files files{{"notice", {'b', 'o', 'o', 't'}}};
+    for (unsigned i = 0; i < 257; ++i)
+        files.emplace("z" + std::to_string(i + 1000), packing::Buffer{'v'});
+    return packing::encode(files);
+}();
+const auto archive = boot::Archive::view({bytes.data(), bytes.size()});
 
 class Client {
     fs::FileSystem files_;
 
   public:
-    explicit Client(fs::Tree &tree) : files_(tree, image.archive) {}
+    explicit Client(fs::Tree &tree) : files_(tree, archive) {}
 
     Message send(FileOp op, const std::string &path, Status expected = Status::ok,
                  std::string_view data = {}, u64 offset = 0) {
@@ -66,6 +68,10 @@ void paths() {
     auto tree = mount(*store);
     Client client(tree);
     check(client.read("/boot/notice") == "boot", "archive read");
+    check(client.read("/boot/z1063") == "v" && client.read("/boot/z1256") == "v",
+          "archive entry collided with a RAM slot or the missing sentinel");
+    const auto high = client.send(FileOp::list, "/boot", Status::ok, {}, 257);
+    check(equal(high.text, "z1256"), "high archive cursor");
     const auto item = client.send(FileOp::list, "/boot");
     check(!item.args[0] && item.args[1] == 4 && item.args[2] == 1 && equal(item.text, "notice"),
           "archive listing");
@@ -107,7 +113,7 @@ void paths() {
     client.send(FileOp::remove, "/tmp/x/a");
     client.send(FileOp::rmdir, "/tmp/x");
 
-    fs::FileSystem files(tree, image.archive);
+    fs::FileSystem files(tree, archive);
     auto request = message(FileOp::write);
     copy_string(request.text, fs::path_size, "/tmp/short");
     request.length = fs::payload + 1;
@@ -241,7 +247,7 @@ void validation() {
 } // namespace
 
 int main() try {
-    check(image.archive.valid(sizeof(image)), "invalid archive fixture");
+    check(archive.valid(), "invalid archive fixture");
     paths();
     capacity();
     replacement();

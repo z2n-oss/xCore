@@ -1,7 +1,7 @@
 #include <xc/boot/protocol.hpp>
 #include "config.hpp"
 #include "manifest.hpp"
-#include <xc/boot/archive.hpp>
+#include "archive.hpp"
 #include <xc/elf/format.hpp>
 #include <algorithm>
 #include <cstring>
@@ -29,43 +29,30 @@ Buffer read_file(const std::string &path) {
 }
 
 Buffer pack(int argc, char **argv) {
-    Buffer image(page_size);
-    boot::Archive archive{.magic = boot::Archive::signature, .count = 0, .entries = {}};
+    packing::Files files;
     for (int i = 3; i < argc; ++i) {
         const std::string arg(argv[i]);
         const auto split = arg.find('=');
-        const auto name = arg.substr(0, split);
-        if (split == std::string::npos || name.empty() ||
-            name.size() >= sizeof(boot::Entry::name) || archive.count == boot::Archive::capacity ||
-            name.find('/') != std::string::npos)
+        if (split == std::string::npos)
             throw std::runtime_error("bad boot entry " + arg);
-        for (u32 j = 0; j < archive.count; ++j)
-            if (name == archive.entries[j].name)
-                throw std::runtime_error("duplicate " + name);
-        auto bytes = read_file(arg.substr(split + 1));
-        auto &entry = archive.entries[archive.count++];
-        std::memcpy(entry.name, name.data(), name.size());
-        entry.offset = image.size();
-        entry.size = bytes.size();
-        image.insert(image.end(), bytes.begin(), bytes.end());
-        image.resize(align_up(image.size()));
+        const auto name = arg.substr(0, split);
+        if (!files.try_emplace(name, read_file(arg.substr(split + 1))).second)
+            throw std::runtime_error("duplicate " + name);
     }
-    if (!archive.valid(image.size()))
-        throw std::runtime_error("bad archive");
+    auto image = packing::encode(files);
+    const auto archive = boot::Archive::view({image.data(), image.size()});
     const auto config = archive.find(units::filename);
     if (config >= 0) {
-        const auto &entry = archive.entries[config];
         units::Manifest manifest;
-        if (!manifest.decode({image.data() + entry.offset, entry.size}))
+        if (!manifest.decode(archive.file(config)))
             throw std::runtime_error("invalid service records");
         if (const auto *error = units::check_policy(manifest, archive))
             throw std::runtime_error(error);
     }
-    std::memcpy(image.data(), &archive, sizeof(archive));
     return image;
 }
 
-// Host-side firmware media only. The kernel receives an XCAR byte range
+// Host-side firmware media only. The kernel receives an XCA2 byte range
 // after OVMF has finished all file I/O. No FAT code is linked into xCore.
 class Volume {
     static constexpr usize sector = 512;
@@ -228,7 +215,11 @@ int main(int argc, char **argv) try {
     efi::Config parsed;
     if (!parsed.parse({config.data(), config.size()}))
         throw std::runtime_error("invalid adapter config");
-    Volume(read_file(argv[3]), kernel, read_file(argv[5]), config).save(argv[2]);
+    const auto bytes = read_file(argv[5]);
+    const auto archive = boot::Archive::view({bytes.data(), bytes.size()});
+    if (!archive.valid() || archive.find(parsed.init) < 0)
+        throw std::runtime_error("invalid boot archive or missing initial image");
+    Volume(read_file(argv[3]), kernel, bytes, config).save(argv[2]);
     return 0;
 } catch (const std::exception &error) {
     std::cerr << "mkimage: " << error.what() << '\n';

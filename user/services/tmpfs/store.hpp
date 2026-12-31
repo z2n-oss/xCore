@@ -7,7 +7,7 @@ namespace services::fs {
 using namespace xc;
 
 inline constexpr unsigned root = 0, boot_directory = 1;
-inline constexpr unsigned capacity = 64, missing = capacity;
+inline constexpr unsigned capacity = 64, missing = ~0u;
 inline constexpr usize file_size = page_size;
 inline constexpr usize name_size = 32;
 

@@ -1,7 +1,7 @@
 #pragma once
 #include "guest.hpp"
 #include "../../tools/manifest.hpp"
-#include <xc/boot/archive.hpp>
+#include "../../tools/archive.hpp"
 #include <xc/elf/dynamic.hpp>
 #include <cstring>
 
@@ -10,26 +10,17 @@ class Fixtures {
     using Buffer = std::vector<xc::u8>;
     Buffer bytes_;
     xc::boot::Archive index_{};
+    packing::Files files_;
 
     template <class F> void add(std::string_view name, F change) {
-        const auto source = index_.find("dynamic");
-        require(source >= 0 && index_.count < index_.capacity,
-                "missing fixture program or capacity");
-        const auto file = index_.entries[source];
-        Buffer copy(bytes_.begin() + file.offset, bytes_.begin() + file.offset + file.size);
+        auto copy = files_.at("dynamic");
         xc::elf::Image image;
         xc::elf::Dynamic dynamic;
         require(image.parse_user({copy.data(), copy.size()}) && dynamic.parse(image),
                 "cannot inspect test program");
         change(copy, image, dynamic);
-        auto &record = index_.entries[index_.count++];
-        require(name.size() < sizeof(record.name), "fixture name too long");
-        record = {};
-        std::memcpy(record.name, name.data(), name.size());
-        record.offset = bytes_.size();
-        record.size = copy.size();
-        bytes_.insert(bytes_.end(), copy.begin(), copy.end());
-        bytes_.resize(xc::align_up(bytes_.size()));
+        require(files_.try_emplace(std::string(name), std::move(copy)).second,
+                "duplicate fixture image");
     }
 
     static void replace(Buffer &copy, const xc::u8 *at, const char *replacement) {
@@ -44,9 +35,8 @@ class Fixtures {
         using namespace xc::units;
         const auto slot = index_.find(filename);
         require(slot >= 0, "missing service manifest");
-        const auto &old = index_.entries[slot];
         Manifest manifest;
-        require(manifest.decode({bytes_.data() + old.offset, old.size}), "bad manifest");
+        require(manifest.decode(index_.file(slot)), "bad manifest");
         units_compiler::Source source;
         source.max_applications = manifest.header.max_applications;
         for (xc::u32 i = 0; i < manifest.header.count; ++i) {
@@ -107,24 +97,16 @@ stop_ms=30
         const auto bytes = units_compiler::compile(source);
         require(manifest.decode({bytes.data(), bytes.size()}) && !check_policy(manifest, index_),
                 "invalid test services");
-        // Repack in directory order. Each entry starts on its own page.
-        Buffer next(xc::page_size);
-        for (xc::u32 i = 0; i < index_.count; ++i) {
-            auto &record = index_.entries[i];
-            const auto *data = bytes_.data() + record.offset;
-            if (i == xc::u32(slot)) {
-                data = bytes.data();
-                record.size = bytes.size();
-            }
-            record.offset = next.size();
-            next.insert(next.end(), data, data + record.size);
-            next.resize(xc::align_up(next.size()));
-        }
-        bytes_.swap(next);
+        files_.at(filename) = bytes;
     }
 
     void loader_workloads() {
         using xc::elf::Tag;
+        // Place every production image beyond byte-sized IDs. Empty
+        // entries grow the directory without inflating payload storage.
+        for (unsigned i = 0; i < 257; ++i)
+            require(files_.try_emplace("0-boundary-" + std::to_string(i)).second,
+                    "duplicate boundary fixture");
         add("short-elf", [](Buffer &copy, const auto &, const auto &) {
             copy.resize(sizeof(xc::elf::Header) - 1);
         });
@@ -165,13 +147,13 @@ stop_ms=30
 
     void read_archive(const Config &config) {
         std::ifstream input(config.dir / "boot.xar", std::ios::binary | std::ios::ate);
-        require(input && input.tellg() >= std::streamoff(sizeof(index_)),
+        require(input && input.tellg() >= std::streamoff(sizeof(xc::boot::Archive::Header)),
                 "cannot read boot archive");
         bytes_.resize(size_t(input.tellg()));
         input.seekg(0);
         input.read(reinterpret_cast<char *>(bytes_.data()), bytes_.size());
-        std::memcpy(&index_, bytes_.data(), sizeof(index_));
-        require(input && index_.valid(bytes_.size()), "invalid boot archive");
+        index_ = xc::boot::Archive::view({bytes_.data(), bytes_.size()});
+        require(input && index_.valid(), "invalid boot archive");
     }
 
   public:
@@ -179,21 +161,27 @@ stop_ms=30
         read_archive(config);
         const auto i = index_.find(name);
         require(i >= 0, "missing reference file");
-        const auto &file = index_.entries[i];
-        return {reinterpret_cast<const char *>(bytes_.data() + file.offset), size_t(file.size)};
+        const auto file = index_.file(i);
+        return {reinterpret_cast<const char *>(file.data), file.size};
     }
 
     void build(const Config &config) {
         read_archive(config);
         // Only the test volume receives these variants. Production boot
         // artifacts and all original files remain unchanged.
+        files_.clear();
+        for (xc::u32 i = 0; i < index_.count(); ++i) {
+            const auto item = index_.entry(i);
+            files_.try_emplace(item.name, item.bytes.data, item.bytes.data + item.bytes.size);
+        }
         if (config.mode == "services")
             service_workloads();
         else
             loader_workloads();
 
-        require(index_.valid(bytes_.size()), "invalid test fixture archive");
-        std::memcpy(bytes_.data(), &index_, sizeof(index_));
+        bytes_ = packing::encode(files_);
+        files_.clear();
+        index_ = xc::boot::Archive::view({bytes_.data(), bytes_.size()});
         std::ofstream file(config.path(".xar"), std::ios::binary);
         file.write(reinterpret_cast<const char *>(bytes_.data()), bytes_.size());
         file.close();

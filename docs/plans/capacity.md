@@ -137,6 +137,8 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.5 high memory** XCBP major 2 moves the normalized, sorted inventory out of the fixed header. Host contracts covered 641 shuffled padded records, invalid layouts and high ranges. The 5 GiB KVM boot installed a supervisor root at 0x1bffff000, reported 1,296,085 free pages and passed demand-zero, sparse VM and fork tests. The volume and self-contained EFI suites passed. The preceding [84-boot allocator study](../benchmarks/coordination/capacity/README.md#physical-frame-bands) shows higher dense p99 in every pair. Keep this open alongside the IPC and lifetime losses.
 
+**P0.5 boot directory** XCA2 validates one sorted directory. A host repack added 4,097 names. A host model using real ELF data covered 260 loaded modules, cyclic dependencies and allocation and seal rollback. Placing the scratch file index first touched one page instead of two for three modules at 42, 305 and 4,139 entries. Dense chains through 260 modules touched the same page counts. The model measures host residency only. The loader-only KVM archive placed 257 extra entries before the programs. Boot, runtime, service and tmpfs contracts passed, as did KVM loader, EFI, volume, RAM and service recovery. The supervisor driver preserved all 50 seed-one checksums. Analyzer diagnostics prompted an explicit nonzero benchmark precondition and element construction in service storage. Targeted clang-tidy passed. Repeat the full project check after the CPU migration.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -145,4 +147,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes growing the boot directory and dynamic loader graph, then removing the CPU cap.
+Next work includes variable CPU statistics, userspace storage and explicit multiword affinity. The writable tmpfs and shared-page policy still need their own capacity work.

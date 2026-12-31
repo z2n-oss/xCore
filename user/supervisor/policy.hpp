@@ -64,7 +64,8 @@ class Policy {
         if (image < 0)
             return std::unexpected(Status::missing);
         // Check the resolved name so /boot/serial has the same policy as serial.
-        if (reserved(archive.entries[image].name))
+        const auto entry = archive.entry(image);
+        if (!entry.name || reserved(entry.name))
             return std::unexpected(Status::denied);
         return u32(image);
     }

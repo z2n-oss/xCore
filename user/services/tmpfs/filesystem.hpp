@@ -3,7 +3,7 @@
 #include <xc/boot/archive.hpp>
 
 namespace services::fs {
-static_assert(sizeof(boot::Entry::name) == name_size && boot::Archive::capacity <= missing);
+static_assert(sizeof(boot::Entry::name) == name_size);
 
 class FileSystem {
     Tree &tree_;
@@ -25,10 +25,8 @@ class FileSystem {
     unsigned child(unsigned parent, Name name) const {
         if (parent != boot_directory)
             return tree_.child(parent, name);
-        for (unsigned i = 0; i < archive_.count; ++i)
-            if (name.matches(archive_.entries[i].name))
-                return i;
-        return missing;
+        const auto index = archive_.find(name.data, name.size);
+        return index < 0 ? missing : unsigned(index);
     }
 
     bool directory(const Location &at) const {
@@ -65,11 +63,13 @@ class FileSystem {
         return at;
     }
 
-    View view(unsigned parent, unsigned id) const {
+    Result<View> view(unsigned parent, unsigned id) const {
         if (parent != boot_directory)
             return tree_.view(id);
-        const auto *name = archive_.entries[id].name;
-        return {{name, length(name)}, Type::file, archive_.file(id)};
+        const auto entry = archive_.entry(id);
+        if (!entry.name)
+            return std::unexpected(Status::bad_image);
+        return View{{entry.name, entry.length}, Type::file, entry.bytes};
     }
 
   public:
@@ -94,7 +94,7 @@ class FileSystem {
             return std::unexpected(Status::not_directory);
         unsigned id;
         if (at->index == boot_directory) {
-            if (cursor >= archive_.count)
+            if (cursor >= archive_.count())
                 return View{};
             id = cursor;
         } else {
@@ -103,7 +103,8 @@ class FileSystem {
                 return View{};
         }
         auto item = view(at->index, id);
-        item.next = id + 1;
+        if (item)
+            item->next = u64(id) + 1;
         return item;
     }
 
