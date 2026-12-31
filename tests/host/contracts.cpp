@@ -1,7 +1,7 @@
-#include <xc/boot.hpp>
+#include <xc/boot/protocol.hpp>
 #include <xc/detail/bytes.hpp>
-#include <xc/archive.hpp>
-#include <xc/elf.hpp>
+#include <xc/boot/archive.hpp>
+#include <xc/elf/format.hpp>
 #include "config.hpp"
 #include <cstdio>
 #include <cstdlib>

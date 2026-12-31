@@ -74,21 +74,27 @@ def check_links(errors: list[str]) -> int:
     return count
 
 
-def check_kernel() -> None:
-    # Treat each private header as the first include in a fresh translation unit.
-    subprocess.run([
+def compile_headers() -> None:
+    # Give each header its own translation unit and its target's search paths.
+    common = [
         "clang++", "--target=x86_64-unknown-none-elf", "-std=c++26", "-ffreestanding",
-        "-fno-exceptions", "-fno-rtti", "-mgeneral-regs-only", "-mcmodel=kernel",
-        "-mno-red-zone", "-Iinclude", "-Ikernel", "-include", "xc/freestanding.hpp",
-        "-Wall", "-Wextra", "-Werror", "-Wno-pragma-once-outside-header",
-        "-x", "c++", "-fsyntax-only", *sorted((ROOT / "kernel").rglob("*.hpp"))
-    ], cwd=ROOT, check=True)
+        "-fno-exceptions", "-fno-rtti", "-mno-red-zone", "-Iinclude",
+        "-include", "xc/freestanding.hpp", "-Wall", "-Wextra", "-Werror",
+        "-x", "c++-header", "-fsyntax-only",
+    ]
+    for tree, flags in [
+        ("kernel", ["-Ikernel", "-mgeneral-regs-only", "-mcmodel=kernel"]),
+        ("user", ["-Iuser"]),
+        ("include", []),
+    ]:
+        paths = sorted((ROOT / tree).rglob("*.hpp"))
+        subprocess.run([*common, *flags, *paths], cwd=ROOT, check=True)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compile", action="store_true",
-                        help="also check each kernel header alone with freestanding Clang")
+                        help="also check each guest header alone with freestanding Clang")
     errors = []
     args = parser.parse_args()
     headers = check_headers(errors)
@@ -96,7 +102,7 @@ def main() -> int:
     for message in errors:
         print(message, file=sys.stderr)
     if args.compile:
-        check_kernel()
+        compile_headers()
     print(f"Checked {headers} headers and {links} local links, {len(errors)} errors")
     return int(bool(errors))
 

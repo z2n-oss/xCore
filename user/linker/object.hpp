@@ -1,8 +1,8 @@
 #pragma once
-#include <xc/image.hpp>
-#include <xc/link.hpp>
+#include <xc/elf/image.hpp>
+#include <xc/elf/link.hpp>
 #include <xc/objects.hpp>
-#include <xc/symbols.hpp>
+#include <xc/elf/symbols.hpp>
 
 namespace linker {
 using namespace xc;

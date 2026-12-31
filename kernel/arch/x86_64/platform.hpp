@@ -1,6 +1,6 @@
 #pragma once
 #include <xc/base.hpp>
-#include <xc/boot.hpp>
+#include <xc/boot/protocol.hpp>
 
 namespace kernel::arch {
 using namespace xc;

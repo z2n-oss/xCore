@@ -78,7 +78,7 @@ local and preserve raw control images independently of the working tree.
   Boot with optional units unavailable. Inspect and start them from the
   console, check replacement, file access and orderly shutdown on both
   accelerators. Preserve manifest validation and authority checks.
-- [ ] **U2.** Move user programs, runtime, host contracts and benchmark data
+- [x] **U2.** Move user programs, runtime, host contracts and benchmark data
   into purpose-specific directories. Update xmake, links and verification
   commands. Compare archive contents and run tests before changing clients.
 - [ ] **U3.** Replace `protocol.hpp` with scoped operations, minimal wire
@@ -198,7 +198,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | K6 | Across 1,092 pinned KVM boots, retained 16 cached private checks. [Results and trade-offs](../benchmarks/stabilization/README.md#private-wait-probes) include rejected compilation and polling variants. Both kernel binaries, volume and archive reproduced the selected build. KVM and TCG passed 18/18 each. The five host models passed ASan, UBSan, leak and TSan checks with IPC repeated five times. The 4,511 files in artifacts/benchmarks/stabilization/k6.sha256 verified. |
 | U1 | Serial and shell form the recovery console. A cold boot with no optional daemons retained three processes and zero memory regions. The same shell observed probe exit codes 1 and 2, started both services and completed the probe. Backing survived replacement with no handle growth. KVM and TCG passed 18/18 each. Both serial and supervision models passed TSan and ASan, UBSan and leak checks. |
 | U2 programs | Grouped user programs by role, split host and QEMU tests and moved 51 datasets by domain. A CRT basename change affected the ELF symbol table. Keeping its original name restored byte identity of both boot images, the kernel, archive and manifest. KVM passed 18/18 after each build. |
+| U2 | Boot and ELF formats now have separate public directories. A full rebuild reproduced both images, kernel, archive and manifest. KVM and TCG passed 18/18 each. All 84 headers compiled independently, all 291 links resolved and xmake lint passed 143 files. |
 
 ## Agent handoff
 
-Group public boot and ELF headers, recheck the graph and compare a fresh build with U1. Keep protocol changes separate.
+Start U3 by separating numeric wire contracts and startup grants from clients. Then narrow client APIs and check that the shell builds without any private service headers.

@@ -3,7 +3,7 @@
 ## Scope
 
 XCBP is a one-way handoff to a freestanding x86-64 kernel. The wire layout
-is [defined and size-checked in C++](../../include/xc/boot.hpp). It contains
+is [defined and size-checked in C++](../../include/xc/boot/protocol.hpp). It contains
 little-endian integers with natural alignment. No firmware types, callbacks
 or C++ ownership conventions cross this boundary.
 
@@ -48,7 +48,7 @@ allocating memory. A loader is trusted to supply the mappings, backing memory
 and correct classification of reserved pages. Validation cannot establish
 these facts from a pointer alone.
 
-The [archive](../../include/xc/archive.hpp) starts with the four bytes XCAR,
+The [archive](../../include/xc/boot/archive.hpp) starts with the four bytes XCAR,
 a u32 count and up to 64 records. A record has a 32-byte terminated name,
 u64 byte offset and u64 file length. Contents start on separate 4 KiB
 boundaries after the header. The offset is relative to the archive.

@@ -1,8 +1,8 @@
-#include <xc/boot.hpp>
+#include <xc/boot/protocol.hpp>
 #include "config.hpp"
 #include "manifest.hpp"
-#include <xc/archive.hpp>
-#include <xc/elf.hpp>
+#include <xc/boot/archive.hpp>
+#include <xc/elf/format.hpp>
 #include <algorithm>
 #include <cstring>
 #include <filesystem>

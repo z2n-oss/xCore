@@ -5,7 +5,7 @@
 #include "ipc/port.hpp"
 #include "ipc/route.hpp"
 #include "sched/scheduler.hpp"
-#include <xc/archive.hpp>
+#include <xc/boot/archive.hpp>
 #include <xc/memory.hpp>
 #include "diag/trace.hpp"
 #include "loader.hpp"

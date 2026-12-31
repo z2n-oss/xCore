@@ -20,8 +20,8 @@ You can also run one case, for example `xmake test system/volume`.
 For a source move, run `python3 scripts/check_layout.py --compile`.
 The optional host check follows literal includes across kernel, user and
 shared headers, reports cycles and dependencies on private implementations,
-and checks local Markdown file links. The flag also checks each kernel
-header in isolation with freestanding Clang.
+and checks local Markdown file links. The flag compiles each kernel, user
+and public header in isolation with its freestanding Clang search paths.
 
 | Test | What it checks |
 | --- | --- |

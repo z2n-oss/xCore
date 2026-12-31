@@ -1,9 +1,9 @@
 #include "process.hpp"
-#include <xc/archive.hpp>
-#include <xc/elf.hpp>
+#include <xc/boot/archive.hpp>
+#include <xc/elf/format.hpp>
 #include "loader.hpp"
-#include <xc/dynamic.hpp>
-#include <xc/image.hpp>
+#include <xc/elf/dynamic.hpp>
+#include <xc/elf/image.hpp>
 
 namespace kernel {
 using namespace xc::abi;

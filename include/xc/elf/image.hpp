@@ -1,6 +1,6 @@
 #pragma once
 #include <xc/abi.hpp>
-#include <xc/elf.hpp>
+#include <xc/elf/format.hpp>
 
 namespace xc::elf {
 constexpr Access segment_access(const Segment &segment) {

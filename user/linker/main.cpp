@@ -1,6 +1,6 @@
 #include "object.hpp"
 #include "../protocol.hpp"
-#include <xc/archive.hpp>
+#include <xc/boot/archive.hpp>
 #include <new>
 
 namespace linker {

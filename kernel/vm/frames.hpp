@@ -1,7 +1,7 @@
 #pragma once
 #include "sync.hpp"
 #include "arch/x86_64/platform.hpp"
-#include <xc/boot.hpp>
+#include <xc/boot/protocol.hpp>
 #include <xc/ownership.hpp>
 #include <new>
 #include <type_traits>

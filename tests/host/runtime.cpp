@@ -1,8 +1,8 @@
-#include <xc/archive.hpp>
-#include <xc/image.hpp>
-#include <xc/link.hpp>
+#include <xc/boot/archive.hpp>
+#include <xc/elf/image.hpp>
+#include <xc/elf/link.hpp>
 #include <xc/pager.hpp>
-#include <xc/symbols.hpp>
+#include <xc/elf/symbols.hpp>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>

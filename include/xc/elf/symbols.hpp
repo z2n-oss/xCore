@@ -1,5 +1,5 @@
 #pragma once
-#include <xc/dynamic.hpp>
+#include <xc/elf/dynamic.hpp>
 #include <xc/text.hpp>
 
 namespace xc::elf {

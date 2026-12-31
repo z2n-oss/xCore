@@ -1,5 +1,5 @@
 #include "heap_lock.hpp"
-#include <xc/link.hpp>
+#include <xc/elf/link.hpp>
 #include <xc/memory.hpp>
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>

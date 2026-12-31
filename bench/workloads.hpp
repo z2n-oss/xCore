@@ -1,7 +1,7 @@
 #pragma once
 #include "../kernel/index/ranges.hpp"
 #include "../kernel/diag/trace.hpp"
-#include <xc/archive.hpp>
+#include <xc/boot/archive.hpp>
 #include <algorithm>
 #include <array>
 #include <fstream>

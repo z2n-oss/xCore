@@ -1,7 +1,7 @@
 #include "config.hpp"
 #include "efi.hpp"
-#include <xc/boot.hpp>
-#include <xc/elf.hpp>
+#include <xc/boot/protocol.hpp>
+#include <xc/elf/format.hpp>
 #include <xc/memory.hpp>
 #include <xc/ownership.hpp>
 

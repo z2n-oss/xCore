@@ -1,8 +1,8 @@
 #pragma once
 #include "guest.hpp"
 #include "../../tools/manifest.hpp"
-#include <xc/archive.hpp>
-#include <xc/dynamic.hpp>
+#include <xc/boot/archive.hpp>
+#include <xc/elf/dynamic.hpp>
 #include <cstring>
 
 namespace checks {

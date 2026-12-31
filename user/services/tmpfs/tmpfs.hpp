@@ -1,6 +1,6 @@
 #pragma once
 #include "protocol.hpp"
-#include <xc/archive.hpp>
+#include <xc/boot/archive.hpp>
 
 namespace services::fs {
 inline constexpr usize path_size = 64;

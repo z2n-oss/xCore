@@ -1,5 +1,5 @@
 #pragma once
-#include <xc/elf.hpp>
+#include <xc/elf/format.hpp>
 
 namespace xc::elf {
 enum class Tag : u64 {

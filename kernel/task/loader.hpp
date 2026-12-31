@@ -1,6 +1,6 @@
 #pragma once
 #include <xc/abi.hpp>
-#include <xc/boot.hpp>
+#include <xc/boot/protocol.hpp>
 #include <xc/result.hpp>
 
 namespace kernel {
