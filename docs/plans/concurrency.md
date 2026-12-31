@@ -163,6 +163,12 @@ stop, slot reuse, real blocked wakes and unrelated IPC.
    revalidating the pinned owner. Measure interference and ordered fallback
    on the same boot archive before selecting the final protocol.
 
+The [native thread context plan](thread-context.md) runs in parallel
+with C2 and C3. Isolate FS writes and complete switch costs before
+selecting an instruction policy. Change the CRT and thread storage
+independently before C7, then validate heap and executor lifetimes
+over the selected TCB in C7 and C8.
+
 ### Kernel follow-through
 
 - [ ] **C4. Endpoint and IPC.** Establish explicit ownership of listener

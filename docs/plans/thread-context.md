@@ -1,0 +1,59 @@
+# Native thread context
+
+## Contract
+
+The CRT owns the thread control block (TCB), the module template and the
+lifetime of initialized C++ objects. The target is [source compatibility](libc.md).
+The kernel sees an opaque user thread pointer and saves architectural
+state at ownership transfers. It must never dereference the TCB, assume
+a TLS offset or know whether a thread uses a heap or executor. Retain
+the compiler's negative TLS offsets and the self pointer at FS:0. Keep
+GS for CPU-local kernel entry. Keep the user ABI private.
+
+## Sequence and acceptance
+
+- [ ] **T1 during C2, live registers.** Separate a no-competitor yield,
+  removal of the second FS cache and reuse of live registers after a
+  short poll. Prove continuity before suppressing a restore. Always
+  publish complete state before another CPU can take it. Validate
+  sentinel GPRs, x87, MXCSR, XMM, FS and TLS across mandatory waits,
+  migration, preemption, fork, stop and slot reuse. Watch shared wake
+  retries and tail latency alongside throughput.
+- [ ] **T2 alongside the scheduling experiments, hardware cost.** Compare
+  unchanged and changed pointers through equal pairs of syscalls. Read
+  FS:0 at the midpoint and again after restoring the real pointer, with
+  no compiler TLS access between. Compare WRMSR against a correctly
+  managed FSGSBASE candidate on capable KVM CPUs. Keep a CPUID-masked
+  control. An enabled [FSGSBASE instruction set](https://docs.kernel.org/arch/x86/x86_64/fsgs.html)
+  lets user code change both bases. Account for the user GS value held
+  in IA32_KERNEL_GS_BASE by [SWAPGS](https://intel.github.io/SDM/instruction/SWAPGS.html),
+  including a switch from idle, fork, and migration. Check the actual
+  user FS when cloning or inspecting a live thread. Reject a local
+  instruction win if the complete switch or trust contract regresses.
+- [ ] **T3 before C7, native TCB.** Compare out-of-line access, an
+  inlined self-pointer load and constant-offset Clang `__seg_fs` loads.
+  Keep the SQ and CQ addresses in one user-owned place. Require offsets
+  derived from C++ layout, static assertions and disassembly of installed
+  clients. Separate the raw kernel getter from the inline user view.
+  Check startup, teardown, dynamic TLS, fork and C++ destructors. Measure
+  views, empty polls, queued and direct IPC, and real service calls.
+- [ ] **T4 before C7, lifetime.** Compare independent mappings with a
+  combined reservation of stack and opaque user storage, first-touch cost
+  and the number of required pointer writes. Preserve stack guards, module
+  alignment, zeroed TLS BSS and sparse commitment. Test failed creation,
+  partial construction, exit without user teardown, join, process stop
+  and fork while siblings run. Count faults, bytes, mappings and released
+  pages. Require repeated create/run/join cycles to return to baseline.
+- [ ] **C7 and C8 integration.** Prefer ordinary `thread_local` bindings
+  for a local allocator, [executor](coroutines.md) and future `errno`.
+  Allocate no extension table or reserved per-thread arenas merely for
+  future consumers. Register destructors only for live objects. Clear
+  inherited worker bindings after fork. Retest cancellation, exhaustion
+  and cross-thread free before extending the TCB.
+
+Use the [paired KVM method](concurrency.md#performance-acceptance).
+Measure one variable per comparison, with identical guest workloads
+and CPU placement. Report per-call distributions separately from tight
+loops, switch batches and end-to-end IPC or lifecycle rates. Keep layout
+controls when a result varies by boot. Archive both selected and rejected
+candidates, their inputs, and any unresolved losses.

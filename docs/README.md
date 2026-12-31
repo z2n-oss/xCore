@@ -17,6 +17,7 @@
 - [Kernel benchmarks](benchmarks/README.md) compare candidate indexes and explain trace replay.
 - [Performance baselines](benchmarks/baselines.md) track the strongest measurements across stages and how to investigate regressions.
 - [Architecture decisions](adrs/README.md) explain the design choices and trade-offs.
+- [Thread context experiments](plans/thread-context.md) cover live register reuse, hardware costs, the native TCB and thread lifetime.
 - [Native libc roadmap](plans/libc.md) tracks C and POSIX source compatibility.
 - [Architecture stabilization plan](plans/stabilization.md) describes module boundaries, ownership and the verification sequence.
 - [Coordination experiments](plans/concurrency.md) track the next changes to CPU ownership and concurrent services.
