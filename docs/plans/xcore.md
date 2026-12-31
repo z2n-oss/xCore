@@ -130,9 +130,10 @@ results at each layer.
 | Control paths | Full KVM suite and TCG SMP passed. The driver confirmed a peer had I/O access before dropping the lease. The peer faulted on the next read with vector 13 and the replacement reached running state on KVM 2, 4, 8 and TCG 8. |
 | Capability baseline recovery | Preserved the original patch, comparison runs, transcripts, binaries and raw samples under `artifacts/benchmarks/capbase-7b8ea7c/` before rebuilding. Verified all 66 entries in `SHA256SUMS`. The 108 timed observations match the 12 serial transcripts and all six resource counts returned to their warmed values. |
 | Capability workloads | Both KVM and TCG passed all 18 release checks on the recovered patch. The volume, standalone EFI and SMP transcripts include the two new workloads. The first lint run also identified four possible null accesses in the existing scheduler. |
+| Local handoff invariants | Made the mandatory FIFO dequeue explicit and cleared the saved thread on departure. Repeated both full release suites (18/18 each). `xmake lint` passed all 122 entries. |
 
 ## Agent handoff
 
-Verify the recovered workloads on both boot paths. Compare pinned builds for independent
+Compare pinned builds for independent
 memory handles and cross-CPU grants, including saturation, cancellation and resource return.
 Keep raw benchmark artifacts outside the build directory. The normalized CSVs belong in Git.

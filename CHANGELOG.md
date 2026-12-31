@@ -67,6 +67,8 @@
 
 ### Fixed
 
+- CPU-local handoffs check for the required runnable slot. The scheduler retires its saved thread pointer when releasing the assignment.
+
 - Serial lines can span arbitrary message boundaries without losing the tail of a long report.
 
 - Conditional ticket acquisition checks both counters atomically across wrap. Blocking-only allocator locks retain a single-store release.

@@ -42,6 +42,13 @@ struct alignas(64) Cpu {
         const auto slot = ready.take();
         return slot == max_threads ? nullptr : &threads[slot];
     }
+
+    Thread &take_ready(unsigned index) {
+        auto *thread = take(index);
+        if (!thread)
+            panic("missing local handoff");
+        return *thread;
+    }
 };
 
 constinit Cpu cpus[arch::max_cpus]{};
@@ -627,7 +634,7 @@ static Return after_block(unsigned index, bool replaced, bool poll) {
             return {nullptr, nullptr, false, collect_wakes(), poll};
         }
     }
-    auto *next = local.take(index);
+    auto *next = &local.take_ready(index);
     local.current = next;
     increment(local.switches);
     const auto wakes = collect_wakes();
@@ -936,9 +943,9 @@ static Return transition(arch::Frame *frame) {
     // Complete migration only after saving the live register file. Reap
     // can drop scheduler state, so recheck the caller after each batch.
     for (;;) {
-        if (local.current && (p->life != Life::running || current->phase != Phase::scheduled ||
-                              (balance && (current->affinity & placement.idle())) ||
-                              !(current->affinity & (1ull << index)))) {
+        if (current && (p->life != Life::running || current->phase != Phase::scheduled ||
+                        (balance && (current->affinity & placement.idle())) ||
+                        !(current->affinity & (1ull << index)))) {
             local.current = nullptr;
             unassign(*current, *p, index);
             if (p->life == Life::stopping) {
@@ -951,19 +958,22 @@ static Return transition(arch::Frame *frame) {
                 if (current->phase == Phase::scheduled)
                     assign(*current, index);
             }
+            // This CPU has relinquished the slot. Reconsidering the
+            // queue can now recycle it before the next iteration.
+            current = nullptr;
         }
         if (!local.changes.pending())
             break;
         // Never retain an unassigned root or its guard while reaping
         // another process, which can allow a slot to be recycled.
         deactivate(local, index);
-        if (!local.current)
+        if (!current)
             memory.reset();
         reconsider_ready(index, state);
     }
 
     local.admit();
-    if (local.current) {
+    if (current) {
         if (!rotating || !local.ready.count()) {
             const auto wakes = collect_wakes();
             state.reset();
@@ -1023,10 +1033,11 @@ static Return await_post(unsigned index) {
         increment(local.hits);
     }
     if (!local.changes.pending()) {
-        auto next = dispatch(local.take(index), index);
-        if (local.active == &next.selected->process->space.residents()) {
+        auto &thread = local.take_ready(index);
+        auto next = dispatch(&thread, index);
+        if (local.active == &thread.process->space.residents()) {
             increment(local.root_reuses);
-            restore_thread(*next.selected, index, true);
+            restore_thread(thread, index, true);
             return {next.frame, nullptr, false, next.wakes};
         }
         deactivate(local, index);
