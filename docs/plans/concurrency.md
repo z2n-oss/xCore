@@ -174,7 +174,11 @@ drift. Use the exact same guest workload for C2.
   entries. Compare contention under same-thread and cross-thread frees,
   affinity changes, bursts, fragmentation and idle reuse. Check fork
   with active siblings, error unwinding, TLS teardown and page return.
-- [ ] **C8. Runtime and service concurrency.** Compare bounded in-flight
+- [ ] **C8. Runtime and service concurrency.** Build a [native C++26
+  coroutine runtime](coroutines.md) over the existing per-thread rings.
+  Migrate selected clients, foreground control and service continuations.
+  Preserve explicit business state and the direct batch API.
+  Compare bounded in-flight
   requests and worker or owner models for serial, tmpfs and supervision.
   Remove avoidable synchronous round trips. Group reads and writes without
   changing file publication or error semantics. Check responsiveness of

@@ -20,6 +20,7 @@
 - [libc roadmap](plans/libc.md) tracks prerequisites for a POSIX-facing runtime.
 - [Architecture stabilization plan](plans/stabilization.md) describes module boundaries, ownership and the verification sequence.
 - [Coordination experiments](plans/concurrency.md) track the next changes to CPU ownership and concurrent services.
+- [User coroutine plan](plans/coroutines.md) defines how C++ tasks own frames, tickets and cancellation on one thread.
 
 ## Project maintenance
 
