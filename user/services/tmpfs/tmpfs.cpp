@@ -1,3 +1,5 @@
+#include "client/lifecycle.hpp"
+#include "protocol/fault.hpp"
 #include "services/service_loop.hpp"
 #include "tmpfs.hpp"
 #include <xc/objects.hpp>
@@ -5,7 +7,7 @@
 using namespace services;
 
 int app_main(const abi::Startup &self) {
-    auto memory = Mapping::map(service(storage), true);
+    auto memory = Mapping::map(service(Slot::storage), true);
     if (!memory || !self.archive)
         return 1;
     const auto &archive = *reinterpret_cast<const boot::Archive *>(self.archive);
@@ -22,7 +24,7 @@ int app_main(const abi::Startup &self) {
         if (e.kind != Kind::request)
             return 1;
         UniqueHandle attached(e.memory);
-        if (Op(e.message.op) == Op::crash && e.badge == control)
+        if (FaultOp(e.message.op) == FaultOp::crash && e.badge == u32(Badge::control))
             __builtin_trap();
         Message out{};
         auto status = files.handle(e.message, out);

@@ -1,5 +1,6 @@
 #include "bench/measure.hpp"
-#include "protocol.hpp"
+#include "client/console.hpp"
+#include "protocol/echo.hpp"
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
 #include <new>
@@ -114,7 +115,7 @@ struct Channel {
     u64 base(u32 batch) const { return (u64(client) << 32) | (batch * width); }
 
     Message payload(u64 cookie, u32 sender) const {
-        auto m = message(Op::ping);
+        auto m = message(EchoOp::ping);
         m.args[0] = cookie;
         m.args[1] = ~cookie;
         m.args[2] = id;
@@ -179,7 +180,7 @@ struct Channel {
             }
         }
         if (status == Status::ok &&
-            (m.op != u32(Op::ping) || m.length || m.args[0] != cookie || m.args[1] != ~cookie ||
+            (m.op != u32(EchoOp::ping) || m.length || m.args[0] != cookie || m.args[1] != ~cookie ||
              m.args[2] != id || m.args[3] != (requests ? client : server)))
             return team.fail("payload");
         return true;

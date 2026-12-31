@@ -1,5 +1,5 @@
 #include "bench/measure.hpp"
-#include "protocol.hpp"
+#include "client/console.hpp"
 #include <xc/thread.hpp>
 
 namespace {

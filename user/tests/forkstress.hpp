@@ -1,5 +1,6 @@
 #pragma once
-#include "protocol.hpp"
+#include "client/console.hpp"
+#include "protocol/echo.hpp"
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
 #include <new>
@@ -57,10 +58,10 @@ static_assert(sizeof(Shared) <= page_size);
 bool ping() {
     EventLoop loop;
     Event result{};
-    auto message = services::message(Op::ping);
+    auto message = services::message(EchoOp::ping);
     const auto cookie = (u64(environment().pid) << 32) | thread_id();
     message.args[0] = cookie;
-    return loop.post(service(echo), cookie, message) == Status::ok &&
+    return loop.post(service(Slot::echo), cookie, message) == Status::ok &&
            loop.wait(result, timeout_ms) == Status::ok && result.kind == Kind::response &&
            result.cookie == cookie && result.status == Status::ok &&
            result.message.op == message.op && result.message.args[0] == cookie;

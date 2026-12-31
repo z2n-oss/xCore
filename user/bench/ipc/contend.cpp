@@ -1,5 +1,6 @@
 #include "bench/measure.hpp"
-#include "protocol.hpp"
+#include "client/console.hpp"
+#include "protocol/echo.hpp"
 #include <xc/thread.hpp>
 
 namespace {
@@ -123,10 +124,10 @@ struct Team {
 
 bool ping(Worker &self, EventLoop &loop, u32 batch) {
     auto &team = *self.team;
-    const auto port = service(echo);
+    const auto port = service(Slot::echo);
     const auto prefix = (u64(thread_id()) << 32) | (batch << 16);
     const auto deadline = clock_ms() + watchdog_ms;
-    auto ping = message(Op::ping);
+    auto ping = message(EchoOp::ping);
     ping.args[2] = batch;
     ping.args[3] = self.id;
     u32 pending = (1u << width) - 1;

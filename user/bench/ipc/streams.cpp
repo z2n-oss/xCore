@@ -1,5 +1,7 @@
 #include "bench/measure.hpp"
-#include "protocol.hpp"
+#include "client/console.hpp"
+#include "protocol/echo.hpp"
+#include "protocol/files.hpp"
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
 #include <new>
@@ -76,10 +78,10 @@ struct Shared {
 static_assert(sizeof(Shared) <= page_size);
 
 template <Slot target> bool batch(Shared &shared, EventLoop &loop, Handle port, u64 base) {
-    auto request = message(target == echo ? Op::ping : Op::stat);
+    auto request = target == Slot::echo ? message(EchoOp::ping) : message(FileOp::stat);
     for (u32 i = 0; i < width; ++i) {
         const auto cookie = base + i;
-        if constexpr (target == echo) {
+        if constexpr (target == Slot::echo) {
             request.args[0] = cookie;
             request.args[1] = ~cookie;
         } else {
@@ -107,7 +109,7 @@ template <Slot target> bool batch(Shared &shared, EventLoop &loop, Handle port, 
             return shared.fail("cookie");
         seen |= 1u << index;
         const auto &out = event.message;
-        if constexpr (target == echo) {
+        if constexpr (target == Slot::echo) {
             if (out.op != request.op || out.length || out.args[0] != event.cookie ||
                 out.args[1] != ~event.cookie)
                 return shared.fail("echo payload");
@@ -122,7 +124,7 @@ template <Slot target> bool batch(Shared &shared, EventLoop &loop, Handle port, 
 }
 
 template <Slot target> bool client(Shared &shared) {
-    constexpr u32 id = target == echo ? 0 : 1;
+    constexpr u32 id = target == Slot::echo ? 0 : 1;
     constexpr u32 mask = 1u << id;
     if (set_affinity(mask) != Status::ok || cpu() != id || affinity() != mask)
         return shared.fail("client affinity");
@@ -211,7 +213,7 @@ int app_main(const abi::Startup &) {
             }
             if (!*pid) {
                 reap.release();
-                const bool ok = i ? client<filesystem>(shared) : client<echo>(shared);
+                const bool ok = i ? client<Slot::filesystem>(shared) : client<Slot::echo>(shared);
                 return ok ? 0 : 1;
             }
             children[i] = *pid;

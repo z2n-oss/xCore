@@ -1,4 +1,6 @@
-#include "protocol.hpp"
+#include "client/console.hpp"
+#include "protocol/echo.hpp"
+#include "protocol/fault.hpp"
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
 #include <utility>
@@ -16,21 +18,22 @@ bool rights() {
         detail::invoke(abi::Call::stats, detail::address(&environment())) != i32(Status::fault) ||
         detail::invoke(abi::Call(0xfffe)) != i32(Status::unsupported))
         return false;
-    auto peer = inspect(service(terminal));
+    auto peer = inspect(service(Slot::terminal));
     if (!peer || peer->resource.kind != Object::port || peer->rights != Rights::send ||
         peer->resource.first || peer->resource.count || peer->badge || environment().authority ||
-        service(manager) || service(io_ports) || service(irq) ||
+        service(Slot::manager) || service(Slot::io_ports) || service(Slot::irq) ||
         inspect({}) != std::unexpected(Status::denied) ||
         inspect(Handle{0xffffffff}) != std::unexpected(Status::denied) ||
         claim({Object::interrupt, 4, 1}) != std::unexpected(Status::denied) ||
-        enable_io(service(terminal)) != Status::denied ||
-        acknowledge(service(terminal)) != Status::denied ||
-        detail::invoke(abi::Call::make_port, 1, service(terminal).value) != i32(Status::denied))
+        enable_io(service(Slot::terminal)) != Status::denied ||
+        acknowledge(service(Slot::terminal)) != Status::denied ||
+        detail::invoke(abi::Call::make_port, 1, service(Slot::terminal).value) !=
+            i32(Status::denied))
         return false;
-    const auto ping = message(Op::ping);
+    const auto ping = message(EchoOp::ping);
     if (request(Handle{0xffffff}, ping).status != Status::denied)
         return false;
-    if (request(service(terminal), message(Op::crash)).status != Status::denied)
+    if (request(service(Slot::terminal), message(FaultOp::crash)).status != Status::denied)
         return false;
     auto old = create_memory(1);
     if (!old)
@@ -45,13 +48,13 @@ bool rights() {
     if (!current || stale == current->get() || inspect(stale) != std::unexpected(Status::denied) ||
         Mapping::map(stale) != std::unexpected(Status::denied))
         return false;
-    auto m = message(Op::ping);
+    auto m = message(EchoOp::ping);
     m.length = abi::max_text + 1;
-    if (request(service(echo), m).status != Status::invalid)
+    if (request(service(Slot::echo), m).status != Status::invalid)
         return false;
-    if (request(service(echo), message(Op::duplicate)).status != Status::ok)
+    if (request(service(Slot::echo), message(EchoOp::duplicate)).status != Status::ok)
         return false;
-    auto result = request(service(echo), message(Op::last_duplicate));
+    auto result = request(service(Slot::echo), message(EchoOp::last_duplicate));
     return result.status == Status::ok && Status(result.message.args[0]) == Status::denied;
 }
 
@@ -68,18 +71,18 @@ bool rings() {
         return false;
     // A zero deadline submits work. Timing out the wait does not cancel
     // the accepted request or discard its completion credit.
-    if (loop.post(service(echo), 92, message(Op::ping)) != Status::ok ||
+    if (loop.post(service(Slot::echo), 92, message(EchoOp::ping)) != Status::ok ||
         loop.wait(e, 0) != Status::timeout || loop.wait(e, 2000) != Status::ok || e.cookie != 92 ||
         e.status != Status::ok)
         return false;
     for (unsigned round = 0; round < 8; ++round) {
-        auto ping = message(Op::ping);
+        auto ping = message(EchoOp::ping);
         for (u64 i = 0; i < abi::depth; ++i) {
             ping.args[0] = 1000 * round + i;
-            if (loop.post(service(echo), i, ping) != Status::ok)
+            if (loop.post(service(Slot::echo), i, ping) != Status::ok)
                 return false;
         }
-        if (loop.post(service(echo), 99, ping) != Status::busy || loop.flush() != Status::ok)
+        if (loop.post(service(Slot::echo), 99, ping) != Status::busy || loop.flush() != Status::ok)
             return false;
         u32 seen = 0;
         for (usize i = 0; i < abi::depth; ++i) {
@@ -118,7 +121,7 @@ bool rings() {
     const auto invalid = loop.flush();
     __atomic_store_n(&sq->consumed, consumed, __ATOMIC_RELEASE);
     return invalid == Status::invalid &&
-           request(service(echo), message(Op::ping)).status == Status::ok;
+           request(service(Slot::echo), message(EchoOp::ping)).status == Status::ok;
 }
 
 bool sharing() {
@@ -132,18 +135,19 @@ bool sharing() {
     if (data[0] || data[1023])
         return false;
     *data = 0x1122334455667788ull;
-    auto response = request(service(echo), message(Op::check_memory), memory->get(), Rights::read);
+    auto response =
+        request(service(Slot::echo), message(EchoOp::check_memory), memory->get(), Rights::read);
     if (response.status != Status::ok || response.message.args[0] != *data ||
         Status(response.message.args[1]) != Status::denied)
         return false;
-    auto write = message(Op::write_memory);
+    auto write = message(EchoOp::write_memory);
     write.args[0] = 42;
-    if (request(service(echo), write, memory->get(), Rights::read).status != Status::denied)
+    if (request(service(Slot::echo), write, memory->get(), Rights::read).status != Status::denied)
         return false;
     auto &word = *mapping->data<u32>();
     __atomic_store_n(&word, 0, __ATOMIC_RELEASE);
     EventLoop loop;
-    if (loop.post(service(echo), 77, write, memory->get(), Rights::read | Rights::write) !=
+    if (loop.post(service(Slot::echo), 77, write, memory->get(), Rights::read | Rights::write) !=
             Status::ok ||
         loop.flush() != Status::ok)
         return false;

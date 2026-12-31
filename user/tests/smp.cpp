@@ -1,4 +1,5 @@
-#include "protocol.hpp"
+#include "client/console.hpp"
+#include "protocol/echo.hpp"
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
 
@@ -36,9 +37,9 @@ struct Group {
 };
 
 bool communicate(unsigned seed) {
-    auto m = message(Op::ping);
+    auto m = message(EchoOp::ping);
     m.args[0] = seed;
-    auto response = request(service(echo), m);
+    auto response = request(service(Slot::echo), m);
     return response.status == Status::ok && response.message.args[0] == seed;
 }
 

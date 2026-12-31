@@ -1,5 +1,6 @@
 #include "measure.hpp"
-#include "protocol.hpp"
+#include "client/console.hpp"
+#include "protocol/echo.hpp"
 #include <xc/thread.hpp>
 
 namespace {
@@ -10,10 +11,10 @@ constexpr u64 window_ms = 250;
 
 bool batch(unsigned count) {
     EventLoop loop;
-    auto ping = message(Op::ping);
+    auto ping = message(EchoOp::ping);
     for (unsigned i = 0; i < count; ++i) {
         ping.args[0] = i;
-        if (loop.post(service(echo), i, ping) != Status::ok)
+        if (loop.post(service(Slot::echo), i, ping) != Status::ok)
             return false;
     }
     u32 seen = 0;

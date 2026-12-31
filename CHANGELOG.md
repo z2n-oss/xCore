@@ -70,6 +70,7 @@
 
 ### Changed
 
+- User services define separate typed wire operations. The recovery shell and loader depend on the public message layouts and startup slots without including service storage or driver internals.
 - The recovery shell needs only serial. Operators can start tmpfs and echo from a working console after a failed probe. Init allocates volatile storage on the first tmpfs launch and keeps it across service replacements.
 - A cached private address wait checks for the peer's store up to 16 times when the local run queue is empty. The pinned KVM trials include actual block counts.
 - Sources and benchmark data are grouped by subsystem. Host models and QEMU drivers have separate test directories. xmake preserves kernel link order and boot program names independently of their paths.

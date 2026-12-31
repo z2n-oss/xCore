@@ -144,8 +144,10 @@ receiver gets a new handle for each accepted request. Closing the source
 after submission leaves accepted grants alive. If a batch cannot be
 accepted together, each entry gets its usual result. The `ipc_grants`
 counter in `stats` counts handles delivered or queued through the local
-batch path. File and driver operations live in the
-[service protocol](../user/protocol.hpp).
+batch path. Each service has a [wire contract](../user/protocol/).
+The [client library](../user/client/) reads the grants assigned by init.
+The shell uses the same file messages as other clients and has no view
+of the private tmpfs tree.
 
 A process can call `create_channel()` and then `fork_process()`. The
 creator receives requests. Its child keeps a send-only handle. Closing the

@@ -166,8 +166,8 @@ class Supervisor {
 
     void control_unit(const Event &event) {
         const auto &m = event.message;
-        const auto op = Op(m.op);
-        if (op == Op::unit_status && !m.text[0]) {
+        const auto op = ManagerOp(m.op);
+        if (op == ManagerOp::unit_status && !m.text[0]) {
             describe_unit(event.token, u32(m.args[0]));
             return;
         }
@@ -177,7 +177,7 @@ class Supervisor {
             return;
         }
         const auto i = u32(index);
-        if (op == Op::unit_status) {
+        if (op == ManagerOp::unit_status) {
             describe_unit(event.token, i);
             return;
         }
@@ -186,10 +186,10 @@ class Supervisor {
             loop_.respond(event.token, Status::busy);
             return;
         }
-        if (op != Op::wait_replacement) {
-            const auto cmd = op == Op::unit_start  ? Command::start
-                             : op == Op::unit_stop ? Command::stop
-                                                   : Command::restart;
+        if (op != ManagerOp::wait_replacement) {
+            const auto cmd = op == ManagerOp::unit_start  ? Command::start
+                             : op == ManagerOp::unit_stop ? Command::stop
+                                                          : Command::restart;
             const auto status = services_.command(i, cmd, clock_ms());
             if (status != Status::ok) {
                 loop_.respond(event.token, status);
@@ -203,7 +203,7 @@ class Supervisor {
             }
         }
         pending = {event.token, clock_ms() + 15000,
-                   op == Op::wait_replacement ? u32(m.args[0]) : 0};
+                   op == ManagerOp::wait_replacement ? u32(m.args[0]) : 0};
     }
 
     void list_tasks(u64 token, u64 cursor) {
@@ -229,7 +229,8 @@ class Supervisor {
         UniqueHandle attachment(event.memory);
         auto &m = event.message;
         m.text[max_text - 1] = 0;
-        if (Op(m.op) == Op::ready && (event.badge == lifecycle || event.badge == control)) {
+        if (ManagerOp(m.op) == ManagerOp::ready &&
+            (event.badge == u32(Badge::lifecycle) || event.badge == u32(Badge::control))) {
             const auto *slot = child(event.source);
             auto status = !slot || slot->unit == application
                               ? Status::denied
@@ -240,13 +241,13 @@ class Supervisor {
                 policy_.publish(services_.unit(slot->unit), event.source, true);
             return;
         }
-        if (event.badge != control || event.source != services_.instance(shell_).pid ||
+        if (event.badge != u32(Badge::control) || event.source != services_.instance(shell_).pid ||
             services_.shutting_down()) {
             loop_.respond(event.token, Status::denied);
             return;
         }
-        switch (Op(m.op)) {
-        case Op::run: {
+        switch (ManagerOp(m.op)) {
+        case ManagerOp::run: {
             char *cursor = m.text;
             const auto index = archive_.find(word(cursor));
             if (index < 0 || reserved(archive_.entries[index].name)) {
@@ -264,10 +265,10 @@ class Supervisor {
             }
             return;
         }
-        case Op::list_tasks:
+        case ManagerOp::list_tasks:
             list_tasks(event.token, m.args[0]);
             return;
-        case Op::kill: {
+        case ManagerOp::kill: {
             auto *slot = child(u32(m.args[0]));
             const auto status = !slot || !slot->pid         ? Status::missing
                                 : slot->unit == application ? Policy::stop(slot->pid, true)
@@ -275,14 +276,14 @@ class Supervisor {
             loop_.respond(event.token, status);
             return;
         }
-        case Op::unit_status:
-        case Op::unit_start:
-        case Op::unit_stop:
-        case Op::unit_restart:
-        case Op::wait_replacement:
+        case ManagerOp::unit_status:
+        case ManagerOp::unit_start:
+        case ManagerOp::unit_stop:
+        case ManagerOp::unit_restart:
+        case ManagerOp::wait_replacement:
             control_unit(event);
             return;
-        case Op::shutdown:
+        case ManagerOp::shutdown:
             // Acknowledge the shell before service shutdown starts.
             if (reply(event.token) != Status::ok)
                 return;

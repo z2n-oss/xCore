@@ -1,5 +1,7 @@
 #include "service_loop.hpp"
-#include "protocol.hpp"
+#include "client/lifecycle.hpp"
+#include "protocol/echo.hpp"
+#include "protocol/fault.hpp"
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
 
@@ -19,11 +21,17 @@ int app_main(const abi::Startup &) {
         if (e.kind != Kind::request)
             return 1;
         UniqueHandle memory(e.memory);
-        switch (Op(e.message.op)) {
-        case Op::ping:
+        if (FaultOp(e.message.op) == FaultOp::crash) {
+            if (e.badge == u32(Badge::control))
+                __builtin_trap();
+            loop.respond(e.token, Status::denied);
+            continue;
+        }
+        switch (EchoOp(e.message.op)) {
+        case EchoOp::ping:
             loop.respond(e.token, Status::ok, e.message);
             break;
-        case Op::check_memory: {
+        case EchoOp::check_memory: {
             auto read = Mapping::map(memory.get());
             auto write = Mapping::map(memory.get(), true);
             if (!read || write != std::unexpected(Status::denied) ||
@@ -37,7 +45,7 @@ int app_main(const abi::Startup &) {
             loop.respond(e.token, Status::ok, response);
             break;
         }
-        case Op::write_memory: {
+        case EchoOp::write_memory: {
             auto region = Mapping::map(memory.get(), true);
             if (!region) {
                 loop.respond(e.token, region.error());
@@ -49,21 +57,16 @@ int app_main(const abi::Startup &) {
             loop.respond(e.token);
             break;
         }
-        case Op::duplicate:
+        case EchoOp::duplicate:
             if (reply(e.token) == Status::ok)
                 duplicate = reply(e.token);
             break;
-        case Op::last_duplicate: {
+        case EchoOp::last_duplicate: {
             Message response{};
             response.args[0] = u64(duplicate);
             loop.respond(e.token, Status::ok, response);
             break;
         }
-        case Op::crash:
-            if (e.badge == control)
-                __builtin_trap();
-            loop.respond(e.token, Status::denied);
-            break;
         default:
             loop.respond(e.token, Status::unsupported);
         }

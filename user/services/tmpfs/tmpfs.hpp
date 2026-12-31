@@ -1,10 +1,10 @@
 #pragma once
-#include "protocol.hpp"
+#include "protocol/files.hpp"
+#include <xc/memory.hpp>
+#include <xc/text.hpp>
 #include <xc/boot/archive.hpp>
 
 namespace services::fs {
-inline constexpr usize path_size = 64;
-inline constexpr usize payload = abi::max_text - path_size;
 inline constexpr usize file_size = 4096;
 inline constexpr unsigned capacity = 64;
 
@@ -51,7 +51,7 @@ struct Store {
     }
 };
 
-static_assert(sizeof(Store) <= tmpfs_pages * page_size);
+static_assert(sizeof(Store) <= backing_pages * page_size);
 
 class FileSystem {
     Store &store_;
@@ -152,9 +152,10 @@ class FileSystem {
     }
 
     Status update(unsigned parent, unsigned index, const char *name, const Message &m) {
-        const auto op = Op(m.op);
+        const auto op = FileOp(m.op);
         const bool create = index == missing;
-        if (op != Op::mkdir && op != Op::create && op != Op::write && op != Op::append)
+        if (op != FileOp::mkdir && op != FileOp::create && op != FileOp::write &&
+            op != FileOp::append)
             return Status::unsupported;
         if (m.length > payload)
             return Status::too_large;
@@ -168,20 +169,20 @@ class FileSystem {
             if (index == missing)
                 return Status::limit;
         } else {
-            if (op == Op::mkdir)
+            if (op == FileOp::mkdir)
                 return Status::conflict;
             if (directory(index))
                 return Status::is_directory;
-            if (op == Op::create)
+            if (op == FileOp::create)
                 return Status::ok;
         }
         auto &slot = store_.slots[index];
         auto &next = slot.stage();
         const auto &old = slot.current();
-        const auto prefix = !create && op == Op::append ? old.length : 0;
+        const auto prefix = !create && op == FileOp::append ? old.length : 0;
         if (prefix > file_size || m.length > file_size - prefix)
             return Status::too_large;
-        next.type = op == Op::mkdir ? Type::directory : Type::file;
+        next.type = op == FileOp::mkdir ? Type::directory : Type::file;
         next.parent = parent;
         copy_string(next.name, sizeof(next.name), name);
         next.length = prefix + m.length;
@@ -229,23 +230,23 @@ class FileSystem {
             if (!*name)
                 return Status::invalid;
         }
-        const auto op = Op(m.op);
-        if (op == Op::stat || op == Op::list || op == Op::read) {
+        const auto op = FileOp(m.op);
+        if (op == FileOp::stat || op == FileOp::list || op == FileOp::read) {
             if (index == missing)
                 return Status::missing;
-            if (op == Op::read)
+            if (op == FileOp::read)
                 return read(index, m.args[0], out);
-            if (op == Op::list)
+            if (op == FileOp::list)
                 return list(index, m.args[0], out);
             describe_entry(index, out);
             return Status::ok;
         }
         if (parent == boot_directory || index == boot_directory || !index)
             return Status::read_only;
-        if (op == Op::remove || op == Op::rmdir) {
+        if (op == FileOp::remove || op == FileOp::rmdir) {
             if (index == missing)
                 return Status::missing;
-            return remove(index, op == Op::rmdir);
+            return remove(index, op == FileOp::rmdir);
         }
         return update(parent, index, name, m);
     }

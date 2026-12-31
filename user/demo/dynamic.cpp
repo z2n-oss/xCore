@@ -1,4 +1,5 @@
-#include "protocol.hpp"
+#include "client/console.hpp"
+#include "protocol/echo.hpp"
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
 
@@ -37,7 +38,7 @@ i32 other_thread(void *) {
     if (own_tls != 12 || linked_call(1) != 65 || linked_call(1) != 67)
         return 1;
     own_tls = 20;
-    return request(service(echo), message(Op::ping)).status == Status::ok ? 0 : 2;
+    return request(service(Slot::echo), message(EchoOp::ping)).status == Status::ok ? 0 : 2;
 }
 } // namespace
 

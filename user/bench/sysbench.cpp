@@ -1,5 +1,6 @@
 #include "measure.hpp"
-#include "protocol.hpp"
+#include "client/console.hpp"
+#include "protocol/echo.hpp"
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
 
@@ -159,7 +160,7 @@ bool run() {
         !empty())
         return false;
 
-    const auto port = service(echo);
+    const auto port = service(Slot::echo);
     u64 attributes{}, range{};
     abi::Statistics stats{};
     if (!series.measure(

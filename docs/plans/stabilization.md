@@ -199,7 +199,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | U1 | Serial and shell form the recovery console. A cold boot with no optional daemons retained three processes and zero memory regions. The same shell observed probe exit codes 1 and 2, started both services and completed the probe. Backing survived replacement with no handle growth. KVM and TCG passed 18/18 each. Both serial and supervision models passed TSan and ASan, UBSan and leak checks. |
 | U2 programs | Grouped user programs by role, split host and QEMU tests and moved 51 datasets by domain. A CRT basename change affected the ELF symbol table. Keeping its original name restored byte identity of both boot images, the kernel, archive and manifest. KVM passed 18/18 after each build. |
 | U2 | Boot and ELF formats now have separate public directories. A full rebuild reproduced both images, kernel, archive and manifest. KVM and TCG passed 18/18 each. All 84 headers compiled independently, all 291 links resolved and xmake lint passed 143 files. |
+| U3 wire | Replaced the aggregate service header with explicit operation codes for each domain, scoped slots and badges, console I/O and lifecycle clients. The shell no longer includes tmpfs. KVM passed 18/18 and all 93 private and public headers compiled independently. |
 
 ## Agent handoff
 
-Start U3 by separating numeric wire contracts and startup grants from clients. Then narrow client APIs and check that the shell builds without any private service headers.
+Give role-based discovery one binding table. Extract file and management codecs from shell policy and verify service replacement before changing request identity.

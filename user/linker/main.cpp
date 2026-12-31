@@ -1,5 +1,8 @@
 #include "object.hpp"
-#include "../protocol.hpp"
+#include "../protocol/startup.hpp"
+#include "../protocol/terminal.hpp"
+#include <xc/events.hpp>
+#include <xc/memory.hpp>
 #include <xc/boot/archive.hpp>
 #include <new>
 
@@ -164,7 +167,7 @@ void report(Handle terminal, Rings rings, LoadError error) {
     text.append("ld-xcore: ").append(error.reason);
     if (*error.detail)
         text.append(" ").append(error.detail);
-    auto message = services::message(services::Op::print);
+    auto message = services::message(services::TerminalOp::print);
     message.length = text.size() + 1;
     memcpy(message.text, text.c_str(), text.size());
     message.text[text.size()] = '\n';
@@ -184,7 +187,8 @@ extern "C" [[noreturn]] void _start(const xc::abi::Startup *info, xc::abi::Submi
     auto &archive = *reinterpret_cast<const xc::boot::Archive *>(info->archive);
     auto context = linker::Loader(*info, archive).load();
     if (!context) {
-        linker::report(info->handles[services::terminal], {sq, cq}, context.error());
+        linker::report(info->handles[services::index(services::Slot::terminal)], {sq, cq},
+                       context.error());
         xc::exit_process(126);
     }
     using Entry = void (*)(const xc::abi::Startup *, xc::abi::Submissions *,

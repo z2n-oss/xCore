@@ -1,5 +1,6 @@
 #include "bench/measure.hpp"
-#include "protocol.hpp"
+#include "client/console.hpp"
+#include "protocol/echo.hpp"
 #include <xc/objects.hpp>
 #include <xc/ownership.hpp>
 #include <xc/thread.hpp>
@@ -127,11 +128,12 @@ bool worker(Team &team, u32 id, u32 cpus, u64 &elapsed) {
         auto copy = memory->snapshot();
         if (!copy)
             return team.fail(id, "snapshot");
-        auto ping = message(Op::ping);
+        auto ping = message(EchoOp::ping);
         const auto cookie = tag(id, round, 0);
         ping.args[0] = cookie;
         ping.args[1] = environment().pid;
-        if (loop.post(service(echo), cookie, ping) != Status::ok || loop.flush() != Status::ok)
+        if (loop.post(service(Slot::echo), cookie, ping) != Status::ok ||
+            loop.flush() != Status::ok)
             return team.fail(id, "submit");
 
         // Overlap the outstanding echo with writes to alternating views.

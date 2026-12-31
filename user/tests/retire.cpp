@@ -1,4 +1,5 @@
-#include "protocol.hpp"
+#include "client/console.hpp"
+#include "protocol/echo.hpp"
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
 
@@ -12,7 +13,7 @@ bool pin(u32 core) {
 }
 
 Message ping(u32 pid, u32 tid, u32 sequence) {
-    auto m = message(Op::ping);
+    auto m = message(EchoOp::ping);
     m.args[0] = (u64(tid) << 32) | sequence;
     m.args[1] = ~m.args[0];
     m.args[2] = pid;

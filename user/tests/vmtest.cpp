@@ -1,5 +1,5 @@
 #include "bench/measure.hpp"
-#include "protocol.hpp"
+#include "client/console.hpp"
 #include <xc/heap.hpp>
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>

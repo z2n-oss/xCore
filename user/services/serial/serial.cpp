@@ -1,4 +1,6 @@
-#include "protocol.hpp"
+#include "client/lifecycle.hpp"
+#include "protocol/terminal.hpp"
+#include "protocol/fault.hpp"
 #include "uart.hpp"
 #include "services/service_loop.hpp"
 #include <xc/objects.hpp>
@@ -111,9 +113,9 @@ class Console {
         }
         if (reply(token) != Status::ok)
             __builtin_trap();
-        UniqueHandle lease{service(io_ports)};
+        UniqueHandle lease{service(Slot::io_ports)};
         lease.reset();
-        if (enable_io(service(io_ports)) != Status::denied)
+        if (enable_io(service(Slot::io_ports)) != Status::denied)
             __builtin_trap();
         __atomic_store_n(&check.phase, 2, __ATOMIC_RELEASE);
         (void)peer.join();
@@ -122,20 +124,20 @@ class Console {
 
     void request(const Event &event) {
         UniqueHandle attached(event.memory);
-        const auto op = Op(event.message.op);
-        if (op == Op::print) {
+        const auto op = TerminalOp(event.message.op);
+        if (op == TerminalOp::print) {
             const auto status = output_.submit(event.token, event.message, clock_ms());
             if (status != Status::ok)
                 loop_.respond(event.token, status);
-        } else if (event.badge != control) {
+        } else if (event.badge != u32(Badge::control)) {
             loop_.respond(event.token, Status::denied);
-        } else if (op == Op::input) {
+        } else if (op == TerminalOp::input) {
             if (const auto previous = input_.replace(event.token))
                 loop_.respond(previous, Status::cancelled);
             read();
-        } else if (op == Op::revoke_io) {
+        } else if (FaultOp(event.message.op) == FaultOp::revoke_io) {
             revoke_io(event.token);
-        } else if (op == Op::crash) {
+        } else if (FaultOp(event.message.op) == FaultOp::crash) {
             __builtin_trap();
         } else {
             loop_.respond(event.token, Status::unsupported);
@@ -188,9 +190,9 @@ class Console {
 } // namespace
 
 int app_main(const abi::Startup &) {
-    const auto ports = inspect(service(io_ports));
+    const auto ports = inspect(service(Slot::io_ports));
     if (!ports || ports->resource.kind != Object::io_ports || ports->resource.count < 8 ||
-        ports->rights != Rights::use || enable_io(service(io_ports)) != Status::ok)
+        ports->rights != Rights::use || enable_io(service(Slot::io_ports)) != Status::ok)
         return 1;
-    return Console(ports->resource.first, service(irq)).run();
+    return Console(ports->resource.first, service(Slot::irq)).run();
 }

@@ -1,5 +1,8 @@
 #pragma once
-#include "../protocol.hpp"
+#include "protocol/startup.hpp"
+#include "protocol/manager.hpp"
+#include "protocol/files.hpp"
+#include <xc/memory.hpp>
 #include <xc/objects.hpp>
 #include <xc/units.hpp>
 #include <utility>
@@ -10,24 +13,24 @@ using namespace xc::units;
 using namespace xc::abi;
 
 class Policy {
-    UniqueHandle ports_[4]{};
+    UniqueHandle ports_[port_count]{};
     UniqueHandle storage_, io_, irq_;
 
     static u32 authority() { return environment().authority.value; }
 
     void clients(Launch &spec, bool privileged) const {
-        for (u32 i = privileged ? manager : terminal; i <= echo; ++i)
-            spec.grants[i] = {ports_[i].get(), Rights::send, privileged ? control : 0u};
+        for (u32 i = privileged ? index(Slot::manager) : index(Slot::terminal); i < port_count; ++i)
+            spec.grants[i] = {ports_[i].get(), Rights::send, privileged ? u32(Badge::control) : 0u};
     }
 
     Handle listener(Profile profile) const {
         switch (profile) {
         case Profile::terminal:
-            return ports_[terminal].get();
+            return ports_[index(Slot::terminal)].get();
         case Profile::filesystem:
-            return ports_[filesystem].get();
+            return ports_[index(Slot::filesystem)].get();
         case Profile::echo:
-            return ports_[echo].get();
+            return ports_[index(Slot::echo)].get();
         default:
             return {};
         }
@@ -42,16 +45,16 @@ class Policy {
             return false;
         // Build a complete policy before committing any ownership. The bound
         // manager port is acquired last, once every other operation succeeded.
-        UniqueHandle created[4];
-        for (u32 i = echo + 1; i-- > manager;) {
-            auto result = create_port(i == manager);
+        UniqueHandle created[port_count];
+        for (u32 i = port_count; i-- > 0;) {
+            auto result = create_port(i == index(Slot::manager));
             if (!result)
                 return false;
             created[i] = std::move(*result);
         }
         io_ = std::move(*io);
         irq_ = std::move(*line);
-        for (u32 i = manager; i <= echo; ++i)
+        for (u32 i = 0; i < port_count; ++i)
             ports_[i] = std::move(created[i]);
         return true;
     }
@@ -64,23 +67,24 @@ class Policy {
         const auto role = unit ? profile(unit->name) : Profile::regular;
         spec.listen = listener(role);
         if (unit && unit->type == Type::daemon)
-            spec.grants[manager] = {ports_[manager].get(), Rights::send, lifecycle};
+            spec.grants[index(Slot::manager)] = {ports_[index(Slot::manager)].get(), Rights::send,
+                                                 u32(Badge::lifecycle)};
         switch (role) {
         case Profile::terminal:
-            spec.grants[io_ports] = {io_.get(), Rights::use, 0};
-            spec.grants[irq] = {irq_.get(), Rights::use, 0};
+            spec.grants[index(Slot::io_ports)] = {io_.get(), Rights::use, 0};
+            spec.grants[index(Slot::irq)] = {irq_.get(), Rights::use, 0};
             break;
         case Profile::filesystem:
             // Allocation failure belongs to this launch. Once allocated,
             // init keeps the backing even when an instance exits.
             if (!storage_) {
-                auto store = create_memory(tmpfs_pages);
+                auto store = create_memory(fs::backing_pages);
                 if (!store)
                     return i32(store.error());
                 storage_ = std::move(*store);
             }
             spec.archive = environment().authority;
-            spec.grants[storage] = {storage_.get(), Rights::read | Rights::write, 0};
+            spec.grants[index(Slot::storage)] = {storage_.get(), Rights::read | Rights::write, 0};
             break;
         case Profile::echo:
             break;

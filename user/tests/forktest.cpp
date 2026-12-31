@@ -1,4 +1,5 @@
-#include "protocol.hpp"
+#include "client/console.hpp"
+#include "protocol/echo.hpp"
 #include "forkstress.hpp"
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
@@ -12,7 +13,7 @@ alignas(64) constinit thread_local volatile u64 local = 19;
 
 bool incomplete() {
     EventLoop loop;
-    if (loop.post(service(echo), 44, message(Op::ping)) != Status::ok ||
+    if (loop.post(service(Slot::echo), 44, message(EchoOp::ping)) != Status::ok ||
         fork_process() != std::unexpected(Status::busy))
         return false;
     Event event;
@@ -58,7 +59,7 @@ bool isolated() {
             exit_process(12);
         *alias->data<volatile u64>() = environment().pid;
         if (*s != environment().pid ||
-            request(service(echo), message(Op::ping)).status != Status::ok)
+            request(service(Slot::echo), message(EchoOp::ping)).status != Status::ok)
             exit_process(13);
         exit_process(42);
     }
@@ -70,7 +71,7 @@ bool isolated() {
            global == 456 && local == 71 && stack == 202 && before.cow_copies < after.cow_copies &&
            before.forks + 1 == after.forks && before.processes == after.processes &&
            before.threads == after.threads && before.handles == after.handles &&
-           request(service(echo), message(Op::ping)).status == Status::ok;
+           request(service(Slot::echo), message(EchoOp::ping)).status == Status::ok;
 }
 
 bool late_wait() {

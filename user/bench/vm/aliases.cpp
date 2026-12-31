@@ -1,5 +1,6 @@
 #include "bench/measure.hpp"
-#include "protocol.hpp"
+#include "client/console.hpp"
+#include "protocol/files.hpp"
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
 #include <new>
@@ -20,7 +21,7 @@ struct Group {
 };
 
 constexpr Group groups[]{{"tiny", 3 * pairs, 0},
-                         {"direct", 64, tmpfs_pages},
+                         {"direct", 64, fs::backing_pages},
                          {"radix", 64, 2 * 512 * 512},
                          {"sparse", 208, 1ull << 33}};
 constexpr u32 group_count = sizeof(groups) / sizeof(Group);

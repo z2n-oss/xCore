@@ -1,4 +1,4 @@
-#include "protocol.hpp"
+#include "client/console.hpp"
 #include "bench/measure.hpp"
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>

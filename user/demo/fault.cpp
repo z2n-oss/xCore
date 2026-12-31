@@ -1,6 +1,7 @@
-#include "protocol.hpp"
+#include <xc/syscall.hpp>
+#include <xc/text.hpp>
 
-using namespace services;
+using namespace xc;
 
 int app_main(const abi::Startup &startup) {
     if (equal(startup.args, "io")) {
