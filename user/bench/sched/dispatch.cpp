@@ -4,12 +4,13 @@
 
 namespace {
 using namespace services;
-constexpr u32 rounds = 1024, moves = 32, unbound = 128;
+constexpr u32 rounds = 1024, trips = 256, moves = 32, unbound = 128;
 constexpr u32 capacity = 2 * abi::max_cpus;
 constexpr u64 watchdog_ms = 10000;
 alignas(64) u64 samples[rounds * capacity];
 constinit thread_local volatile u64 marker{};
 
+enum class Scenario : u8 { alternate, move, transfer };
 struct Team;
 
 struct alignas(64) Worker {
@@ -26,7 +27,14 @@ struct alignas(64) Pair {
 struct Team {
     static constexpr u32 stop = 1u << 31;
     u32 cpus;
-    bool move;
+    Scenario scenario;
+
+    bool moving() const { return scenario == Scenario::move; }
+
+    bool timing_transfers() const { return scenario == Scenario::transfer; }
+
+    u32 iterations() const { return moving() ? moves : timing_transfers() ? trips : rounds; }
+
     Pair pairs[abi::max_cpus]{};
     u32 arrived{}, released{};
     const char *error{};
@@ -70,7 +78,7 @@ struct Team {
         }
         if (!wait(arrived, target))
             return false;
-        if (!move) {
+        if (!moving()) {
             const auto stamp = benchmark::timestamp();
             if (phase == 1)
                 start = stamp;
@@ -168,6 +176,33 @@ bool migrate(Worker &worker, u32 tid) {
     return true;
 }
 
+// Both timestamps belong to the same guest CPU. Exercise a full
+// handoff in each direction, including a check of the running CPU
+// independent of the read-only ring header.
+bool transfer(Worker &worker, u32 tid) {
+    auto &team = *worker.team;
+    const auto home = worker.index / 2, next = (home + 1) % team.cpus;
+    auto *times = samples + worker.index * trips;
+    const auto move_to = [](u32 target) {
+        const auto mask = 1ull << target;
+        return set_affinity(mask) == Status::ok && cpu() == target && affinity() == mask &&
+               xc::detail::invoke(abi::Call::core) == target;
+    };
+    for (u32 i = 0; i < trips; ++i) {
+        const auto tag = (u64(tid) << 32) | i;
+        marker = tag;
+        const auto start = benchmark::timestamp();
+        if (team.stopped() || !move_to(next) || marker != tag || !move_to(home))
+            return team.fail("round trip");
+        const auto end = benchmark::timestamp();
+        if (end <= start || marker != tag || thread_id() != tid)
+            return team.fail("round trip state");
+        times[i] = end - start;
+        ++worker.completed;
+    }
+    return true;
+}
+
 i32 run(void *argument) {
     auto &worker = *static_cast<Worker *>(argument);
     auto &team = *worker.team;
@@ -180,8 +215,10 @@ i32 run(void *argument) {
     }
     if (!team.meet(worker.index, 1))
         return 1;
-    const auto ok = team.move ? migrate(worker, tid) : alternate(worker, tid);
-    return ok && team.meet(worker.index, team.move ? 3 : 2) ? 0 : 1;
+    const auto ok = team.moving()             ? migrate(worker, tid)
+                    : team.timing_transfers() ? transfer(worker, tid)
+                                              : alternate(worker, tid);
+    return ok && team.meet(worker.index, team.moving() ? 3 : 2) ? 0 : 1;
 }
 
 // Begin with a single busy CPU. Widen the workers' masks while they
@@ -252,21 +289,25 @@ bool exercise(Team &team) {
     u32 completed = 0, calls = 0;
     for (u32 i = 0; i < count; ++i) {
         const auto &w = workers[i];
-        if (w.completed != (team.move ? moves : rounds) ||
-            (team.move ? w.yields != unbound : w.yields < rounds))
+        if (w.completed != (team.iterations()) ||
+            (team.moving() ? w.yields != unbound : !team.timing_transfers() && w.yields < rounds))
             return team.fail("starvation");
         completed += w.completed;
         calls += w.yields;
     }
     Text<240> out;
-    out.append(team.move ? "DISPATCH MOVE PASS cpus=" : "DISPATCH PASS cpus=")
+    out.append(team.moving()             ? "DISPATCH MOVE PASS cpus="
+               : team.timing_transfers() ? "TRANSFER PASS cpus="
+                                         : "DISPATCH PASS cpus=")
         .decimal(team.cpus)
         .append(" workers=")
         .decimal(count)
         .append(" rounds=")
-        .decimal(team.move ? moves : rounds);
-    if (team.move) {
+        .decimal(team.iterations());
+    if (team.moving()) {
         out.append(" migrations=").decimal(completed).append(" unbound=").decimal(calls);
+    } else if (team.timing_transfers()) {
+        out.append(" migrations=").decimal(2 * completed);
     } else {
         u32 handoffs = 0;
         for (u32 i = 0; i < team.cpus; ++i) {
@@ -275,14 +316,16 @@ bool exercise(Team &team) {
                 return team.fail("final turn");
             handoffs += turn - 1;
         }
-        const auto rank = benchmark::percentiles(samples, completed);
         out.append(" completed=")
             .decimal(completed)
             .append(" handoffs=")
             .decimal(handoffs)
             .append(" yields=")
-            .decimal(calls)
-            .append(" p50=")
+            .decimal(calls);
+    }
+    if (!team.moving()) {
+        const auto rank = benchmark::percentiles(samples, completed);
+        out.append(" p50=")
             .decimal(rank.p50)
             .append(" p95=")
             .decimal(rank.p95)
@@ -299,15 +342,18 @@ bool exercise(Team &team) {
 int app_main(const abi::Startup &startup) {
     const auto cpus = statistics().cpus;
     const auto original = affinity();
-    Team team{cpus, equal(startup.args, "move")};
+    const auto scenario = equal(startup.args, "move")       ? Scenario::move
+                          : equal(startup.args, "transfer") ? Scenario::transfer
+                                                            : Scenario::alternate;
+    Team team{cpus, scenario};
     if (!original || cpus < 2 || cpus > abi::max_cpus || set_affinity(1) != Status::ok) {
         line("DISPATCH FAIL stage=setup");
         return 1;
     }
     ScopeExit restore{[&] { (void)set_affinity(original); }};
-    if (!team.move)
+    if (!team.moving())
         memset(samples, 0, sizeof(samples));
-    if ((!team.move || spread(team)) && exercise(team))
+    if ((!team.moving() || spread(team)) && exercise(team))
         return 0;
     line(Text<96>{}.append("DISPATCH FAIL stage=").append(team.error).c_str());
     return 1;

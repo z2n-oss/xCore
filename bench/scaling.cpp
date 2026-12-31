@@ -65,6 +65,7 @@ int main(int argc, char **argv) try {
     const Scenario scenarios[] = {
         {"threadlife", "sysbench threadlife", "THREADLIFE", threadlife_fields},
         {"thread_remote", "sysbench thread_remote", "THREADLIFE", threadlife_fields},
+        {"lifegroup", "lifegroup", "LIFEGROUP", lifegroup_fields},
         {"solo", "interference solo", "INTERFERENCE", interference_fields},
         {"interference", "interference", "INTERFERENCE", interference_fields},
         {"fanin", "channels fanin", "FANIN", "rpc_per_gtsc,p50,p95,p99"},
@@ -95,6 +96,7 @@ int main(int argc, char **argv) try {
         {"tls", "tls", "TLS", tls_fields.c_str()},
         {"base", "sysbench base", "BASE",
          "same_p50,same_p95,same_p99,changed_p50,changed_p95,changed_p99,same_tsc"},
+        {"transfer", "dispatch transfer", "TRANSFER", "p50,p95,p99"},
         {"dispatch", "dispatch", "DISPATCH", "p50,p95,p99"},
         {"shoot", "vmparallel shoot", "SHOOT", "p50,p95,p99"}};
     const auto *scenario = std::ranges::find(scenarios, workload, &Scenario::name);
@@ -121,6 +123,10 @@ int main(int argc, char **argv) try {
         std::cout << config.accelerator << ',' << cpus << ',' << i + 1 << ',' << samples[i] << ',';
         if (workload == "threadlife" || workload == "thread_remote") {
             emit(threadlife_sample(text, cpus, workload == "thread_remote"));
+            continue;
+        }
+        if (workload == "lifegroup") {
+            emit(lifegroup_sample(text, cpus));
             continue;
         }
         if (workload == "solo" || workload == "interference") {
@@ -211,6 +217,10 @@ int main(int argc, char **argv) try {
         }
         if (workload == "contend") {
             emit(contention_sample(text, cpus));
+            continue;
+        }
+        if (workload == "transfer") {
+            emit(transfer_sample(text, cpus));
             continue;
         }
         if (workload == "dispatch" || workload == "shoot") {

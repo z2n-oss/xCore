@@ -168,6 +168,16 @@ inline auto deadline_sample(std::string_view text, uint64_t cpus) {
     return delays;
 }
 
+inline auto transfer_sample(std::string_view text, uint64_t cpus) {
+    require(field(text, "workers=") == 2 * cpus && field(text, "rounds=") == 256 &&
+                field(text, "migrations=") == cpus * 1024,
+            "incomplete affinity round trips");
+    std::array times{field(text, "p50="), field(text, "p95="), field(text, "p99=")};
+    require(times[0] && times[0] <= times[1] && times[1] <= times[2] && field(text, "elapsed_tsc="),
+            "unordered affinity round trips");
+    return times;
+}
+
 inline auto dispatch_sample(std::string_view text, uint64_t cpus, bool shootdown) {
     if (shootdown)
         require(field(text, "samples=") == 256 && field(text, "ranges=") == 20 &&

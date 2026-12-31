@@ -67,6 +67,22 @@ def drain_rows(prefix, cpus, acquired):
     return rows
 
 
+def lifegroup_runs(serial, cpus, runs):
+    # Timing CSVs omit the warmup. Lock profiles contain no guest measurements.
+    lines = [line for line in serial.splitlines() if line.startswith("LIFEGROUP PASS ")]
+    require(2 <= cpus <= 8 and len(lines) == runs, "missing concurrent lifetime run")
+    for line in lines:
+        row = {key: int(value) for key, value in re.findall(r"\b(\w+)=(\d+)\b", line)}
+        require(row["cpus"] == cpus and row["rounds"] == 256 and
+                row["completed"] == cpus * 256 and 0 < row["min_progress"] <= 256,
+                "incomplete concurrent lifetimes")
+        elapsed = row["elapsed_tsc"]
+        require(0 < row["p50"] <= row["p95"] <= row["p99"] <= row["max_tsc"] <=
+                row["slowest_tsc"] <= elapsed and
+                row["lifetimes_per_gtsc"] == row["completed"] * 10**9 // elapsed,
+                "invalid concurrent lifetime metrics")
+
+
 def verify(path):
     round_id, workload, driver, cpus = path.stem.split("-")
     with path.open(newline="") as stream:
@@ -78,6 +94,8 @@ def verify(path):
     log = path.parent / "checks" / (path.stem + "-kvm")
     serial = Path(str(log) + ".serial.txt").read_text(errors="replace")
     require("Shutting down xCore" in serial, "missing shutdown")
+    if workload == "lifegroup":
+        lifegroup_runs(serial, int(cpus), 10 if driver == "scaling" else 3)
     drains = []
     if driver == "scaling":
         require(columns[2:4] == ["iteration", "elapsed_tsc"], "invalid timing header")

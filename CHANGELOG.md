@@ -4,6 +4,7 @@
 
 ### Added
 
+- `lifegroup` times concurrent creation and retirement in one process per CPU. `dispatch transfer` checks TLS and placement on every leg of a timed migration.
 - Scheduler diagnostics count additional process scopes covered by an ordered operation. Analysis tools can still read the original per-CPU drain report.
 - `sysbench base` checks actual FS changes against unchanged pointers. `sysbench threadlife` and `sysbench thread_remote` measure creation, first user entry and join. `tls` isolates user access to the thread pointer and rings.
 - A [KVM baseline ledger](docs/benchmarks/baselines.md) compares each workload, topology and metric with both the prior stage and earlier best measurements.

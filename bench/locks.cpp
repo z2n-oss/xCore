@@ -72,6 +72,11 @@ int main(int argc, char **argv) try {
                 std::stoul(config.cpus), workload == "thread_remote");
             continue;
         }
+        if (workload == "lifegroup") {
+            lifegroup_sample(guest.expect("lifegroup", "LIFEGROUP PASS cpus=" + config.cpus),
+                             std::stoul(config.cpus));
+            continue;
+        }
         if (workload == "solo" || workload == "interference") {
             const auto churn = workload == "interference";
             const auto command = churn ? "interference" : "interference solo";
@@ -134,6 +139,11 @@ int main(int argc, char **argv) try {
         if (workload == "retire") {
             contains(guest.expect("retire", "RETIRE PASS cpus=" + config.cpus),
                      "rounds=12 joins=12 stops=12 replies=144");
+            continue;
+        }
+        if (workload == "transfer") {
+            transfer_sample(guest.expect("dispatch transfer", "TRANSFER PASS cpus=" + config.cpus),
+                            std::stoul(config.cpus));
             continue;
         }
         if (workload == "streams" || workload == "dispatch") {

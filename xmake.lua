@@ -265,6 +265,7 @@ target_end()
 
 program("bench/ipc/interference", "pie")
 program("bench/tls", "pie")
+program("bench/sched/lifegroup", "pie")
 
 target("services")
     set_default(false)

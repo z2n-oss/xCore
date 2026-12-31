@@ -86,6 +86,12 @@ busy on two CPUs and checks timer preemption.
 
 ## Reading the performance numbers
 
+For thread and TLS changes, set `XCORE_WORKLOAD=lifegroup` or
+`XCORE_WORKLOAD=transfer` when running the scaling or lock driver.
+[Measurement boundaries](benchmarks/coordination/lifetime.md) describe
+how to separate first entry, local rotation, cross-CPU migration and
+parallel join costs. Keep lock instrumentation out of latency runs.
+
 Run the following on a quiet KVM host to collect three samples.
 
 ```sh

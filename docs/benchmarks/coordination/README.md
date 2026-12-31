@@ -2,6 +2,8 @@
 
 For the integrated design and comparisons of process sets, shared
 waits and IPC routing see [separating unrelated processes](scopes.md).
+For thread creation, migration and reclamation see
+[measuring parallel lifetimes](lifetime.md).
 
 ## Measuring unrelated interference
 

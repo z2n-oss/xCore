@@ -36,4 +36,27 @@ inline auto threadlife_sample(std::string_view text, uint64_t cpus, bool remote)
                 "thread phase longer than lifetime");
     return values;
 }
+
+inline constexpr auto lifegroup_fields =
+    "rounds,completed,min_progress,slowest_tsc,lifetimes_per_gtsc,p50,p95,p99,max_tsc";
+
+inline auto lifegroup_sample(std::string_view text, uint64_t cpus) {
+    const auto rounds = field(text, " rounds=");
+    const auto completed = field(text, " completed=");
+    const auto least = field(text, " min_progress=");
+    const auto elapsed = field(text, " elapsed_tsc=");
+    const auto slowest = field(text, " slowest_tsc=");
+    const auto rate = field(text, " lifetimes_per_gtsc=");
+    require(cpus >= 2 && cpus <= 8 && field(text, " cpus=") == cpus && rounds == 256 &&
+                completed == cpus * rounds && least && least <= rounds && elapsed &&
+                rate == completed * 1000000000ull / elapsed,
+            "incomplete concurrent thread lifetimes");
+    const auto lo = field(text, " p50=");
+    const auto mid = field(text, " p95=");
+    const auto hi = field(text, " p99=");
+    const auto worst = field(text, " max_tsc=");
+    require(lo && lo <= mid && mid <= hi && hi <= worst && worst <= slowest && slowest <= elapsed,
+            "unordered concurrent thread latency");
+    return std::array{rounds, completed, least, slowest, rate, lo, mid, hi, worst};
+}
 } // namespace checks

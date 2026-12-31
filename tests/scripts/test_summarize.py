@@ -1,7 +1,7 @@
 import struct
 import unittest
 
-from scripts.summarize import DRAIN_FIELDS, drain_rows
+from scripts.summarize import DRAIN_FIELDS, drain_rows, lifegroup_runs
 
 
 def report(*rows):
@@ -49,3 +49,21 @@ class ClosureReport(unittest.TestCase):
                 drain_rows(report(row, (0,) * 8), 2, 1)
         with self.assertRaises(ValueError):
             drain_rows(report((0,) * 8), 1, 0)
+
+
+class ConcurrentLifetimes(unittest.TestCase):
+    sample = ("LIFEGROUP PASS cpus=2 rounds=256 completed=512 min_progress=231 "
+              "elapsed_tsc=1000000 slowest_tsc=999999 lifetimes_per_gtsc=512000 "
+              "p50=3100 p95=4100 p99=6900 max_tsc=9100\n")
+
+    def test_timing_and_profile(self):
+        for runs in (10, 3):
+            lifegroup_runs(self.sample * runs, 2, runs)
+            with self.assertRaises(ValueError):
+                lifegroup_runs(self.sample * (runs - 1), 2, runs)
+
+    def test_bad_warmup(self):
+        for old, new in [("completed=512", "completed=511"), ("min_progress=231", "min_progress=0"),
+                         ("p95=4100", "p95=7400"), ("gtsc=512000", "gtsc=512001")]:
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                lifegroup_runs(self.sample.replace(old, new) + self.sample * 9, 2, 10)
