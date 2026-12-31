@@ -17,6 +17,12 @@ explicit setting fails if KVM is unavailable. Use `XCORE_ACCEL=tcg xmake test`
 for the software fallback when hardware acceleration is unavailable.
 You can also run one case, for example `xmake test system/volume`.
 
+For a source move, run `python3 scripts/check_layout.py --compile`.
+The optional host check follows literal includes across kernel, user and
+shared headers, reports cycles and dependencies on private implementations,
+and checks local Markdown file links. The flag also checks each kernel
+header in isolation with freestanding Clang.
+
 | Test | What it checks |
 | --- | --- |
 | `contracts/boot` | XCBP records, the boot archive and adapter configuration |

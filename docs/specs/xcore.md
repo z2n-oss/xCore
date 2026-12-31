@@ -12,7 +12,8 @@ Leave room for future POSIX support without assuming the Linux ABI.
 Build the system in C++26 and assembly with Clang/LLVM and xmake. Target
 x86-64 on a QEMU q35 machine with UEFI firmware. The full interaction must work
 over the serial port without a display or hardware virtualization.
-Use xmake Lua, C++26 and assembly throughout the build, packaging and tests.
+Keep xmake in charge of the build graph, packaging and test targets. Host
+scripts can use Python or Bash for validation, experiments and analysis.
 Deliver a bootable image, commands to run and test it, and English documentation.
 Build both the [FAT32 firmware volume and the single-file EFI application](boot.md#single-file-boot).
 Graphics, networking, hardware deployment and persistent storage are deferred.

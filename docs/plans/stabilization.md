@@ -23,6 +23,9 @@ root. Place a private helper with its only consumer. Directory depth should
 follow a real boundary. Avoid mirror hierarchies, forwarding headers, global
 include directories for private implementations and a second build system.
 Keep executable names and archive order independent of source paths.
+Keep targets, toolchains, dependencies, packaging and the run/test hooks
+in xmake. Use standalone Python or Bash for repeatable host checks and
+multi-image comparisons. Keep the normal offline build independent of them.
 
 | Area | Owns | Permitted dependencies |
 | --- | --- | --- |
@@ -163,7 +166,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | K1 | Moved 25 kernel files. A recursive glob changed section placement. Explicit xmake source order restored byte identity for the production and lock kernels, boot archive, volume and standalone EFI. Rebuilt all three kernels, passed 18/18 KVM checks and verified 246 local links. |
 | K2 headers | Removed the aggregate header. All 42 kernel headers compiled alone with the target flags. The 64-header kernel and xc graph had no cycle. KVM passed 18/18. The loadable bytes matched the control with llvm-objcopy. The ELF symbol string table differed. |
 | K2 | Separated the process endpoint and device state. The target layout remains 5,376 bytes per process and 1,744 per thread. Compiled 43 kernel headers alone, with zero cycles across 65 project headers. Release KVM and TCG passed 18/18 each. IPC, ownership and local scheduling passed TSan, ASan, UBSan and leak checks. IPC passed six TSan runs and four more with the added endpoint reset assertion. |
+| Host checks | After K2, xmake lint passed all 122 entries. The optional Python layout check passed on 75 headers and 251 links. A temporary fixture confirmed detection of a cycle and direct and transitive dependencies on private owners. |
 
 ## Agent handoff
 
-K3 will isolate CPU ownership and switching. Recheck diagnostics after the new module boundaries. The control image remains under the capability archive.
+K3 will make remote publication explicit, keep the CPU array private and move address-space activation and register restoration behind one return contract. Use the layout check for each extraction.
