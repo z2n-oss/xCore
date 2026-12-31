@@ -1,6 +1,8 @@
 #include "arch/x86_64/platform.hpp"
 #include "sync.hpp"
 #include "task/limits.hpp"
+#include "task/wait.hpp"
+#include "sched/clock.hpp"
 #include "../kernel/index/deadlines.hpp"
 #include "../kernel/index/local.hpp"
 #include "../kernel/index/parking.hpp"
@@ -194,6 +196,14 @@ void signals() {
 }
 
 void deadlines() {
+    using kernel::Phase;
+    using kernel::sched::expires_at;
+    static_assert(expires_at(9, 0) == 9 && expires_at(9, 1) == 10);
+    static_assert(expires_at(1, xc::forever) == xc::forever);
+    static_assert(expires_at(xc::forever - 8, 7) == xc::forever - 1);
+    static_assert(expires_at(xc::forever - 8, 8) == xc::forever);
+    static_assert(expires_at(xc::forever - 8, 9) == xc::forever);
+    kernel::WaitState state[slots];
     Deadlines<slots> timers[cpus];
     for (unsigned round = 0; round < 8 * cpus; ++round) {
         auto &old = timers[round % cpus];
@@ -203,14 +213,22 @@ void deadlines() {
         // destination can already have armed, cancelled or replaced a wait.
         for (unsigned slot = 0; slot < slots; ++slot) {
             old.set(slot, now);
+            state[slot].publish(Phase::event, round % cpus);
+            state[slot] = Phase::scheduled;
             next.set(slot, now + 1);
-            if (slot % 3 == 0)
+            state[slot].publish(Phase::word, (round + 1) % cpus, slot);
+            if (slot % 3 == 0) {
                 next.erase(slot);
-            if (slot % 3 == 1)
+                state[slot] = Phase::unused;
+            }
+            if (slot % 3 == 1) {
                 next.set(slot, now + 2);
+                state[slot].publish(Phase::sleep, (round + 1) % cpus);
+            }
         }
         for (unsigned slot = 0; slot < slots; ++slot) {
             require(old.expired(now) == slot, "stale leaf order");
+            require(!state[slot].read().armed_on(round % cpus), "stale owner after migration");
             old.erase(slot);
             require(next.contains(slot) == (slot % 3 != 0), "cross-CPU timer cancellation");
         }
@@ -218,11 +236,21 @@ void deadlines() {
         for (unsigned delay = 1; delay <= 2; ++delay) {
             for (unsigned slot = 3 - delay; slot < slots; slot += 3) {
                 require(next.expired(now + delay) == slot, "cancelled or superseded wait");
+                const auto wait = state[slot].read();
+                require(wait.armed_on((round + 1) % cpus), "timer lost its owner");
+                if (delay == 1)
+                    require(wait.reason == Phase::word && wait.bucket == slot &&
+                                wait.expiration() == xc::Status::timeout,
+                            "address wait changed on migration");
+                else
+                    require(wait.reason == Phase::sleep && wait.expiration() == xc::Status::ok,
+                            "sleep superseded a word wait");
                 next.erase(slot);
             }
             require(next.expired(now + delay) == slots, "extra expiry");
         }
         require(!next.count() && next.earliest() == ~xc::u64{}, "timer survived reuse");
+        require(next.expired(xc::forever) == slots, "sentinel generated a phantom expiry");
     }
 }
 

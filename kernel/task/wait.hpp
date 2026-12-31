@@ -1,6 +1,7 @@
 #pragma once
 #include "arch/x86_64/platform.hpp"
 #include "index/list.hpp"
+#include <xc/abi.hpp>
 
 namespace kernel {
 using namespace xc;
@@ -22,6 +23,10 @@ class WaitState {
     struct Snapshot {
         Phase reason;
         unsigned owner, bucket;
+
+        bool armed_on(unsigned cpu) const { return owner == cpu; }
+
+        Status expiration() const { return reason == Phase::sleep ? Status::ok : Status::timeout; }
     };
 
     Snapshot read() const {
@@ -40,4 +45,6 @@ class WaitState {
         return *this;
     }
 };
+
+static_assert(sizeof(WaitState) == sizeof(u32));
 } // namespace kernel

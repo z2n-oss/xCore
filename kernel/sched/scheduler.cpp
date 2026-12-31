@@ -2,6 +2,7 @@
 #include "admission.hpp"
 #include "dispatch.hpp"
 #include "clock.hpp"
+#include "timer.hpp"
 #include "scheduler.hpp"
 #include "device/device.hpp"
 #include "ipc/route.hpp"
@@ -19,8 +20,6 @@ alignas(64) constinit TaskLock scheduler_lock;
 namespace {
 struct Placement : index::Parking, index::Loads<arch::max_cpus> {
 } placement;
-
-constinit WordBucket words[Word::buckets];
 
 unsigned choose(const Thread &thread, Cpu &local) {
     const auto mask = u32(thread.affinity);
@@ -131,87 +130,6 @@ bool local_call(arch::Frame &frame, Thread &t, Cpu &local) {
     return true;
 }
 
-void tick(Cpu &local) {
-    local.ticks.add();
-    if (local.current)
-        local.preemptions.add();
-    if (!local.id())
-        __atomic_store_n(&clock_page->uptime_ms, now() + arch::tick_ms, __ATOMIC_RELEASE);
-}
-
-// Only the arming CPU edits its tree. A remote wake clears the ownership
-// tag under scheduler state. A new wait on the same CPU replaces the slot.
-// At most one stale leaf per CPU and slot can survive migration.
-void expire(Cpu &local) {
-    const auto time = now();
-    auto &timers = local.timers;
-    for (;;) {
-        const auto slot = timers.expired(time);
-        if (slot == max_threads)
-            return;
-        timers.erase(slot);
-        auto &t = threads[slot];
-        const auto wait = t.phase.read();
-        if (wait.owner == local.id()) {
-            t.phase = wait.reason;
-            t.unblock(wait.reason == Phase::sleep ? 0 : result(Status::timeout));
-        }
-    }
-}
-
-// The tree belongs to the arming CPU. A stale leaf can still refer to
-// a migrated, reaped or reused slot, so check publication under the gate
-// before claiming any wait state. Bound the work per admission.
-bool expire_local(Cpu &local) {
-    const auto time = now();
-    const auto batch = [&]() -> Result<> {
-        for (unsigned n = 0; n < 8; ++n) {
-            const auto slot = local.timers.expired(time);
-            if (slot == max_threads)
-                return {};
-            auto &thread = threads[slot];
-            auto *p = thread.process;
-            if (!p || p->life != Life::running || !p->members.contains(slot)) {
-                local.timers.erase(slot);
-                continue;
-            }
-            const auto wait = thread.phase.read();
-            if (wait.owner != local.id()) {
-                local.timers.erase(slot);
-                continue;
-            }
-            if (!(thread.affinity & (1ull << local.id())))
-                return std::unexpected(Status::unsupported);
-            Claim claim;
-            if (wait.reason == Phase::event || wait.reason == Phase::word) {
-                auto &lock =
-                    wait.reason == Phase::event ? p->endpoint.lock : words[wait.bucket].lock;
-                if (!claim.try_acquire(lock))
-                    return std::unexpected(Status::busy);
-                // A remote wake may have won before the claim. Only
-                // this CPU can rearm a deadline with this owner tag.
-                if (thread.phase.read().owner != local.id()) {
-                    local.timers.erase(slot);
-                    continue;
-                }
-                thread.detach();
-                thread.frame.rax = result(Status::timeout);
-            } else if (wait.reason == Phase::sleep) {
-                local.timers.erase(slot);
-                thread.frame.rax = 0;
-            } else {
-                return std::unexpected(Status::unsupported);
-            }
-            ready_local(thread, local);
-        }
-        return {};
-    };
-    while (local.timers.earliest() <= time)
-        if (!participate(local, batch))
-            return false;
-    return true;
-}
-
 // A local rotation changes neither ownership nor the runnable set.
 // No shared lock, remote counter, or CR3 write is needed for siblings.
 Resume rotate(arch::Frame *frame, Cpu &local) {
@@ -276,56 +194,6 @@ void reconsider(Thread &thread) {
 
 void make_ready(Thread &thread) {
     assign(thread, Cpu::local());
-}
-
-void Thread::detach() {
-    const auto slot = this - threads;
-    if (wait_queue) {
-        wait_queue->erase(*this);
-        wait_queue = nullptr;
-    }
-    if (phase == Phase::word)
-        process->word_waits.erase(slot);
-    if (waiting_for) {
-        waiting_for->waiter = nullptr;
-        waiting_for = nullptr;
-    }
-    const auto wait = phase.read();
-    auto &local = Cpu::local();
-    if (wait.owner == local.id())
-        local.timers.erase(slot);
-    if (wait.owner != arch::max_cpus)
-        phase = wait.reason;
-}
-
-void Thread::unblock(i64 value) {
-    detach();
-    if (process->life == Life::running) {
-        frame.rax = value;
-        make_ready(*this);
-    }
-}
-
-void Thread::block(Phase reason, u64 timeout, unsigned bucket) {
-    const auto slot = this - threads;
-    if (reason == Phase::word) {
-        wait_queue = &words[bucket].waiters;
-        if (!process->word_waits.post(slot))
-            panic("duplicate word wait");
-    }
-    // With every credit already reserved, only a response can wake us.
-    if (reason == Phase::event && queue.room())
-        wait_queue = &process->endpoint.receivers;
-    if (wait_queue)
-        wait_queue->push(*this);
-    const auto start = now();
-    unsigned owner = arch::max_cpus;
-    if (timeout < forever - start) {
-        auto &local = Cpu::local();
-        owner = local.id();
-        local.timers.set(slot, start + timeout);
-    }
-    phase.publish(reason, owner, bucket);
 }
 
 [[noreturn]] void enter_scheduler() {
@@ -404,20 +272,6 @@ Resume sched::after_block(Cpu &local, Assignment assignment, Idle idle) {
     }
     deactivate(local);
     return Resume::switch_to(*next, wakes);
-}
-
-static Result<Resume> try_sleep(arch::Frame &frame, Cpu &local) {
-    auto &current = *local.current;
-    return participate(local, [&]() -> Result<Resume> {
-        local.admit();
-        auto &process = *current.process;
-        if (local.changes.pending() || process.life != Life::running)
-            return std::unexpected(Status::unsupported);
-        save(current, frame);
-        current.block(Phase::sleep, frame.rdi);
-        current.assigned = false;
-        return after_block(local, Assignment::additional, Idle::park);
-    });
 }
 
 // A word bucket serializes the final value check, insertion, wake and
@@ -584,7 +438,7 @@ static Resume transition(arch::Frame *frame, Cpu &local) {
     // newly admitted slot must be observed before selecting that slot.
     if (rotating)
         local.admit();
-    const bool expired = !timer || local.timers.earliest() > now() || expire_local(local);
+    const bool expired = !timer || expire_local(local);
     // Donate at most one task per quantum when other CPUs go idle
     // after an earlier placement. Never inspect a peer's private FIFO.
     const bool balance = timer && current && local.ready.count() &&

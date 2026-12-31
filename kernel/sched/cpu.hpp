@@ -3,7 +3,8 @@
 #include "diag/trace.hpp"
 #include "index/deadlines.hpp"
 #include "index/local.hpp"
-#include "words.hpp"
+#include "word_cache.hpp"
+#include "task/thread.hpp"
 
 namespace kernel::sched {
 // Each CPU owns its registers, FIFO, deadlines and counters. Senders
