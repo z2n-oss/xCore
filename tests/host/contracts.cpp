@@ -1,8 +1,10 @@
 #include <xc/boot/protocol.hpp>
+#include <xc/abi.hpp>
 #include <xc/detail/bytes.hpp>
 #include <xc/boot/archive.hpp>
 #include <xc/elf/format.hpp>
 #include "config.hpp"
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -31,6 +33,42 @@ void bytes() {
                 detail::fill_bytes(actual + j, 0x96, n);
                 require(!std::memcmp(actual, expected, sizeof(actual)), "unaligned fill");
             }
+}
+
+void block_copies() {
+    // Cross a page boundary at different source and destination offsets.
+    // Compare the entire buffer so stray writes on either side are visible.
+    alignas(page_size) std::array<u8, 3 * page_size> seed{}, actual{}, expected{};
+    for (usize i = 0; i < seed.size(); ++i)
+        seed[i] = u8(i * 37 + (i >> 6));
+    constexpr usize sizes[]{abi::max_text,
+                            sizeof(abi::Message),
+                            sizeof(abi::Submission),
+                            1023,
+                            1024,
+                            1025,
+                            page_size / 2,
+                            sizeof(abi::Submission) * abi::depth,
+                            page_size - 1,
+                            page_size,
+                            page_size + 1};
+    for (auto n : sizes)
+        for (auto gap : {1u, 7u, 8u, 15u, 16u, 17u, 24u, 31u, 32u, 33u, 63u}) {
+            const auto first = page_size - gap;
+            expected.fill(0xa5);
+            actual = expected;
+            std::memcpy(expected.data() + page_size + 1, seed.data() + first, n);
+            detail::copy_forward(actual.data() + page_size + 1, seed.data() + first, n);
+            require(actual == expected, "unaligned block copy");
+            for (bool right : {false, true}) {
+                const auto from = right ? first : page_size;
+                const auto to = right ? page_size : first;
+                expected = actual = seed;
+                std::memmove(expected.data() + to, expected.data() + from, n);
+                detail::move_bytes(actual.data() + to, actual.data() + from, n);
+                require(actual == expected, "overlapping block move");
+            }
+        }
 }
 
 void handoff() {
@@ -124,6 +162,7 @@ void configuration() {
 
 int main() {
     bytes();
+    block_copies();
     handoff();
     archive();
     executable();

@@ -203,7 +203,8 @@ drift. Use the exact same guest workload for C2.
 | U9 isolation | The rebuilt U9 release matched all three archived artifacts. [44 diagnostic boots](../benchmarks/regressions/README.md) separated the service and kernel costs. The tmpfs change alone restores its own lane. The earlier Echo loss remains a separate comparison. |
 | U9 tmpfs | The [isolated result and name changes](../benchmarks/regressions/README.md#reconstructing-each-reply) restored the tmpfs lane on both diagnostic topologies. The publication contract passed in release and ASan with UBSan and leak checks. It now covers long-to-short reuse and the full empty success reply. |
 | U9 queue publication | Eliminating temporary submissions and completions helped separately and together. Direct publication retained the private kernel copy of submissions. The IPC model passed in release, TSan and ASan with UBSan and leak checks, including repeated request to reply reuse of every slot. |
+| U9 recovery | [372 KVM boots](../benchmarks/regressions/README.md) across eight series isolated the losses and verified the combined fix. The original service pair beats K6 and U9 in 12/12 pairs. Mainline passed 3 host contracts, all 6 KVM system scenarios, ASan with UBSan and leak checks, IPC TSan and lint on 151 entries. The production archive matches the restored U9 programs plus C1 interference. |
 
 ## Agent handoff
 
-Record the byte routines, diagnostic controls and uninstrumented acceptance runs before resuming scoped admission.
+Keep four-CPU cross throughput and two-CPU yield and word tails in the admission work. Compare the current mainline with the restored U9 and C1 controls before replacing the gate.

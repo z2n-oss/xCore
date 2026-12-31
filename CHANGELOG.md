@@ -78,6 +78,8 @@
 
 ### Changed
 
+- Short unaligned copies and overlapping moves use register-sized groups with bounded tails. The kernel and EFI adapter still use general registers only.
+
 - IPC producers write directly into the submission or event slot they own. Publishing a request or reply avoids temporary records and clears fields from the previous use.
 
 - Launch reserves a listener before loading its image. A failed launch releases the unpublished binding. IPC and timer lookup use a thread owner record that survives slot reset.
