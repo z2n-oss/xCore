@@ -1,5 +1,5 @@
 #include "device/device.hpp"
-#include "task/process.hpp"
+#include "fixture_process.hpp"
 #include "vm/metadata.hpp"
 #include <atomic>
 
@@ -29,7 +29,7 @@ void growth(const std::atomic<unsigned> &pages) {
     constexpr unsigned stride = vm::MetadataPool<Device>::capacity;
     constexpr unsigned total = stride * 3 + 1;
     static_assert(total > 64 && total * 2 <= 65536);
-    Process owner{};
+    FixtureProcess owner{};
     owner.life = Life::running;
     TaskGuard state(scheduler_lock, Owner{owner});
     check(owner.handles.prepare() == Status::ok, "device owner startup");
@@ -70,7 +70,7 @@ void rollback(unsigned &budget, const std::atomic<unsigned> &pages) {
     constexpr Resource ports{Object::io_ports, 65406, 130};
     constexpr Resource line{Object::interrupt, 4, 1};
     {
-        Process owner{};
+        FixtureProcess owner{};
         owner.life = Life::running;
         TaskGuard state(scheduler_lock, Owner{owner});
         check(owner.handles.prepare({.slots = 1}) == Status::ok, "limited owner startup");
@@ -97,7 +97,7 @@ void rollback(unsigned &budget, const std::atomic<unsigned> &pages) {
                       std::unexpected(Status::invalid),
               "invalid resource range");
     }
-    Process owner{};
+    FixtureProcess owner{};
     owner.life = Life::running;
     TaskGuard state(scheduler_lock, Owner{owner});
     check(owner.handles.prepare() == Status::ok, "table owner startup");
@@ -121,7 +121,7 @@ void rollback(unsigned &budget, const std::atomic<unsigned> &pages) {
 }
 
 void leases() {
-    Process owner{}, peer{};
+    FixtureProcess owner{}, peer{};
     owner.life = peer.life = Life::running;
     TaskGuard state(scheduler_lock, Owner{owner});
     state.cover(Owner{peer});

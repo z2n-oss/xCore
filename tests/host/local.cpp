@@ -1,6 +1,6 @@
 #include "arch/x86_64/platform.hpp"
 #include "sync.hpp"
-#include "task/limits.hpp"
+#include "fixture_process.hpp"
 #include "task/identity.hpp"
 #include "task/wait.hpp"
 #include "sched/admission.hpp"
@@ -527,7 +527,7 @@ void cancellation_index() {
 void word_waiters() {
     using namespace kernel;
     using namespace kernel::sched;
-    [[clang::no_destroy]] static Process peers[3]{};
+    [[clang::no_destroy]] static FixtureProcess peers[3]{};
     static Thread nodes[6]{};
     WordBucket bucket;
     const Word shared{0x1000, 0x8000, true}, private_word{0x1000};

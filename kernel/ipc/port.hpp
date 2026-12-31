@@ -1,6 +1,6 @@
 #pragma once
 #include "log.hpp"
-#include "task/identity.hpp"
+#include "task/owners.hpp"
 #include <xc/abi.hpp>
 #include <xc/result.hpp>
 
@@ -14,7 +14,7 @@ struct Port {
     bool anonymous{};
 
   private:
-    Process *bound_{};
+    ProcessGate *bound_{};
     PublishedProcess published_;
 
   public:
@@ -23,18 +23,18 @@ struct Port {
     [[nodiscard]] bool bind(Process &server) {
         if (bound_)
             return false;
-        bound_ = &server;
+        bound_ = Owner{server}.gate;
         return true;
     }
 
-    Process *bound() const { return bound_; }
+    Process *bound() const { return bound_ ? bound_->object : nullptr; }
 
     void publish(bool ready) { published_.set(ready ? bound_ : nullptr); }
 
-    Process *destination() const { return published_.get(); }
+    ProcessGate *destination() const { return published_.get(); }
 
     void unbind(Process &server) {
-        if (bound_ != &server)
+        if (bound_ != Owner{server}.gate)
             panic("detaching a different port owner");
         publish(false);
         bound_ = nullptr;

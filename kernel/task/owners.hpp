@@ -5,15 +5,6 @@
 namespace kernel {
 using namespace xc;
 
-// A gate is part of the permanent directory, not the disposable task.
-// Covering it protects a binding. Recheck the identity after admission.
-struct ProcessGate {
-    TaskId name{};
-    Process *object{};
-    ProcessGate *next{};
-    u32 closed{};
-};
-
 struct Owner {
     ProcessGate *gate{};
     constexpr Owner() = default;

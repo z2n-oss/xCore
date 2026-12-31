@@ -18,20 +18,29 @@ struct TaskId {
     }
 };
 
-// Process storage is permanent. A lookup selects the owner to protect.
+// The process directory retains this gate after the object is gone.
+// Closing a gate grants exclusive access to its current binding.
+struct ProcessGate {
+    TaskId name{};
+    Process *object{};
+    ProcessGate *next{};
+    xc::u32 closed{};
+};
+
+// A lookup selects the gate to protect without borrowing a payload.
 // Recheck the binding under that protection, followed by the TID,
 // request token or handle that authorized the lookup.
 class PublishedProcess {
-    Process *owner_{};
+    ProcessGate *owner_{};
 
   public:
     PublishedProcess() = default;
     PublishedProcess(const PublishedProcess &) = delete;
     PublishedProcess &operator=(const PublishedProcess &) = delete;
 
-    Process *get() const { return __atomic_load_n(&owner_, __ATOMIC_ACQUIRE); }
+    ProcessGate *get() const { return __atomic_load_n(&owner_, __ATOMIC_ACQUIRE); }
 
-    void set(Process *owner) { __atomic_store_n(&owner_, owner, __ATOMIC_RELEASE); }
+    void set(ProcessGate *owner) { __atomic_store_n(&owner_, owner, __ATOMIC_RELEASE); }
 };
 
 struct Thread;

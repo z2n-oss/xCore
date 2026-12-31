@@ -66,7 +66,7 @@ Separate five decisions.
   segments. Keep scheduling scopes independent from identity width.
   Test concurrent publication, refusal, teardown and unrelated progress
   under delayed ownership. A failure to grow cannot lose an old object.
-- [ ] **P0.3 Task storage.** Allocate payloads on demand. Replace
+- [x] **P0.3 Task storage.** Allocate payloads on demand. Replace
   whole-machine membership sets and CPU queues. Test more than 32
   simultaneous processes and 96 threads, over 16 siblings, delayed
   messages and deadlines after reuse, join, exit, migration, stop and
@@ -121,6 +121,8 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.3 budgets** The launch policy separates thread, child, handle and queued-message budgets from storage. A process can lower its own task limits under its existing VM and scheduler ownership. KVM SMP passed three waves of 138 simultaneous threads, stale affinity, exact warm page recovery, fork inheritance and rejection above quota. Host IPC passed a zero-budget rendezvous and a custom three-batch budget. Host registry failure injection covers storage exhaustion separately.
 
+**P0.3 Task storage** Processes now have stable directory gates, disposable payloads, direct-child links and a FIFO for supervisor delivery. Process and thread payloads use 3,840 and 2,368 bytes on this target. The 4-CPU KVM population check held 40 children, 80 clients and 24 local workers for three waves with 240 grants. The 8-CPU SMP run exhausted an explicit budget of 67 children, kept every other child live during replacement and verified exact warm recovery. Requests, volume and service recovery passed. The host IPC test exposed a missing base value initialization in its new fixture. With that fixed both local and IPC passed normally and under TSan, ASan, UBSan and leak checking. An analyzer warning prompted the parent to supply its own child list and check the back pointer before unlinking. Both affected KVM suites, all 115 header checks and xmake lint passed.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -129,4 +131,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes dynamic processes with permanent gates and a chronological lifecycle feed.
+Next work includes dynamic service manifests, then machine resources and cross-stage comparisons.

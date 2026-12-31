@@ -66,16 +66,17 @@ Result<Destination> destination(Process &client, Handle port, RouteClaims *claim
         return std::unexpected(Status::denied);
     // Read only the published identity before coverage and recheck the
     // binding after extension. An ordered caller has stabilized the port.
-    auto *server = cap->port->destination();
-    if (!server)
+    auto *gate = cap->port->destination();
+    if (!gate)
         return std::unexpected(Status::peer_closed);
-    if (claims && !claims->scope.contains(Owner{*server})) {
-        if (!claims->scope.extend(Owner{*server}))
+    if (claims && !claims->scope.contains(Owner{*gate})) {
+        if (!claims->scope.extend(Owner{*gate}))
             return std::unexpected(Status::busy);
-        if (cap->port->destination() != server)
+        if (cap->port->destination() != gate)
             return std::unexpected(Status::unsupported);
     }
-    if (server->life != Life::running || server->endpoint.listener != cap->port)
+    auto *server = gate->object;
+    if (!server || server->life != Life::running || server->endpoint.listener != cap->port)
         return std::unexpected(Status::peer_closed);
     return Destination{server, cap->badge};
 }
@@ -185,8 +186,8 @@ void cover_batch(TaskGuard &state, Process &caller, const Submission *items, uns
             } else if (item.action == SubmissionKind::request) {
                 const auto *cap = caller.handles.port(item.port);
                 if (cap && has(cap->rights, Rights::send)) {
-                    if (auto *server = cap->port->destination())
-                        include(Owner{*server});
+                    if (auto *gate = cap->port->destination())
+                        include(Owner{*gate});
                 }
             }
         }

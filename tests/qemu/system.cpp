@@ -114,7 +114,8 @@ void stress(Guest &guest, const Config &config) {
     guest.expect("svc status serial", "running  last=fault vector=13");
     guest.expect("forktest limits", "LIMITS PASS threads=138 waves=3 children=1");
     const auto forked = guest.expect("forktest stress", "FORK STRESS PASS cpus=" + config.cpus);
-    require(field(forked, "rounds=") == 4 && field(forked, "slots=") > 0, "process exhaustion");
+    require(field(forked, "rounds=") == 4 && field(forked, "slots=") == std::max(67ul, cpus),
+            "direct child quota");
     contains(guest.expect("retire", "RETIRE PASS cpus=" + config.cpus),
              "rounds=12 joins=12 stops=12 replies=144");
     relay_sample(guest.expect("relays", "RELAYS PASS cpus=" + config.cpus), cpus);
@@ -384,6 +385,14 @@ void run(const Config &config) {
         invalid_images(guest);
     } else if (config.mode == "services") {
         services(guest);
+    } else if (config.mode == "population") {
+        const auto before = guest.command("stats");
+        const auto output = guest.expect("population", "POPULATION PASS");
+        contains(output, "children=40 clients=80 local=24 waves=3 transfers=240");
+        const auto idle = guest.command("stats");
+        for (auto metric : {"processes=", "threads=", "regions=", "handles=", "in_flight="})
+            require(field(idle, metric) == field(before, metric),
+                    std::string("population leaked ") + metric);
     } else if (config.mode == "requests") {
         contains(guest.expect("selftest", "SELFTEST PASS"), "PASS cancellation");
         guest.expect("channels cancel", "CHANNELS CANCEL PASS replied=1 cancelled=15");

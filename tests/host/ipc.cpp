@@ -2,7 +2,7 @@
 #include "diag/stats.hpp"
 #include "ipc/port.hpp"
 #include "ipc/route.hpp"
-#include "task/process.hpp"
+#include "fixture_process.hpp"
 #include "task/syscall.hpp"
 #include "task/thread.hpp"
 #include <xc/memory.hpp>
@@ -259,7 +259,7 @@ Handle issued(Result<Handle> result, std::source_location where = std::source_lo
 }
 
 struct Channel {
-    Process client{}, server{};
+    FixtureProcess client{}, server{};
     Handle port{}, memory{};
     static constexpr u32 badge = 0xfedcbau;
 
@@ -363,7 +363,7 @@ struct ThreadRings {
         thread.phase = Phase::scheduled;
         sq.tail = sq.consumed = cq.tail = cq.submitted = thread.queue.consumed = start;
         cells[slot].object = &thread;
-        cells[slot].owner.set(&owner);
+        cells[slot].owner.set(owner.gate);
     }
 
     ThreadRings(const ThreadRings &) = delete;
@@ -629,7 +629,7 @@ void cancellation() {
 }
 
 void mapping_pin() {
-    Process owner{};
+    FixtureProcess owner{};
     owner.life = Life::running;
     auto original = owner.memory(1);
     require(original.has_value(), "original mapping handle");
@@ -653,7 +653,7 @@ void mapping_pin() {
 }
 
 void handle_limits() {
-    Process p{};
+    FixtureProcess p{};
     p.life = Life::running;
     constexpr unsigned quota = 2 * HandleTable::per_segment + 7;
     require(p.handles.prepare({quota}) == Status::ok, "partial handle segment");
@@ -698,7 +698,7 @@ struct MetadataBudget {
 
 void table_growth() {
     const auto before = metadata_pages.load();
-    Process owner{};
+    FixtureProcess owner{};
     owner.life = Life::running;
     {
         MetadataBudget none(0);
@@ -749,7 +749,7 @@ void table_growth() {
     rollback(2);
     fill_to(2 * segment + 1);
     {
-        Process copy{};
+        FixtureProcess copy{};
         const auto storage = metadata_pages.load();
         const auto refs = object->refs;
         for (unsigned n = 0; n < 4; ++n) {
@@ -791,7 +791,7 @@ void table_growth() {
 
 void competing_growth() {
     constexpr unsigned workers = 4, per_worker = 83;
-    Process p{};
+    FixtureProcess p{};
     p.life = Life::running;
     const auto root = issued(p.memory(1));
     const auto *stable = p.lookup(root);
@@ -854,7 +854,7 @@ void competing_growth() {
 
 void concurrent_handles() {
     constexpr unsigned lanes = 4, rounds = 512;
-    Process p{};
+    FixtureProcess p{};
     p.life = Life::running;
     Handle live[lanes]{};
     // The mock allocator cannot demand exclusive admission when unrelated
@@ -896,7 +896,7 @@ void concurrent_handles() {
     }
     const auto inspect = [&] {
         TaskGuard control(scheduler_lock, all_owners);
-        Process child{};
+        FixtureProcess child{};
         require(child.inherit_handles(p) == Status::ok, "concurrent handle snapshot");
         unsigned count = 0;
         RetiredRegions retired;
@@ -922,7 +922,7 @@ void concurrent_handles() {
 }
 
 void publication() {
-    Process first{}, second{};
+    FixtureProcess first{}, second{};
     first.life = second.life = Life::running;
     auto handle = make_port(first, PortMode::detached);
     require(handle.has_value(), "create detached listener");
@@ -933,7 +933,7 @@ void publication() {
     listener.unbind(second);
     require(listener.bind(first) && !listener.destination(), "rollback draft reservation");
     listener.publish(true);
-    require(listener.destination() == &first, "missing publication");
+    require(listener.destination() == first.gate, "missing publication");
     listener.publish(false);
     require(!listener.destination() && listener.bound() == &first && !listener.bind(second),
             "unpublished server lost its reservation");
@@ -944,13 +944,13 @@ void publication() {
     for (auto *p : {&first, &second}) {
         require(!cells[last].owner.get(), "retired identity retained");
         ThreadRings rings(*p, last);
-        require(cells[last].owner.get() == p, "owner slot publication");
+        require(cells[last].owner.get() == p->gate, "owner slot publication");
     }
     require(!cells[last].owner.get(), "owner survived reuse");
 }
 
 void private_endpoints() {
-    Process owner{}, spare{};
+    FixtureProcess owner{}, spare{};
     owner.life = spare.life = Life::running;
     ThreadRings client(spare, 0);
     // Pin enough unbound listeners to cross the old port and handle
@@ -1563,7 +1563,7 @@ void withdraw_in_delivery(Withdrawal reason, bool dequeue) {
 
 void crossing_peers() {
     Channel c;
-    Process third{}, idle{};
+    FixtureProcess third{}, idle{};
     third.id = 31;
     third.life = Life::running;
     const auto local = make_port(third, PortMode::bound);
@@ -1742,7 +1742,7 @@ void crossing_peers() {
 
 void closed_listener() {
     Channel c;
-    Process other{};
+    FixtureProcess other{};
     other.life = Life::running;
     auto port = make_port(other, PortMode::bound);
     require(bool(port), "independent listener");
@@ -1791,7 +1791,7 @@ void closed_listener() {
 
 void rebound_port() {
     Channel c;
-    Process other{};
+    FixtureProcess other{};
     other.life = Life::running;
     ThreadRings tx(c.client, 0), rx(other, 1);
     auto &port = *c.server.endpoint.listener;
@@ -1834,7 +1834,7 @@ void rebound_port() {
 
 void reused_origin(bool same) {
     Channel c;
-    Process other{};
+    FixtureProcess other{};
     other.life = Life::running;
     auto &owner = same ? c.client : other;
     const auto send = issued(owner.grant(*c.server.endpoint.listener, c.badge, Rights::send));
@@ -1899,7 +1899,7 @@ void reply_identity() {
 
 void wrong_recipient(bool mixed) {
     Channel c;
-    Process third{};
+    FixtureProcess third{};
     third.life = Life::running;
     ThreadRings tx(c.client, 0), rx(c.server, 1), wrong(third, 2);
     constexpr unsigned rounds = 64;
@@ -2402,7 +2402,7 @@ void grant_lifetimes() {
 enum class GrantOutcome { queued, direct, withdrawn };
 
 void fork_grant(bool claimed, GrantOutcome outcome) {
-    Process parent{}, sender{}, child{};
+    FixtureProcess parent{}, sender{}, child{};
     parent.life = sender.life = child.life = Life::running;
     auto listener = make_port(parent, PortMode::anonymous);
     require(listener.has_value(), "anonymous fork listener");
@@ -2610,7 +2610,7 @@ void concurrent_routes() {
     constexpr u32 badge = 0x716200;
     static_assert(lanes < arch::max_cpus);
     const auto before = collect_stats();
-    Process clients[lanes]{}, servers[lanes]{};
+    FixtureProcess clients[lanes]{}, servers[lanes]{};
     Handle listeners[lanes]{}, direct[lanes]{}, shared[lanes]{}, memory[lanes]{};
     ScopeExit release{[&] {
         for (unsigned i = 0; i < lanes; ++i) {

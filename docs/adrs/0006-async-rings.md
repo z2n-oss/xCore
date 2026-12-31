@@ -11,9 +11,10 @@ The microkernel has no reason to interpret file or terminal operations.
 
 ## Decision
 
-Keep the published thread owner outside the resettable thread slot. The
-owner points at permanent process storage. Use it to choose protection,
-then check the request's full identity. A listener has a reserved server
+Keep the published thread owner in its permanent directory cell. It
+names a [process gate](0005-smp-transitions.md#task-identity-and-lifetime).
+Cover the gate and check the published owner again before following
+the thread binding. Then check the request's full identity. A listener has a reserved server
 and a separately published destination. A launch holds the reservation
 while its image is being built, releases it on rollback and stays hidden
 until readiness. A sender can retain its handle through replacement.

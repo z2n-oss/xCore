@@ -43,7 +43,7 @@ bool mailbox_grant() {
         signal.delivered.cancel();
         channel->reset();
     }};
-    auto sender = forkstress::spawn();
+    auto sender = fork_process();
     if (!sender)
         return false;
     if (!*sender) {
@@ -63,7 +63,7 @@ bool mailbox_grant() {
     children.pids[children.count++] = *sender;
     if (!signal.queued.wait())
         return false;
-    auto observer = forkstress::spawn();
+    auto observer = fork_process();
     if (!observer)
         return false;
     if (!*observer)
@@ -108,7 +108,7 @@ bool isolated() {
     const auto tid = thread_id();
     const auto tp = thread_pointer();
     const auto before = statistics();
-    auto forked = forkstress::spawn();
+    auto forked = fork_process();
     if (!forked)
         return false;
     if (!*forked) {
@@ -144,7 +144,7 @@ bool isolated() {
 }
 
 bool late_wait() {
-    auto forked = forkstress::spawn();
+    auto forked = fork_process();
     if (!forked)
         return false;
     if (!*forked) {
@@ -184,7 +184,7 @@ bool multithreaded() {
     if (!forkstress::eventually([&] { return __atomic_load_n(&sync.waiting, __ATOMIC_ACQUIRE); }))
         return false;
     sleep_ms(10);
-    auto forked = forkstress::spawn();
+    auto forked = fork_process();
     if (!forked)
         return false;
     if (!*forked) {
@@ -315,7 +315,7 @@ int runtime_fork() {
                 [&] { return __atomic_load_n(&progress, __ATOMIC_ACQUIRE) != before; }))
             return 6;
         marker.value = pass;
-        auto pid = forkstress::spawn();
+        auto pid = fork_process();
         if (!pid)
             return 6;
         if (!*pid) {

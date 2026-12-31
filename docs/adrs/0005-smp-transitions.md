@@ -110,6 +110,32 @@ Changed affinity or a conflicting wait can take the ordered path.
 [The timer experiment](../benchmarks/README.md#local-deadlines) compares
 these policies under CPU load.
 
+### Task identity and lifetime
+
+Give processes and threads their own [segmented directories](../../kernel/task/registry.hpp).
+A slot retains its generation and admission identity for the life of
+the system. The [payload](../../kernel/task/storage.hpp) owns a separate
+frame only while the object exists. Lookup follows a bounded number of
+radix digits. Vacancy groups link only non-full segments. A writer
+increments the generation on reservation and retires an exhausted slot.
+Growing the directory never relocates an old gate. This costs permanent
+metadata proportional to the peak number of simultaneous bindings.
+
+Only the ordered writer reads a process from a PID. An IPC participant
+or timer may read a stable gate address before admission. It must hold
+coverage and validate the published binding again before reading the
+payload. A closing process removes the port binding and thread owners
+before releasing their payloads. The [launch and inherited limits](../specs/runtime.md#resource-policy)
+are separate from allocation. The VM lock serializes creation with a
+policy reduction across temporary writer releases.
+
+The parent links only direct children. The supervisor consumes a FIFO
+of embedded birth and exit records. It can observe a very short-lived
+fork after the parent has already collected it. A zombie has no user
+mappings or thread payloads. It keeps its own record until the parent
+waits or departs and the supervisor has received the exit. Either
+consumer can go first. Neither exit nor delivery allocates a queue node.
+
 Keep the assignment bit on the thread. Once admission closes for a stop,
 count outstanding assignments in the cancellation walk. Count an exiting
 thread even if it has already saved its exit code but still owns a CPU.
@@ -121,6 +147,8 @@ the member list through the CPU's final departure. A concurrent stop
 must still count this obligation. Release the queue page and thread
 payload before returning the slot to the vacancy index. A running process incurs
 no write to a shared reference count on a block or wake.
+
+### Coordination
 
 Process lifetime, migration, port and device changes and general delivery
 share a writer ticket. The ticket protects the registry and orders writers.

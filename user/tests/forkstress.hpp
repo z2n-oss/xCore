@@ -77,18 +77,6 @@ bool eventually(auto predicate) {
     return false;
 }
 
-// The supervisor may still have exit notifications to drain. Only a
-// sustained limit is a failure outside the deliberate saturation test.
-Result<u64> spawn() {
-    const auto deadline = clock_ms() + timeout_ms;
-    for (;;) {
-        auto pid = fork_process();
-        if (pid != std::unexpected(Status::limit) || clock_ms() >= deadline)
-            return pid;
-        sleep_ms(1);
-    }
-}
-
 struct Children {
     u32 count{};
     u64 pids[page_size / sizeof(u64)]{};
@@ -138,7 +126,7 @@ bool replace_one(Shared &shared, Children &children) {
     if (!result || result->vector != -1 || result->code != 1)
         return false;
     children.pids[0] = 0;
-    auto pid = spawn();
+    auto pid = fork_process();
     if (!pid)
         return false;
     if (!*pid)
@@ -148,40 +136,29 @@ bool replace_one(Shared &shared, Children &children) {
            wait_process(old) == std::unexpected(Status::missing);
 }
 
-bool saturate(u32 &slots) {
+bool saturate(u32 slots) {
     return group([&](Shared &shared, Children &children) {
+        if (slots > sizeof(children.pids) / sizeof(children.pids[0]))
+            return false;
         const auto baseline = statistics();
-        bool confirmed = false;
-        while (children.count < sizeof(children.pids) / sizeof(children.pids[0])) {
-            auto pid = !children.count || children.count < slots ? spawn() : fork_process();
-            if (!pid) {
-                if (pid.error() != Status::limit || !children.count || children.count < slots)
-                    return false;
-                if (confirmed) {
-                    slots = children.count;
-                    return replace_one(shared, children) && shared.stop_children.arrive() &&
-                           children.collect();
-                }
-                if (!shared.alive.wait(children.count) || !ping())
-                    return false;
-                const auto full = statistics();
-                if (full.processes != baseline.processes + children.count ||
-                    full.threads != baseline.threads + children.count)
-                    return false;
-                confirmed = true;
-                continue;
-            }
+        while (children.count < slots) {
+            auto pid = fork_process();
+            if (!pid)
+                return false;
             if (!*pid) {
                 auto &release = children.count ? shared.stop_children : shared.retire_one;
                 const auto ok = shared.alive.arrive() && release.wait();
                 exit_process(ok ? i32(children.count + 1) : 0);
             }
-            // A late notification can release another slot. Keep every
-            // admitted child alive and require another confirmed limit.
-            confirmed = false;
             children.pids[children.count++] = *pid;
         }
-        return false;
+        if (!shared.alive.wait(slots) || !ping() ||
+            fork_process() != std::unexpected(Status::limit))
+            return false;
+        const auto full = statistics();
+        return full.processes == baseline.processes + slots &&
+               full.threads == baseline.threads + slots && replace_one(shared, children) &&
+               shared.stop_children.arrive() && children.collect();
     });
 }
 
@@ -260,7 +237,7 @@ struct Churn {
         pages[i * page_size / sizeof(u32)] = id + 1;
     if (!shared.start.arrive() || !shared.start.wait(cpus))
         fail();
-    auto pid = spawn();
+    auto pid = fork_process();
     if (!pid)
         fail();
     if (!*pid) {
@@ -279,7 +256,7 @@ bool families(u32 cpus, bool orphan, bool fault) {
     return group([&](Shared &shared, Children &parents) {
         const auto before = statistics();
         for (u32 i = 0; i < cpus; ++i) {
-            auto pid = spawn();
+            auto pid = fork_process();
             if (!pid)
                 return false;
             if (!*pid)
@@ -400,7 +377,9 @@ int run() {
     const auto cpus = baseline.cpus;
     if (cpus < 2 || cpus > abi::max_cpus)
         return 1;
-    u32 slots = 0;
+    const u32 slots = cpus > 67 ? cpus : 67;
+    if (!restrict_tasks({.children = slots}))
+        return 1;
     for (u32 pass = 0; pass <= rounds; ++pass) {
         const auto mode = pass ? pass - 1 : 3;
         const char *stage = nullptr;

@@ -20,14 +20,15 @@ namespace {
 // protect the owner before following its directory binding and checking
 // the complete TID. A concurrent cancellation may retire the original
 // thread as soon as DeadlineQueue::expired drops its leaf lock.
-Process *timer_owner(u64 id) {
+ProcessGate *timer_owner(u64 id) {
     auto *cell = thread_cell(TaskId{id}.index());
     return cell ? cell->owner.get() : nullptr;
 }
 
-Thread *timer_thread(u64 id, Process *owner) {
+Thread *timer_thread(u64 id, ProcessGate *owner) {
     auto *cell = thread_cell(TaskId{id}.index());
-    if (!cell || cell->owner.get() != owner || owner->life != Life::running)
+    if (!cell || cell->owner.get() != owner || !owner->object ||
+        owner->object->life != Life::running)
         return nullptr;
     auto *thread = cell->object;
     return thread->id == id ? thread : nullptr;

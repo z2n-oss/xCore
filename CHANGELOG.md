@@ -87,6 +87,8 @@
 
 ### Changed
 
+- Process records now grow on demand. A parent tracks its own children and the supervisor receives a FIFO of fork and exit events. `population` checks simultaneous families, shared wakeups, stale identities and memory transfers.
+
 - Device records grow with live grants. A failed claim releases both the hardware reservation and any private storage before returning.
 - Capability handles preserve a 64-bit slot and generation across grants, fork and interrupt delivery. Handle tables and port storage grow on demand.
 - Thread records are allocated on demand. Join withdraws a TID before unmapping its stack. The payload and directory slot stay reserved until the CPU gives up its assignment.

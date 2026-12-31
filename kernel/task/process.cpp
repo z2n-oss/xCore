@@ -14,18 +14,14 @@
 
 namespace kernel {
 using namespace xc::abi;
-// Boot-lifetime storage. Reaping a process resets its space immediately.
-// There is no hosted exit registry at kernel shutdown.
-[[clang::no_destroy]] constinit Process processes[max_processes]{};
-
 Process *supervisor;
 Statistics stats;
 
 namespace {
 constinit vm::MetadataPool<WordWaits>::LocalPool word_indexes;
-Slots<max_processes> free_processes;
+[[clang::no_destroy]] constinit TaskStorage<Process, ProcessGate> process_storage;
 [[clang::no_destroy]] constinit TaskStorage<Thread, ThreadCell> thread_storage;
-Slots<max_processes, false> births, deaths;
+constinit index::List<Lifecycle> lifecycle;
 const boot::Archive *images;
 boot::Range volume;
 [[clang::no_destroy]] constinit vm::OwnedFrame clock_page;
@@ -55,46 +51,52 @@ bool publish(Process &process, Startup &start) {
     return true;
 }
 
-// IDs encode the slot and its generation. A slot whose next ID would wrap
-// is retired, so a delayed operation can never select a newer occupant.
+// The parent and the supervisor consume their records independently.
+// Release the payload only after both references have been withdrawn.
 void recycle(Process &p) {
-    p.life = Life::unused;
-    if (TaskId{p.id}.reusable() && !free_processes.give(&p - processes))
-        panic("process slot already free");
+    if (p.parent || p.members.first || p.children.first || lifecycle.contains(p.birth) ||
+        lifecycle.contains(p.exit))
+        panic("recycling a referenced process");
+    process_storage.release(p);
 }
 
-// The scheduler protects the slot. The draft owns its unpublished
-// resources and can unwind a partial address space outside that lock.
+// Only the ordered writer creates and publishes bindings. The draft
+// owns its payload across VM work and rolls back a partial address space.
 class NewProcess {
     TaskGuard &state_;
-    Process *slot_{};
+    Result<Process *> slot_;
 
   public:
-    explicit NewProcess(TaskGuard &state) : state_(state) {
-        const auto slot = free_processes.take();
-        if (slot == max_processes)
+    explicit NewProcess(TaskGuard &state) : state_(state), slot_(process_storage.create()) {
+        if (!slot_)
             return;
-        slot_ = &processes[slot];
-        slot_->life = Life::constructing;
-        slot_->id = TaskId{slot_->id}.next(slot);
+        auto &p = **slot_;
+        p.gate = process_storage.lookup(TaskId{p.id}.index());
+        p.word_waits = word_indexes.take();
+        if (!p.word_waits) {
+            recycle(p);
+            slot_ = std::unexpected(Status::no_memory);
+        }
     }
 
     NewProcess(const NewProcess &) = delete;
     NewProcess &operator=(const NewProcess &) = delete;
 
     ~NewProcess() {
-        if (slot_) {
+        if (slot_ && *slot_) {
             RetiredRegions retired;
-            slot_->reset(state_, retired);
-            recycle(*slot_);
+            (*slot_)->reset(state_, retired);
+            recycle(**slot_);
         }
     }
 
-    explicit operator bool() const { return slot_ != nullptr; }
+    explicit operator bool() const { return slot_.has_value(); }
 
-    Process &operator*() const { return *slot_; }
+    Status error() const { return slot_.error(); }
 
-    void commit() noexcept { slot_ = nullptr; }
+    Process &operator*() const { return **slot_; }
+
+    void commit() noexcept { *slot_ = nullptr; }
 };
 
 void drop_draft(Thread *thread) {
@@ -116,7 +118,7 @@ void start_thread(Thread *thread) {
     auto &p = *thread->process;
     thread->queue.cq->thread = {thread->id, 0, thread->affinity};
     p.members.push(*thread);
-    thread_cell(TaskId{thread->id}.index())->owner.set(&p);
+    thread_cell(TaskId{thread->id}.index())->owner.set(p.gate);
     ++p.thread_count;
     ++p.live_threads;
     ++stats.threads;
@@ -132,7 +134,7 @@ Result<NewThread> build_thread(Process &p, u64 entry, u64 arg, u64 mask, TaskGua
     if (!reserved)
         return std::unexpected(reserved.error());
     auto thread = std::move(*reserved);
-    // Phase::unused hides the slot from lookup. Other threads can still
+    // A null directory owner hides this thread. Other threads can still
     // stop this process while we construct the stack and queue pair.
     const auto status = state.unlocked(Owner{p}, [&] {
         if (!p.space.physical(entry, Access::execute))
@@ -153,9 +155,6 @@ Result<u64> prepare(Process &p, Process *parent, const Launch &spec, TaskGuard &
     p.image = start.image = spec.image;
     memcpy(start.args, spec.args, sizeof(start.args));
     p.supervisor = !parent;
-    p.word_waits = word_indexes.take();
-    if (!p.word_waits)
-        return std::unexpected(Status::no_memory);
     p.limits = spec.tasks;
     p.endpoint.mailbox.limit = spec.inbox;
     if (auto status = p.handles.prepare({spec.handle_slots}); status != Status::ok)
@@ -212,21 +211,22 @@ Result<u64> prepare(Process &p, Process *parent, const Launch &spec, TaskGuard &
     return id;
 }
 
-void orphan(Process &child) {
-    const auto slot = &child - processes;
-    child.parent->children.erase(slot);
-    --child.parent->child_count;
+void orphan(Process &parent, Process &child) {
+    if (child.parent != &parent || !parent.child_count)
+        panic("invalid child membership");
+    parent.children.erase(child);
+    --parent.child_count;
     child.parent = nullptr;
     child.waiter = nullptr;
-    if (child.life == Life::zombie && !deaths.contains(slot))
+    if (child.life == Life::zombie && !lifecycle.contains(child.exit))
         recycle(child);
 }
 
-i64 collect(Process &child) {
+i64 collect(Process &parent, Process &child) {
     const auto &event = child.death;
     const auto fault = event.status == Status::fault ? u64(event.message.op) + 1 : 0;
     const auto value = (fault << 32) | u32(event.message.args[0]);
-    orphan(child);
+    orphan(parent, child);
     return value;
 }
 } // namespace
@@ -236,39 +236,35 @@ ThreadCell *thread_cell(u32 slot) {
 }
 
 Process *find_process(u64 pid) {
-    const auto slot = TaskId{pid}.index();
-    if (slot >= max_processes)
-        return nullptr;
-    auto &p = processes[slot];
-    return p.life != Life::unused && p.life != Life::constructing && p.id == pid ? &p : nullptr;
+    auto *cell = process_storage.lookup(TaskId{pid}.index());
+    auto *p = cell ? cell->object : nullptr;
+    return p && p->life != Life::constructing && p->id == pid ? p : nullptr;
 }
 
 Thread *find_thread(Thread &self, u64 id) {
     if (!id)
         return &self;
     auto *cell = thread_cell(TaskId{id}.index());
-    if (!cell || cell->owner.get() != self.process)
+    if (!cell || cell->owner.get() != self.process->gate)
         return nullptr;
     auto *t = cell->object;
     return t->id == id ? t : nullptr;
 }
 
 bool take_lifecycle(Event &event) {
-    const auto born = births.first();
-    const auto exited = deaths.first();
-    if (born == max_processes && exited == max_processes)
+    auto *record = lifecycle.first;
+    if (!record)
         return false;
-    // A short-lived child may exit before init can read its birth record.
-    if (born <= exited) {
-        births.erase(born);
-        auto &p = processes[born];
+    // FIFO delivery preserves fork before exit even for a short-lived
+    // child and prevents repeated low-slot reuse from starving a peer.
+    lifecycle.erase(*record);
+    auto &p = *record->subject;
+    if (record == &p.birth) {
         event = {};
         event.kind = Kind::forked;
         event.source = p.id;
         event.message.args[0] = p.image;
     } else {
-        deaths.erase(exited);
-        auto &p = processes[exited];
         event = p.death;
         if (!p.parent)
             recycle(p);
@@ -308,7 +304,7 @@ Result<u64> launch(Process *parent, const Launch &spec, TaskGuard &state) {
         return std::unexpected(Status::invalid);
     NewProcess p(state);
     if (!p)
-        return std::unexpected(Status::limit);
+        return std::unexpected(p.error());
     auto status = prepare(*p, parent, spec, state);
     if (status)
         p.commit();
@@ -378,11 +374,8 @@ Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
         return std::unexpected(Status::busy);
     NewProcess process(state);
     if (!process)
-        return std::unexpected(Status::limit);
+        return std::unexpected(process.error());
     auto &child = *process;
-    child.word_waits = word_indexes.take();
-    if (!child.word_waits)
-        return std::unexpected(Status::no_memory);
     auto reserved = reserve_thread(child);
     if (!reserved)
         return std::unexpected(reserved.error());
@@ -422,10 +415,9 @@ Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
     state.cover(Owner{child});
     child.life = Life::running;
     child.parent = &parent;
-    const auto slot = &child - processes;
-    parent.children.give(slot);
+    parent.children.push(child);
     ++parent.child_count;
-    births.give(slot);
+    lifecycle.push(child.birth);
     ++stats.processes;
     ++stats.forks;
     const auto id = child.id;
@@ -440,7 +432,7 @@ i64 wait_process(Thread &caller, u64 pid) {
     if (!child || child->parent != caller.process)
         return result(Status::missing);
     if (child->life == Life::zombie)
-        return collect(*child);
+        return collect(*caller.process, *child);
     if (child->waiter)
         return result(Status::busy);
     child->waiter = &caller;
@@ -551,15 +543,12 @@ void Process::reset(TaskGuard &state, RetiredRegions &retired) {
         handles.reset();
         space.destroy();
     });
-    departures = live_threads = 0;
-    startup = stack_size = 0;
     if (!devices.idle())
         panic("retiring a device owner");
     if (word_waits && word_waits->pending())
         panic("retiring a live word index");
     word_waits.reset();
     endpoint.reset();
-    supervisor = false;
 }
 
 void Process::reclaim(TaskGuard &state) {
@@ -574,7 +563,8 @@ void Process::reclaim(TaskGuard &state) {
     disconnect(*this, retired, state);
     for (auto *t = members.first; t; t = t->member_links.next)
         abandon(*t, retired, state);
-    children.each([](unsigned slot) { orphan(processes[slot]); });
+    while (children.first)
+        orphan(*this, *children.first);
     // The last dispatch still refers to its outgoing thread. Keep all
     // slots reserved until the private page tree has been destroyed.
     reset(state, retired);
@@ -583,11 +573,11 @@ void Process::reclaim(TaskGuard &state) {
     if (thread_count)
         panic("incomplete thread retirement");
     life = Life::zombie;
-    deaths.give(this - processes);
+    lifecycle.push(exit);
     --stats.processes;
     if (auto *joiner = waiter) {
         state.cover(Owner{*joiner->process});
-        joiner->unblock(collect(*this));
+        joiner->unblock(collect(*joiner->process, *this));
     }
     pump(*kernel::supervisor, state);
 }

@@ -4,7 +4,6 @@
 #include "thread.hpp"
 #include "device/device.hpp"
 #include "ipc/endpoint.hpp"
-#include "limits.hpp"
 #include "lock.hpp"
 #include "wait.hpp"
 #include "vm/vm.hpp"
@@ -13,11 +12,16 @@ namespace kernel {
 using vm::Region;
 using vm::RetiredRegions;
 
-enum class Life : u8 { unused, constructing, running, stopping, zombie };
+enum class Life : u8 { constructing, running, stopping, zombie };
+
+struct Lifecycle {
+    Process *subject;
+    index::Links<Lifecycle> links{};
+};
 
 struct Process {
-    Life life;
-    mutable ProcessGate gate{.object = this};
+    Life life{Life::constructing};
+    ProcessGate *gate{};
     u64 id;
     bool supervisor;
     DeviceState devices;
@@ -35,7 +39,9 @@ struct Process {
     u64 stack_size;
     Process *parent;
     Thread *waiter;
-    Slots<max_processes, false> children;
+    index::Links<Process> sibling_links;
+    index::List<Process, &Process::sibling_links> children;
+    Lifecycle birth{this}, exit{this};
     u32 image;
     u32 departures; // Counted once on entry to Life::stopping.
     // The cold exit record can share the padding after the final receive hint.
@@ -69,9 +75,8 @@ struct Process {
     void reset(TaskGuard &state, RetiredRegions &retired);
 };
 
-inline Owner::Owner(const Process &process) : Owner(process.gate) {}
+inline Owner::Owner(const Process &process) : gate(process.gate) {}
 
-extern Process processes[max_processes];
 extern Process *supervisor;
 
 void bootstrap(const boot::Info &info);

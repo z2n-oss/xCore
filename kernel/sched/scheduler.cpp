@@ -237,6 +237,7 @@ Resume reschedule(Cpu &local, arch::Frame *frame, Process *p, SwitchLocks &locks
                 memory.reset();
                 if (!p->departures)
                     p->reclaim(state);
+                p = nullptr;
             } else if (!retiring && current->phase != Phase::exited) {
                 save(*current, *frame);
                 if (current->phase == Phase::scheduled)
@@ -254,8 +255,10 @@ Resume reschedule(Cpu &local, arch::Frame *frame, Process *p, SwitchLocks &locks
         // Never retain an unassigned root or its guard while reaping
         // another process, which can allow a slot to be recycled.
         deactivate(local);
-        if (!current)
+        if (!current) {
             memory.reset();
+            p = nullptr;
+        }
         reconsider_ready(local, state);
     }
 
