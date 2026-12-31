@@ -38,6 +38,28 @@ def measurements(serial):
     return samples[1:]
 
 
+DRAIN_FIELDS = ["accelerator", "cpus", "cpu", "closures", "contended", "observed",
+                "close_tsc", "max_close_tsc", "try_close_busy", "admission_busy"]
+
+
+def drain_rows(prefix, cpus, acquired):
+    # K6 recordings predate the separate drain report.
+    _, signature, payload = prefix.partition(b"XCDRAIN\0")
+    if not signature:
+        return []
+    record = struct.Struct("<7Q")
+    require(len(payload) == 8 + cpus * record.size, "truncated closure report")
+    require(struct.unpack_from("<II", payload) == (record.size, cpus), "closure header mismatch")
+    rows = []
+    for cpu, values in enumerate(record.iter_unpack(payload[8:])):
+        total, busy, active, elapsed, longest, _, _ = values
+        require(busy <= total and busy <= active <= busy * (cpus - 1) and
+                longest <= elapsed and (total or not elapsed), "inconsistent closure counts")
+        rows.append(["kvm", cpus, cpu, *values])
+    require(sum(row[3] + row[8] for row in rows) == acquired, "scheduler count mismatch")
+    return rows
+
+
 def verify(path):
     round_id, workload, driver, cpus = path.stem.split("-")
     with path.open(newline="") as stream:
@@ -49,6 +71,7 @@ def verify(path):
     log = path.parent / "checks" / (path.stem + "-kvm")
     serial = Path(str(log) + ".serial.txt").read_text(errors="replace")
     require("Shutting down xCore" in serial, "missing shutdown")
+    drains = []
     if driver == "scaling":
         require(columns[2:4] == ["iteration", "elapsed_tsc"], "invalid timing header")
         samples = measurements(serial)
@@ -69,11 +92,12 @@ def verify(path):
         binary = log.with_suffix(".log").read_bytes()
         marker = b"XCLOCKS\0"
         record = struct.Struct(f"<{len(columns) - 3}Q")
-        payload = binary.partition(marker)[2]
+        prefix, _, payload = binary.rpartition(marker)
         require(len(payload) == len(groups) * record.size, "truncated lock report")
         for row, counts in zip(rows, record.iter_unpack(payload)):
             require(tuple(map(int, row[3:])) == counts, f"incorrect {row[2]} counts")
-    return round_id, workload, driver, cpus, columns, rows
+        drains = drain_rows(prefix, int(cpus), int(rows[groups.index("scheduler")][3]))
+    return round_id, workload, driver, cpus, columns, rows, drains
 
 
 def summarize(variants, destination):
@@ -93,7 +117,7 @@ def summarize(variants, destination):
         require(names == reference and names, f"unpaired boots in {variant}")
         for path in paths:
             try:
-                tag, work, driver, cpus, columns, rows = verify(path)
+                tag, work, driver, cpus, columns, rows, drains = verify(path)
             except (ValueError, KeyError) as error:
                 raise ValueError(f"{path} failed verification, {error}") from error
             table = "locks" if driver == "locks" else groups.get(work, work)
@@ -102,6 +126,9 @@ def summarize(variants, destination):
             header, data = outputs.setdefault(table, (columns, []))
             require(header == columns, f"{path} changed schema")
             data.extend([[work, variant.name, tag, *row] for row in rows])
+            if drains:
+                _, profile = outputs.setdefault("drain", (DRAIN_FIELDS, []))
+                profile.extend([[work, variant.name, tag, *row] for row in drains])
             if driver == "scaling":
                 samples[work, cpus, variant.name].extend(int(row[3]) for row in rows)
     if destination:

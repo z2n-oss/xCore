@@ -4,6 +4,8 @@
 
 ### Added
 
+- The KVM scaling driver measures independent IPC beside thread creation and retirement. Lock profiles distinguish scheduler ticket wait from time spent closing admission.
+
 - Ctrl+C stops the active foreground application. The shell preserves queued commands and waits for a readiness event when the serial driver is replaced.
 
 - The serial driver accepts a control-only interrupt watch. It keeps ordinary input buffered and reports overflow without executing a truncated command.

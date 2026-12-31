@@ -261,6 +261,8 @@ elf("dynamic")
                 "--allow-shlib-undefined", "-znow", {force = true})
 target_end()
 
+program("bench/ipc/interference", "pie")
+
 target("services")
     set_default(false)
     set_kind("binary")

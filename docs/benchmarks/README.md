@@ -2,6 +2,8 @@
 
 The [stabilization experiments](stabilization/README.md) describe the
 paired KVM workflow and compare the kernel before and after the module split.
+The [scheduling study](coordination/README.md) measures interference
+between independent IPC and task retirement.
 
 ## Address ranges
 

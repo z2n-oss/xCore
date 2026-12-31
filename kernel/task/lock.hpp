@@ -15,17 +15,26 @@ class TaskLock {
 
     template <class F> void lock(F on_wait) {
         order_.lock(on_wait);
-        domain.close([&] {
+        const auto start = contention::Probe::timestamp();
+        unsigned observed = 0;
+        domain.close([&](bool first) {
+            if constexpr (contention::profiling)
+                observed += first;
             on_wait();
             arch::relax();
         });
+        contention::closed(contention::Probe::timestamp() - start, observed);
     }
 
     [[nodiscard]] bool try_lock() {
         if (!order_.try_lock())
             return false;
-        if (domain.try_close())
+        const auto start = contention::Probe::timestamp();
+        if (domain.try_close()) {
+            contention::closed(contention::Probe::timestamp() - start, 0);
             return true;
+        }
+        contention::try_close_busy();
         order_.unlock();
         return false;
     }

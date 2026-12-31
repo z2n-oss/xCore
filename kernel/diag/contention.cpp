@@ -10,6 +10,7 @@ namespace {
 struct alignas(64) Local {
     Metric metrics[groups]{};
     unsigned held[groups]{};
+    Drain drain{};
 };
 
 Local cpus[arch::max_cpus];
@@ -76,7 +77,40 @@ void Probe::released() {
     maximum(counter.longest_hold, elapsed);
 }
 
+void closed(u64 elapsed, unsigned observed) {
+    if (!enabled)
+        return;
+    auto &row = cpus[arch::cpu()].drain;
+    add(row.closures);
+    if (observed) {
+        add(row.contended);
+        add(row.observed, observed);
+    }
+    add(row.close_tsc, elapsed);
+    maximum(row.max_close_tsc, elapsed);
+}
+
+void try_close_busy() {
+    if (enabled)
+        add(cpus[arch::cpu()].drain.try_close_busy);
+}
+
+void admission_busy() {
+    if (enabled)
+        add(cpus[arch::cpu()].drain.admission_busy);
+}
+
 void dump() {
+    // Snapshot both reports before debug output extends the shutdown
+    // critical section. Peers may still record admission failures.
+    const DrainHeader header{.cpu_count = arch::cpu_count()};
+    Drain rows[arch::max_cpus];
+    for (unsigned i = 0; i < header.cpu_count; ++i) {
+        const auto &d = cpus[i].drain;
+        rows[i] = {read(d.closures),      read(d.contended),     read(d.observed),
+                   read(d.close_tsc),     read(d.max_close_tsc), read(d.try_close_busy),
+                   read(d.admission_busy)};
+    }
     Report report;
     for (const auto &cpu : cpus)
         for (unsigned i = 0; i < groups; ++i) {
@@ -92,6 +126,8 @@ void dump() {
             for (unsigned j = 0; j < groups; ++j)
                 out.under[j] += read(src.under[j]);
         }
+    emit(&header, sizeof(header));
+    emit(rows, header.cpu_count * sizeof(Drain));
     emit(&report, sizeof(report));
 }
 } // namespace kernel::contention

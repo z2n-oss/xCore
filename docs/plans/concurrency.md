@@ -39,7 +39,7 @@ Keep failure evidence and retest the repair before measuring again.
 
 ### Global coordination first
 
-- [ ] **C1. Audit and baseline.** Trace every exclusive ticket and read-side
+- [x] **C1. Audit and baseline.** Trace every exclusive ticket and read-side
   admission to the data it protects. Include remote posts, deferred IRQs,
   handle lookup, process creation, stop, migration, replies, address waits,
   faults and collection. Measure coordination separately from VM, route,
@@ -58,6 +58,35 @@ Keep failure evidence and retest the repair before measuring again.
   coalesced notifications where profitable. Test stop racing final departure,
   queues and stale timer entries. Profile mixed scheduling, spawn and retire
   traffic beside IPC. Remove obsolete global coordination code.
+
+### C1 inventory at 7cb7d8b
+
+The single [task ticket](../../kernel/task/lock.hpp) serializes writers.
+Each successful acquisition closes admission and scans all eight CPU
+slots. [Local attempts](../../kernel/sched/admission.hpp) publish one
+active bit, recheck closure and leave before retrying. Local table changes
+queue for a bank before admission. This ordering keeps a waiting bank
+user out of the drain. A failed try-claim cannot wait for a peer within
+the domain. The current scheduler probe counts closure as time held.
+
+| Operation | State covered by the drain | Other ownership |
+| --- | --- | --- |
+| [Scheduling](../../kernel/sched/scheduler.cpp) | Retirement, affinity, migrations, donation and slow dispatch. Idle publication currently assumes exclusion of senders. | Only the destination CPU edits its FIFO, timer tree and live context. A posted assignment pins its task. Sibling rotation and short polling bypass control. |
+| [Thread and process life](../../kernel/task/process.cpp) | Slot visibility, membership, assignment counts, joins, parent links, exit reports and final release. | Image loading, stack allocation, fork copying, destruction and region returns drop the ticket around private work. Copy IDs before publication. Never republish a retired slot with live references. |
+| [Handoff](../../kernel/sched/handoff.cpp) and [rings](../../kernel/ipc/ipc.cpp) | Ordinary exchanges try endpoint claims. The ordered path can touch any destination. Withdrawal needs both the sender reservation and target queue. | Freeze input once per CPU. Protect the source bank, mailbox and destination grant through publication. An unread grant stays private. A delivered grant survives sender cancellation. |
+| [Capabilities](../../kernel/cap/objects.cpp) | Allocation summaries, port metadata, inheritance, ordered removal and per-CPU handle deltas. | A bank alone protects read-only pinning. Local memory creation and release join the domain. Avoid releasing the bank before copying a retiring resource. |
+| [Words](../../kernel/sched/words.cpp) and [timeouts](../../kernel/sched/timer.cpp) | Ordered cancellation, stale timer lookup, sleep and remote wake. A shared key may name waiters in several processes. | The fast path claims a bucket or endpoint. Only the arming CPU edits its timer leaf. A cached address needs the same root and revision through the last load. |
+| [Exceptions](../../kernel/sched/trap.cpp), [control](../../kernel/task/syscall.cpp) and [IRQ](../../kernel/device/devices.cpp) | Stop after rejected faults, slow traps, lease changes, interrupt publication, notification and supervisor controls. | VM before task ownership. Service translation requests with interrupts masked. A failed root try-lock must drop residency and task ownership before waiting. |
+| Statistics and shutdown | Ring deltas, handle counts, process and thread counts, final profile snapshots. | A snapshot must avoid unsigned underflow across independent owners. CPU counters can be sampled separately. Shutdown takes the final ticket. |
+
+Instrument successful closures, actual active slots encountered, rejected
+attempts and elapsed TSC separately from ticket wait. Require the binary
+reports to agree with ticket acquisitions and verify the ordinary kernel
+against U9. Run one set of independent request pairs alone and another
+beside a create, run, exit and join loop on disjoint CPUs. Report
+per-lane overlap as well as RPC rate, join progress and batch percentiles.
+Reject lost replies, mismatched identity, duplicate wakes and resource
+drift. Use the exact same guest workload for C2.
 
 ### Kernel follow-through
 
@@ -111,8 +140,8 @@ Keep failure evidence and retest the repair before measuring again.
 | Check | Result |
 | --- | --- |
 | Entry | The [stabilization log](stabilization.md#verification) records the starting architecture. C1 starts from the integrated user and kernel checkpoint. |
+| C1 | Recorded the entry inventory. The quiescence model passed. Ordinary kernel loadable bytes match U9. Verified 30 [KVM boots](../benchmarks/coordination/README.md) and 130 files in `artifacts/benchmarks/concurrency/c1.sha256`. Eight-CPU lifecycle interference spent 9.92 million TSC ticks closing admission out of 12.88 million held. The control saw only four occupied slots. |
 
 ## Agent handoff
 
-Complete the stabilization checkpoints, then proceed immediately with C1.
-Carry the control binaries and raw data forward. Keep routine commits local.
+Compare scoped admission layouts, test delayed-owner progress, then integrate explicit ownership and publication with the scheduler. Protect the C1 raw data.

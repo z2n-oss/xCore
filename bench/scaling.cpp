@@ -1,4 +1,5 @@
 #include "../tests/qemu/contention.hpp"
+#include "../tests/qemu/interference.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdlib>
@@ -59,6 +60,8 @@ int main(int argc, char **argv) try {
             target_columns += "targets" + std::to_string(n) + "_" + key;
         }
     const Scenario scenarios[] = {
+        {"solo", "interference solo", "INTERFERENCE", interference_fields},
+        {"interference", "interference", "INTERFERENCE", interference_fields},
         {"fanin", "channels fanin", "FANIN", "rpc_per_gtsc,p50,p95,p99"},
         {"fanin_grants", "channels fanin grants", "FANIN", "rpc_per_gtsc,p50,p95,p99"},
         {"grants", "channels grants", "CHANNELS", "rpc_per_gtsc,p50,p95,p99"},
@@ -108,6 +111,10 @@ int main(int argc, char **argv) try {
         samples[i] = field(text, "elapsed_tsc=");
         require(samples[i], "no elapsed ticks");
         std::cout << config.accelerator << ',' << cpus << ',' << i + 1 << ',' << samples[i] << ',';
+        if (workload == "solo" || workload == "interference") {
+            emit(interference_sample(text, cpus, workload == "interference"));
+            continue;
+        }
         if (workload == "handles" || workload == "siblings") {
             emit(handle_sample(text, cpus));
             continue;

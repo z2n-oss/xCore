@@ -48,11 +48,17 @@ template <unsigned N> class Quiescence {
         explicit operator bool() const { return slot_ != nullptr; }
     };
 
+    // A participant may have left before the scan reaches its slot.
+    // Report the first actual wait separately for each occupied slot.
     template <class F> void close(F wait) {
         __atomic_store_n(&closed_, 1, __ATOMIC_SEQ_CST);
-        for (auto &slot : slots_)
-            while (__atomic_load_n(&slot.active, __ATOMIC_SEQ_CST))
-                wait();
+        for (auto &slot : slots_) {
+            bool first = true;
+            while (__atomic_load_n(&slot.active, __ATOMIC_SEQ_CST)) {
+                wait(first);
+                first = false;
+            }
+        }
     }
 
     [[nodiscard]] bool try_close() {

@@ -12,8 +12,10 @@ template <class F> auto participate(Cpu &local, F operation) -> decltype(operati
             arch::relax();
         }
         TaskLock::Domain::Participant participant(scheduler_lock.domain, local.id());
-        if (!participant)
+        if (!participant) {
+            contention::admission_busy();
             continue;
+        }
         auto outcome = operation();
         if (outcome || outcome.error() != Status::busy || ++conflicts == 32)
             return outcome;

@@ -1,7 +1,48 @@
 #include "../kernel/diag/contention.hpp"
 #include "../tests/qemu/contention.hpp"
+#include "../tests/qemu/interference.hpp"
 #include <cstring>
 #include <cstdlib>
+
+namespace {
+using namespace kernel::contention;
+using checks::require;
+
+Report read_report(std::string_view bytes, unsigned cpus) {
+    const auto start = bytes.find(std::string_view("XCDRAIN", 8));
+    require(start != bytes.npos, "missing closure report");
+    bytes.remove_prefix(start);
+    const auto read = [&](auto &record) {
+        require(bytes.size() >= sizeof(record), "truncated lock profile");
+        std::memcpy(&record, bytes.data(), sizeof(record));
+        bytes.remove_prefix(sizeof(record));
+    };
+
+    DrainHeader header;
+    read(header);
+    require(cpus && header.cpu_count == cpus && header.row_bytes == sizeof(Drain),
+            "invalid closure header");
+    u64 acquisitions = 0;
+    for (unsigned i = 0; i < cpus; ++i) {
+        Drain row;
+        read(row);
+        require(row.contended <= row.closures && row.contended <= row.observed &&
+                    row.observed <= row.contended * (cpus - 1) &&
+                    row.max_close_tsc <= row.close_tsc && (row.closures || !row.close_tsc),
+                "inconsistent closure counts");
+        acquisitions += row.closures + row.try_close_busy;
+    }
+    Report report;
+    read(report);
+    require(!std::memcmp(report.signature, "XCLOCKS", 8) && bytes.empty(), "invalid lock report");
+    // Every granted ticket leads to a closure or a failed try_close.
+    // The shutdown ticket is held during the dump, so its hold time
+    // is still open even though its closure is already accounted for.
+    require(acquisitions && acquisitions == report.metrics[unsigned(Group::scheduler)].taken,
+            "closure counts disagree with scheduler tickets");
+    return report;
+}
+} // namespace
 
 int main(int argc, char **argv) try {
     using namespace checks;
@@ -17,6 +58,13 @@ int main(int argc, char **argv) try {
     const auto *selected = std::getenv("XCORE_WORKLOAD");
     const std::string workload = selected ? selected : "mixed";
     for (unsigned round = 0; round < 3; ++round) {
+        if (workload == "solo" || workload == "interference") {
+            const auto churn = workload == "interference";
+            const auto command = churn ? "interference" : "interference solo";
+            interference_sample(guest.expect(command, "INTERFERENCE PASS cpus=" + config.cpus),
+                                std::stoul(config.cpus), churn);
+            continue;
+        }
         if (workload == "fanin" || workload == "fanin_grants") {
             const auto grants = workload == "fanin_grants";
             const auto command = grants ? "channels fanin grants" : "channels fanin";
@@ -101,10 +149,7 @@ int main(int argc, char **argv) try {
     guest.shutdown();
     std::ifstream source(config.path(".log"), std::ios::binary);
     std::string bytes(std::istreambuf_iterator<char>{source}, {});
-    const auto pos = bytes.find("XCLOCKS");
-    require(pos != bytes.npos && bytes.size() - pos == sizeof(Report), "missing lock report");
-    Report report;
-    std::memcpy(&report, bytes.data() + pos, sizeof(report));
+    const auto report = read_report(bytes, std::stoul(config.cpus));
 
     constexpr const char *names[] = {"scheduler", "vm",      "region", "pool",
                                      "frames",    "handles", "route",  "word"};

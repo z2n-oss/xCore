@@ -29,16 +29,23 @@ void drain() {
             require(bool(active[cpu].emplace(domain, cpu)), "missing admission");
         require(!domain.try_close(), "coordinator admitted over a participant");
         unsigned left = 0;
-        domain.close([&] {
+        unsigned observed = 0;
+        domain.close([&](bool initial) {
+            observed += initial;
             require(left < cpus, "wait after final exit");
             const auto cpu = (first + left++) % cpus;
             active[cpu].reset();
             require(!Participant(domain, cpu), "admission during drain");
         });
         require(left == cpus, "premature closure");
+        // The scan starts at zero. Slots retired while waiting for
+        // slot zero are already empty when the scan reaches them.
+        require(observed == (first ? first : cpus), "counted unobserved or repeated slots");
         domain.open();
         require(domain.try_close(), "try_close failed without participants");
         require(!Participant(domain, first), "admission after try_close");
+        domain.open();
+        domain.close([](bool) { std::abort(); });
         domain.open();
     }
 }
@@ -93,7 +100,7 @@ void concurrent() {
         for (auto &lane : lanes)
             while (lane.started.load(std::memory_order_acquire) != round)
                 std::this_thread::yield();
-        domain.close([] { std::this_thread::yield(); });
+        domain.close([](bool) { std::this_thread::yield(); });
         for (unsigned cpu = 0; cpu < cpus; ++cpu) {
             auto &lane = lanes[cpu];
             require(lane.count && lane.data == message(cpu, round, lane.count), "torn update");

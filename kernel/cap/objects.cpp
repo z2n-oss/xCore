@@ -35,7 +35,10 @@ class [[nodiscard]] LocalTable {
     TaskLock::Domain::Participant admitted_{scheduler_lock.domain, arch::cpu()};
 
   public:
-    explicit LocalTable(TicketLock &lock) : table_(lock) {}
+    explicit LocalTable(TicketLock &lock) : table_(lock) {
+        if (!admitted_)
+            contention::admission_busy();
+    }
 
     explicit operator bool() const { return bool(admitted_); }
 };
