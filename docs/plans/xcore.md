@@ -143,5 +143,5 @@ results at each layer.
 The capability and IPC study is complete. Keep the selected `classify` image,
 other candidates, raw profiles, logs and transcripts under
 `artifacts/benchmarks/capability/` outside the build directory. Verified
-measurement rows are in Git. Begin architecture stabilization with a separate
-plan before editing kernel or user code.
+measurement rows are in Git. Continue in the [architecture stabilization
+plan](stabilization.md#agent-handoff).

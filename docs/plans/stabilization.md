@@ -1,0 +1,168 @@
+# Architecture stabilization plan
+
+## Objective
+
+Make the ownership and lifetime of a task, an IPC request and a service
+apparent from their interfaces. Preserve the [system contract](../specs/xcore.md)
+and the [measured grant path](../benchmarks/README.md#grant-transfer).
+A working serial driver and supervisor should suffice to repair a failed
+service from the console. Keep the native ABI private to this development
+tree. Keep the [libc boundary](libc.md) in view.
+
+The starting point is `445d719`. A single kernel header defines process
+lifetime, register state, mailboxes, hardware objects and the syscall
+boundary. The scheduler also handles traps and word waits. In user space
+one header combines wire operations, discovery and console I/O. The shell
+depends on a successful probe of tmpfs and echo. These are the first
+boundaries to change.
+
+## Directory and dependency design
+
+Group sources by the state they own and keep a few entry points at each
+root. Place a private helper with its only consumer. Directory depth should
+follow a real boundary. Avoid mirror hierarchies, forwarding headers, global
+include directories for private implementations and a second build system.
+Keep executable names and archive order independent of source paths.
+
+| Area | Owns | Permitted dependencies |
+| --- | --- | --- |
+| `kernel/task` | Process and thread slots, exit, loader and control calls | Small device, capability, IPC and VM state headers. Forward declarations for reverse pointers. |
+| `kernel/cap`, `kernel/ipc`, `kernel/device` | Typed slots and generation policy, delivery and reply credit, hardware leases respectively | ABI, indexes, locking primitives. Implementation files may borrow task state. No back edge from a state header to its owner. |
+| `kernel/sched` | CPU placement, time, handoff, machine return and trap orchestration | Task and IPC operations, VM residency and architecture mechanisms. Other modules see a small scheduling interface. |
+| `kernel/vm`, `kernel/index`, `kernel/arch` | Translation and allocation, data structures, processor support | Lower-level primitives. Keep service and scheduling policy out of machine code. |
+| `include/xc` | Native contracts, small public C++ library, boot and executable formats | Freestanding dependencies only. Keep related format parsers together. |
+| `user/protocol`, `user/client` | Per-service wire values and typed clients | Protocols use wire types. Clients use protocols, startup grants and events. Neither includes a server implementation. |
+| `user/services`, `user/supervisor`, `user/shell` | Endpoint implementations, lifecycle policy and recovery console | Shared event primitives and protocols. Privileged policy stays in init. |
+| `user/runtime`, `user/linker` | Startup, termination, allocator and native linking | Native interfaces, no implicit supervisor or file service dependency for startup. |
+| User applications, guest tests and workloads | Programs with distinct purposes | Client contracts. Keep benchmarks separate from example programs and service code. |
+| Host tests, QEMU drivers and recorded data | Contract fixtures, actual system scenarios and measurements | Public interfaces or explicit internal test seams. Group benchmark CSVs by subsystem and keep raw output outside the build tree. |
+
+## Steps
+
+Each checkbox is a rollback boundary. Within a step, split a mechanical
+move from a semantic change. Record the result before proceeding. A later
+step that needs a new interface must be reverted first. Keep these commits
+local and preserve raw control images independently of the working tree.
+
+### Source layout and kernel
+
+- [ ] **K1.** Move kernel subsystems and update xmake inputs, host targets
+  and source links. Keep code and data layout constant. Compile production,
+  lock and trace kernels and run host contracts and KVM.
+- [ ] **K2.** Remove `core.hpp`. Separate limits, syscall conversion,
+  device, capability, port, queue, thread and process state. Keep a lifetime
+  root for each embedded subobject. Check headers in isolation, inspect the
+  include graph and repeat IPC, ownership, KVM and TCG checks.
+- [ ] **K3.** Isolate CPU-local storage, placement and ordered task
+  admission from the register and address-space switch. Restore the FPU,
+  FS base, root and I/O map before user return. Exercise migration,
+  same-root reuse, stop while assigned, lease revocation and idle wakeup.
+- [ ] **K4.** Extract the clock, deadline handling and address waits. Share
+  wake validation between local and ordered paths. Check expiration versus
+  wake, time wrap, remapping, COW, migration and stale deadline tags.
+- [ ] **K5.** Separate IPC handoff and trap dispatch. Leave policy with the
+  scheduler. Use a typed disposition for retry, block and resume. Reuse the
+  frozen submissions after failed handoff. Test CPU state, fallback,
+  disconnect, register-only calls and both delivery directions.
+- [ ] **K6.** Run the kernel checkpoint matrix below. Inspect call and
+  cache costs for material regressions. Keep specialization only with a
+  clear invariant and measured benefit.
+
+### User services and runtime
+
+- [ ] **U1.** Make serial the only service prerequisite for the recovery
+  shell. Allocate tmpfs backing on demand and retain it across replacements.
+  Boot with optional units unavailable. Inspect and start them from the
+  console, check replacement, file access and orderly shutdown on both
+  accelerators. Preserve manifest validation and authority checks.
+- [ ] **U2.** Move user programs, runtime, host contracts and benchmark data
+  into purpose-specific directories. Update xmake, links and verification
+  commands. Compare archive contents and run tests before changing clients.
+- [ ] **U3.** Replace `protocol.hpp` with scoped operations, minimal wire
+  data and client libraries. Keep numeric encodings explicit. Give service
+  discovery one source for startup slots, roles and readiness. Verify that
+  clients need no service internals and that disconnected services can
+  rebind without replacing client handles.
+- [ ] **U4.** Give requests an explicit identity and terminal outcome.
+  Distinguish local queuing, kernel acceptance, delivery, response,
+  cancellation and disconnect. Bound deadlines across retries. Verify
+  duplicate cookies, late replies, a full ring, grant ownership, timeout
+  followed by a response and exactly one completion on cancellation.
+- [ ] **U5.** Keep the shell responsive to Ctrl+C during a foreground run.
+  Bind stop authority to the current foreground job. Check natural exit
+  racing interruption, queued input, a surviving background process, shell
+  replacement and subsequent commands. Document the supported controls.
+- [ ] **U6.** Separate child tracking, service lookup, launch policy and
+  pending control replies from supervisor transitions. Keep the state
+  machine single-owner. Test restart limits, readiness, graceful and forced
+  stop, periodic work, stale exits and reply cleanup.
+- [ ] **U7.** Separate tmpfs storage and reattachment from path operations
+  and message handling. Check exhaustion, read-only boot content,
+  replacement after acknowledged writes and empty state after a reboot.
+- [ ] **U8.** Separate CRT entry, TLS and exit responsibilities. Split
+  allocator page ownership from block selection and synchronization.
+  Exercise constructors, destructors, thread teardown, fork, alignment,
+  allocation failure, repeated reuse and page return.
+- [ ] **U9.** Repeat the integrated matrix. Update the reader guides,
+  decision records, current numbers and remaining limits.
+
+## Ownership and concurrent transitions
+
+Follow [ADR-0005](../adrs/0005-smp-transitions.md) and
+[ADR-0006](../adrs/0006-async-rings.md). Make each precondition visible
+at the boundary where a caller can violate it.
+
+1. Only the owner edits its local FIFO and deadline tree. A remote CPU
+   publishes a complete assignment before waking a peer. Draining a stopped
+   task ends its pin once. No code reads the departed slot after reclamation.
+2. Take the VM lock before ordered task ownership when both are needed.
+   Service pending invalidations while waiting. A failed attempt on a
+   different root drops scheduling ownership and residency before waiting.
+3. Local participation is bounded. Route, word and additional bank claims
+   inside admission are try-only. No blocking, allocation or nested admission.
+   A bank held before entry must be dropped before queuing for control.
+4. Validate rights, capacity, reply credit and lifetimes before publishing a
+   claimed batch. Fall back without observable effects. All paths use the
+   same per-entry errors, ordering and accounting. Retire last references
+   outside claims and scheduling ownership.
+5. Each ring has one reader and one writer per direction. A deadline
+   limits the wait. Explicit withdrawal decides request ownership. A
+   delivered capability belongs to its recipient. A process exit, a reply
+   and a cancellation compete for one terminal transition.
+6. Init retains authority, service port identities and same-boot backing.
+   A service owns each mapping and its reply tokens for one incarnation.
+   The shell owns its input and foreground selection. Only init manages
+   process identity and termination.
+
+Use C++26 value types for distinct states and identifiers, scope-bound
+guards for ownership, and `Result<T>` (`std::expected`) for operations with
+a value or error. Encode native signed results only at the ABI boundary.
+Keep control flow direct. New abstractions should remove duplicated rules
+or enforce an ownership transition without adding a dispatch table.
+
+## Verification
+
+Run relevant host tests and KVM scenarios at each change. For checkpoints
+use `xmake build system`, `XCORE_ACCEL=kvm xmake test`,
+`XCORE_ACCEL=tcg xmake test` and `xmake lint`. Use Clang address,
+undefined behavior and leak checks on host models. Run ThreadSanitizer
+separately for concurrent tests. Verify internal links and build from
+fresh objects after path changes.
+
+Compare release images at 2, 4 and 8 vCPUs on the same pinned KVM host.
+Alternate control and candidate order. Include independent and shared
+grant receivers, ordinary cross-CPU traffic, handle churn, scheduling,
+wake latency and real service traffic. Record throughput, per-run p99,
+resource return and separate lock profiles. Investigate repeated losses
+with fresh boots. Avoid timing gates on TCG. Save raw inputs, failures,
+logs and checksums in `artifacts/benchmarks/stabilization/`.
+
+| Check | Result |
+| --- | --- |
+| Entry | `445d719` passed 18/18 on both accelerators, host ownership and IPC sanitizers and 122 lint entries. The [implementation log](xcore.md#agent-handoff) identifies the protected samples. |
+
+## Agent handoff
+
+Start with K1. Use `445d719` as the release control. Do not overwrite
+either capability checkpoint. Append test outcomes and the next unverified
+change here. Keep user-facing behavior in the guides and specifications.

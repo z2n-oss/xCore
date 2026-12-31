@@ -17,6 +17,7 @@
 - [Kernel benchmarks](benchmarks/README.md) compare candidate indexes and explain trace replay.
 - [Architecture decisions](adrs/README.md) explain the design choices and trade-offs.
 - [libc roadmap](plans/libc.md) tracks prerequisites for a POSIX-facing runtime.
+- [Architecture stabilization plan](plans/stabilization.md) describes module boundaries, ownership and the verification sequence.
 
 ## Project maintenance
 
