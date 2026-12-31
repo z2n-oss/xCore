@@ -98,3 +98,28 @@ The old table requires a leaf per possible thread on every CPU and can
 leave a stale leaf after a remote wake. Use it as a cost reference.
 Isolate the leaf lock and check wake latency on KVM before closing this
 performance issue.
+
+## Admission and scheduling checkpoints
+
+Use the same complete images, release mode and paired driver as the
+identity check. Four captures share the same archive. Each has 30
+verified boots. `cibefore` reuses `cid64`. `cigates` is the stable-gate
+implementation at `1a77965`. `citime` adds active deadlines and the
+device allocator at `97abaab`. `ciready` adds intrusive ready, post and
+control queues at `a9a8d01`. These are cumulative checkpoints. Timing
+alone cannot separate code placement from an algorithmic change.
+
+| Change from cibefore to ciready | 2 CPUs | 4 CPUs | 8 CPUs |
+| --- | ---: | ---: | ---: |
+| [Echo and tmpfs elapsed](../gates/streams.csv) | −4.4% | −6.1% | −4.8% |
+| [Grant throughput](../gates/channels.csv) | −1.7% | 0.0% | −1.2% |
+| Cross-CPU throughput | +1.7% | −5.9% | −3.2% |
+| [Contended total time](../gates/contend.csv) | −3.7% | +3.2% | −9.1% |
+| [Timer p99 in ms](../gates/deadlines.csv) | 4 → 9 | 9 → 5 | 7 → 10 |
+
+Both orders improve stream elapsed time. Both lose cross-CPU rate at
+four and eight CPUs. Timer tails remain coarse and variable, including
+with the original timer and the gate change alone. The timer checkpoint
+also loses 28% on four-CPU grants. That loss disappears after the queue
+change. Recheck the complete system with independent work before drawing
+a causal conclusion or accepting the residual costs.

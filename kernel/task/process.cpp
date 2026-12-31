@@ -21,6 +21,7 @@ Process *supervisor;
 Statistics stats;
 
 namespace {
+constinit vm::MetadataPool<WordWaits>::LocalPool word_indexes;
 Slots<max_processes> free_processes;
 Slots<max_threads> free_threads;
 Slots<max_processes, false> births, deaths;
@@ -162,6 +163,9 @@ Result<u64> prepare(Process &p, Process *parent, const Launch &spec, TaskGuard &
     p.image = start.image = spec.image;
     memcpy(start.args, spec.args, sizeof(start.args));
     p.supervisor = !parent;
+    p.word_waits = word_indexes.take();
+    if (!p.word_waits)
+        return std::unexpected(Status::no_memory);
     if (auto status = p.handles.prepare(); status != Status::ok)
         return std::unexpected(status);
     if (!parent) {
@@ -377,6 +381,9 @@ Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
     if (!process)
         return std::unexpected(Status::limit);
     auto &child = *process;
+    child.word_waits = word_indexes.take();
+    if (!child.word_waits)
+        return std::unexpected(Status::no_memory);
     auto t = reserve_thread(child);
     if (!t)
         return std::unexpected(Status::limit);
@@ -440,8 +447,7 @@ i64 wait_process(Thread &caller, u64 pid) {
 }
 
 void Process::cancel_waits(u64 base, u64 bytes) {
-    word_waits.each([&](unsigned slot) {
-        auto &t = threads[slot];
+    word_waits->each([&](Thread &t) {
         if (t.word_va >= base && t.word_va - base < bytes) {
             auto links = sched::lock_wait(t.phase.read());
             t.unblock(result(Status::cancelled));
@@ -537,6 +543,9 @@ void Process::reset(TaskGuard &state, RetiredRegions &retired) {
     startup = stack_size = 0;
     if (!devices.idle())
         panic("retiring a device owner");
+    if (word_waits && word_waits->pending())
+        panic("retiring a live word index");
+    word_waits.reset();
     endpoint.reset();
     supervisor = false;
 }

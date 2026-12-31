@@ -2,7 +2,6 @@
 #include "cpu.hpp"
 #include "scheduler.hpp"
 #include "words.hpp"
-#include "task/identity.hpp"
 
 namespace kernel {
 using namespace sched;
@@ -25,7 +24,7 @@ void Thread::detach() {
     }
     const auto wait = phase.read();
     if (wait.reason == Phase::word)
-        process->word_waits.erase(TaskId{id}.index());
+        process->word_waits->erase(wait.bucket, *this);
     if (waiting_for) {
         waiting_for->waiter = nullptr;
         waiting_for = nullptr;
@@ -47,8 +46,7 @@ void Thread::unblock(i64 value) {
 void Thread::block(Phase reason, u64 timeout, unsigned bucket) {
     if (reason == Phase::word) {
         wait_queue = &word_bucket(bucket).waiters;
-        if (!process->word_waits.post(TaskId{id}.index()))
-            panic("duplicate word wait");
+        process->word_waits->insert(bucket, *this);
     }
     if (wait_queue)
         wait_queue->push(*this);

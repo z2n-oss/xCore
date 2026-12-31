@@ -5,7 +5,7 @@ namespace kernel::sched {
 // An address belongs to the caller's VM. Private waits follow the VA
 // through COW. Shared aliases use the stable physical word as their key.
 struct Word {
-    static constexpr unsigned hash_bits = 7, buckets = 1u << hash_bits;
+    static constexpr unsigned hash_bits = WordWaits::hash_bits, buckets = WordWaits::buckets;
     u64 va{}, pa{};
     bool shared{};
 

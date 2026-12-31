@@ -246,36 +246,6 @@ void controls() {
             "control changed ready order");
 }
 
-void signals() {
-    Signals<slots> changes;
-    unsigned seen[slots]{};
-    for (const auto slot : {0u, 63u, 64u, slots - 1})
-        require(changes.post(slot) && !changes.post(slot), "coalescing");
-    require(changes.pending(), "missing pending notification");
-    unsigned removed = 0;
-    changes.each([&](unsigned slot) {
-        require(changes.erase(slot) && !changes.erase(slot), "cancel a pending slot");
-        ++removed;
-    });
-    require(removed == 4 && !changes.pending(), "incomplete cancellation");
-    for (const auto slot : {0u, 63u, 64u, slots - 1})
-        require(changes.post(slot), "rearm cancelled slot");
-    // Exchange has claimed each word before invoking the callback. A new
-    // post for the same slot must survive even while that word is draining.
-    const auto consume = [&](unsigned slot) {
-        require(slot < slots, "padding bit");
-        if (++seen[slot] == 1)
-            require(changes.post(slot) && !changes.post(slot), "post during drain");
-    };
-    changes.drain(consume);
-    changes.drain(consume);
-    require(!changes.pending(), "incomplete drain");
-    for (unsigned i = 0; i < slots; ++i) {
-        const bool posted = i == 0 || i == 63 || i == 64 || i == slots - 1;
-        require(seen[i] == (posted ? 2u : 0u), "lost or duplicated notification");
-    }
-}
-
 void deadlines() {
     using kernel::sched::expires_at;
     static_assert(expires_at(9, 0) == 9 && expires_at(9, 1) == 10);
@@ -511,6 +481,45 @@ void parking() {
             }
         });
     }
+}
+
+void cancellation_index() {
+    struct Wait {
+        Links<Wait> word_links;
+        unsigned bucket{};
+        bool visited{};
+    };
+
+    kernel::WordChains<Wait> index;
+    std::array<Wait, 4097> items{};
+    require(!index.pending(), "fresh wait index");
+    {
+        // Different word locks protect different chains in the same
+        // summary word. Each writer also removes interior entries.
+        std::jthread workers[4];
+        for (unsigned i = 0; i < 4; ++i)
+            workers[i] = std::jthread([&, i] {
+                for (unsigned j = i; j < items.size(); j += 4) {
+                    auto &entry = items[j];
+                    entry.bucket = j % index.buckets;
+                    index.insert(entry.bucket, entry);
+                }
+                for (unsigned j = i; j < items.size(); j += 12) {
+                    auto &entry = items[j];
+                    index.erase(entry.bucket, entry);
+                }
+            });
+    }
+    require(index.pending(), "lost wait index");
+    index.each([&](Wait &entry) {
+        require(!entry.visited, "duplicate wait");
+        entry.visited = true;
+        index.erase(entry.bucket, entry);
+    });
+    for (unsigned i = 0; i < items.size(); ++i)
+        require(items[i].visited == (i % 12 >= 4), "missing wait after concurrent erase");
+    require(!index.pending(), "stale wait index");
+    index.each([](Wait &) { require(false, "nonempty wait index"); });
 }
 
 // Deliberately share a bucket across unrelated keys. A failed extension
@@ -788,9 +797,9 @@ int main() {
     queues();
     loads();
     controls();
-    signals();
     deadlines();
     remote_timers();
+    cancellation_index();
     word_waiters();
     bounded_admission();
     ordered_bucket();

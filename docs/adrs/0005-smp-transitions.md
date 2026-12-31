@@ -222,8 +222,10 @@ and insertion with wake and timeout. The full key is the process and
 virtual address for a private word, or the physical address of the word
 for a shared object. Hash collisions cannot wake unrelated threads. A
 waiter publishes its bucket with the reason and timer owner. An expiry
-claims the indicated bucket, then checks the owner again. Multiple
-wakers can clear different bits of a process's cancellation mask.
+claims the indicated bucket, then checks the owner again. The same bucket protects a second link in each
+waiting thread. Each process maintains its own chains and a summary of
+nonempty buckets. A range cancellation checks only that process's active
+word waits. A wake can empty its bucket independently of other buckets.
 Teardown covers the owner, then takes the bucket before editing any links.
 A hash collision can link nodes from unrelated processes even when the word
 is private. A participant tries the bucket once. The ticket holder is the

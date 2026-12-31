@@ -87,6 +87,7 @@
 
 - Device records grow with live grants. A failed claim releases both the hardware reservation and any private storage before returning.
 - Capability handles preserve a 64-bit slot and generation across grants, fork and interrupt delivery. Handle tables and port storage grow on demand.
+- Address-space cancellation walks its own word waiters. Inserting and removing waiters reuses the existing hash bucket lock.
 - IPC allocates one private delivery page per live thread. Only accepted requests occupy the active and queued lists.
 - CPUs accept remote runnable threads in publication order. The FIFO, remote inbox and coalesced control requests no longer reserve a slot per potential thread.
 - Deadline storage follows live waits. Remote cancellation removes the waiting thread's timer before a wake, migration or slot reuse.

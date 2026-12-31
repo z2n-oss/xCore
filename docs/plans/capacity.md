@@ -115,6 +115,8 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.3 delivery** Removed the machine-wide outbox array. Queue installation allocates the kernel-only event page before publishing the user rings. The host IPC checks include page allocation failure and sequence exhaustion. KVM requests, EFI, SMP and services passed. The process payload is 3,904 bytes and a thread is 2,368 bytes before replacing task membership.
 
+**P0.3 word cancellation** A process indexes its active word waits under the same bucket locks used for publication. The last whole-thread signal table is gone. Four concurrent writers inserted and removed 4,097 wait nodes and verified sparse cancellation. The local and IPC suites passed normally and with TSan, ASan, UBSan and leak checking. KVM requests, SMP and volume passed. The [120-boot KVM comparison](../benchmarks/coordination/capacity/README.md#admission-and-scheduling-checkpoints) covers the preceding gate, timer and ready queue checkpoints.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -123,4 +125,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes word cancellation and stable gate placement, then process and thread payloads.
+Next work includes process and thread ownership, lifecycle delivery and quota-backed guest stress tests.

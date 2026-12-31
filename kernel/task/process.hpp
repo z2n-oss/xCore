@@ -1,6 +1,6 @@
 #pragma once
 #include "cap/handles.hpp"
-#include "index/local.hpp"
+#include "word_waits.hpp"
 #include "device/device.hpp"
 #include "ipc/endpoint.hpp"
 #include "limits.hpp"
@@ -22,7 +22,7 @@ struct Process {
     DeviceState devices;
     u32 thread_count, live_threads;
     Slots<max_threads, false> members;
-    index::Signals<max_threads> word_waits;
+    vm::MetadataPool<WordWaits>::Item word_waits;
     TicketLock vm_lock{contention::Group::vm};
     vm::Space space;
     // A region edit requires scheduling ownership or local admission

@@ -87,7 +87,7 @@ i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
         vm::RetiredAreas removed;
         auto status = call == Call::unmap ? p.space.unmap(a, b, false, &removed)
                                           : p.space.protect(a, b, Access(c), call == Call::seal);
-        if (status == Status::ok && (call == Call::unmap || !c) && p.word_waits.pending()) {
+        if (status == Status::ok && (call == Call::unmap || !c) && p.word_waits->pending()) {
             TaskGuard tasks(scheduler_lock, Owner{p});
             p.cancel_waits(a, b);
         }

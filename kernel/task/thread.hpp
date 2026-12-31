@@ -35,6 +35,7 @@ struct alignas(64) Thread {
     Queue queue;
     index::Links<Thread> change_links; // Ordered stop and affinity requests.
     index::Deadline timer;
+    index::Links<Thread> word_links; // Per-address-space cancellation chain.
 
     void detach();
     void unblock(i64 value);
