@@ -171,7 +171,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | K3 context | Moved FPU, TLS, I/O and VM activation into the machine return module. Replaced the duplicated selection and flags with a 16-byte disposition pinned by the local current slot. Both KVM and TCG passed 18/18. The header check passed and the kernel has no undefined symbols. |
 | K3 | Unified assignment publication for ordered placement, direct transfers and local expiry. The sender accounts for one arrival or reuses its own assignment, then publishes the complete slot. KVM passed 18/18 and a repeat eight-CPU boot. TCG SMP and the header check passed. |
 | K4 timers | Moved time, deadline expiration and thread waits into dedicated units. Check the active count before comparing a sentinel deadline. The actual wait tag now participates in host tests for stale leaves, slot reuse, migration and overflow. KVM passed 18/18. Local scheduling, quiescence and shootdown passed TSan and ASan, UBSan and leak checks. The existing 5 ms source is unchanged. |
+| K4 control | Extracted the post-call scheduler decision. Scope destruction drops the task guard before the VM guard. A call carries its pinned pre-exit owner through the final departure. KVM passed 18/18, including 12 joins, 12 racing stops and 144 replies per retire run. |
 
 ## Agent handoff
 
-Unify word comparison, insertion and wake semantics and split trap completion from the ordered scheduling decision. Keep the pre-call process pinned through a departing thread.
+Move word handling into its own module, with common locked validation for local and ordered calls. Keep returns explicit. The installed optional header pulls floating point limits into the general-registers-only target.

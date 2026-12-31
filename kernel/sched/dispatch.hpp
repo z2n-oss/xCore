@@ -2,6 +2,22 @@
 #include "context.hpp"
 
 namespace kernel::sched {
+// If both guards are needed, acquire the VM first. Scope exit opens
+// scheduling admission before releasing the address space.
+struct SwitchLocks {
+    Guard memory;
+    TaskGuard tasks;
+
+    void enter_vm(Process &process, Cpu &local) {
+        memory.acquire(process.vm_lock, [&] { cooperate(local); });
+    }
+};
+
+// Pass the caller's pre-syscall owner. An exiting thread may already
+// have cleared its process pointer when this decision runs.
+[[nodiscard]] Resume finish_call(Cpu &local, arch::Frame &frame, Process &process,
+                                 SwitchLocks &locks);
+
 // A direct local transfer can reuse the caller's load count. If the
 // recipient runs remotely the caller still owes a departure.
 enum class Assignment : u8 { additional, replace_local };

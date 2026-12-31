@@ -374,6 +374,104 @@ static Result<Resume> try_handoff(PendingBatch &batch, arch::Frame &frame, Cpu &
     });
 }
 
+namespace {
+enum class Rotation : u8 { keep, rotate, donate };
+
+bool runnable(const Thread &thread, const Process &process, const Cpu &local) {
+    return process.life == Life::running && thread.phase == Phase::scheduled &&
+           (thread.affinity & (1ull << local.id()));
+}
+
+Resume keep_current(Cpu &local, arch::Frame &frame, SwitchLocks &locks) {
+    const auto wakes = local.collect_wakes();
+    locks.tasks.reset();
+    if (locks.memory)
+        activate(*local.current, local);
+    // Re-entry needs the VM lock. An unchanged active root is already
+    // counted by every competing invalidation.
+    return Resume::resume_current(local, frame, wakes);
+}
+
+// Ordered entry only. The pre-call owner is pinned by the assignment even
+// if an exit has already detached the thread from the process table.
+Resume reschedule(Cpu &local, arch::Frame *frame, Process *p, SwitchLocks &locks,
+                  Rotation rotation) {
+    auto &[memory, state] = locks;
+    auto *current = local.current;
+    // A slot stays assigned across temporary lock drops in the syscall.
+    // Complete migration only after saving the live register file. Reap
+    // can drop scheduler state, so recheck the caller after each batch.
+    for (;;) {
+        if (current && (!runnable(*current, *p, local) ||
+                        (rotation == Rotation::donate && (current->affinity & placement.idle())))) {
+            local.current = nullptr;
+            unassign(*current, *p, local);
+            if (p->life == Life::stopping) {
+                deactivate(local);
+                memory.reset();
+                if (!p->departures)
+                    p->reclaim(state);
+            } else if (current->phase != Phase::unused && current->phase != Phase::exited) {
+                save(*current, *frame);
+                if (current->phase == Phase::scheduled)
+                    assign(*current, local);
+            }
+            // This CPU has relinquished the slot. Reconsidering the
+            // queue can now recycle it before the next iteration.
+            current = nullptr;
+        }
+        if (!local.changes.pending())
+            break;
+        // Never retain an unassigned root or its guard while reaping
+        // another process, which can allow a slot to be recycled.
+        deactivate(local);
+        if (!current)
+            memory.reset();
+        reconsider_ready(local, state);
+    }
+
+    local.admit();
+    if (current) {
+        if (rotation == Rotation::keep || !local.ready.count())
+            return keep_current(local, *frame, locks);
+        save(*current, *frame);
+        local.enqueue(current - threads);
+    }
+    auto *next = local.take();
+    const auto handoff = dispatch(next, local);
+    if (next && p && next->process == p && (memory || local.active)) {
+        state.reset();
+        if (memory)
+            activate(*next, local, Registers::saved);
+        else
+            restore_thread(*next, local, Registers::saved);
+        return handoff.activated();
+    }
+    if (next && local.active) {
+        Guard destination;
+        // No blocking VM acquisition under scheduler state. A direct root
+        // switch also retires the unassigned caller's final residency bit.
+        if (destination.try_acquire(next->process->vm_lock)) {
+            select_root(*next->process, local);
+            memory.reset();
+            state.reset();
+            activate(*next, local, Registers::saved);
+            return handoff.activated();
+        }
+    }
+    deactivate(local);
+    return handoff;
+}
+} // namespace
+
+Resume sched::finish_call(Cpu &local, arch::Frame &frame, Process &process, SwitchLocks &locks) {
+    // A private VM operation has no scheduling side effects. A stop or
+    // remote affinity change sends an IPI to this pinned thread.
+    if (!locks.tasks || (!local.changes.pending() && runnable(*local.current, process, local)))
+        return keep_current(local, frame, locks);
+    return reschedule(local, &frame, &process, locks, Rotation::keep);
+}
+
 static Resume transition(arch::Frame *frame, Cpu &local) {
     const auto address = frame->vector == 14 ? arch::fault_address() : 0;
 
@@ -452,8 +550,8 @@ static Resume transition(arch::Frame *frame, Cpu &local) {
         return dispatch(local.take(), local);
     }
 
-    TaskGuard state;
-    Guard memory;
+    SwitchLocks locks;
+    auto &[memory, state] = locks;
     auto *p = current ? current->process : nullptr;
     if (rotating) {
         acquire_tasks(state);
@@ -492,7 +590,7 @@ static Resume transition(arch::Frame *frame, Cpu &local) {
             }
             if (auto action = try_word(*frame, local, memory))
                 return *action;
-            memory.acquire(p->vm_lock, [&] { cooperate(local); });
+            locks.enter_vm(*p, local);
             const auto word = Word::resolve(*p, frame->rdi, waiting);
             if (!word) {
                 frame->rax = result(word.error());
@@ -506,7 +604,7 @@ static Resume transition(arch::Frame *frame, Cpu &local) {
         } else if (!syscall || !handle_control(*current, *frame, state)) {
             // Queue once and service shootdowns while waiting. A full
             // eviction still drops the root before acknowledging.
-            memory.acquire(p->vm_lock, [&] { cooperate(local); });
+            locks.enter_vm(*p, local);
             if (syscall)
                 handle_syscall(*current, *frame, state);
             else if (!p->space.fault(address, frame->error)) {
@@ -515,19 +613,7 @@ static Resume transition(arch::Frame *frame, Cpu &local) {
             }
         }
 
-        // A private VM operation has no scheduling side effects. A stop
-        // or remote affinity change sends an IPI to this pinned thread.
-        if (!state ||
-            (!local.changes.pending() && p->life == Life::running &&
-             current->phase == Phase::scheduled && (current->affinity & (1ull << local.id())))) {
-            const auto wakes = local.collect_wakes();
-            state.reset();
-            if (memory)
-                activate(*current, local);
-            // Only re-entry needs the VM lock. An unchanged active root
-            // is already counted by every competing invalidation.
-            return Resume::resume_current(local, *frame, wakes);
-        }
+        return finish_call(local, *frame, *p, locks);
     } else {
         deactivate(local);
         state.acquire(scheduler_lock);
@@ -545,75 +631,10 @@ static Resume transition(arch::Frame *frame, Cpu &local) {
             panic("unassigned kernel interrupt");
         }
     }
-    // A slot stays assigned across temporary lock drops in the syscall.
-    // Complete migration only after saving the live register file. Reap
-    // can drop scheduler state, so recheck the caller after each batch.
-    for (;;) {
-        if (current && (p->life != Life::running || current->phase != Phase::scheduled ||
-                        (balance && (current->affinity & placement.idle())) ||
-                        !(current->affinity & (1ull << local.id())))) {
-            local.current = nullptr;
-            unassign(*current, *p, local);
-            if (p->life == Life::stopping) {
-                deactivate(local);
-                memory.reset();
-                if (!p->departures)
-                    p->reclaim(state);
-            } else if (current->phase != Phase::unused && current->phase != Phase::exited) {
-                save(*current, *frame);
-                if (current->phase == Phase::scheduled)
-                    assign(*current, local);
-            }
-            // This CPU has relinquished the slot. Reconsidering the
-            // queue can now recycle it before the next iteration.
-            current = nullptr;
-        }
-        if (!local.changes.pending())
-            break;
-        // Never retain an unassigned root or its guard while reaping
-        // another process, which can allow a slot to be recycled.
-        deactivate(local);
-        if (!current)
-            memory.reset();
-        reconsider_ready(local, state);
-    }
-
-    local.admit();
-    if (current) {
-        if (!rotating || !local.ready.count()) {
-            const auto wakes = local.collect_wakes();
-            state.reset();
-            if (memory)
-                activate(*current, local);
-            return Resume::resume_current(local, *frame, wakes);
-        }
-        save(*current, *frame);
-        local.enqueue(current - threads);
-    }
-    auto *next = local.take();
-    const auto handoff = dispatch(next, local);
-    if (next && p && next->process == p && (memory || local.active)) {
-        state.reset();
-        if (memory)
-            activate(*next, local, Registers::saved);
-        else
-            restore_thread(*next, local, Registers::saved);
-        return handoff.activated();
-    }
-    if (next && local.active) {
-        Guard destination;
-        // No blocking VM acquisition under scheduler state. A direct root
-        // switch also retires the unassigned caller's final residency bit.
-        if (destination.try_acquire(next->process->vm_lock)) {
-            select_root(*next->process, local);
-            memory.reset();
-            state.reset();
-            activate(*next, local, Registers::saved);
-            return handoff.activated();
-        }
-    }
-    deactivate(local);
-    return handoff;
+    return reschedule(local, frame, p, locks,
+                      balance    ? Rotation::donate
+                      : rotating ? Rotation::rotate
+                                 : Rotation::keep);
 }
 
 // Keep only the root residency during this short poll. No running
