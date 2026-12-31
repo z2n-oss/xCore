@@ -18,25 +18,34 @@ void task_wait();
 
 class [[nodiscard]] TaskGuard {
     TaskLock *lock_{};
-    Owners held_;
+    Owner initial_;
 
-    void close(Owners next, bool extending) {
+    void drain(bool extending) {
         const auto start = contention::Probe::timestamp();
         unsigned observed = 0;
-        lock_->domain.close(next, held_, [&](bool first) {
+        lock_->domain.drain([&](bool first) {
             if constexpr (contention::profiling)
                 observed += first;
             task_wait();
             arch::relax();
         });
         contention::closed(contention::Probe::timestamp() - start, observed, extending);
-        held_ = next;
+    }
+
+    void enter(TaskLock &lock, Owner initial) {
+        if (lock_)
+            panic("task ticket already held");
+        lock.order_.lock(task_wait);
+        lock_ = &lock;
+        initial_ = initial;
     }
 
   public:
     TaskGuard() = default;
 
-    explicit TaskGuard(TaskLock &lock, Owners owners) { acquire(lock, owners); }
+    explicit TaskGuard(TaskLock &lock, Owner owner) { acquire(lock, owner); }
+
+    explicit TaskGuard(TaskLock &lock, AllOwners owners) { acquire(lock, owners); }
 
     TaskGuard(const TaskGuard &) = delete;
     TaskGuard &operator=(const TaskGuard &) = delete;
@@ -45,43 +54,69 @@ class [[nodiscard]] TaskGuard {
 
     explicit operator bool() const { return lock_ != nullptr; }
 
-    bool contains(Owners more) const { return held_.contains(more); }
+    bool contains(Owner owner) const { return lock_ && lock_->domain.contains(owner); }
 
-    void cover(Owners more) {
+    void cover(auto owner) {
         if (!lock_)
             panic("missing task ticket");
-        if (!contains(more))
-            close(held_ | more, true);
+        if (lock_->domain.mark(owner))
+            drain(true);
     }
 
-    void acquire(TaskLock &lock, Owners owners) {
+    // The callback can only inspect links already protected by its
+    // original scope or a short claim. It must drop the claim before
+    // returning. Newly marked owners become usable after the drain.
+    template <class F> void gather(F scan) {
+        if (!lock_)
+            panic("missing task ticket");
+        bool changed = false;
+        scan([&](Owner owner) {
+            const bool added = lock_->domain.mark(owner);
+            changed |= added;
+            return !added;
+        });
+        if (changed)
+            drain(true);
+    }
+
+    void acquire(TaskLock &lock, Owner owner) {
         if (lock_ == &lock)
-            return cover(owners);
-        if (lock_)
-            panic("different task ticket already held");
-        lock.order_.lock(task_wait);
-        lock_ = &lock;
-        // A registry-only ticket still has an initial, empty closure.
-        close(owners, false);
+            return cover(owner);
+        enter(lock, owner);
+        if (lock.domain.mark(owner))
+            drain(false);
+        else
+            contention::closed(0, 0, false);
+    }
+
+    void acquire(TaskLock &lock, AllOwners owners) {
+        enter(lock, {});
+        lock.domain.mark(owners);
+        drain(false);
     }
 
     void reset() {
         if (lock_) {
-            if (held_.bits())
-                lock_->domain.open();
+            lock_->domain.open();
             lock_->order_.unlock();
             lock_ = nullptr;
-            held_ = {};
         }
     }
 
-    template <class F> decltype(auto) unlocked(F work) {
+    // Only the original caller and the object pinned across this
+    // suspension are needed on re-entry. Temporary peer claims expire.
+    template <class F> decltype(auto) unlocked(Owner resume, F work) {
         if (!lock_)
             panic("cannot suspend an empty task guard");
         auto &lock = *lock_;
-        const auto owners = held_;
+        const auto caller = initial_;
         reset();
-        ScopeExit restore{[&] { acquire(lock, owners); }};
+        ScopeExit restore{[&] {
+            enter(lock, caller);
+            lock.domain.mark(caller);
+            lock.domain.mark(resume);
+            drain(false);
+        }};
         return work();
     }
 };

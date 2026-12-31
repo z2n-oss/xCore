@@ -113,25 +113,31 @@ with separate issued and serving counters so the owner releases by
 store. Conditional acquisition is required by VM and handle transactions.
 The [writer comparison](../benchmarks/coordination/scopes.md#writer-queue-decision)
 records the trade-offs.
-Only an explicit [set of process slots](../../kernel/task/owners.hpp) excludes
-local work. Slots are permanent exclusion domains across reuse. The ticket
-alone covers no process. Exact snapshots of the scheduler and the final
-shutdown report cover every process.
+Only the [gates of named owners](../../kernel/task/owners.hpp) exclude
+local work. A ticket alone covers no process. Exact statistics and the
+shutdown report explicitly close admission to everyone.
 
-A participant publishes its set to one CPU-local row. It checks the
-closed set again before accessing an owner. A writer publishes the closed
-set before draining rows that intersect the added bits. Sequentially
-consistent publication and inspection order a race. Either the participant
-sees the closure, or the writer sees the row or a subsequent release.
-A participant can extend once it discovers another peer. A failed extension
-keeps its old set and prevents any commit. Drop claims and leave the row
-before retrying. Participants cannot nest, block, allocate or wait for
-another participant. The last access precedes a release clear of the row.
+A non-preemptible operation writes gate addresses into its CPU row and
+publishes the count. It then checks the global and individual gates.
+The writer marks every gate in the operation and checks the published
+counts. Sequential consistency orders a concurrent closure. A writer
+either observes the active prefix or a later publication, or the new
+reader sees the closure. Overwriting a key publishes the preceding
+operation's release. Even a writer reading an older count and a newer
+key sees the earlier work finish. The gate outlives both observations.
+A failed extension restores the old count. Drop all claims and leave
+admission before retrying. Participants cannot nest, block, allocate
+or wait for another participant.
 
-A writer expands its set before following cross-process links. Dropping
-the ticket for private work reopens all its slots. Reacquiring the same
-set protects the slots again. Only a pin or renewed identity and lifetime
-checks can establish that a previous object is still there. Service
+The row holds a caller and one peer per submission. The ordered writer
+can cover an arbitrary number of owners. It links the gates it has
+closed and drains the CPU rows once per group of new gates. No process
+table scan or allocation is needed. Gather links only from a covered
+object or under its queue lock. Leave that lock before draining. Use
+the newly covered objects only after the drain. Reopen the linked
+gates when releasing the ticket. After a suspension cover the original
+caller and the owner pinned for the private work. Revalidate identities
+and reacquire any other peer needed after the suspension. Service
 translation requests while waiting for tickets or draining participants.
 
 Begin request admission with the caller. Resolve the port, extend to

@@ -77,7 +77,7 @@ class PendingBatch {
                  EventWait intent);
 
   public:
-    const Owners owners;
+    const InitialOwners owners;
     const EventWait wait;
 
     [[nodiscard]] static Result<PendingBatch> freeze(Thread &caller, EventWait wait);

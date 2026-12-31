@@ -6,7 +6,7 @@ namespace kernel::sched {
 // Never wait with a claim or admission slot held. Keep servicing any
 // in-flight TLB invalidation while the control path closes the domain.
 template <class F>
-auto participate(Cpu &local, Owners owners, F operation)
+auto participate(Cpu &local, InitialOwners owners, F operation)
     -> std::invoke_result_t<F &, TaskLock::Domain::Participant &> {
     // Count refusals and claim conflicts against the same bound. A
     // sustained conflict must eventually queue behind the writer.

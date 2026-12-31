@@ -140,7 +140,7 @@ void interrupt(unsigned line, TaskGuard &state) {
         return;
     arch::route_interrupt(line, false);
     auto &owner = *device->owner;
-    state.cover(Owners{owner});
+    state.cover(Owner{owner});
     owner.devices.interrupts |= 1u << line;
     pump(owner, state);
 }

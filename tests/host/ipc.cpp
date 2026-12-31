@@ -98,7 +98,7 @@ void check_unlocked(TaskGuard &guard, const char *reason) {
     if (parallel_allocations)
         return;
     forbidden_wait = reason;
-    guard.acquire(scheduler_lock, Owners::all());
+    guard.acquire(scheduler_lock, all_owners);
     forbidden_wait = nullptr;
 }
 
@@ -231,24 +231,24 @@ TaskLock::Domain::Participant admit(const PendingBatch &batch) {
 }
 
 Status respond(Process &server, ReplyToken token, Status status, const Message &message) {
-    TaskGuard state(scheduler_lock, Owners{});
+    TaskGuard state(scheduler_lock, Owner{});
     return kernel::respond(server, token, status, message, state);
 }
 
 void pump(Process &process) {
-    TaskGuard state(scheduler_lock, Owners{});
+    TaskGuard state(scheduler_lock, Owner{});
     kernel::pump(process, state);
 }
 
 void abandon(Thread &thread) {
     RetiredRegions retired;
-    TaskGuard state(scheduler_lock, Owners{});
+    TaskGuard state(scheduler_lock, Owner{});
     kernel::abandon(thread, retired, state);
 }
 
 void disconnect(Process &process) {
     RetiredRegions retired;
-    TaskGuard state(scheduler_lock, Owners{});
+    TaskGuard state(scheduler_lock, Owner{});
     kernel::disconnect(process, retired, state);
 }
 
@@ -264,8 +264,6 @@ struct Channel {
 
     explicit Channel(HandleLimits limits = {}) {
         require(server.handles.prepare(limits) == Status::ok, "server handle policy");
-        client.slot = 1;
-        server.slot = 2;
         client.life = server.life = Life::running;
         client.id = 13;
         server.id = 23;
@@ -282,7 +280,7 @@ struct Channel {
         disconnect(server);
         {
             RetiredRegions retired;
-            TaskGuard state(scheduler_lock, Owners::all());
+            TaskGuard state(scheduler_lock, all_owners);
             for (auto *process : {&client, &server}) {
                 process->handles.allocated(
                     [&](unsigned i) { process->handles[i].clear(*process, i, retired); });
@@ -568,7 +566,7 @@ void last_grants() {
         require(allocated == depth + 1 && Region::count() == depth, "resident mailbox grants");
         {
             RetiredRegions retired;
-            TaskGuard state(scheduler_lock, Owners::all());
+            TaskGuard state(scheduler_lock, all_owners);
             if (sender_exit)
                 kernel::abandon(tx.thread, retired, state);
             else
@@ -663,7 +661,7 @@ void handle_limits() {
                 count_handles() == quota - 1,
             "failed publication leaked an object");
     {
-        TaskGuard control(scheduler_lock, Owners::all());
+        TaskGuard control(scheduler_lock, all_owners);
         require(p.try_close_memory(live[0]) == Status::busy, "entered closed admission");
         p.life = Life::stopping;
     }
@@ -706,7 +704,7 @@ void table_growth() {
     auto object = Region::create(page_size);
     require(bool(object), "shared test object");
     RetiredRegions retired;
-    TaskGuard state(scheduler_lock, Owners{owner});
+    TaskGuard state(scheduler_lock, Owner{owner});
     const auto grant = [&] { return owner.grant(*object, Rights::read); };
     const auto first = issued(grant());
     const auto *stable = owner.lookup(first);
@@ -885,7 +883,7 @@ void concurrent_handles() {
         });
     }
     const auto inspect = [&] {
-        TaskGuard control(scheduler_lock, Owners::all());
+        TaskGuard control(scheduler_lock, all_owners);
         Process child{};
         require(child.inherit_handles(p) == Status::ok, "concurrent handle snapshot");
         unsigned count = 0;
@@ -942,7 +940,6 @@ void publication() {
 void private_endpoints() {
     Process owner{}, spare{};
     owner.life = spare.life = Life::running;
-    spare.slot = 1;
     ThreadRings client(spare, 0);
     // Pin enough unbound listeners to cross the old port and handle
     // ceilings while reusing just one receiving process.
@@ -1481,9 +1478,7 @@ void withdraw_in_delivery(Withdrawal reason, bool dequeue) {
 void crossing_peers() {
     Channel c;
     Process third{}, idle{};
-    third.slot = 3;
     third.id = 31;
-    idle.slot = 4;
     third.life = Life::running;
     const auto local = make_port(third, PortMode::bound);
     require(bool(local), "third listener");
@@ -1492,9 +1487,10 @@ void crossing_peers() {
     const auto forward = issued(c.server.grant(*third.endpoint.listener, c.badge, Rights::send));
     require(send && back && forward, "crossing grants");
     ThreadRings tx(c.client, 0), worker(c.server, 1), side(third, 2);
-    const auto covered = Owners{c.client} | Owners{c.server} | Owners{third};
     const auto check = [&](const TaskGuard &state) {
-        require(state.contains(covered) && !state.contains(Owners{idle}), "wrong ordered scope");
+        require(state.contains(Owner{c.client}) && state.contains(Owner{c.server}) &&
+                    state.contains(Owner{third}) && !state.contains(Owner{idle}),
+                "wrong ordered scope");
     };
 
     // Drive the same mixed prefix through both entry paths. Arm both
@@ -1614,7 +1610,7 @@ void crossing_peers() {
     route(worker);
     {
         RetiredRegions retired;
-        TaskGuard state(scheduler_lock, Owners{});
+        TaskGuard state(scheduler_lock, Owner{});
         kernel::abandon(worker.thread, retired, state);
         check(state);
     }
@@ -1633,19 +1629,19 @@ void crossing_peers() {
     std::latch draining(1);
     std::jthread writer;
     {
-        TaskLock::Domain::Participant origin(scheduler_lock.domain, 2, Owners{third});
+        TaskLock::Domain::Participant origin(scheduler_lock.domain, 2, Owner{third});
         require(bool(origin), "active origin admission");
         writer = std::jthread([&] {
             host_cpu = 1;
             RetiredRegions retired;
-            TaskGuard state(scheduler_lock, Owners{});
+            TaskGuard state(scheduler_lock, Owner{});
             on_drain = &draining;
             kernel::disconnect(c.server, retired, state);
             require(!on_drain, "disconnect failed to drain origin");
             check(state);
         });
         draining.wait();
-        TaskLock::Domain::Participant unrelated(scheduler_lock.domain, arch::cpu(), Owners{idle});
+        TaskLock::Domain::Participant unrelated(scheduler_lock.domain, arch::cpu(), Owner{idle});
         require(bool(unrelated), "disconnect blocked unrelated participant");
     }
     writer.join();
@@ -1661,7 +1657,6 @@ void crossing_peers() {
 void closed_listener() {
     Channel c;
     Process other{};
-    other.slot = 3;
     other.life = Life::running;
     auto port = make_port(other, PortMode::bound);
     require(bool(port), "independent listener");
@@ -1671,7 +1666,7 @@ void closed_listener() {
     std::latch closed(1), release(1);
     std::jthread writer([&] {
         host_cpu = 1;
-        TaskGuard control(scheduler_lock, Owners{c.server});
+        TaskGuard control(scheduler_lock, Owner{c.server});
         closed.count_down();
         release.wait();
     });
@@ -1690,8 +1685,7 @@ void closed_listener() {
         require(bool(participant), "refused unrelated owner");
         RouteClaims claims(participant);
         require(pending.try_route(claims) == std::unexpected(Status::busy) &&
-                    participant.contains(Owners{c.client}) &&
-                    !participant.contains(Owners{c.server}),
+                    participant.contains(Owner{c.client}) && !participant.contains(Owner{c.server}),
                 "refusal lost ownership or entered a closed target");
     }
     require(tx.cq.submitted == 1 && !tx.thread.queue.reserved, "partial send on closure");
@@ -1713,7 +1707,6 @@ void rebound_port() {
     Channel c;
     Process other{};
     other.life = Life::running;
-    other.slot = 3;
     ThreadRings tx(c.client, 0), rx(other, 1);
     auto &port = *c.server.endpoint.listener;
     tx.post(c, 1, true);
@@ -1757,7 +1750,6 @@ void reused_origin(bool same) {
     Channel c;
     Process other{};
     other.life = Life::running;
-    other.slot = 3;
     auto &owner = same ? c.client : other;
     const auto send = issued(owner.grant(*c.server.endpoint.listener, c.badge, Rights::send));
     require(bool(send), "replacement send capability");
@@ -1823,7 +1815,6 @@ void wrong_recipient(bool mixed) {
     Channel c;
     Process third{};
     third.life = Life::running;
-    third.slot = 3;
     ThreadRings tx(c.client, 0), rx(c.server, 1), wrong(third, 2);
     constexpr unsigned rounds = 64;
     std::barrier phase(2);
@@ -2085,7 +2076,8 @@ void segmented_grants() {
     constexpr unsigned segment = HandleTable::per_segment;
     Handle source{};
     {
-        TaskGuard state(scheduler_lock, Owners{c.client} | Owners{c.server});
+        TaskGuard state(scheduler_lock, Owner{c.client});
+        state.cover(Owner{c.server});
         for (unsigned i = 0; i < 2 * segment; ++i)
             source = issued(c.client.grant(object, Rights::memory_all));
         for (unsigned i = 1; i < segment; ++i)
@@ -2129,7 +2121,7 @@ void segmented_grants() {
     Handle holes[3]{};
     {
         RetiredRegions retired;
-        TaskGuard state(scheduler_lock, Owners{c.server});
+        TaskGuard state(scheduler_lock, Owner{c.server});
         for (unsigned i = 0; i < 2 * segment; ++i)
             (void)issued(c.server.grant(object, Rights::read));
         for (unsigned i = 0; i < 3; ++i) {
@@ -2325,13 +2317,11 @@ enum class GrantOutcome { queued, direct, withdrawn };
 
 void fork_grant(bool claimed, GrantOutcome outcome) {
     Process parent{}, sender{}, child{};
-    sender.slot = 1;
-    child.slot = 2;
     parent.life = sender.life = child.life = Life::running;
     auto listener = make_port(parent, PortMode::anonymous);
     require(listener.has_value(), "anonymous fork listener");
     {
-        TaskGuard state(scheduler_lock, Owners::all());
+        TaskGuard state(scheduler_lock, all_owners);
         require(sender.inherit_handles(parent) == Status::ok, "copy anonymous sender");
     }
     auto source = sender.memory(1);
@@ -2352,9 +2342,9 @@ void fork_grant(bool claimed, GrantOutcome outcome) {
         require(tx.loop.post(*listener, cookie(1), {}, *source, Rights::memory_all).has_value(),
                 "submit to fork listener");
         {
-            TaskGuard state(scheduler_lock, Owners::all());
+            TaskGuard state(scheduler_lock, all_owners);
             // Injection point for fork_process's VM clone window.
-            state.unlocked([&] {
+            state.unlocked(Owner{parent}, [&] {
                 if (claimed)
                     route(tx, false, direct ? &sibling.thread : nullptr);
                 else
@@ -2384,7 +2374,7 @@ void fork_grant(bool claimed, GrantOutcome outcome) {
                     "fork inherited a reservation or reset its generation");
             {
                 RetiredRegions retired;
-                TaskGuard state(scheduler_lock, Owners::all());
+                TaskGuard state(scheduler_lock, all_owners);
                 child.handles.next = bank;
                 auto fresh = issued(child.grant(*region, Rights::read));
                 require(fresh && fresh != grant &&
@@ -2440,7 +2430,8 @@ void concurrent_port_replacement() {
         host_cpu = 1;
         for (unsigned i = 0; i < rounds; ++i) {
             RetiredRegions retired;
-            TaskGuard state(scheduler_lock, Owners{c.client} | Owners{c.server});
+            TaskGuard state(scheduler_lock, Owner{c.client});
+            state.cover(Owner{c.server});
             phase.arrive_and_wait();
             if (i % 2) {
                 listener.publish(false);
@@ -2547,8 +2538,6 @@ void concurrent_routes() {
     }};
     std::optional<ThreadRings> senders[lanes], receivers[lanes], workers[lanes];
     for (unsigned i = 0; i < lanes; ++i) {
-        clients[i].slot = i;
-        servers[i].slot = i + lanes;
         clients[i].life = servers[i].life = Life::running;
         clients[i].id = i + 1;
         servers[i].id = lanes + i + 1;
@@ -2578,7 +2567,7 @@ void concurrent_routes() {
     // in the middle of a concurrent send, drain or reply phase.
     ReplyToken previous[lanes][depth]{};
     const auto inspect = [&](bool all_sent = false) {
-        TaskGuard control(scheduler_lock, Owners::all());
+        TaskGuard control(scheduler_lock, all_owners);
         const auto sample = collect_stats();
         u64 reserved = 0, active = 0, queued = 0;
         for (unsigned i = 0; i < lanes; ++i) {

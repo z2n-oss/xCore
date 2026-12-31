@@ -62,7 +62,7 @@ Result<Resume> try_word(const Operation &op, arch::Frame &frame, Cpu &local, Gua
                         const Word *resolved = nullptr) {
     auto &caller = *local.current;
     auto &process = *caller.process;
-    return participate(local, Owners{process}, [&](auto &participant) -> Result<Resume> {
+    return participate(local, Owner{process}, [&](auto &participant) -> Result<Resume> {
         if (local.changes.pending() || process.life != Life::running ||
             (!resolved && local.active != &process.space.residents()))
             return std::unexpected(Status::unsupported);
@@ -75,10 +75,10 @@ Result<Resume> try_word(const Operation &op, arch::Frame &frame, Cpu &local, Gua
             return std::unexpected(Status::busy);
         const auto rc = op.apply(
             word, key, caller, [&] { save_wait(caller, frame); },
-            [&](Owners peers) { return participant.extend(peers); },
+            [&](Owner peers) { return participant.extend(peers); },
             [&](Thread &peer) { resume_peer(peer, local, Assignment::additional); });
         if (!rc && rc.error() == Status::busy)
-            return std::unexpected(Status::busy);
+            return std::unexpected(participant.full() ? Status::unsupported : Status::busy);
         (resolved ? local.word_resolved : local.word_cached).add();
         if (rc && op.waiting()) {
             // No old slot access after releasing the bucket. Only the ID
@@ -125,32 +125,25 @@ Resume handle_word(arch::Frame &frame, Cpu &local) {
         return *done;
 
     local.word_ordered.add();
-    locks.tasks.acquire(scheduler_lock, Owners{process});
+    locks.tasks.acquire(scheduler_lock, Owner{process});
     if (process.life != Life::running) {
         frame.rax = result(Status::cancelled);
         return finish_call(local, frame, process, locks);
     }
     const auto key = word->bucket(process);
     for (;;) {
-        BucketGuard claim(buckets[key].lock);
-        Owners more;
-        const auto rc = op.apply(
-            *word, key, caller, [] {},
-            [&](Owners peers) {
-                if (locks.tasks.contains(peers))
-                    return true;
-                more = peers;
-                return false;
-            },
-            [](Thread &peer) { peer.unblock(0); });
+        Result<usize> rc;
+        locks.tasks.gather([&](auto include) {
+            BucketGuard claim(buckets[key].lock);
+            rc =
+                op.apply(*word, key, caller, [] {}, include, [](Thread &peer) { peer.unblock(0); });
+        });
         if (rc || rc.error() != Status::busy) {
             frame.rax = encode(rc);
             break;
         }
-        // An extension can drain another CPU. Drop the bucket first.
-        // Each rescan adds at least one owner or completes the call.
-        claim.reset();
-        locks.tasks.cover(more);
+        // The complete prefix was marked in a single walk. Recheck
+        // after the drain because the bucket could change meanwhile.
     }
     return finish_call(local, frame, process, locks);
 }

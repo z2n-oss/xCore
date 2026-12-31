@@ -140,7 +140,7 @@ Result<NewThread> build_thread(Process &p, u64 entry, u64 arg, u64 mask, TaskGua
         return std::unexpected(Status::limit);
     // Phase::unused hides the slot from lookup. Other threads can still
     // stop this process while we construct the stack and queue pair.
-    const auto status = state.unlocked([&] {
+    const auto status = state.unlocked(Owner{p}, [&] {
         if (!p.space.physical(entry, Access::execute))
             return Status::invalid;
         thread->affinity = mask;
@@ -187,7 +187,7 @@ Result<u64> prepare(Process &p, Process *parent, const Launch &spec, TaskGuard &
     }
     // This slot remains invisible to process lookup until every mapping
     // and the initial thread are ready. The child already owns its grants.
-    const auto entry = state.unlocked([&]() -> Result<u64> {
+    const auto entry = state.unlocked(Owner{p}, [&]() -> Result<u64> {
         if (!p.space.create(p.supervisor || spec.listen || spec.archive))
             return std::unexpected(Status::no_memory);
         trace::record(trace::Op::open, p.space.root(), p.image);
@@ -201,7 +201,7 @@ Result<u64> prepare(Process &p, Process *parent, const Launch &spec, TaskGuard &
     auto thread = build_thread(p, *entry, p.startup, (1ull << arch::cpu_count()) - 1, state);
     if (!thread)
         return std::unexpected(thread.error());
-    state.cover(Owners{p});
+    state.cover(Owner{p});
     p.life = Life::running;
     if (p.supervisor)
         supervisor = &p;
@@ -273,8 +273,6 @@ bool take_lifecycle(Event &event) {
 }
 
 void bootstrap(const boot::Info &info) {
-    for (unsigned i = 0; i < max_processes; ++i)
-        processes[i].slot = u8(i);
     clock_page.reset(vm::allocate());
     if (!clock_page)
         panic("cannot allocate clock page");
@@ -288,7 +286,7 @@ void bootstrap(const boot::Info &info) {
             continue;
         Launch spec{};
         spec.image = i;
-        TaskGuard state(scheduler_lock, Owners{});
+        TaskGuard state(scheduler_lock, Owner{});
         if (!launch(nullptr, spec, state))
             panic("cannot launch initial task");
         log("xCore: initial task ");
@@ -383,7 +381,7 @@ Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
     child.image = parent.image;
     child.startup = parent.startup;
     child.stack_size = parent.stack_size;
-    const bool cloned = state.unlocked([&] {
+    const bool cloned = state.unlocked(Owner{parent}, [&] {
         Startup start{};
         if (!parent.space.fetch(parent.startup, start))
             panic("missing process startup record");
@@ -410,7 +408,7 @@ Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
     t->fpu.save();
     t->frame = frame;
     t->frame.rax = 0;
-    state.cover(Owners{child});
+    state.cover(Owner{child});
     child.life = Life::running;
     child.parent = &parent;
     const auto slot = &child - processes;
@@ -451,7 +449,8 @@ void Process::cancel_waits(u64 base, u64 bytes) {
 
 void Thread::discard(TaskGuard &state) {
     const auto size = process->stack_size + 4 * page_size;
-    if (state.unlocked([&] { return process->space.unmap(stack_base, size, true); }) != Status::ok)
+    if (state.unlocked(Owner{*process},
+                       [&] { return process->space.unmap(stack_base, size, true); }) != Status::ok)
         panic("incomplete thread mapping");
     // The final invalidation drains in-flight readers of this private stack.
     process->cancel_waits(stack_base, size);
@@ -468,7 +467,7 @@ void end_thread(Thread &t, i32 status, TaskGuard &state) {
     RetiredRegions retired;
     abandon(t, retired, state);
     if (retired)
-        state.unlocked([&] { retired.drain(); });
+        state.unlocked(Owner{*owner}, [&] { retired.drain(); });
     t.phase = Phase::exited;
     t.exit_status = status;
     if (t.joiner) {
@@ -480,7 +479,7 @@ void end_thread(Thread &t, i32 status, TaskGuard &state) {
 }
 
 void Process::stop(TaskGuard &state, i32 code, const arch::Frame *fault, u64 address) {
-    state.cover(Owners{*this});
+    state.cover(Owner{*this});
     if (life != Life::running)
         return;
     if (supervisor) {
@@ -527,7 +526,7 @@ void Process::reset(TaskGuard &state, RetiredRegions &retired) {
     // Failed launches still own their unpublished reservation.
     endpoint.unbind(*this);
     handles.allocated([&](unsigned slot) { handles[slot].clear(*this, slot, retired); });
-    state.unlocked([&] {
+    state.unlocked(Owner{*this}, [&] {
         retired.drain();
         handles.reset();
         space.destroy();
@@ -547,7 +546,7 @@ void Process::reclaim(TaskGuard &state) {
     // polling for a return post after its last transfer. Revoke outside
     // scheduler state before dropping the device lease or the page tree.
     if (space.residents().readers())
-        state.unlocked([&] { space.residents().revoke(); });
+        state.unlocked(Owner{*this}, [&] { space.residents().revoke(); });
     RetiredRegions retired;
     disconnect(*this, retired, state);
     members.each([&](unsigned slot) { abandon(threads[slot], retired, state); });
@@ -564,7 +563,7 @@ void Process::reclaim(TaskGuard &state) {
     deaths.give(this - processes);
     --stats.processes;
     if (auto *joiner = waiter) {
-        state.cover(Owners{*joiner->process});
+        state.cover(Owner{*joiner->process});
         joiner->unblock(collect(*this));
     }
     pump(*kernel::supervisor, state);

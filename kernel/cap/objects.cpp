@@ -31,7 +31,7 @@ class [[nodiscard]] LocalTable {
 
   public:
     LocalTable(Process &owner, TicketLock &lock)
-        : table_(lock), admitted_(scheduler_lock.domain, arch::cpu(), Owners{owner}) {
+        : table_(lock), admitted_(scheduler_lock.domain, arch::cpu(), Owner{owner}) {
         if (!admitted_)
             contention::admission_busy();
     }
@@ -249,7 +249,7 @@ Status Process::try_close_memory(Handle handle) {
 
 Status Process::close(Handle handle) {
     RetiredRegions retired;
-    TaskGuard state(scheduler_lock, Owners{*this});
+    TaskGuard state(scheduler_lock, Owner{*this});
     if (life != Life::running)
         return Status::cancelled;
     if (auto *cap = lookup(handle, Object::io_ports);
@@ -257,7 +257,7 @@ Status Process::close(Handle handle) {
         // Keep both the lease and the VM guard until every old bitmap
         // is unreachable. Another process cannot acquire these ports
         // during the drain. Resolve the capability again after re-entry.
-        state.unlocked([&] { space.residents().revoke(); });
+        state.unlocked(Owner{*this}, [&] { space.residents().revoke(); });
         if (life != Life::running)
             return Status::cancelled;
     }
@@ -363,7 +363,7 @@ Result<Handle> Process::memory(usize pages) {
     }
     // Recheck apparent exhaustion at a single point in time. A remote
     // close could have freed a previously visited bank during the scan.
-    TaskGuard state(scheduler_lock, Owners{*this});
+    TaskGuard state(scheduler_lock, Owner{*this});
     if (life != Life::running)
         return std::unexpected(Status::cancelled);
     auto handle = handles.install(first, next);

@@ -65,15 +65,14 @@ struct alignas(64) WordBucket {
         // Private keys only match the caller. For shared aliases preflight
         // the selected prefix before committing even the first wake.
         if (word.shared) {
-            Owners peers{*first->process};
-            auto *last = first;
-            for (usize n = 1; n < limit; ++n) {
-                last = find(last->links.next, word, p);
-                if (!last)
-                    break;
-                peers |= Owners{*last->process};
+            auto *peer = first;
+            bool ready = true;
+            for (usize n = 0; peer && n < limit; ++n) {
+                ready &= protect(Owner{*peer->process});
+                if (n + 1 < limit)
+                    peer = find(peer->links.next, word, p);
             }
-            if (!protect(peers))
+            if (!ready)
                 return std::unexpected(Status::busy);
         }
         usize count = 0;

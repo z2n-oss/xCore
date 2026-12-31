@@ -78,7 +78,7 @@ Resume page_fault(Cpu &local, arch::Frame &frame, u64 address) {
     SwitchLocks locks;
     locks.enter_vm(process, local);
     if (!process.space.fault(address, frame.error)) {
-        locks.tasks.acquire(scheduler_lock, Owners{process});
+        locks.tasks.acquire(scheduler_lock, Owner{process});
         process.stop(locks.tasks, -1, &frame, address);
     }
     return finish_call(local, frame, process, locks);

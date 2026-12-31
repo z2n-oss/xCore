@@ -108,7 +108,7 @@ void reconsider_ready(Cpu &local, TaskGuard &state) {
             auto &p = *t.process;
             // A ready slot pins its process. Control of other CPUs does
             // not freeze posters, so protect this owner before moving it.
-            state.cover(Owners{p});
+            state.cover(Owner{p});
             if (p.life == Life::running && (t.affinity & (1ull << local.id())))
                 return;
             local.ready.erase(slot);
@@ -346,7 +346,7 @@ Resume sched::end_slice(Cpu &local, arch::Frame &frame, SliceEnd cause) {
         return dispatch(local.take_ready(), local);
     }
     SwitchLocks locks;
-    locks.tasks.acquire(scheduler_lock, current ? Owners{*current->process} : Owners{});
+    locks.tasks.acquire(scheduler_lock, current ? Owner{*current->process} : Owner{});
     parking.activate(local.id());
     if (timer)
         expire(local, locks.tasks);
@@ -356,7 +356,7 @@ Resume sched::end_slice(Cpu &local, arch::Frame &frame, SliceEnd cause) {
 
 void sched::SwitchLocks::enter_interrupt(Cpu &local) {
     deactivate(local);
-    tasks.acquire(scheduler_lock, local.current ? Owners{*local.current->process} : Owners{});
+    tasks.acquire(scheduler_lock, local.current ? Owner{*local.current->process} : Owner{});
     parking.activate(local.id());
 }
 

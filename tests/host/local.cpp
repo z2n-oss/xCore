@@ -402,8 +402,6 @@ void word_waiters() {
     using namespace kernel::sched;
     [[clang::no_destroy]] static Process peers[3]{};
     static Thread nodes[6]{};
-    for (u8 i = 0; i < 3; ++i)
-        peers[i].slot = i;
     WordBucket bucket;
     const Word shared{0x1000, 0x8000, true}, private_word{0x1000};
     const auto link = [&](unsigned index, unsigned owner, u64 va, u64 pa) {
@@ -419,8 +417,7 @@ void word_waiters() {
     link(3, 2, 0x5000, 0x9000);
     link(4, 2, 0x6000, 0x8000);
     link(5, 0, 0x1000, 0);
-    const Owners first_two = Owners{peers[0]} | Owners{peers[1]};
-    const auto all = first_two | Owners{peers[2]};
+    unsigned probed = 0;
     unsigned woke = 0;
     const auto deliver = [&](Thread &t) {
         bucket.waiters.erase(t);
@@ -430,9 +427,9 @@ void word_waiters() {
     };
     auto result = bucket.wake(
         shared, peers[0], 3,
-        [&](Owners targets) {
-            require(targets.contains(all), "shared wake missed an owner");
-            return false;
+        [&](Owner targets) {
+            require(targets == Owner{peers[probed++]}, "shared wake missed an owner");
+            return probed < 3;
         },
         deliver);
     require(!result && result.error() == Status::busy && !woke && bucket.waiters.first == nodes &&
@@ -440,20 +437,19 @@ void word_waiters() {
             "partial shared wake");
     result = bucket.wake(
         shared, peers[0], 2,
-        [&](Owners targets) {
-            require(first_two.contains(targets) && targets.contains(first_two),
+        [&](Owner targets) {
+            require(targets == Owner{peers[0]} || targets == Owner{peers[1]},
                     "overextended shared wake");
             return true;
         },
         deliver);
     require(result && *result == 2 && woke == 5 && nodes[1].links.next == nodes + 3,
             "wrong shared prefix");
-    result = bucket.wake(private_word, peers[0], 3, [](Owners) { return false; }, deliver);
+    result = bucket.wake(private_word, peers[0], 3, [](Owner) { return false; }, deliver);
     require(result && *result == 1 && woke == 37 && bucket.waiters.first == nodes + 1,
             "private collision escaped owner");
     result = bucket.wake(
-        shared, peers[0], 1, [&](Owners targets) { return Owners{peers[2]}.contains(targets); },
-        deliver);
+        shared, peers[0], 1, [&](Owner targets) { return Owner{peers[2]} == targets; }, deliver);
     require(result && *result == 1 && woke == 53 && bucket.waiters.last == nodes + 3 &&
                 nodes[3].links.previous == nodes + 1 && !nodes[3].links.next,
             "skipped shared alias or corrupted neighbors");
@@ -494,9 +490,11 @@ void replacement() {
 void bounded_admission() {
     using namespace kernel;
     auto &domain = scheduler_lock.domain;
-    const auto caller = Owners::slot(0), target = Owners::slot(1), closed = Owners::slot(2);
+    ProcessGate gates[3];
+    const Owner caller{gates[0]}, target{gates[1]}, closed{gates[2]};
     const auto idle = [](bool) { require(false, "leaked participant"); };
-    domain.close(closed, {}, idle);
+    domain.mark(closed);
+    domain.drain(idle);
     unsigned calls{};
     auto outcome = sched::participate(sched::Cpu::local(), caller, [&](auto &row) -> Result<> {
         require(row.contains(caller) && !row.contains(closed) && !row.contains(target) &&
@@ -512,7 +510,8 @@ void bounded_admission() {
         return {};
     });
     require(refused == std::unexpected(Status::busy) && calls == 2, "entered a closed owner");
-    domain.close(Owners::all(), closed, idle);
+    domain.mark(all_owners);
+    domain.drain(idle);
     domain.open();
 }
 

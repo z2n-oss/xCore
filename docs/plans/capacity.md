@@ -105,6 +105,8 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.2 directory** The new task registry uses the same radix tiers as the handle table. It retains only stable metadata pages across reuse. A writer initializes each complete segment before release publication. Host checks cover two radix transitions, failure at each allocation in the new suffix, shuffled reuse without an allocation, exhausted generations and four readers during growth to 131,075 entries. The release host, TSan, ASan, UBSan, leak checks and IPC contracts passed. Production tasks still use the old backing until the scheduler conversion.
 
+**P0.2** The old 32-bit exclusion set has been removed. Each CPU publishes its active object keys. The ordered writer groups gate closures before scanning the CPU rows. Local entry is bounded by a submission prefix. Teardown and ordered wake do not share that bound. Host tests cover a sparse set of 2,049 simultaneous closures, a late reader, a refused extension at the local bound and reopening. The quiescence, local and IPC checks passed under TSan, ASan, UBSan and leak checking. KVM requests, services, SMP and volume passed. Stable gate placement moves to the registry with process allocation in P0.3.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -113,4 +115,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes stable per-object admission, then linking the registry to live processes and threads.
+Next work includes intrusive scheduling structures and active deadlines, then task allocation. C2 and the identity checkpoint remain the comparison points for admission.

@@ -8,10 +8,10 @@
 
 namespace {
 constexpr unsigned cpus = 8;
-using kernel::Owners;
+using kernel::Owner;
 using Domain = kernel::Admission<cpus>;
-constexpr auto all = Owners::all();
-constexpr auto source = Owners::slot(0), target = Owners::slot(31), independent = Owners::slot(3);
+kernel::ProcessGate gates[3];
+constexpr Owner source{gates[0]}, target{gates[1]}, independent{gates[2]};
 using Participant = Domain::Participant;
 using xc::u64;
 
@@ -29,23 +29,25 @@ void drain() {
     std::optional<Participant> active[cpus];
     for (unsigned first = 0; first < cpus; ++first) {
         for (unsigned cpu = 0; cpu < cpus; ++cpu)
-            require(bool(active[cpu].emplace(domain, cpu, all)), "missing admission");
+            require(bool(active[cpu].emplace(domain, cpu, source)), "missing admission");
         unsigned left = 0;
         unsigned observed = 0;
-        domain.close(all, Owners{}, [&](bool initial) {
+        domain.mark(kernel::all_owners);
+        domain.drain([&](bool initial) {
             observed += initial;
             require(left < cpus, "wait after final exit");
             const auto cpu = (first + left++) % cpus;
             active[cpu].reset();
-            require(!Participant(domain, cpu, all), "admission during drain");
+            require(!Participant(domain, cpu, source), "admission during drain");
         });
         require(left == cpus, "premature closure");
         // The scan starts at zero. Slots retired while waiting for
         // slot zero are already empty when the scan reaches them.
         require(observed == (first ? first : cpus), "counted unobserved or repeated slots");
         domain.open();
-        domain.close(all, Owners{}, [](bool) { std::abort(); });
-        require(!Participant(domain, first, all), "admission after closure");
+        domain.mark(kernel::all_owners);
+        domain.drain([](bool) { std::abort(); });
+        require(!Participant(domain, first, source), "admission after closure");
         domain.open();
     }
 }
@@ -54,28 +56,62 @@ void scoped() {
     Domain domain;
     std::optional<Participant> reader, peer;
     require(bool(reader.emplace(domain, 0, source)), "source admission");
-    require(reader->extend(independent) && reader->contains(source | independent),
+    require(reader->extend(independent) && reader->contains(source) &&
+                reader->contains(independent),
             "extension dropped an owner");
-    domain.close(Owners{}, Owners{}, [](bool) { std::abort(); });
+    require(!domain.mark(Owner{}), "unexpected registry closure");
     require(bool(peer.emplace(domain, 1, target)), "registry ticket blocked a participant");
-    domain.close(target, Owners{}, [&](bool first) {
+    domain.mark(target);
+    domain.drain([&](bool first) {
         require(first && peer, "waited for a disjoint reader");
-        require(!reader->extend(target) && !reader->contains(target) &&
-                    reader->contains(source | independent),
+        require(!reader->extend(target) && !reader->contains(target) && reader->contains(source) &&
+                    reader->contains(independent),
                 "refusal lost prior owners");
         peer.reset();
     });
     require(!peer && !Participant(domain, 1, target), "target escaped closure");
     Participant unrelated(domain, 2, source);
     require(bool(unrelated), "disjoint admission refused");
-    domain.close(target | independent, target, [&](bool first) {
+    domain.mark(independent);
+    domain.drain([&](bool first) {
         require(first && reader, "waited beyond the newly covered set");
         reader.reset();
     });
     require(!reader, "refusal unpublished the extension");
     require(!unrelated.extend(independent) && !unrelated.extend(target), "partial writer closure");
     domain.open();
-    require(unrelated.extend(independent | target), "reopening lost");
+    require(unrelated.extend(independent) && unrelated.extend(target), "reopening lost");
+}
+
+void large_scope() {
+    Domain domain;
+    std::array<kernel::ProcessGate, 4097> objects{};
+    const auto owner = [&](unsigned i) { return Owner{objects[i]}; };
+    {
+        Participant batch(domain, 0, {owner(0), owner(1)});
+        require(batch && batch.size() == 2, "initial pair");
+        for (unsigned i = 2; i <= xc::abi::depth; ++i)
+            require(batch.extend(owner(i)), "incomplete short scope");
+        require(batch.full() && !batch.extend(owner(2048)) && batch.extend(owner(1)),
+                "overflow changed scope");
+        for (unsigned i = 0; i <= xc::abi::depth; ++i)
+            require(batch.contains(owner(i)), "lost prefix");
+    }
+    Participant disjoint(domain, 1, owner(1));
+    std::optional<Participant> last;
+    require(bool(last.emplace(domain, 0, owner(4096))), "last entry admission");
+    for (unsigned i = 0; i < objects.size(); i += 2)
+        require(domain.mark(owner(i)) && !domain.mark(owner(i)), "duplicate mark");
+    domain.drain([&](bool first) {
+        require(first && last && disjoint && !disjoint.extend(owner(4096)), "wrong drain");
+        last.reset();
+    });
+    require(!last && disjoint.extend(owner(4095)), "disjoint extension");
+    for (unsigned i = 0; i < objects.size(); ++i)
+        require(bool(Participant(domain, 0, owner(i))) == bool(i % 2), "sparse exclusion");
+    domain.open();
+    for (unsigned i = 0; i < objects.size(); ++i)
+        require(bool(Participant(domain, 0, owner(i))), "sparse reopening");
 }
 
 using Data = std::array<u64, 8>;
@@ -133,8 +169,10 @@ void concurrent() {
         for (auto &lane : lanes)
             while (lane.started.load(std::memory_order_acquire) != round)
                 std::this_thread::yield();
-        domain.close(independent, Owners{}, [](bool) { std::abort(); });
-        domain.close(independent | target, independent, [](bool) { std::this_thread::yield(); });
+        domain.mark(independent);
+        domain.drain([](bool) { std::abort(); });
+        domain.mark(target);
+        domain.drain([](bool) { std::this_thread::yield(); });
         for (unsigned cpu = 0; cpu < cpus; ++cpu) {
             auto &lane = lanes[cpu];
             require(lane.count && lane.data == message(cpu, round, lane.count), "torn update");
@@ -156,6 +194,7 @@ void concurrent() {
 int main() {
     drain();
     scoped();
+    large_scope();
     concurrent();
     std::puts("Quiescence checks passed");
 }

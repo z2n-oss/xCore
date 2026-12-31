@@ -28,7 +28,7 @@ void expire(Cpu &local, TaskGuard &state) {
             return;
         auto *owner = thread_owners[slot].get();
         if (owner) {
-            state.cover(Owners{*owner});
+            state.cover(Owner{*owner});
             if (thread_owners[slot].get() == owner && owner->life == Life::running) {
                 auto &t = threads[slot];
                 const auto wait = t.phase.read();
@@ -105,14 +105,14 @@ bool expire_local(Cpu &local) {
             }
             return {};
         };
-        if (!participate(local, Owners{*owner}, batch))
+        if (!participate(local, Owner{*owner}, batch))
             return false;
     }
 }
 
 Result<Resume> try_sleep(arch::Frame &frame, Cpu &local) {
     auto &current = *local.current;
-    return participate(local, Owners{*current.process}, [&](auto &) -> Result<Resume> {
+    return participate(local, Owner{*current.process}, [&](auto &) -> Result<Resume> {
         local.admit();
         auto &process = *current.process;
         if (local.changes.pending() || process.life != Life::running)

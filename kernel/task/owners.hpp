@@ -1,108 +1,172 @@
 #pragma once
-#include "limits.hpp"
-#include <xc/base.hpp>
+#include "identity.hpp"
+#include <xc/abi.hpp>
 
 namespace kernel {
 using namespace xc;
-struct Process;
 
-// Process storage is permanent. A slot names an exclusion domain across
-// all generations. It does not grant access to a particular generation.
-class Owners {
-    u32 bits_{};
-
-    constexpr explicit Owners(u32 bits) : bits_(bits) {}
-
-  public:
-    constexpr Owners() = default;
-    explicit Owners(const Process &process);
-
-    static_assert(max_processes == 32);
-
-    static constexpr Owners all() { return Owners{~u32{}}; }
-
-    static constexpr Owners slot(unsigned index) { return Owners{1u << index}; }
-
-    constexpr u32 bits() const { return bits_; }
-
-    constexpr bool contains(Owners other) const { return !(other.bits_ & ~bits_); }
-
-    constexpr Owners &operator|=(Owners other) {
-        bits_ |= other.bits_;
-        return *this;
-    }
-
-    friend constexpr Owners operator|(Owners a, Owners b) { return a |= b; }
+// A gate is part of the permanent directory, not the disposable task.
+// Covering it protects a binding. Recheck the identity after admission.
+struct ProcessGate {
+    TaskId name{};
+    Process *object{};
+    ProcessGate *next{};
+    u32 closed{};
 };
 
-// One non-preemptible participant per CPU. A single ordered writer
-// excludes only the owners it covers. Participants sharing owners still
-// need the corresponding queue, handle or wait-object claims.
+struct Owner {
+    ProcessGate *gate{};
+    constexpr Owner() = default;
+
+    explicit constexpr Owner(ProcessGate &gate) : gate(&gate) {}
+
+    explicit Owner(const Process &process);
+    bool operator==(const Owner &) const = default;
+};
+
+struct InitialOwners {
+    Owner caller, peer;
+
+    constexpr InitialOwners(Owner first, Owner second = {}) : caller(first), peer(second) {}
+};
+
+struct AllOwners {};
+
+inline constexpr AllOwners all_owners{};
+
+// A non-preemptible operation owns one CPU row. The short path can
+// admit a caller and one distinct destination per submission. Larger
+// shared wakes and arbitrary teardown use the unbounded writer path.
 template <unsigned N> class Admission {
+    static constexpr unsigned capacity = abi::depth + 1;
+
     struct alignas(64) Row {
-        u32 bits{};
+        unsigned count{};
+        ProcessGate *keys[capacity]{};
+
+        bool intersects(bool all) const {
+            const auto n = __atomic_load_n(&count, __ATOMIC_SEQ_CST);
+            if (all)
+                return n != 0;
+            for (unsigned i = 0; i < n; ++i) {
+                // A later publication can replace an old key only after
+                // the previous operation has released all its claims.
+                auto *key = __atomic_load_n(&keys[i], __ATOMIC_ACQUIRE);
+                if (__atomic_load_n(&key->closed, __ATOMIC_RELAXED))
+                    return true;
+            }
+            return false;
+        }
     };
 
-    alignas(64) u32 closed_{};
+    alignas(64) u32 all_{};
+    ProcessGate *closed_{};
     Row rows_[N]{};
 
   public:
     class [[nodiscard]] Participant {
         Admission &domain_;
         Row &row_;
-        Owners held_;
+        unsigned count_{};
 
-        bool publish(Owners next) {
-            if (__atomic_load_n(&domain_.closed_, __ATOMIC_RELAXED) & next.bits())
-                return false;
-            // Publication and closure are totally ordered. The reader
-            // sees the closing bits or the writer sees the active row.
-            __atomic_store_n(&row_.bits, next.bits(), __ATOMIC_SEQ_CST);
-            if (__atomic_load_n(&domain_.closed_, __ATOMIC_SEQ_CST) & next.bits()) {
-                __atomic_store_n(&row_.bits, held_.bits(), __ATOMIC_RELEASE);
-                return false;
-            }
-            held_ = next;
-            return true;
+        bool publish(unsigned n) {
+            // The writer sees the new count or this CPU sees the gate.
+            // An extension preserves its old prefix even on refusal.
+            __atomic_store_n(&row_.count, n, __ATOMIC_SEQ_CST);
+            bool ok = !__atomic_load_n(&domain_.all_, __ATOMIC_SEQ_CST);
+            for (unsigned i = count_; ok && i < n; ++i)
+                ok = !__atomic_load_n(&row_.keys[i]->closed, __ATOMIC_SEQ_CST);
+            if (ok)
+                count_ = n;
+            else
+                __atomic_store_n(&row_.count, count_, __ATOMIC_RELEASE);
+            return ok;
         }
 
       public:
-        Participant(Admission &domain, unsigned cpu, Owners owners)
+        Participant(Admission &domain, unsigned cpu, InitialOwners owners)
             : domain_(domain), row_(domain.rows_[cpu]) {
-            (void)publish(owners);
+            auto *first = owners.caller.gate;
+            auto *peer = owners.peer.gate;
+            if (!first)
+                return;
+            __atomic_store_n(&row_.keys[0], first, __ATOMIC_RELEASE);
+            const bool pair = peer && peer != first;
+            if (pair)
+                __atomic_store_n(&row_.keys[1], peer, __ATOMIC_RELEASE);
+            (void)publish(1 + pair);
         }
 
         Participant(const Participant &) = delete;
         Participant &operator=(const Participant &) = delete;
 
         ~Participant() {
-            if (held_.bits())
-                __atomic_store_n(&row_.bits, 0, __ATOMIC_RELEASE);
+            if (count_)
+                __atomic_store_n(&row_.count, 0, __ATOMIC_RELEASE);
         }
 
-        explicit operator bool() const { return held_.bits() != 0; }
+        explicit operator bool() const { return count_ != 0; }
 
-        bool contains(Owners owners) const { return held_.contains(owners); }
+        unsigned size() const { return count_; }
 
-        // Refusal preserves the old publication. Release the claims and
-        // leave admission before retrying or falling back to a writer.
-        [[nodiscard]] bool extend(Owners more) { return contains(more) || publish(held_ | more); }
+        bool full() const { return count_ == capacity; }
+
+        bool contains(Owner owner) const {
+            for (unsigned i = 0; i < count_; ++i)
+                if (row_.keys[i] == owner.gate)
+                    return true;
+            return !owner.gate;
+        }
+
+        [[nodiscard]] bool extend(Owner more) {
+            if (contains(more))
+                return true;
+            if (!count_ || full())
+                return false;
+            __atomic_store_n(&row_.keys[count_], more.gate, __ATOMIC_RELEASE);
+            return publish(count_ + 1);
+        }
     };
 
-    template <class F> void close(Owners next, Owners previous, F wait) {
-        const auto added = next.bits() & ~previous.bits();
-        if (!added)
-            return;
-        __atomic_store_n(&closed_, next.bits(), __ATOMIC_SEQ_CST);
+    // Only the ordered writer may build, drain and release this list.
+    // Marking under a bucket claim cannot wait. Drain after dropping it.
+    bool contains(Owner owner) const { return !owner.gate || all_ || owner.gate->closed; }
+
+    bool mark(Owner owner) {
+        if (contains(owner))
+            return false;
+        auto &gate = *owner.gate;
+        gate.next = closed_;
+        closed_ = &gate;
+        __atomic_store_n(&gate.closed, 1, __ATOMIC_SEQ_CST);
+        return true;
+    }
+
+    bool mark(AllOwners) {
+        if (all_)
+            return false;
+        __atomic_store_n(&all_, 1, __ATOMIC_SEQ_CST);
+        return true;
+    }
+
+    template <class F> void drain(F wait) {
         for (auto &row : rows_) {
             bool first = true;
-            while (__atomic_load_n(&row.bits, __ATOMIC_SEQ_CST) & added) {
+            while (row.intersects(all_)) {
                 wait(first);
                 first = false;
             }
         }
     }
 
-    void open() { __atomic_store_n(&closed_, 0, __ATOMIC_RELEASE); }
+    void open() {
+        while (closed_) {
+            auto *gate = closed_;
+            closed_ = gate->next;
+            __atomic_store_n(&gate->closed, 0, __ATOMIC_RELEASE);
+        }
+        if (all_)
+            __atomic_store_n(&all_, 0, __ATOMIC_RELEASE);
+    }
 };
 } // namespace kernel
