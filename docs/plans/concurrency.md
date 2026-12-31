@@ -88,6 +88,27 @@ per-lane overlap as well as RPC rate, join progress and batch percentiles.
 Reject lost replies, mismatched identity, duplicate wakes and resource
 drift. Use the exact same guest workload for C2.
 
+### C2 candidates and gates
+
+1. Measure the existing participant flag, a process mask in each CPU row
+   and separate cache lines per process and CPU. Model intersecting,
+   disjoint and discovered peers. Delay one participant deliberately.
+   Require unrelated work to complete and conflicted fallback to remain
+   ordered. Record per-lane progress, rejection, closure and p99.
+2. Compare the storage and publication cost with reusing the route claims
+   for ordered operations. Keep the authority check separate from a
+   speculative hint. A permanent directory may name a slot. It conveys no
+   permission. Revalidate the full generation and binding under exclusion.
+3. Move idle publication ahead of the final drain and make load sampling
+   independent of global exclusion. Preserve all assignments until a
+   CPU owner has saved registers and released the outgoing slot.
+4. Introduce scoped exclusion for the lifetimes that can be separated.
+   A slow path must name each protected object before access. Account for
+   word buckets spanning processes, the endpoint on each end of a reply,
+   and CPU-local deltas. Restore scope across private work only after
+   revalidating the pinned owner. Measure interference and ordered fallback
+   on the same boot archive before selecting the final protocol.
+
 ### Kernel follow-through
 
 - [ ] **C4. Endpoint and IPC.** Establish explicit ownership of listener
@@ -141,7 +162,8 @@ drift. Use the exact same guest workload for C2.
 | --- | --- |
 | Entry | The [stabilization log](stabilization.md#verification) records the starting architecture. C1 starts from the integrated user and kernel checkpoint. |
 | C1 | Recorded the entry inventory. The quiescence model passed. Ordinary kernel loadable bytes match U9. Verified 30 [KVM boots](../benchmarks/coordination/README.md) and 130 files in `artifacts/benchmarks/concurrency/c1.sha256`. Eight-CPU lifecycle interference spent 9.92 million TSC ticks closing admission out of 12.88 million held. The control saw only four occupied slots. |
+| C2 identities | Published listener destinations and thread owners are independent of changing task payloads. Draft reservations roll back before slot reuse. The IPC model, two-CPU KVM service recovery and eight-CPU KVM SMP passed 3/3. The model covers a second bind, withdrawal, rebinding and thread slot reuse. |
 
 ## Agent handoff
 
-Compare scoped admission layouts, test delayed-owner progress, then integrate explicit ownership and publication with the scheduler. Protect the C1 raw data.
+Record the admission layout measurements. Implement scoped exclusion and validate the independent controller and RPC lanes.

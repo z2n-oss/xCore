@@ -327,7 +327,7 @@ Status Process::close(Handle handle, RetiredRegions &retired) {
     auto *cap = lookup(handle);
     if (!cap)
         return Status::denied;
-    if (cap->kind == Object::port && cap->port->server && has(cap->rights, Rights::bind)) {
+    if (cap->kind == Object::port && cap->port->bound() && has(cap->rights, Rights::bind)) {
         if (!cap->port->anonymous)
             return Status::busy;
         disconnect(*this, retired);
@@ -374,16 +374,19 @@ Result<Handle> make_port(Process &process, PortMode mode) {
         return std::unexpected(Status::limit);
     ScopeExit undo{[&] { pool.available.give(slot); }};
     auto &port = pool.ports[slot];
-    port = {.server = nullptr, .refs = 0, .published = false, .anonymous = anonymous};
+    if (port.refs || port.bound() || port.destination())
+        panic("live port in free pool");
+    port.anonymous = anonymous;
     const auto rights = Rights::send | Rights::bind;
     auto handle = process.grant(port, 0, anonymous ? rights : rights | Rights::transfer);
     if (!handle)
         return std::unexpected(Status::limit);
     undo.release();
     if (bind) {
-        port.server = &process;
-        port.published = true;
+        if (!port.bind(process))
+            panic("duplicate port binding");
         process.endpoint.listener = &port;
+        port.publish(true);
     }
     return handle;
 }

@@ -4,6 +4,7 @@
 #include "dispatch.hpp"
 #include "words.hpp"
 #include "task/syscall.hpp"
+#include "task/identity.hpp"
 
 namespace kernel::sched {
 void tick(Cpu &local) {
@@ -45,8 +46,8 @@ bool expire_local(Cpu &local) {
             if (slot == max_threads)
                 return {};
             auto &thread = threads[slot];
-            auto *p = thread.process;
-            if (!p || p->life != Life::running || !p->members.contains(slot)) {
+            auto *p = thread_owners[slot].get();
+            if (!p || p->life != Life::running) {
                 local.timers.erase(slot);
                 continue;
             }

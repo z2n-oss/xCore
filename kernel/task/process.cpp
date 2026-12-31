@@ -94,6 +94,7 @@ class NewProcess {
 };
 
 void recycle_thread(Thread *thread) {
+    thread_owners[thread - threads].set(nullptr);
     thread->phase = Phase::unused;
     thread->process = nullptr;
     if (thread->id <= ~u32{} - max_threads && !free_threads.give(thread - threads))
@@ -117,7 +118,10 @@ NewThread reserve_thread(Process &p) {
 void start_thread(Thread *thread) {
     auto &p = *thread->process;
     thread->queue.cq->thread = {thread->id, 0, thread->affinity};
-    p.members.give(thread - threads);
+    const auto slot = thread - threads;
+    if (!p.members.give(slot))
+        panic("duplicate thread membership");
+    thread_owners[slot].set(&p);
     ++p.thread_count;
     ++p.live_threads;
     ++stats.threads;
@@ -169,7 +173,7 @@ Result<u32> prepare(Process &p, Process *parent, const Launch &spec, TaskGuard &
             auto *cap = parent->lookup(spec.listen, Object::port);
             if (!cap || !has(cap->rights, Rights::bind))
                 return std::unexpected(Status::denied);
-            if (cap->port->server)
+            if (!cap->port->bind(p))
                 return std::unexpected(Status::busy);
             p.endpoint.listener = cap->port;
         }
@@ -191,15 +195,14 @@ Result<u32> prepare(Process &p, Process *parent, const Launch &spec, TaskGuard &
     if (!thread)
         return std::unexpected(thread.error());
     p.life = Life::running;
-    if (p.endpoint.listener)
-        p.endpoint.listener->server = &p;
     if (p.supervisor)
         supervisor = &p;
     ++stats.processes;
     // Publishing a runnable slot lets a remote CPU execute immediately.
     // Finish the process and bind the listener before posting its first slot.
+    const auto id = p.id;
     start_thread(thread->release());
-    return p.id;
+    return id;
 }
 
 void orphan(Process &child) {
@@ -230,8 +233,11 @@ Process *find_process(u64 pid) {
 Thread *find_thread(Thread &self, u64 id) {
     if (!id)
         return &self;
-    auto &t = threads[(id - 1) % max_threads];
-    return t.phase != Phase::unused && t.id == id && t.process == self.process ? &t : nullptr;
+    const auto slot = (id - 1) % max_threads;
+    if (thread_owners[slot].get() != self.process)
+        return nullptr;
+    auto &t = threads[slot];
+    return t.id == id ? &t : nullptr;
 }
 
 bool take_lifecycle(Event &event) {
@@ -398,10 +404,11 @@ Result<u32> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
     births.give(slot);
     ++stats.processes;
     ++stats.forks;
+    const auto id = child.id;
     start_thread(t.release());
     process.commit();
     pump(*supervisor);
-    return child.id;
+    return id;
 }
 
 i64 wait_process(Thread &caller, u64 pid) {
@@ -499,6 +506,8 @@ void Process::stop(TaskGuard &state, i32 code, const arch::Frame *fault, u64 add
 }
 
 void Process::reset(TaskGuard &state, RetiredRegions &retired) {
+    // Failed launches still own their unpublished reservation.
+    endpoint.unbind(*this);
     handles.allocated([&](unsigned slot) { handles[slot].clear(*this, slot, retired); });
     state.unlocked([&] {
         retired.drain();

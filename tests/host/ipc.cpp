@@ -256,6 +256,7 @@ struct ThreadRings {
         thread.queue.sq = &sq;
         thread.queue.cq = &cq;
         sq.tail = sq.consumed = cq.tail = cq.submitted = thread.queue.consumed = start;
+        thread_owners[slot].set(&owner);
     }
 
     ThreadRings(const ThreadRings &) = delete;
@@ -264,6 +265,7 @@ struct ThreadRings {
         thread.detach();
         abandon(thread);
         require(thread.process->members.erase(&thread - threads), "missing thread membership");
+        thread_owners[&thread - threads].set(nullptr);
         thread = {};
     }
 
@@ -633,6 +635,34 @@ void concurrent_handles() {
     for (auto &worker : workers)
         worker.join();
     require(!count_handles() && !Region::count() && !allocated, "leaked cross-CPU objects");
+}
+
+void publication() {
+    Process first{}, second{};
+    first.life = second.life = Life::running;
+    auto handle = make_port(first, PortMode::detached);
+    require(handle.has_value(), "create detached listener");
+    auto &listener = *first.lookup(*handle)->port;
+    require(listener.bind(second) && !listener.destination() && !listener.bind(first) &&
+                first.close(*handle) == Status::busy,
+            "launch reservation");
+    listener.unbind(second);
+    require(listener.bind(first) && !listener.destination(), "rollback draft reservation");
+    listener.publish(true);
+    require(listener.destination() == &first, "missing publication");
+    listener.publish(false);
+    require(!listener.destination() && listener.bound() == &first && !listener.bind(second),
+            "unpublished server lost its reservation");
+    listener.unbind(first);
+    require(first.close(*handle) == Status::ok, "close released port");
+
+    constexpr auto last = max_threads - 1;
+    for (auto *p : {&first, &second}) {
+        require(!thread_owners[last].get(), "retired identity retained");
+        ThreadRings rings(*p, last);
+        require(thread_owners[last].get() == p, "owner slot publication");
+    }
+    require(!thread_owners[last].get(), "owner survived reuse");
 }
 
 void private_endpoints() {
@@ -1800,6 +1830,7 @@ int main() {
     mapping_pin();
     handle_limits();
     concurrent_handles();
+    publication();
     private_endpoints();
     worker_exit();
     receiver_exit();

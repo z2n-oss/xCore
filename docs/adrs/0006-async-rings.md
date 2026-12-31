@@ -11,6 +11,14 @@ The microkernel has no reason to interpret file or terminal operations.
 
 ## Decision
 
+Keep the published thread owner outside the resettable thread slot. The
+owner points at permanent process storage. Use it to choose protection,
+then check the request's full identity. A listener has a reserved server
+and a separately published destination. A launch holds the reservation
+while its image is being built, releases it on rollback and stays hidden
+until readiness. A sender can retain its handle through replacement.
+Each accepted request still belongs to exactly one server incarnation.
+
 Each thread has a writable submission page and a read-only completion page.
 The user C++ event loop publishes an ordered batch and consumes events with
 acquire/release operations. A single entry into the kernel submits work,

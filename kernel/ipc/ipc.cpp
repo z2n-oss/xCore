@@ -45,8 +45,8 @@ Result<Destination> destination(Process &client, Handle port) {
     const auto *cap = client.handles.port(port);
     if (!cap || !has(cap->rights, Rights::send))
         return std::unexpected(Status::denied);
-    auto *server = cap->port->server;
-    if (!server || !cap->port->published || server->life != Life::running)
+    auto *server = cap->port->destination();
+    if (!server || server->life != Life::running)
         return std::unexpected(Status::peer_closed);
     return Destination{server, cap->badge};
 }
@@ -404,8 +404,8 @@ Result<Thread *> route_batch(Thread &caller, const Submission *items, u32 count,
     if (slot >= max_threads)
         return std::unexpected(Status::unsupported);
     auto &origin = threads[slot];
-    auto *client = origin.process;
-    if (!client || client == &p || client->life != Life::running || !client->members.contains(slot))
+    auto *client = thread_owners[slot].get();
+    if (!client || client == &p || client->life != Life::running)
         return std::unexpected(Status::unsupported);
     if (auto rc = acquire(p, *client); !rc)
         return std::unexpected(rc.error());
@@ -621,7 +621,7 @@ Status cancel_request(Thread &caller, Ticket ticket) {
 
 Status respond(Process &server, u64 token, Status status, const Message &message) {
     auto *r = request(token);
-    if (!r || r->delivery || r->target != &server)
+    if (!r || r->target != &server || r->delivery)
         return Status::denied;
     if (message.length > max_text)
         return Status::invalid;
@@ -654,17 +654,13 @@ void abandon(Thread &thread, RetiredRegions &retired) {
         if (event.memory)
             server.close(event.memory, retired);
         auto *r = request(event.token());
-        if (r && !r->delivery && r->target == &server)
+        if (r && r->target == &server && !r->delivery)
             complete(*r, Status::cancelled, {});
     }
 }
 
 void disconnect(Process &process, RetiredRegions &retired) {
-    if (process.endpoint.listener) {
-        process.endpoint.listener->published = false;
-        process.endpoint.listener->server = nullptr;
-    }
-    process.endpoint.listener = nullptr;
+    process.endpoint.unbind(process);
     while (auto *call = process.endpoint.mailbox.active.first) {
         withdraw(*call, retired);
         complete(*call, Status::peer_closed, {});

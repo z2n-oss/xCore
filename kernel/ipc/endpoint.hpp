@@ -1,10 +1,9 @@
 #pragma once
+#include "port.hpp"
 #include "state.hpp"
 #include "sync.hpp"
 
 namespace kernel {
-struct Port;
-
 // One endpoint per process. Local participants may only try the claim.
 // Ordered control has already drained the participants and can edit directly.
 struct Endpoint {
@@ -26,10 +25,17 @@ struct Endpoint {
     // The hint may remain set until a receiver observes an empty mailbox.
     void drained() { __atomic_store_n(&incoming_, false, __ATOMIC_RELEASE); }
 
+    void unbind(Process &owner) {
+        if (listener) {
+            listener->unbind(owner);
+            listener = nullptr;
+        }
+    }
+
     void reset() {
-        if (receivers.first || mailbox.active.first || mailbox.queued.first || mailbox.waiting)
+        if (listener || receivers.first || mailbox.active.first || mailbox.queued.first ||
+            mailbox.waiting)
             panic("retiring a live endpoint");
-        listener = nullptr;
         notifications = 0;
         incoming_ = false;
     }

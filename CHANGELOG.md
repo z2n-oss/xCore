@@ -78,6 +78,8 @@
 
 ### Changed
 
+- Launch reserves a listener before loading its image. A failed launch releases the unpublished binding. IPC and timer lookup use a thread owner record that survives slot reset.
+
 - tmpfs initializes one metadata page, appends without copying the previous prefix and validates the committed tree when the service restarts. Its private backing grant now spans 129 pages.
 
 - Init separates immutable startup configuration, child registration, launch authority, lifecycle state and pending controls. Failed readiness acknowledgements and publication attempts retain the original deadline.

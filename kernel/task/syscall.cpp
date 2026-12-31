@@ -118,10 +118,10 @@ i64 invoke(Thread &t, const arch::Frame &frame, TaskGuard &state) {
         auto *cap = p.lookup(Handle{u32(a)}, Object::port);
         if (!cap || !has(cap->rights, Rights::bind) || cap->port->anonymous)
             return result(Status::denied);
-        const auto *server = cap->port->server;
+        const auto *server = cap->port->bound();
         if (!server || server->id != b || server->life != Life::running)
             return result(Status::missing);
-        cap->port->published = c != 0;
+        cap->port->publish(c != 0);
         return 0;
     }
     case Call::notify:
