@@ -15,7 +15,7 @@ class Policy {
     UniqueHandle ports_[port_count]{};
     UniqueHandle storage_, io_, irq_;
 
-    static u32 authority() { return environment().authority.value; }
+    static u64 authority() { return environment().authority.value; }
 
     void grant_port(Launch &spec, Slot slot, u32 badge) const {
         const auto i = index(slot);
@@ -69,7 +69,7 @@ class Policy {
         return u32(image);
     }
 
-    [[nodiscard]] Result<u32> start(u32 image, const char *args, const Unit *unit) {
+    [[nodiscard]] Result<u64> start(u32 image, const char *args, const Unit *unit) {
         Launch spec{};
         spec.image = image;
         if (!copy_string(spec.args, max_args, args))
@@ -102,18 +102,17 @@ class Policy {
             clients(spec, role == Profile::shell);
             break;
         }
-        return decode_value(detail::invoke(Call::start, detail::address(&spec), authority()))
-            .transform([](u64 pid) { return u32(pid); });
+        return decode_value(detail::invoke(Call::start, detail::address(&spec), authority()));
     }
 
-    [[nodiscard]] Status publish(const Unit &unit, u32 pid, bool enabled) const {
+    [[nodiscard]] Status publish(const Unit &unit, u64 pid, bool enabled) const {
         const auto port = listener(profile(unit.name));
         if (!port)
             return Status::ok;
         return as_status(detail::invoke(Call::publish_port, port.value, pid, enabled));
     }
 
-    static Status stop(u32 pid, bool force) {
+    static Status stop(u64 pid, bool force) {
         return as_status(detail::invoke(force ? Call::stop : Call::notify, pid,
                                         force ? forced_exit : stop_requested, authority()));
     }

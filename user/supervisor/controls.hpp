@@ -10,7 +10,7 @@ namespace supervision {
 using services::Badge;
 using services::ManagerOp;
 
-inline bool can_control(const Lifecycle &services, u32 pid, u32 badge) {
+inline bool can_control(const Lifecycle &services, u64 pid, u32 badge) {
     const auto &shell = services.instance(services.catalog.shell());
     return pid && pid == shell.pid && badge == u32(Badge::control) &&
            shell.state == State::running && !services.shutting_down();
@@ -63,7 +63,7 @@ class Controls {
     struct Pending {
         u64 token{};
         Deadline deadline{};
-        u32 previous{};
+        u64 previous{};
         bool require_ready{};
     };
 
@@ -89,12 +89,12 @@ class Controls {
         if (active_ & (1u << i))
             return Status::busy;
         const auto op = ManagerOp(event.message.op);
-        u32 previous = 0;
+        u64 previous = 0;
         if (op == ManagerOp::wait_ready) {
             const auto pid = event.message.args[0];
-            if (pid > ~u32{} || services.unit(i).type != Type::daemon)
+            if (pid >> 63 || services.unit(i).type != Type::daemon)
                 return Status::invalid;
-            previous = u32(pid);
+            previous = pid;
         } else {
             Command command;
             switch (op) {

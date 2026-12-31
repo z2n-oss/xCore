@@ -119,19 +119,19 @@ bool churn(u32 id) {
         if (!page || *page->data<volatile u32>())
             return 0;
         const auto tid = thread_id();
-        *page->data<volatile u32>() = tid;
+        *page->data<volatile u64>() = tid;
         auto copy = page->snapshot();
         if (!copy)
             return 0;
-        *copy->data<volatile u32>() = ~tid;
-        return *page->data<volatile u32>() == tid && *copy->data<volatile u32>() == ~tid ? i32(tid)
+        *copy->data<volatile u64>() = ~tid;
+        return *page->data<volatile u64>() == tid && *copy->data<volatile u64>() == ~tid ? i32(tid)
                                                                                          : 0;
     };
     if (thread.start(job, nullptr, 1ull << id) != Status::ok)
         return false;
     const auto tid = thread.id();
     auto result = thread.join();
-    return result && u32(*result) == tid;
+    return result && u32(*result) == u32(tid);
 }
 
 constexpr usize stride = 64 / sizeof(u64);

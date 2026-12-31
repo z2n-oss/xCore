@@ -1,8 +1,23 @@
 #pragma once
+#include <xc/base.hpp>
 #include "limits.hpp"
 
 namespace kernel {
 struct Process;
+
+// The low word names a directory entry. The high word survives reuse.
+// Zero and the signed error range never identify a live task.
+struct TaskId {
+    xc::u64 value;
+
+    constexpr xc::u32 index() const { return xc::u32(value) - 1; }
+
+    constexpr bool reusable() const { return (value >> 32) < 0x7fffffff; }
+
+    constexpr xc::u64 next(xc::u32 slot) const {
+        return reusable() ? ((value >> 32) + 1) << 32 | (xc::u64(slot) + 1) : 0;
+    }
+};
 
 // Process storage is permanent. A lookup selects the owner to protect.
 // Recheck the binding under that protection, followed by the TID,

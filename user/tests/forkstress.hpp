@@ -79,7 +79,7 @@ bool eventually(auto predicate) {
 
 // The supervisor may still have exit notifications to drain. Only a
 // sustained limit is a failure outside the deliberate saturation test.
-Result<u32> spawn() {
+Result<u64> spawn() {
     const auto deadline = clock_ms() + timeout_ms;
     for (;;) {
         auto pid = fork_process();
@@ -91,7 +91,7 @@ Result<u32> spawn() {
 
 struct Children {
     u32 count{};
-    u32 pids[page_size / sizeof(u32)]{};
+    u64 pids[page_size / sizeof(u64)]{};
 
     bool collect(bool fault = false) {
         bool ok = true;
@@ -152,7 +152,7 @@ bool saturate(u32 &slots) {
     return group([&](Shared &shared, Children &children) {
         const auto baseline = statistics();
         bool confirmed = false;
-        while (children.count < sizeof(children.pids) / sizeof(u32)) {
+        while (children.count < sizeof(children.pids) / sizeof(children.pids[0])) {
             auto pid = !children.count || children.count < slots ? spawn() : fork_process();
             if (!pid) {
                 if (pid.error() != Status::limit || !children.count || children.count < slots)
@@ -190,14 +190,14 @@ i32 temporary(void *) {
     if (!page)
         return 0;
     const auto id = thread_id();
-    auto *data = page->data<volatile u32>();
+    auto *data = page->data<volatile u64>();
     for (usize i = 0; i < 8; ++i)
-        data[i * page_size / sizeof(u32)] = id;
+        data[i * page_size / sizeof(u64)] = id;
     auto copy = page->snapshot();
     if (!copy)
         return 0;
-    *copy->data<volatile u32>() = ~id;
-    return data[0] == id && *copy->data<volatile u32>() == ~id ? i32(id) : 0;
+    *copy->data<volatile u64>() = ~id;
+    return data[0] == id && *copy->data<volatile u64>() == ~id ? i32(id) : 0;
 }
 
 struct Churn {
@@ -218,7 +218,7 @@ struct Churn {
                 __atomic_fetch_or(&self.entered, 2, __ATOMIC_RELEASE);
             const auto id = thread.id();
             auto result = thread.join();
-            if (!result || u32(*result) != id || (!i && !self.warm.arrive()))
+            if (!result || u32(*result) != u32(id) || (!i && !self.warm.arrive()))
                 break;
         }
         exit_process(0);

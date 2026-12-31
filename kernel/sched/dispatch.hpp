@@ -24,7 +24,7 @@ enum class SliceEnd : u8 { timer, yield };
 [[nodiscard]] Resume end_slice(Cpu &local, arch::Frame &frame, SliceEnd cause);
 [[nodiscard]] Result<Resume> try_posted(Cpu &local, arch::Frame &frame);
 [[nodiscard]] Resume finish_interrupt(Cpu &local, arch::Frame &frame, SwitchLocks &locks);
-[[nodiscard]] Resume await_post(Cpu &local, u32 live_id);
+[[nodiscard]] Resume await_post(Cpu &local, u64 live_id);
 
 // A direct local transfer can reuse the caller's load count. If the
 // recipient runs remotely the caller still owes a departure.
@@ -33,5 +33,5 @@ enum class Idle : u8 { park, poll };
 
 void ready_local(Thread &thread, Cpu &local);
 Assignment resume_peer(Thread &peer, Cpu &local, Assignment requested);
-[[nodiscard]] Resume after_block(Cpu &local, Assignment assignment, Idle idle, u32 live_id = 0);
+[[nodiscard]] Resume after_block(Cpu &local, Assignment assignment, Idle idle, u64 live_id = 0);
 } // namespace kernel::sched

@@ -33,6 +33,10 @@ survive a disconnected service. See the [service contract](../specs/services.md)
 Init borrows a validated, immutable [catalog](../../user/supervisor/catalog.hpp).
 The [child registry](../../user/supervisor/children.hpp) compares complete
 PIDs and permits an exit event to arrive after reuse of a kernel slot.
+It stores only live entries in an AVL tree, reserving each node before
+launch. A process listing resumes at the strict successor of its last
+PID. A failed allocation for a fork notification stops the untracked
+child. An optional application quota leaves service launches independent.
 [Control waits](../../user/supervisor/controls.hpp) own one pending token
 per unit. Inspect only active waits. An exit of the shell discards its
 tokens. A separate [foreground binding](../../user/supervisor/foreground.hpp)

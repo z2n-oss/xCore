@@ -33,7 +33,7 @@ class [[nodiscard]] Resume {
 
     union {
         arch::Frame *frame_;
-        u32 live_id_;
+        u64 live_id_;
     };
 
     Action action_;
@@ -57,7 +57,7 @@ class [[nodiscard]] Resume {
 
     static Resume idle(u32 wakes = 0) { return {nullptr, Action::idle, wakes}; }
 
-    static Resume poll(u32 wakes, u32 live_id = 0) {
+    static Resume poll(u32 wakes, u64 live_id = 0) {
         Resume pending{nullptr, Action::poll, wakes};
         pending.live_id_ = live_id;
         return pending;
@@ -68,7 +68,7 @@ class [[nodiscard]] Resume {
 
     bool polling() const { return action_ == Action::poll; }
 
-    u32 live_id() const { return polling() ? live_id_ : 0; }
+    u64 live_id() const { return polling() ? live_id_ : 0; }
 
     void notify() const {
         if (wakes_)

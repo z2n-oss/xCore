@@ -57,7 +57,7 @@ bool publish(Process &process, Startup &start) {
 // is retired, so a delayed operation can never select a newer occupant.
 void recycle(Process &p) {
     p.life = Life::unused;
-    if (p.id <= ~u32{} - max_processes && !free_processes.give(&p - processes))
+    if (TaskId{p.id}.reusable() && !free_processes.give(&p - processes))
         panic("process slot already free");
 }
 
@@ -74,7 +74,7 @@ class NewProcess {
             return;
         slot_ = &processes[slot];
         slot_->life = Life::constructing;
-        slot_->id = slot_->id ? slot_->id + max_processes : slot + 1;
+        slot_->id = TaskId{slot_->id}.next(slot);
     }
 
     NewProcess(const NewProcess &) = delete;
@@ -99,7 +99,7 @@ void recycle_thread(Thread *thread) {
     thread_owners[thread - threads].set(nullptr);
     thread->phase = Phase::unused;
     thread->process = nullptr;
-    if (thread->id <= ~u32{} - max_threads && !free_threads.give(thread - threads))
+    if (TaskId{thread->id}.reusable() && !free_threads.give(thread - threads))
         panic("thread slot already free");
 }
 
@@ -110,7 +110,7 @@ NewThread reserve_thread(Process &p) {
     if (slot == max_threads)
         return {};
     auto &t = threads[slot];
-    const auto id = t.id ? t.id + max_threads : slot + 1;
+    const auto id = TaskId{t.id}.next(slot);
     t = {};
     t.id = id;
     t.process = &p;
@@ -153,7 +153,7 @@ Result<NewThread> build_thread(Process &p, u64 entry, u64 arg, u64 mask, TaskGua
     return thread;
 }
 
-Result<u32> prepare(Process &p, Process *parent, const Launch &spec, TaskGuard &state) {
+Result<u64> prepare(Process &p, Process *parent, const Launch &spec, TaskGuard &state) {
     Startup start{};
     start.pid = p.id;
     p.image = start.image = spec.image;
@@ -227,17 +227,18 @@ i64 collect(Process &child) {
 } // namespace
 
 Process *find_process(u64 pid) {
-    if (!pid || pid > ~u32{})
+    const auto slot = TaskId{pid}.index();
+    if (slot >= max_processes)
         return nullptr;
-    auto &p = processes[(pid - 1) % max_processes];
+    auto &p = processes[slot];
     return p.life != Life::unused && p.life != Life::constructing && p.id == pid ? &p : nullptr;
 }
 
 Thread *find_thread(Thread &self, u64 id) {
     if (!id)
         return &self;
-    const auto slot = (id - 1) % max_threads;
-    if (thread_owners[slot].get() != self.process)
+    const auto slot = TaskId{id}.index();
+    if (slot >= max_threads || thread_owners[slot].get() != self.process)
         return nullptr;
     auto &t = threads[slot];
     return t.id == id ? &t : nullptr;
@@ -293,7 +294,7 @@ void bootstrap(const boot::Info &info) {
     panic("initial image missing");
 }
 
-Result<u32> launch(Process *parent, const Launch &spec, TaskGuard &state) {
+Result<u64> launch(Process *parent, const Launch &spec, TaskGuard &state) {
     if (parent && !parent->supervisor)
         return std::unexpected(Status::denied);
     if (spec.image >= images->count || spec.args[max_args - 1])
@@ -349,7 +350,7 @@ bool Thread::install(u64 entry, u64 arg) {
     return true;
 }
 
-Result<u32> new_thread(Process &p, u64 entry, u64 arg, u64 mask, TaskGuard &state) {
+Result<u64> new_thread(Process &p, u64 entry, u64 arg, u64 mask, TaskGuard &state) {
     auto thread = build_thread(p, entry, arg, mask, state);
     if (!thread)
         return std::unexpected(thread.error());
@@ -358,7 +359,7 @@ Result<u32> new_thread(Process &p, u64 entry, u64 arg, u64 mask, TaskGuard &stat
     return id;
 }
 
-Result<u32> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &state) {
+Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &state) {
     auto &parent = *caller.process;
     if (parent.supervisor || (parent.endpoint.listener && !parent.endpoint.listener->anonymous) ||
         parent.devices.handles)

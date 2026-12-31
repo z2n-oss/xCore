@@ -266,7 +266,7 @@ int app_main(const abi::Startup &) {
     for (u32 targets = 1; targets < cpus; ++targets) {
         auto &team = *::new (shared->data()) Team{cpus, targets};
         {
-            u32 children[abi::max_cpus]{};
+            u64 children[abi::max_cpus]{};
             ScopeExit reap{[&] {
                 for (u32 id = targets + 1; id < cpus && children[id]; ++id) {
                     auto result = wait_process(children[id]);

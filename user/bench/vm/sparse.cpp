@@ -62,7 +62,7 @@ struct Team {
     bool stride;
     u32 arrived{}, phase{}, failed{}, iteration{};
     char stage[32]{};
-    u32 pid[abi::max_cpus]{};
+    u64 pid[abi::max_cpus]{};
     Series<rounds> fault[passes]{};
     Series<mappings> hit{}, map{}, unmap{};
 
@@ -282,7 +282,7 @@ int app_main(const abi::Startup &startup) {
     auto &team = *::new (shared->data()) Team{cpus, stride};
     u64 elapsed{};
     {
-        u32 children[abi::max_cpus]{};
+        u64 children[abi::max_cpus]{};
         ScopeExit reap{[&] {
             for (u32 id = 1; id < cpus && children[id]; ++id) {
                 const auto child = wait_process(children[id]);

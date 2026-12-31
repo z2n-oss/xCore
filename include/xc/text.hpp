@@ -46,16 +46,17 @@ inline char *word(char *&cursor) {
     return start;
 }
 
-inline bool number(const char *text, u32 &value) {
+inline bool number(const char *text, u64 &value) {
     if (!*text)
         return false;
     u64 n = 0;
     for (; *text; ++text) {
         if (*text < '0' || *text > '9')
             return false;
-        n = n * 10 + (*text - '0');
-        if (n > 0xffffffffu)
+        const auto digit = u64(*text - '0');
+        if (n > (~u64{} - digit) / 10)
             return false;
+        n = n * 10 + digit;
     }
     value = n;
     return true;

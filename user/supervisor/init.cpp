@@ -16,7 +16,7 @@ class Supervisor {
     Foreground foreground_;
     Controls controls_;
 
-    Result<u32> start(u32 image, const char *args, u32 unit = Child::application) {
+    Result<u64> start(u32 image, const char *args, u32 unit = Child::application) {
         const auto *definition = unit == Child::application ? nullptr : &services_.unit(unit);
         return children_.launch(image, unit,
                                 [&] { return policy_.start(image, args, definition); });
@@ -24,7 +24,7 @@ class Supervisor {
 
     void forked(const Event &event) {
         const auto status = children_.forked(event.source, u32(event.message.args[0]));
-        if (status == Status::limit || services_.shutting_down())
+        if (status == Status::no_memory || status == Status::limit || services_.shutting_down())
             Policy::stop(event.source, true);
     }
 
@@ -141,7 +141,7 @@ class Supervisor {
 
     void run_application(Event &event) {
         const auto &args = event.message.args;
-        auto launch = [&]() -> Result<u32> {
+        auto launch = [&]() -> Result<u64> {
             char *cursor = event.message.text;
             const auto image = Policy::application(archive_, word(cursor));
             if (!image)
@@ -182,7 +182,7 @@ class Supervisor {
         case ManagerOp::interrupt:
             loop_.respond(event.token(),
                           foreground_.interrupt(event.source, JobId{m.args[1]},
-                                                [](u32 pid) { return Policy::stop(pid, true); }));
+                                                [](u64 pid) { return Policy::stop(pid, true); }));
             return;
         case ManagerOp::list_tasks:
             loop_.respond(event.token(), Status::ok, task(m.args[0]));

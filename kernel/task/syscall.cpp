@@ -199,7 +199,7 @@ bool handle_control(Thread &t, arch::Frame &frame, TaskGuard &state) {
     };
     switch (Call(frame.rax)) {
     case Call::cancel:
-        frame.rax = result(b >> 32 ? Status::invalid : cancel_request(t, Ticket{a, u32(b)}));
+        frame.rax = result(cancel_request(t, Ticket{a, b}));
         return true;
     case Call::describe_handle: {
         const Handle handle{u32(a)};

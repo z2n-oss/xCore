@@ -58,7 +58,8 @@ struct Instance {
     Cause last{}, stopping{};
     bool notify{}, restart{}, forced{};
     i32 code{};
-    u32 pid{}, runs{}, restarts{}, failures{}, kills{};
+    u64 pid{};
+    u32 runs{}, restarts{}, failures{}, kills{};
     u64 deadline{forever};
     u64 recent[max_burst]{};
     u32 retries{};
@@ -248,7 +249,7 @@ class Lifecycle {
         return deadline == forever ? forever : (deadline > now ? deadline - now : 0);
     }
 
-    void launched(u32 i, Result<u32> pid, u64 now) {
+    void launched(u32 i, Result<u64> pid, u64 now) {
         auto &s = instances_[i];
         if (!pid) {
             finish(i, Cause::launch, i32(pid.error()), now);
@@ -266,7 +267,7 @@ class Lifecycle {
     // newly published endpoint immediately, so the ready reply must go first.
     // A failed acknowledgement or publication preserves the startup deadline.
     template <class Ack, class Publish>
-    Status ready(u32 i, u32 pid, u64 now, Ack acknowledge, Publish publish) {
+    Status ready(u32 i, u64 pid, u64 now, Ack acknowledge, Publish publish) {
         auto &s = instances_[i];
         const bool valid = pid && s.pid == pid && s.state == State::starting &&
                            unit(i).type == Type::daemon && now < s.deadline && !shutdown_;
@@ -280,7 +281,7 @@ class Lifecycle {
         return Status::ok;
     }
 
-    void exited(u32 i, u32 pid, bool fault, i32 code, u64 now) {
+    void exited(u32 i, u64 pid, bool fault, i32 code, u64 now) {
         auto &s = instances_[i];
         if (!pid || s.pid != pid)
             return;

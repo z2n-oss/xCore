@@ -249,7 +249,7 @@ bool fork_state() {
     const auto tid = thread_id();
     Pattern state(2);
     const auto forked = state.observe(Call::fork_process);
-    if (forked.result < 0 || forked.result > 0xffffffff)
+    if (forked.result < 0)
         return false;
     if (!forked.result) {
         if (!forked.intact || !state.current() || environment().pid == pid || thread_id() == tid ||
@@ -258,7 +258,7 @@ bool fork_state() {
         Pattern child(3);
         exit_process(child.observe(Call::yield).matches(0) && child.current() ? 0 : 2);
     }
-    auto status = wait_process(u32(forked.result));
+    auto status = wait_process(forked.result);
     return status && status->vector == -1 && status->code == 0 && forked.intact &&
            state.current() && state.observe(Call::self).matches(tid);
 }

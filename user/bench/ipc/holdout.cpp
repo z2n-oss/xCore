@@ -85,7 +85,7 @@ struct Trial {
 
     bool enter() { return arrive(ready, 2 * trace.lanes()) && wait(start); }
 
-    Result<u32> spawn() const {
+    Result<u64> spawn() const {
         // A collected child can still have a pending supervisor record.
         const auto limit = Deadline::after(timeout_ms);
         for (;;) {
@@ -96,7 +96,7 @@ struct Trial {
         }
     }
 
-    void reap(u32 pid) {
+    void reap(u64 pid) {
         const auto status = wait_process(pid);
         if (!status || status->code || status->vector != -1)
             fail("child exit");
@@ -194,7 +194,7 @@ struct Client {
 
 // Route zero belongs to the controller. Each private listener accepts
 // requests from exactly one child. Both use the same reply loop.
-[[gnu::noinline]] bool serve(u32 route, u32 child, u32 count) {
+[[gnu::noinline]] bool serve(u32 route, u64 child, u32 count) {
     EventLoop loop;
     Event event;
     const auto deadline = Deadline::after(timeout_ms);
@@ -205,7 +205,7 @@ struct Client {
             (route && event.source != child))
             return false;
         auto &msg = event.message;
-        if (msg.op != 1 || msg.length || msg.args[0] >> 32 != event.source ||
+        if (msg.op != 1 || msg.length || msg.args[0] >> 32 != u32(event.source) ||
             msg.args[1] != ~msg.args[0] || msg.args[2] != route ||
             (route && msg.args[3] + 1 != route))
             return false;
@@ -245,7 +245,7 @@ bool pair(Trial &team, Handle common, u32 lane) {
 
 bool run(Trial &team, u64 &elapsed) {
     const auto count = team.trace.lanes();
-    u32 children[capacity]{}, shared{};
+    u64 children[capacity]{}, shared{};
     auto common = create_channel();
     if (!common)
         return false;

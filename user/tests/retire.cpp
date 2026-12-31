@@ -12,11 +12,12 @@ bool pin(u32 core) {
     return set_affinity(1ull << core) == Status::ok && cpu() == core;
 }
 
-Message ping(u32 pid, u32 tid, u32 sequence) {
+Message ping(u64 pid, u64 tid, u32 sequence) {
     auto m = message(EchoOp::ping);
     m.args[0] = (u64(tid) << 32) | sequence;
     m.args[1] = ~m.args[0];
     m.args[2] = pid;
+    m.args[3] = tid;
     return m;
 }
 
@@ -24,7 +25,7 @@ struct Session {
     Handle port;
     u32 round, home, peer;
     u32 &gate;
-    u32 previous{};
+    u64 previous{};
 
     u32 first(bool last) const { return (2 * round + unsigned(last)) * per_worker + 1; }
 
@@ -134,7 +135,7 @@ struct Session {
             exit_process(20);
         const auto id = task.id();
         const auto status = task.join();
-        if (!status || u32(*status) != id)
+        if (!status || u32(*status) != u32(id))
             exit_process(21);
         previous = id;
         if (task.start(worker, this) != Status::ok)
@@ -142,17 +143,17 @@ struct Session {
         const auto next = task.id();
         const auto result = task.join();
         // Either the stop wins or the joiner runs once more before it.
-        if (!result || u32(*result) != next)
+        if (!result || u32(*result) != u32(next))
             exit_process(23);
         sleep_ms(timeout_ms);
         exit_process(24);
     }
 
-    bool serve(u32 pid, u64 &stale) const {
+    bool serve(u64 pid, u64 &stale) const {
         EventLoop loop;
-        u32 old{};
+        u64 old{};
         for (unsigned pass = 0; pass < 2; ++pass) {
-            u32 tid{};
+            u64 tid{};
             u64 held{};
             for (unsigned i = 0; i < per_worker; ++i) {
                 Event event{};
@@ -161,7 +162,7 @@ struct Session {
                     event.memory || !event.token() || cpu() != peer)
                     return false;
                 if (!i)
-                    tid = u32(event.message.args[0] >> 32);
+                    tid = event.message.args[3];
                 const auto expected = ping(pid, tid, first(pass != 0) + i);
                 if (!tid || tid == old || memcmp(&event.message, &expected, sizeof(expected)) ||
                     (!i && stale && reply(stale) != Status::denied))

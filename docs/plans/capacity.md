@@ -93,6 +93,10 @@ choosing an index or admission mechanism. Record incompatible ABIs
 and compare the same workload source, machine and drivers. Preserve
 older images and raw inputs. Reuse identical test artifacts.
 
+## Verification
+
+**P0.1 task identity** The first generation already sets the high word. The initial KVM run caught a 32-bit payload builder in the channels check. Corrected it and reran all three affected cases. The service, foreground, IPC and local host contracts and KVM services, requests, SMP and volume checks passed. The child index test includes 4,096 PIDs sharing low bits and randomized removal and reinsertion against an ordered reference.
+
 ## Agent handoff
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
@@ -100,3 +104,5 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 96-slot exhaustion assertions are superseded by this plan. Carry forward
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
+
+Next work includes the IPC reply identity, handle transport, and moving generation storage from permanent payloads to the growing directory.

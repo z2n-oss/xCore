@@ -28,7 +28,7 @@ struct Delivery {
     index::Links<Delivery> links;
 };
 
-static_assert(sizeof(Request) == 64 && sizeof(Delivery) == 256);
+static_assert(sizeof(Request) == 64 && sizeof(Delivery) == sizeof(abi::Event) + 3 * sizeof(void *));
 
 struct Mailbox {
     usize waiting{};

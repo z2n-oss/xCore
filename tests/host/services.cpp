@@ -6,6 +6,27 @@
 #include "client/files.hpp"
 #include <cstring>
 #include <iostream>
+#include <cstdlib>
+#include <map>
+#include <random>
+
+namespace {
+bool fail_storage;
+xc::usize allocations;
+} // namespace
+
+void *xc::allocate_bytes(usize bytes, usize alignment) {
+    if (fail_storage || alignment > alignof(max_align_t))
+        return nullptr;
+    auto *allocation = std::malloc(bytes);
+    allocations += allocation != nullptr;
+    return allocation;
+}
+
+void xc::free_bytes(void *pointer) {
+    allocations -= pointer != nullptr;
+    std::free(pointer);
+}
 
 namespace {
 using namespace supervision;
@@ -187,7 +208,7 @@ void readiness() {
     manager.launched(serial, 22, 100);
     const auto &s = manager.instance(serial);
     const auto deadline = s.deadline;
-    auto attempt = [&](u32 pid, Status validation, Status ack, Status publish, Status expected) {
+    auto attempt = [&](u64 pid, Status validation, Status ack, Status publish, Status expected) {
         unsigned phase = 0;
         auto acknowledge = [&](Status rc) {
             check(!phase && rc == validation && s.state == State::starting, "bad ready reply");
@@ -240,10 +261,10 @@ void children() {
           "application launch policy");
 
     Children table;
-    auto fail = []() -> Result<u32> { return std::unexpected(Status::limit); };
+    auto fail = []() -> Result<u64> { return std::unexpected(Status::limit); };
     check(table.launch(3, 4, fail) == std::unexpected(Status::limit) && table.empty(),
           "failed launch occupied a slot");
-    auto start = []() -> Result<u32> { return 7; };
+    auto start = []() -> Result<u64> { return 7; };
     check(table.launch(3, 4, start) == 7 && !table.find(7)->ordinary(), "service registration");
     check(table.forked(71, 2) == Status::ok && table.forked(71, 3) == Status::conflict &&
               table.find(71)->ordinary() && table.find(71)->image == 2,
@@ -254,21 +275,71 @@ void children() {
     check(table.forked(135, 0) == Status::ok && table.remove(71).pid == 71 && table.find(135) &&
               !table.find(7),
           "reused ID bucket");
-    for (u32 i = 1; i < 64; ++i)
-        check(table.forked(135 + 64 * i, i) == Status::ok, "registry collision");
-    const auto full = table.launch(3, 4, []() -> Result<u32> {
-        throw std::runtime_error("launched without room to register the child");
-    });
-    check(full == std::unexpected(Status::limit) && table.forked(9, 3) == Status::limit,
-          "unbounded child admission");
-    u64 cursor = 0, seen = 0;
-    while (const auto *child = table.next(cursor)) {
-        const auto bit = 1ull << child->image;
-        check(!(seen & bit) && child->pid == 135 + 64 * child->image, "bad task enumeration");
-        seen |= bit;
-        check(table.remove(child->pid).ordinary(), "lost fork identity");
+    Children limited(2);
+    const auto never = []() -> Result<u64> {
+        throw std::runtime_error("launched before reserving a child record");
+    };
+    fail_storage = true;
+    check(limited.launch(3, 4, never) == std::unexpected(Status::no_memory) &&
+              limited.forked(3, 5) == Status::no_memory && limited.empty(),
+          "allocation failure advanced child state");
+    fail_storage = false;
+    check(limited.forked(7, 1) == Status::ok && limited.forked(71, 2) == Status::ok &&
+              limited.forked(7, 3) == Status::conflict &&
+              limited.launch(3, Child::application, never) == std::unexpected(Status::limit) &&
+              limited.forked(9, 3) == Status::limit,
+          "application quota");
+    constexpr u64 next = 0x100000007ull;
+    check(limited.launch(2, 4, [&]() -> Result<u64> { return next; }) == next &&
+              limited.remove(7).ordinary() && limited.find(next) &&
+              limited.remove(next).unit == 4 && limited.forked(9, 3) == Status::ok,
+          "quota prevented service recovery or truncated a PID");
+
+    // Sorted IDs, reused low words and sparse keys all stay live across
+    // growth. Compare with an independent model after each mutation.
+    std::map<u64, u32> active;
+    const Child *stable = table.find(135);
+    active.emplace(135, 0);
+    for (u64 i = 1; i <= 4096; ++i) {
+        const auto pid = (i << 32) | 135;
+        check(table.forked(pid, u32(i)) == Status::ok && table.find(135) == stable,
+              "child identity changed during growth");
+        active.emplace(pid, u32(i));
     }
-    check(seen == ~u64{} && table.empty(), "incomplete task enumeration");
+    std::mt19937_64 random(19);
+    for (unsigned i = 0; i < 16384; ++i) {
+        const auto pid = ((random() % 8192) << 32) | 135;
+        const auto old = active.find(pid);
+        if (old != active.end()) {
+            const auto child = table.remove(pid);
+            check(child.pid == pid && child.image == old->second && !table.find(pid), "remove");
+            active.erase(old);
+        } else {
+            check(table.forked(pid, i) == Status::ok, "birth");
+            active.emplace(pid, i);
+        }
+        u64 cursor = random() % (8192ull << 32);
+        auto it = active.upper_bound(cursor);
+        const auto *child = table.next(cursor);
+        check(it == active.end() ? !child
+                                 : child && child->pid == it->first && child->image == it->second &&
+                                       cursor == it->first,
+              "successor across generations");
+    }
+    u64 cursor = 0;
+    for (const auto &[pid, image] : active) {
+        const auto *child = table.next(cursor);
+        check(child && child->pid == pid && child->image == image && cursor == pid &&
+                  table.remove(pid).ordinary(),
+              "enumeration during removal");
+    }
+    check(!table.next(cursor) && table.empty(), "incomplete task enumeration");
+
+    u64 value{};
+    check(number("4294967303", value) && value == next && number("18446744073709551615", value) &&
+              value == ~u64{} && !number("18446744073709551616", value) && !number("-1", value) &&
+              !number("", value) && !number("7x", value),
+          "wide decimal input");
 }
 
 struct Simulation {
@@ -288,18 +359,18 @@ struct Simulation {
         return index;
     }
 
-    u32 launch(const char *name, u32 pid) {
+    u32 launch(const char *name, u64 pid) {
         auto i = action(Action::launch, name);
         manager.launched(i, pid, now);
         return i;
     }
 
-    Status announce(u32 i, u32 pid) {
+    Status announce(u32 i, u64 pid) {
         return manager.ready(
             i, pid, now, [](Status) { return Status::ok; }, [] { return Status::ok; });
     }
 
-    void ready(u32 i, u32 pid) {
+    void ready(u32 i, u64 pid) {
         check(announce(i, pid) == Status::ok, "ready rejected");
         check(announce(i, pid) == Status::conflict, "duplicate ready");
     }
@@ -334,22 +405,23 @@ struct Simulation {
 void foreground() {
     static_assert(u32(ManagerOp::interrupt) == 29);
     Simulation s;
-    constexpr u32 shell = 5, successor = 69, background = 17;
+    constexpr u64 shell = 5, successor = (1ull << 32) | 5, background = 17;
     constexpr auto control = u32(Badge::control);
     check(can_control(s.manager, shell, control) && !can_control(s.manager, successor, control) &&
               !can_control(s.manager, shell, u32(Badge::lifecycle)),
           "control grant or shell generation");
 
     Foreground jobs;
-    u32 launches = 0, stopped = 0;
-    auto launch = [&]() -> Result<u32> { return 100 + ++launches; };
-    auto stop = [&](u32 pid) {
+    u32 launches = 0;
+    u64 stopped = 0;
+    auto launch = [&]() -> Result<u64> { return 100 + ++launches; };
+    auto stop = [&](u64 pid) {
         stopped = pid;
         return Status::ok;
     };
     check(jobs.run(shell, {0}, 1, launch) == Status::invalid, "accepted zero job number");
     check(jobs.run(shell, {1}, 1,
-                   []() -> Result<u32> { return std::unexpected(Status::no_memory); }) ==
+                   []() -> Result<u64> { return std::unexpected(Status::no_memory); }) ==
                   Status::no_memory &&
               jobs.run(shell, {1}, 2, launch) == Status::conflict,
           "reused failed job number");
@@ -419,7 +491,10 @@ void controls() {
     };
     check(submit(s.tmp, ManagerOp::wait_ready, 1) == Status::ok, "current instance wait");
     expect(1, Status::ok, s.tmp);
-    check(submit(s.tmp, ManagerOp::wait_ready, 1, 1ull << 32) == Status::invalid &&
+    check(submit(s.tmp, ManagerOp::wait_ready, 2, (1ull << 32) | 2) == Status::ok,
+          "wide previous process");
+    expect(2, Status::ok, s.tmp);
+    check(submit(s.tmp, ManagerOp::wait_ready, 1, 1ull << 63) == Status::invalid &&
               submit(s.serial, ManagerOp::unit_stop, 2) == Status::denied &&
               pending.poll(m, s.now, none) == forever,
           "invalid request retained a waiter");
@@ -561,6 +636,7 @@ int main() try {
     parsing();
     readiness();
     children();
+    check(!allocations, "child table leaked after failed launch or destruction");
     foreground();
     controls();
     timing();

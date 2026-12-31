@@ -172,7 +172,7 @@ Assignment sched::resume_peer(Thread &peer, Cpu &local, Assignment requested) {
     return actual;
 }
 
-Resume sched::after_block(Cpu &local, Assignment assignment, Idle idle, u32 live_id) {
+Resume sched::after_block(Cpu &local, Assignment assignment, Idle idle, u64 live_id) {
     if (assignment == Assignment::additional) {
         local.depart();
         local.current = nullptr;
@@ -368,7 +368,7 @@ Resume sched::finish_interrupt(Cpu &local, arch::Frame &frame, SwitchLocks &lock
 // Keep only the root residency during this short poll. No running
 // thread, admission flag or object claim survives here. A revocation
 // can drain the root even with local interrupts masked.
-Resume sched::await_post(Cpu &local, u32 live_id) {
+Resume sched::await_post(Cpu &local, u64 live_id) {
     if (local.changes.pending())
         return ordered_idle(local);
     local.polls.add();

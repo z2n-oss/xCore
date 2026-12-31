@@ -309,7 +309,7 @@ int app_main(const abi::Startup &) {
     auto &team = *::new (shared->data()) Team{cpus};
     u64 elapsed{};
     {
-        u32 children[abi::max_cpus]{};
+        u64 children[abi::max_cpus]{};
         ScopeExit reap{[&] {
             for (u32 id = 1; id < cpus && children[id]; ++id) {
                 const auto child = wait_process(children[id]);

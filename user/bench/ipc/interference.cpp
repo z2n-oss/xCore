@@ -43,7 +43,7 @@ struct Trial {
 
     bool fail(const char *stage) {
         u32 empty = 0;
-        if (__atomic_compare_exchange_n(&failed, &empty, environment().pid, false, __ATOMIC_ACQ_REL,
+        if (__atomic_compare_exchange_n(&failed, &empty, 1u, false, __ATOMIC_ACQ_REL,
                                         __ATOMIC_ACQUIRE)) {
             copy_string(reason, sizeof(reason), stage);
             for (auto *gate : {&ready, &start, &release}) {
@@ -82,13 +82,13 @@ struct Trial {
         return wake_word(word, ~usize{}) >= 0 || fail("wake");
     }
 
-    void reap(u32 pid) {
+    void reap(u64 pid) {
         const auto child = wait_process(pid);
         if (!child || child->code || child->vector != -1)
             fail("child exit");
     }
 
-    bool retire(u32 &previous, u32 &count) {
+    bool retire(u64 &previous, u32 &count) {
         auto worker = [](void *arg) -> i32 {
             return pinned(*static_cast<u32 *>(arg)) ? i32(thread_id()) : 0;
         };
@@ -98,7 +98,7 @@ struct Trial {
             return fail("worker start");
         const auto tid = thread.id();
         const auto status = thread.join();
-        if (!status || u32(*status) != tid || tid == previous || !pinned(0))
+        if (!status || u32(*status) != u32(tid) || tid == previous || !pinned(0))
             return fail("worker join");
         previous = tid;
         __atomic_store_n(&joined, ++count, __ATOMIC_RELEASE);
@@ -109,7 +109,8 @@ struct Trial {
         if (!wait(ready, all()))
             return false;
         const auto deadline = clock_ms() + timeout_ms;
-        u32 previous{}, count{};
+        u64 previous{};
+        u32 count{};
         const auto begin = benchmark::timestamp();
         if (!signal(start))
             return false;
@@ -138,7 +139,7 @@ struct Trial {
 struct Pair {
     Trial &trial;
     u32 index;
-    u32 client;
+    u64 client;
     Handle port;
     EventLoop loop{};
 
@@ -256,7 +257,7 @@ bool pair(Trial &trial, u32 index) {
 }
 
 bool run(Trial &trial, u64 &elapsed) {
-    u32 children[capacity]{};
+    u64 children[capacity]{};
     ScopeExit reap{[&] {
         for (auto pid : children)
             if (pid)

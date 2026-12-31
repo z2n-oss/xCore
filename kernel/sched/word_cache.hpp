@@ -31,7 +31,7 @@ struct Word {
     }
 
     unsigned bucket(const Process &process) const {
-        const u64 identity = shared ? pa : va ^ (u64(process.id) << 32);
+        const u64 identity = shared ? pa : va ^ process.id;
         return (identity * 0x9e3779b97f4a7c15ull) >> (64 - hash_bits);
     }
 };
@@ -43,7 +43,7 @@ struct Word {
 class WordCache {
     struct Entry {
         u64 page, frame, revision;
-        u32 pid;
+        u64 pid;
         bool shared;
     };
 

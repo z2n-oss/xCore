@@ -185,7 +185,7 @@ struct Clock {
 };
 
 struct Startup {
-    u32 pid;
+    u64 pid;
     u32 image;
     u64 archive;
     u64 archive_bytes;
@@ -235,7 +235,7 @@ enum class Kind : u32 {
 // The submitting thread owns the sequence. A fork gets a fresh origin.
 struct Ticket {
     u64 sequence{};
-    u32 origin{};
+    u64 origin{};
 
     constexpr explicit operator bool() const { return sequence && origin; }
 
@@ -244,11 +244,12 @@ struct Ticket {
 
 struct Event {
     u64 cookie, correlation;
-    u32 source, badge;
+    u64 source;
+    u32 badge;
     Handle memory;
     Status status;
     Kind kind;
-    u32 origin;
+    u64 origin;
     Message message;
 
     // Requests and rejected replies name a server token. Responses name
@@ -273,7 +274,8 @@ struct alignas(64) Submissions {
 // Isolate scheduling data from both hot cursors and completion payloads.
 // The current thread can read each field independently without a trap.
 struct alignas(64) ThreadInfo {
-    u32 id, cpu;
+    u64 id;
+    u32 cpu;
     u64 affinity;
 };
 
@@ -284,7 +286,7 @@ struct alignas(64) Completions {
     ThreadInfo thread;
 };
 
-static_assert(sizeof(Message) == 192 && sizeof(Submission) == 232 && sizeof(Event) == 232);
+static_assert(sizeof(Message) == 192 && sizeof(Submission) == 232 && sizeof(Event) == 240);
 static_assert(sizeof(Submissions) <= page_size && sizeof(Completions) <= page_size);
 static_assert((depth & (depth - 1)) == 0);
 

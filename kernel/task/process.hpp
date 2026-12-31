@@ -17,7 +17,7 @@ enum class Life : u8 { unused, constructing, running, stopping, zombie };
 struct Process {
     Life life;
     u8 slot{};
-    u32 id;
+    u64 id;
     bool supervisor;
     DeviceState devices;
     u32 thread_count, live_threads;
@@ -75,7 +75,7 @@ extern Process *supervisor;
 void bootstrap(const boot::Info &info);
 Process *find_process(u64 pid);
 bool take_lifecycle(abi::Event &event);
-[[nodiscard]] Result<u32> launch(Process *parent, const abi::Launch &spec, TaskGuard &state);
-[[nodiscard]] Result<u32> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &state);
+[[nodiscard]] Result<u64> launch(Process *parent, const abi::Launch &spec, TaskGuard &state);
+[[nodiscard]] Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &state);
 i64 wait_process(Thread &caller, u64 pid);
 } // namespace kernel

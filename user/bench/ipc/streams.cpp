@@ -195,7 +195,7 @@ int app_main(const abi::Startup &) {
     {
         // Keep diagnostics on the parent's clean rings even if a client
         // exits with unanswered requests or a partially submitted batch.
-        u32 children[2]{};
+        u64 children[2]{};
         ScopeExit reap{[&] {
             for (auto pid : children) {
                 if (!pid)

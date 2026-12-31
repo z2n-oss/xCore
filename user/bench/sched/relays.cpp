@@ -15,7 +15,8 @@ struct alignas(64) Inbox {
 };
 
 struct alignas(64) Counts {
-    u32 pid{}, waits{}, wakes{}, retries{}, timeouts{};
+    u64 pid{};
+    u32 waits{}, wakes{}, retries{}, timeouts{};
 };
 
 struct Team {
@@ -84,7 +85,7 @@ struct Team {
     }
 };
 
-u64 tag(u32 source_pid, u32 destination, u32 round) {
+u64 tag(u64 source_pid, u32 destination, u32 round) {
     return (u64(source_pid) << 32) | (destination << 16) | round;
 }
 
@@ -240,7 +241,7 @@ int app_main(const abi::Startup &) {
     auto &alias = *second->data<Team>();
     u64 elapsed{};
     {
-        u32 children[abi::max_cpus]{};
+        u64 children[abi::max_cpus]{};
         ScopeExit reap{[&] {
             for (u32 id = 1; id < cpus && children[id]; ++id) {
                 const auto child = wait_process(children[id]);

@@ -15,7 +15,7 @@ bool pinned(u32 core) {
 
 struct Worker {
     u32 core;
-    u32 last{};
+    u64 last{};
     u64 pages[4]{};
 
     static i32 run(void *arg) {
@@ -100,7 +100,7 @@ struct Group {
             const auto id = child.id();
             const auto result = child.join();
             const auto end = benchmark::timestamp();
-            if (!id || id == worker.last || !result || u32(*result) != id || end <= start ||
+            if (!id || id == worker.last || !result || u32(*result) != u32(id) || end <= start ||
                 !pinned(core))
                 return false;
             worker.last = id;
@@ -148,7 +148,7 @@ struct Population {
 }
 
 bool run(Group &group, const Population &initial, u64 &elapsed) {
-    u32 children[abi::max_cpus]{};
+    u64 children[abi::max_cpus]{};
     ScopeExit reap{[&] {
         group.cancel();
         for (auto pid : children)

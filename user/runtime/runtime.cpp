@@ -48,13 +48,13 @@ const abi::Startup &xc::environment() {
     return *startup;
 }
 
-Result<u32> xc::fork_process() {
+Result<u64> xc::fork_process() {
     // Registration allocates while holding the callback lock. Acquire in
     // the same order. Both copies drop their guards on return.
     auto callbacks = crt::lock_callbacks();
     auto heap = crt::lock_heap();
     const auto rc = detail::invoke(abi::Call::fork_process);
-    return decode_value(rc).transform([](u64 value) { return u32(value); });
+    return decode_value(rc);
 }
 
 void xc::detail::teardown_thread() {

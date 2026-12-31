@@ -62,7 +62,7 @@ struct Trial {
         }
         const auto code = child.join();
         const auto end = timestamp();
-        if (!id || !code || u32(*code) != id || cpu() || created <= start || end <= created)
+        if (!id || !code || u32(*code) != u32(id) || cpu() || created <= start || end <= created)
             return false;
         if constexpr (!probe) {
             creation[index] = created - start;

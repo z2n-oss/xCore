@@ -433,8 +433,8 @@ class Shell {
         else if (equal(cmd, "run") || equal(cmd, "bg"))
             run(args, equal(cmd, "bg"));
         else if (equal(cmd, "kill")) {
-            u32 pid;
-            if (!number(args, pid)) {
+            u64 pid;
+            if (!number(args, pid) || pid >> 63) {
                 report(Status::invalid);
                 return;
             }

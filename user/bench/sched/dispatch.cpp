@@ -92,7 +92,7 @@ struct Team {
     }
 };
 
-bool alternate(Worker &worker, u32 tid) {
+bool alternate(Worker &worker, u64 tid) {
     auto &team = *worker.team;
     const auto core = worker.index / 2;
     const auto side = worker.index % 2;
@@ -138,7 +138,7 @@ bool alternate(Worker &worker, u32 tid) {
     return true;
 }
 
-bool migrate(Worker &worker, u32 tid) {
+bool migrate(Worker &worker, u64 tid) {
     auto &team = *worker.team;
     u32 idle{};
     for (u32 i = 0; i < moves; ++i) {
@@ -179,7 +179,7 @@ bool migrate(Worker &worker, u32 tid) {
 // Both timestamps belong to the same guest CPU. Exercise a full
 // handoff in each direction, including a check of the running CPU
 // independent of the read-only ring header.
-bool transfer(Worker &worker, u32 tid) {
+bool transfer(Worker &worker, u64 tid) {
     auto &team = *worker.team;
     const auto home = worker.index / 2, next = (home + 1) % team.cpus;
     auto *times = samples + worker.index * trips;

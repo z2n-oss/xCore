@@ -83,7 +83,7 @@ Result<Resume> try_word(const Operation &op, arch::Frame &frame, Cpu &local, Gua
         if (rc && op.waiting()) {
             // No old slot access after releasing the bucket. Only the ID
             // can cross the brief poll to identify a live register file.
-            const u32 live_id = caller.id;
+            const u64 live_id = caller.id;
             caller.assigned = false;
             claim.reset();
             memory.reset();

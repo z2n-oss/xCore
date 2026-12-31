@@ -12,7 +12,7 @@ struct Task {
 
     u64 next() const { return row.args[0]; }
 
-    u32 pid() const { return row.args[1]; }
+    u64 pid() const { return row.args[1]; }
 
     u32 restarts() const { return row.args[2]; }
 
@@ -26,7 +26,7 @@ struct Unit {
 
     u32 next() const { return row.op; }
 
-    u32 pid() const { return row.args[0]; }
+    u64 pid() const { return row.args[0]; }
 
     u32 runs() const { return row.args[1]; }
 
@@ -58,7 +58,7 @@ inline Result<Task> task(u64 cursor) {
     return Task{*reply};
 }
 
-inline Result<Unit> unit(ManagerOp op, const char *name, u32 argument = 0) {
+inline Result<Unit> unit(ManagerOp op, const char *name, u64 argument = 0) {
     auto query = message(op);
     if (!copy_string(query.text, sizeof(query.text), name))
         return std::unexpected(Status::too_large);
@@ -71,7 +71,7 @@ inline Result<Unit> unit(ManagerOp op, const char *name, u32 argument = 0) {
     return Unit{*reply};
 }
 
-inline Status kill(u32 pid) {
+inline Status kill(u64 pid) {
     auto call = message(ManagerOp::kill);
     call.args[0] = pid;
     return request(service(Slot::manager), call).status;

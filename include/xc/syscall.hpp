@@ -45,7 +45,7 @@ inline unsigned cpu() {
     return __atomic_load_n(&current_rings().completions->thread.cpu, __ATOMIC_ACQUIRE);
 }
 
-inline u32 thread_id() {
+inline u64 thread_id() {
     return current_rings().completions->thread.id;
 }
 
@@ -64,9 +64,9 @@ struct ChildExit {
 
 // The runtime coordinates its own locks. Only the calling thread survives
 // in the child, so applications must still coordinate their shared state.
-[[nodiscard]] Result<u32> fork_process();
+[[nodiscard]] Result<u64> fork_process();
 
-[[nodiscard]] inline Result<ChildExit> wait_process(u32 pid) {
+[[nodiscard]] inline Result<ChildExit> wait_process(u64 pid) {
     const auto rc = detail::invoke(abi::Call::wait_process, pid);
     return decode_value(rc).transform(
         [](u64 value) { return ChildExit{i32(value), i32(value >> 32) - 1}; });

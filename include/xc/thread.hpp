@@ -81,13 +81,13 @@ class ConditionVariable {
     }
 };
 
-inline u64 affinity(u32 id = 0) {
+inline u64 affinity(u64 id = 0) {
     if (!id)
         return __atomic_load_n(&current_rings().completions->thread.affinity, __ATOMIC_ACQUIRE);
     return detail::invoke(abi::Call::affinity, id, 0);
 }
 
-inline Status set_affinity(u64 mask, u32 id = 0) {
+inline Status set_affinity(u64 mask, u64 id = 0) {
     if (!mask)
         return Status::invalid;
     return as_status(detail::invoke(abi::Call::affinity, id, mask));
@@ -100,7 +100,7 @@ class Thread {
   private:
     Entry entry_{};
     void *argument_{};
-    u32 id_{};
+    u64 id_{};
 
     [[noreturn]] static void trampoline(Thread *self, abi::Submissions *sq,
                                         const abi::Completions *cq) {
@@ -138,6 +138,6 @@ class Thread {
         return decode_value(rc).transform([](u64 value) { return i32(value); });
     }
 
-    u32 id() const { return id_; }
+    u64 id() const { return id_; }
 };
 } // namespace xc

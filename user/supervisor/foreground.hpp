@@ -15,11 +15,11 @@ class Foreground {
     struct Job {
         JobId id{};
         u64 waiter{};
-        u32 pid{};
+        u64 pid{};
         bool interrupted{};
     } job_;
 
-    u32 owner_{};
+    u64 owner_{};
     u64 highest_{};
 
   public:
@@ -27,7 +27,7 @@ class Foreground {
     Foreground(const Foreground &) = delete;
     Foreground &operator=(const Foreground &) = delete;
 
-    template <class Start> [[nodiscard]] Status run(u32 shell, JobId id, u64 token, Start start) {
+    template <class Start> [[nodiscard]] Status run(u64 shell, JobId id, u64 token, Start start) {
         if (!shell || !id.value || !token)
             return Status::invalid;
         if (owner_ && owner_ != shell)
@@ -47,7 +47,7 @@ class Foreground {
         return Status::ok;
     }
 
-    template <class Stop> [[nodiscard]] Status interrupt(u32 shell, JobId id, Stop stop) {
+    template <class Stop> [[nodiscard]] Status interrupt(u64 shell, JobId id, Stop stop) {
         if (!shell || (owner_ && shell != owner_))
             return Status::denied;
         if (!job_.pid || job_.id.value != id.value || job_.interrupted)
@@ -57,13 +57,13 @@ class Foreground {
         return rc;
     }
 
-    [[nodiscard]] u64 exited(u32 pid) {
+    [[nodiscard]] u64 exited(u64 pid) {
         if (!pid || pid != job_.pid)
             return 0;
         return std::exchange(job_, {}).waiter;
     }
 
-    [[nodiscard]] u32 detach(u32 shell) {
+    [[nodiscard]] u64 detach(u64 shell) {
         if (shell != owner_)
             return 0;
         owner_ = 0;

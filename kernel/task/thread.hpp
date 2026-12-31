@@ -22,7 +22,7 @@ struct alignas(64) Thread {
     u64 word_pa;
     u64 word_va;
 
-    u32 id;
+    u64 id;
     u32 saved_on;
     u64 stack_base;
     u64 queue_base;
@@ -45,7 +45,7 @@ static_assert(offsetof(Thread, id) == 64);
 
 extern Thread threads[max_threads];
 Thread *find_thread(Thread &self, u64 id);
-[[nodiscard]] Result<u32> new_thread(Process &process, u64 entry, u64 argument, u64 affinity,
+[[nodiscard]] Result<u64> new_thread(Process &process, u64 entry, u64 argument, u64 affinity,
                                      TaskGuard &state);
 void end_thread(Thread &thread, i32 status, TaskGuard &state);
 } // namespace kernel

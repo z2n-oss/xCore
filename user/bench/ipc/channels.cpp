@@ -21,7 +21,7 @@ struct Team {
     u32 cpus;
     bool grants{};
     u32 flags[phases]{};
-    u32 failed{};
+    u64 failed{};
     char reason[48]{};
     alignas(64) u64 times[abi::max_cpus * batches]{};
 
@@ -35,7 +35,7 @@ struct Team {
     }
 
     bool fail(const char *stage) {
-        u32 empty = 0;
+        u64 empty = 0;
         if (__atomic_compare_exchange_n(&failed, &empty, environment().pid, false, __ATOMIC_ACQ_REL,
                                         __ATOMIC_ACQUIRE)) {
             copy_string(reason, sizeof(reason), stage);
@@ -83,13 +83,13 @@ struct Team {
         }
     }
 
-    void reap(u32 pid) {
+    void reap(u64 pid) {
         const auto child = wait_process(pid);
         if (!child || child->code || child->vector != -1)
             fail("child exit");
     }
 
-    Result<u32> spawn() const {
+    Result<u64> spawn() const {
         // A collected child can still have an exit record awaiting init.
         const auto deadline = clock_ms() + watchdog_ms;
         for (;;) {
@@ -107,14 +107,15 @@ bool pinned(u32 core) {
 
 struct Channel {
     Team &team;
-    u32 id, server, client;
+    u32 id;
+    u64 server, client;
     Handle port;
     EventLoop loop{};
     UniqueHandle memory{};
 
     u64 base(u32 batch) const { return (u64(client) << 32) | (batch * width); }
 
-    Message payload(u64 cookie, u32 sender) const {
+    Message payload(u64 cookie, u64 sender) const {
         auto m = message(EchoOp::ping);
         m.args[0] = cookie;
         m.args[1] = ~cookie;
@@ -369,7 +370,7 @@ bool pair(Team &team, u32 id, Mode mode) {
 }
 
 bool run(Team &team, Mode mode, u64 &elapsed) {
-    u32 children[abi::max_cpus]{};
+    u64 children[abi::max_cpus]{};
     ScopeExit reap{[&] {
         for (auto pid : children)
             if (pid)
@@ -447,7 +448,7 @@ bool fan_in(Team &team, u64 &elapsed) {
     if (!listener || !original || set_affinity(1) != Status::ok)
         return team.fail("fan-in server");
     const auto server = environment().pid;
-    u32 children[abi::max_cpus]{};
+    u64 children[abi::max_cpus]{};
     ScopeExit reap{[&] {
         for (auto pid : children)
             if (pid)
