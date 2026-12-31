@@ -14,7 +14,7 @@ bool batch(unsigned count) {
     auto ping = message(EchoOp::ping);
     for (unsigned i = 0; i < count; ++i) {
         ping.args[0] = i;
-        if (loop.post(service(Slot::echo), i, ping) != Status::ok)
+        if (!loop.post(service(Slot::echo), i, ping))
             return false;
     }
     u32 seen = 0;

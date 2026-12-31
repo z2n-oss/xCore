@@ -28,6 +28,6 @@ int app_main(const abi::Startup &self) {
             __builtin_trap();
         Message out{};
         auto status = files.handle(e.message, out);
-        loop.respond(e.token, status, out);
+        loop.respond(e.token(), status, out);
     }
 }

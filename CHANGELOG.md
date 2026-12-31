@@ -70,6 +70,8 @@
 
 ### Changed
 
+- The C++ event loop returns a ticket for each queued request. Cookies may repeat. The submission cursor is now 64 bits and each response carries its ticket without growing the ring pages.
+
 - User services define separate typed wire operations. The recovery shell and loader depend on the public message layouts and startup slots without including service storage or driver internals.
 - The recovery shell needs only serial. Operators can start tmpfs and echo from a working console after a failed probe. Init allocates volatile storage on the first tmpfs launch and keeps it across service replacements.
 - A cached private address wait checks for the peer's store up to 16 times when the local run queue is empty. The pinned KVM trials include actual block counts.

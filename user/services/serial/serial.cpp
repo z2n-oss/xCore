@@ -126,21 +126,21 @@ class Console {
         UniqueHandle attached(event.memory);
         const auto op = TerminalOp(event.message.op);
         if (op == TerminalOp::print) {
-            const auto status = output_.submit(event.token, event.message, clock_ms());
+            const auto status = output_.submit(event.token(), event.message, clock_ms());
             if (status != Status::ok)
-                loop_.respond(event.token, status);
+                loop_.respond(event.token(), status);
         } else if (event.badge != u32(Badge::control)) {
-            loop_.respond(event.token, Status::denied);
+            loop_.respond(event.token(), Status::denied);
         } else if (op == TerminalOp::input) {
-            if (const auto previous = input_.replace(event.token))
+            if (const auto previous = input_.replace(event.token()))
                 loop_.respond(previous, Status::cancelled);
             read();
         } else if (FaultOp(event.message.op) == FaultOp::revoke_io) {
-            revoke_io(event.token);
+            revoke_io(event.token());
         } else if (FaultOp(event.message.op) == FaultOp::crash) {
             __builtin_trap();
         } else {
-            loop_.respond(event.token, Status::unsupported);
+            loop_.respond(event.token(), Status::unsupported);
         }
     }
 

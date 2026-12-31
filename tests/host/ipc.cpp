@@ -253,6 +253,7 @@ struct ThreadRings {
         require(thread.phase == Phase::unused, "thread slot already live");
         require(owner.members.give(slot), "duplicate thread membership");
         thread.process = &owner;
+        cq.thread.id = thread.id = slot + 1;
         thread.phase = Phase::scheduled;
         thread.queue.sq = &sq;
         thread.queue.cq = &cq;
@@ -269,9 +270,9 @@ struct ThreadRings {
     }
 
     void post(const Channel &c, u32 id, bool attach = false) {
-        require(loop.post(c.port, cookie(id), payload(id), attach ? c.memory : Handle{}) ==
-                    Status::ok,
-                "post request");
+        require(
+            loop.post(c.port, cookie(id), payload(id), attach ? c.memory : Handle{}).has_value(),
+            "post request");
     }
 
     // Inject malformed user data before the kernel reads the submission.
@@ -300,7 +301,7 @@ struct ThreadRings {
     Event receive(const Channel &c, u32 id) {
         const auto event = pop(Kind::request);
         const auto expected = payload(id);
-        require(event.token && !event.cookie && event.status == Status::ok &&
+        require(event.token() && !event.cookie && event.status == Status::ok &&
                     event.source == c.client.id && event.badge == c.badge &&
                     !memcmp(&event.message, &expected, sizeof(expected)),
                 "invalid request envelope or payload");
@@ -309,15 +310,16 @@ struct ThreadRings {
 
     void rejected(u64 token, Status status) {
         const auto event = pop(Kind::rejected_reply);
-        require(event.token == token && event.status == status && !event.memory && !event.cookie,
+        require(event.token() == token && event.status == status && !event.memory && !event.cookie,
                 "reply rejection mismatch");
     }
 
     void response(u32 id, Status status, const Message &expected = {},
                   std::source_location where = std::source_location::current()) {
         const auto event = pop(Kind::response);
-        require(event.cookie == cookie(id) && !event.token && !event.memory &&
-                    event.status == status && !memcmp(&event.message, &expected, sizeof(expected)),
+        require(event.cookie == cookie(id) && event.ticket() && event.origin == thread.id &&
+                    !event.memory && event.status == status &&
+                    !memcmp(&event.message, &expected, sizeof(expected)),
                 "response mismatch", where);
     }
 };
@@ -362,7 +364,7 @@ void service_pressure() {
     first.flush();
     rx.flush();
     for (unsigned i = 0; i < depth; ++i)
-        tokens[i] = rx.receive(c, i).token;
+        tokens[i] = rx.receive(c, i).token();
     last.post(c, 42);
     last.flush();
     rx.flush();
@@ -375,13 +377,13 @@ void service_pressure() {
     rx.flush();
     for (unsigned i = 0; i < depth; ++i)
         loop.respond(tokens[i], Status::ok, payload(i));
-    loop.respond(extra.token, Status::missing, payload(42));
+    loop.respond(extra.token(), Status::missing, payload(42));
     require(direct == 1, "full CQ must use exactly one direct reply");
     last.response(42, Status::missing, payload(42));
     first.empty();
 
     for (unsigned i = 0; i < depth; ++i)
-        tokens[i] = rx.receive(c, i + 100).token;
+        tokens[i] = rx.receive(c, i + 100).token();
     for (auto token : tokens)
         loop.respond(token);
     require(direct == 1 && loop.flush() == Status::ok, "prefix flush did not recover");
@@ -423,15 +425,15 @@ void direct_delivery() {
             "incorrect memory grant");
     require(c.client.close(c.memory) == Status::ok && Region::count() == 1,
             "sender closed receiver's reference");
-    require(respond(c.client, request.token, Status::ok, {}) == Status::denied,
+    require(respond(c.client, request.token(), Status::ok, {}) == Status::denied,
             "wrong process replied");
-    require(respond(c.server, request.token, Status::ok, oversized) == Status::invalid,
+    require(respond(c.server, request.token(), Status::ok, oversized) == Status::invalid,
             "oversized reply accepted");
     require(collect_stats().in_flight == 1 && tx.thread.phase == Phase::event,
             "rejection consumed token");
-    require(respond(c.server, request.token, Status::missing, payload(2)) == Status::ok,
+    require(respond(c.server, request.token(), Status::missing, payload(2)) == Status::ok,
             "valid reply");
-    require(respond(c.server, request.token, Status::ok, {}) == Status::denied,
+    require(respond(c.server, request.token(), Status::ok, {}) == Status::denied,
             "duplicate reply accepted");
     tx.response(1, Status::missing, payload(2));
     tx.empty();
@@ -502,10 +504,10 @@ void cancellation() {
     rx.flush();
     auto fresh = rx.receive(c, 3);
     rx.empty();
-    require(delivered.token != fresh.token &&
-                respond(c.server, delivered.token, Status::ok, {}) == Status::denied,
+    require(delivered.token() != fresh.token() &&
+                respond(c.server, delivered.token(), Status::ok, {}) == Status::denied,
             "stale reply reached reused thread slot");
-    require(respond(c.server, fresh.token, Status::ok, {}) == Status::ok, "fresh token rejected");
+    require(respond(c.server, fresh.token(), Status::ok, {}) == Status::ok, "fresh token rejected");
     next.response(3, Status::ok);
     next.empty();
 }
@@ -660,7 +662,7 @@ void private_endpoints() {
     // Keep the child-side send handle alive across close and slot reuse.
     auto send = spare.grant(*owners[0].endpoint.listener, 0, Rights::send);
     ThreadRings client(spare, 0);
-    require(client.loop.post(send, cookie(7), {}) == Status::ok, "submit to private port");
+    require(client.loop.post(send, cookie(7), {}).has_value(), "submit to private port");
     client.wait();
     require(owners[0].close(listeners[0]) == Status::ok && !owners[0].endpoint.listener,
             "release bound anonymous listener");
@@ -689,7 +691,7 @@ void worker_exit() {
         tx.wait();
         worker.flush();
         const auto read = worker.receive(channel, 0);
-        live = read.token;
+        live = read.token();
         grant = read.memory;
         require(count_handles() == baseline + depth, "published worker grants");
     }
@@ -719,7 +721,7 @@ void worker_exit() {
             "worker exit hit reused origin");
     ThreadRings survivor(channel.server, 3);
     survivor.flush();
-    require(respond(channel.server, survivor.receive(channel, 43).token, Status::ok, {}) ==
+    require(respond(channel.server, survivor.receive(channel, 43).token(), Status::ok, {}) ==
                 Status::ok,
             "delivery after cancellation");
     tx.response(43, Status::ok);
@@ -743,7 +745,7 @@ void receiver_exit() {
     require(!collect_stats().in_flight && count_handles() == before.handles + 1 &&
                 c.server.close(delivered.memory) == Status::ok,
             "disconnect grant accounting");
-    require(respond(c.server, delivered.token, Status::ok, {}) == Status::denied,
+    require(respond(c.server, delivered.token(), Status::ok, {}) == Status::denied,
             "closed receiver retained reply token");
     tx.response(1, Status::peer_closed);
     for (u32 i = 0; i < depth; ++i)
@@ -772,7 +774,8 @@ void timeout() {
     require(collect_stats().in_flight == 1 && enter(tx.thread, true, 0) == Status::timeout,
             "wait timeout cancelled a call");
     rx.flush();
-    require(respond(c.server, rx.receive(c, 1).token, Status::ok, {}) == Status::ok, "late reply");
+    require(respond(c.server, rx.receive(c, 1).token(), Status::ok, {}) == Status::ok,
+            "late reply");
     tx.response(1, Status::ok);
     tx.wait();
     c.client.endpoint.notifications = 0x21;
@@ -816,7 +819,7 @@ void saturated_inbox() {
         for (unsigned i = 0; i < depth; ++i) {
             const unsigned id = n * depth + i;
             auto call = rx.receive(c, id);
-            require(respond(c.server, call.token, Status::ok, {}) == Status::ok,
+            require(respond(c.server, call.token(), Status::ok, {}) == Status::ok,
                     "reply after queue splice");
             sender.response(id, Status::ok);
         }
@@ -832,7 +835,7 @@ void backpressure() {
     const auto before = collect_stats();
     for (u32 i = 0; i < depth; ++i)
         tx.post(c, i);
-    require(tx.loop.post(c.port, 1, {}) == Status::busy, "full submission ring");
+    require(tx.loop.post(c.port, 1, {}) == std::unexpected(Status::busy), "full submission ring");
     tx.flush();
     require(collect_stats().in_flight == depth, "admitted batch");
     tx.post(c, depth);
@@ -841,7 +844,7 @@ void backpressure() {
     rx.flush();
     std::array<u64, depth> tokens{};
     for (u32 i = 0; i < depth; ++i)
-        tokens[i] = rx.receive(c, i).token;
+        tokens[i] = rx.receive(c, i).token();
     for (u32 i = depth; i; --i)
         require(rx.loop.post_reply(tokens[i - 1]) == Status::ok, "enqueue out-of-order reply");
     require(rx.loop.post_reply(0) == Status::busy, "full reply batch");
@@ -854,7 +857,7 @@ void backpressure() {
 
     // Retrying after consumption must process the deferred SQE exactly once.
     tx.wait();
-    require(respond(c.server, rx.receive(c, depth).token, Status::ok, {}) == Status::ok, "retry");
+    require(respond(c.server, rx.receive(c, depth).token(), Status::ok, {}) == Status::ok, "retry");
     tx.response(depth, Status::ok);
     tx.empty();
     require(collect_stats().submissions == before.submissions + depth + 1 &&
@@ -878,11 +881,11 @@ void partial_delivery(bool attach) {
         ThreadRings tx(c.client, 1, ~u32{} - 8), rx(c.server, 0, ~u32{} - 4);
         std::array<u64, depth> echoes{}, calls{};
         for (u32 i = 0; i < held; ++i)
-            require(rx.loop.post(reverse, cookie(i), payload(i)) == Status::ok, "reverse submit");
+            require(rx.loop.post(reverse, cookie(i), payload(i)).has_value(), "reverse submit");
         rx.wait();
         tx.flush();
         for (u32 i = 0; i < held; ++i)
-            echoes[i] = tx.pop(Kind::request).token;
+            echoes[i] = tx.pop(Kind::request).token();
 
         const u32 delivered = depth - held;
         for (u32 i = 0; i < depth; ++i)
@@ -896,7 +899,7 @@ void partial_delivery(bool attach) {
             require(bool(event.memory) == attach &&
                         (!attach || c.server.try_close_memory(event.memory) == Status::ok),
                     "missing or duplicate attachment");
-            return event.token;
+            return event.token();
         };
         for (u32 i = 0; i < delivered; ++i)
             calls[i] = receive(i);
@@ -927,8 +930,8 @@ void mixed_replies() {
     tx.post(c, 2);
     tx.wait();
     rx.flush();
-    const auto first = rx.receive(c, 1).token;
-    const auto second = rx.receive(c, 2).token;
+    const auto first = rx.receive(c, 1).token();
+    const auto second = rx.receive(c, 2).token();
     require(rx.loop.post_reply(second, Status::missing, payload(9)) == Status::ok &&
                 rx.loop.post_reply(second) == Status::ok &&
                 rx.loop.post_reply(~u64{}) == Status::ok &&
@@ -976,12 +979,12 @@ void invalid_submissions() {
     tx.sq.consumed = 1;
     require(enter(tx.thread, false, 0) == Status::invalid, "over-consumption");
     tx.sq.consumed = 0;
-    require(tx.loop.post(c.port, cookie(1), oversized) == Status::ok &&
-                tx.loop.post(c.memory, cookie(2), {}) == Status::ok &&
-                tx.loop.post(c.port, cookie(3), {}, c.memory, Rights::write) == Status::ok &&
-                tx.loop.post(c.port, cookie(4), {}, c.memory, Rights::read | Rights::send) ==
-                    Status::ok,
-            "post malformed requests");
+    require(
+        tx.loop.post(c.port, cookie(1), oversized).has_value() &&
+            tx.loop.post(c.memory, cookie(2), {}).has_value() &&
+            tx.loop.post(c.port, cookie(3), {}, c.memory, Rights::write).has_value() &&
+            tx.loop.post(c.port, cookie(4), {}, c.memory, Rights::read | Rights::send).has_value(),
+        "post malformed requests");
     tx.post(c, 5);
     tx.last_submission().token = 1;
     tx.flush();
@@ -1045,7 +1048,7 @@ void mixed_senders() {
                 continue;
             const auto event = rx.receive(c, call.id);
             call.grant = event.memory;
-            call.token = event.token;
+            call.token = event.token();
         }
         rx.empty();
         if (cancel_late < 2)
@@ -1101,6 +1104,47 @@ void route(ThreadRings &endpoint, bool block, Thread *wake) {
     require(false, "route never made progress");
 }
 
+void request_identity() {
+    Channel c;
+    ThreadRings tx(c.client, 0, ~u32{} - 1), rx(c.server, 1);
+    auto first = tx.loop.post(c.port, 42, payload(1));
+    auto second = tx.loop.post(c.port, 42, payload(2));
+    require(first && second && first->sequence == ~u32{} && second->sequence == (1ull << 32) &&
+                first->origin == tx.thread.id && second->origin == tx.thread.id &&
+                tx.loop.pending_submission(*first) && !rx.loop.pending_submission(*first),
+            "wrong ticket origin or sequence");
+    route(tx);
+    require(!tx.loop.pending_submission(*second), "admitted request still local");
+    route(rx);
+    const auto a = rx.receive(c, 1), b = rx.receive(c, 2);
+    require(!a.ticket() && !b.ticket() && rx.loop.post_reply(b.token()) == Status::ok &&
+                rx.loop.post_reply(a.token()) == Status::ok,
+            "missing server tokens");
+    route(rx);
+    for (const auto expected : {*second, *first}) {
+        const auto response = tx.pop(Kind::response);
+        require(response.cookie == 42 && response.status == Status::ok && !response.token() &&
+                    response.ticket() == expected,
+                "duplicate cookie matched the wrong request");
+    }
+
+    // Reject invalid distances before narrowing them to the ring index.
+    tx.sq.tail = tx.cq.submitted + (1ull << 32) + 1;
+    require(enter(tx.thread, false, 0) == Status::invalid, "truncated submission distance");
+    tx.sq.tail = tx.cq.submitted = ~u64{} - 1;
+    auto last = tx.loop.post(c.memory, 42, {});
+    require(last && last->sequence == ~u64{} &&
+                tx.loop.post(c.port, 42, {}) == std::unexpected(Status::limit),
+            "exhausted ticket reused");
+    tx.flush();
+    const auto rejected = tx.pop(Kind::response);
+    require(rejected.status == Status::denied && rejected.ticket() == *last,
+            "wrong ticket on rejection");
+    tx.sq.tail = 0;
+    require(enter(tx.thread, false, 0) == Status::invalid, "backwards producer wrapped");
+    tx.empty();
+}
+
 void rejected_grants() {
     Channel c;
     ThreadRings tx(c.client, 0, ~u32{} - 2), rx(c.server, 1);
@@ -1143,7 +1187,7 @@ void rejected_grants() {
     route(tx);
     route(rx);
     auto original = rx.receive(c, 0);
-    require(respond(c.server, original.token, Status::ok, {}) == Status::ok &&
+    require(respond(c.server, original.token(), Status::ok, {}) == Status::ok &&
                 c.server.try_close_memory(original.memory) == Status::ok,
             "retry after busy bank");
     tx.response(0, Status::ok);
@@ -1187,7 +1231,7 @@ void rejected_grants() {
         require(cap && cap->rights == Rights::read && cap->region == object &&
                     !c.server.export_region(event.memory, Rights::read) &&
                     c.server.try_close_memory(event.memory) == Status::ok &&
-                    respond(c.server, event.token, Status::ok, {}) == Status::ok,
+                    respond(c.server, event.token(), Status::ok, {}) == Status::ok,
                 "fallback granted extra rights");
         tx.response(id, Status::ok);
     }
@@ -1205,7 +1249,7 @@ void rejected_grants() {
     rx.flush();
     const auto one = rx.receive(c, 4);
     require(one.memory && c.server.try_close_memory(one.memory) == Status::ok &&
-                respond(c.server, one.token, Status::ok, {}) == Status::ok,
+                respond(c.server, one.token(), Status::ok, {}) == Status::ok,
             "partial admission lost the available slot");
     tx.response(4, Status::ok);
     tx.empty();
@@ -1229,8 +1273,7 @@ void grant_lifetimes() {
                 require(memory.has_value(), "mixed source regions");
                 sources[i] = *memory;
             }
-            require(tx.loop.post(c.port, cookie(i), payload(i), sources[i], rights(i)) ==
-                        Status::ok,
+            require(tx.loop.post(c.port, cookie(i), payload(i), sources[i], rights(i)).has_value(),
                     "mixed rights submission");
         }
         // A busy first bank cannot stall a different bank with free slots.
@@ -1252,7 +1295,7 @@ void grant_lifetimes() {
                 require(cap && cap->rights == rights(i) &&
                             cap->region->length == pages(i) * page_size &&
                             c.server.try_close_memory(request.memory) == Status::ok &&
-                            rx.loop.post_reply(request.token) == Status::ok,
+                            rx.loop.post_reply(request.token()) == Status::ok,
                         "mixed grant corrupted or aliased");
             }
             route(rx, false, &tx.thread);
@@ -1290,7 +1333,7 @@ void fork_grant(bool claimed, GrantOutcome outcome) {
         ThreadRings sibling(parent, 1);
         if (direct)
             sibling.wait();
-        require(tx.loop.post(*listener, cookie(1), {}, *source, Rights::memory_all) == Status::ok,
+        require(tx.loop.post(*listener, cookie(1), {}, *source, Rights::memory_all).has_value(),
                 "submit to fork listener");
         {
             TaskGuard state(scheduler_lock);
@@ -1369,7 +1412,7 @@ void concurrent_port_filter() {
     // The next CPU will repeatedly reuse the first slot in its bank.
     // A bogus port index must never read a concurrently changing record.
     const Handle wrong{(1u << 8) | (HandleTable::width + 1)};
-    require(tx.loop.post(wrong, cookie(8), {}) == Status::ok, "submit wrong object");
+    require(tx.loop.post(wrong, cookie(8), {}).has_value(), "submit wrong object");
     PendingBatch batch(tx.thread);
     parallel_allocations = true;
     ScopeExit restore{[] { parallel_allocations = false; }};
@@ -1498,8 +1541,7 @@ void concurrent_routes() {
                 for (unsigned i = 0; i < depth; ++i) {
                     const auto n = id(lane, i);
                     const auto grant = attached(round, i) ? memory[lane] : Handle{};
-                    require(tx.loop.post(port, cookie(n), payload(n), grant) == Status::ok,
-                            "submit");
+                    require(tx.loop.post(port, cookie(n), payload(n), grant).has_value(), "submit");
                 }
                 phase.arrive_and_wait();
                 route(tx, wait, fan_in ? nullptr : &rx.thread);
@@ -1517,7 +1559,7 @@ void concurrent_routes() {
                         origin = event.source - 1;
                     const auto expected = payload(id(origin, i));
                     require(origin < lanes && event.source == origin + 1 &&
-                                event.badge == badge + origin && event.token &&
+                                event.badge == badge + origin && event.token() &&
                                 bool(event.memory) == attached(round, i) && !event.cookie &&
                                 event.status == Status::ok &&
                                 !memcmp(&event.message, &expected, sizeof(expected)),
@@ -1536,7 +1578,7 @@ void concurrent_routes() {
                             status = server.close(event.memory);
                         require(status == Status::ok, "concurrent grant close");
                     }
-                    require(rx.loop.post_reply(event.token, Status::ok, expected) == Status::ok,
+                    require(rx.loop.post_reply(event.token(), Status::ok, expected) == Status::ok,
                             "post concurrent reply");
                 }
                 rx.empty();
@@ -1592,6 +1634,7 @@ int main() {
     timeout();
     saturated_inbox();
     backpressure();
+    request_identity();
     partial_delivery(false);
     partial_delivery(true);
     rejected_grants();

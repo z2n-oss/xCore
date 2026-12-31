@@ -141,7 +141,7 @@ bool ping(Worker &self, EventLoop &loop, u32 batch) {
             const auto cookie = base + __builtin_ctz(slots);
             ping.args[0] = cookie;
             ping.args[1] = ~cookie;
-            if (loop.post(port, cookie, ping) != Status::ok)
+            if (!loop.post(port, cookie, ping))
                 return team.fail("submission ring");
         }
         // Drain every attempt before reusing its credits. A busy item keeps
@@ -157,7 +157,7 @@ bool ping(Worker &self, EventLoop &loop, u32 batch) {
                 return team.fail(describe(status));
             const auto slot = event.cookie - base;
             if (slot >= width || !(outstanding & (1u << slot)) || event.kind != Kind::response ||
-                event.token || event.memory)
+                !event.ticket() || event.memory)
                 return team.fail("completion");
             outstanding &= ~(1u << slot);
             if (event.status == Status::busy) {

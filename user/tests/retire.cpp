@@ -44,9 +44,8 @@ struct Session {
             Event event{};
             // The server withholds both replies until the second request.
             // Expiry must preserve the first request and its reply credit.
-            if (cpu() != home || loop.post(port, a.args[0], a) != Status::ok ||
-                loop.wait(event, 1) != Status::timeout ||
-                loop.post(port, b.args[0], b) != Status::ok)
+            if (cpu() != home || !loop.post(port, a.args[0], a) ||
+                loop.wait(event, 1) != Status::timeout || !loop.post(port, b.args[0], b))
                 return false;
             for (const auto *expected : {&a, &b}) {
                 auto status = loop.wait(event, 1);
@@ -54,7 +53,7 @@ struct Session {
                     status = loop.wait(event, timeout_ms);
                 if (status != Status::ok || event.kind != Kind::response ||
                     event.status != Status::ok || event.cookie != expected->args[0] ||
-                    event.token || event.memory || event.source ||
+                    !event.ticket() || event.memory || event.source ||
                     memcmp(&event.message, expected, sizeof(Message)))
                     return false;
             }
@@ -159,7 +158,7 @@ struct Session {
                 Event event{};
                 if (loop.wait(event, timeout_ms) != Status::ok || event.kind != Kind::request ||
                     event.status != Status::ok || event.source != pid || event.cookie ||
-                    event.memory || !event.token || cpu() != peer)
+                    event.memory || !event.token() || cpu() != peer)
                     return false;
                 if (!i)
                     tid = u32(event.message.args[0] >> 32);
@@ -169,15 +168,16 @@ struct Session {
                     return false;
                 // A wait also submits the SQ. Hold the first token locally.
                 if (!(i % 2)) {
-                    held = event.token;
+                    held = event.token();
                     continue;
                 }
                 const auto prior = ping(pid, tid, first(pass != 0) + i - 1);
-                if (held == event.token || loop.post_reply(held, Status::ok, prior) != Status::ok ||
-                    loop.post_reply(event.token, Status::ok, expected) != Status::ok ||
+                if (held == event.token() ||
+                    loop.post_reply(held, Status::ok, prior) != Status::ok ||
+                    loop.post_reply(event.token(), Status::ok, expected) != Status::ok ||
                     loop.flush() != Status::ok)
                     return false;
-                stale = event.token;
+                stale = event.token();
             }
             old = tid;
         }

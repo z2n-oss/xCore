@@ -16,6 +16,16 @@ The user C++ event loop publishes an ordered batch and consumes events with
 acquire/release operations. A single entry into the kernel submits work,
 collects available events and optionally waits with a timeout.
 
+The one-based submission position and original thread ID form a ticket.
+The position never wraps. An exhausted ring rejects further submissions.
+Validate the 64-bit distance before narrowing it. The completion cursor
+uses 32-bit modular distance because it only tracks up to 16 entries.
+One word carries either a server token or a response sequence according
+to the event kind. An origin ID uses the former spare word. Neither a
+cookie nor a recycled ring slot identifies a request. A failed validation
+returns the same ticket as a successful reply. A partial flush reports
+backpressure even if an older completion is ready.
+
 Copy entries into kernel-owned state before acting on them. Check the distance
 between monotonic producer and consumer indices and validate capabilities and
 message lengths. Reserve completion space before accepting a request. Give

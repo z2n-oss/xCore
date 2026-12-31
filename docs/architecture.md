@@ -122,7 +122,9 @@ each peer has acknowledged or switched away. See the
 
 The [event loop](../include/xc/events.hpp) owns a writable submission ring
 and a read-only completion ring. Each holds 16 entries. A client can submit a
-batch, do other work and collect completions by cookie. It can also use a
+batch, do other work and match `event.ticket()` to the `Ticket` returned
+by `post`. Application cookies may repeat. `pending_submission` tells the
+owner whether the entry is still local. A client can also use a
 blocking convenience function when it has no other work in flight.
 
 The kernel validates the handle, copies the request and reserves a completion
@@ -140,7 +142,8 @@ Discarding such an event preserves the original wait deadline. Readiness,
 shell self-restart, shutdown and input delivery use immediate acknowledgements
 because later actions depend on their ordering or outcome.
 A client can attach a shared memory handle with reduced rights. The
-receiver gets a new handle for each accepted request. Closing the source
+receiver gets a new handle when the request reaches its completion ring.
+The mailbox keeps a private reservation until that point. Closing the source
 after submission leaves accepted grants alive. If a batch cannot be
 accepted together, each entry gets its usual result. The `ipc_grants`
 counter in `stats` counts handles delivered or queued through the local

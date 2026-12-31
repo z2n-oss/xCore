@@ -14,7 +14,7 @@ alignas(64) constinit thread_local volatile u64 local = 19;
 
 bool incomplete() {
     EventLoop loop;
-    if (loop.post(service(Slot::echo), 44, message(EchoOp::ping)) != Status::ok ||
+    if (!loop.post(service(Slot::echo), 44, message(EchoOp::ping)) ||
         fork_process() != std::unexpected(Status::busy))
         return false;
     Event event;
@@ -49,7 +49,7 @@ bool mailbox_grant() {
     if (!*sender) {
         auto source = create_memory(1);
         EventLoop loop;
-        if (!source || loop.post(channel->get(), 1, {}, source->get()) != Status::ok ||
+        if (!source || !loop.post(channel->get(), 1, {}, source->get()) ||
             loop.flush() != Status::ok)
             exit_process(0);
         source->reset();
@@ -80,8 +80,8 @@ bool mailbox_grant() {
         return false;
     UniqueHandle grant{request.memory};
     signal.grant = grant.get();
-    if (!inspect(grant.get()) || !signal.delivered.arrive() || reply(request.token) != Status::ok ||
-        !children.collect())
+    if (!inspect(grant.get()) || !signal.delivered.arrive() ||
+        reply(request.token()) != Status::ok || !children.collect())
         return false;
     abort.release();
     grant.reset();

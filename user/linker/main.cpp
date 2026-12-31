@@ -174,7 +174,7 @@ void report(Handle terminal, Rings rings, LoadError error) {
     // TLS belongs to the target CRT. Use only the explicit rings here.
     EventLoop loop(rings);
     Event event{};
-    if (loop.post(terminal, 1, message) == Status::ok)
+    if (loop.post(terminal, 1, message))
         (void)loop.wait(event, 1000);
 }
 } // namespace

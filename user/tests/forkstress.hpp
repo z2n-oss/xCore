@@ -61,7 +61,7 @@ bool ping() {
     auto message = services::message(EchoOp::ping);
     const auto cookie = (u64(environment().pid) << 32) | thread_id();
     message.args[0] = cookie;
-    return loop.post(service(Slot::echo), cookie, message) == Status::ok &&
+    return loop.post(service(Slot::echo), cookie, message) &&
            loop.wait(result, timeout_ms) == Status::ok && result.kind == Kind::response &&
            result.cookie == cookie && result.status == Status::ok &&
            result.message.op == message.op && result.message.args[0] == cookie;

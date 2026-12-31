@@ -229,20 +229,40 @@ enum class Kind : u32 {
     rejected_reply
 };
 
+// The submitting thread owns the sequence. A fork gets a fresh origin.
+struct Ticket {
+    u64 sequence{};
+    u32 origin{};
+
+    constexpr explicit operator bool() const { return sequence && origin; }
+
+    constexpr bool operator==(const Ticket &) const = default;
+};
+
 struct Event {
-    u64 cookie, token;
+    u64 cookie, correlation;
     u32 source, badge;
     Handle memory;
     Status status;
     Kind kind;
-    u32 reserved;
+    u32 origin;
     Message message;
+
+    // Requests and rejected replies name a server token. Responses name
+    // the original submission, even on validation failure or cancellation.
+    constexpr u64 token() const {
+        return kind == Kind::request || kind == Kind::rejected_reply ? correlation : 0;
+    }
+
+    constexpr Ticket ticket() const {
+        return kind == Kind::response ? Ticket{correlation, origin} : Ticket{};
+    }
 };
 
-// A producer publishes fully written entries with release stores. Monotonic
-// counters wrap modulo 2^32. Only the low bits are used to address slots.
+// Position zero precedes the first submission. The submission sequence
+// never wraps. The completion cursor is a bounded distance modulo 2^32.
 struct alignas(64) Submissions {
-    u32 tail;
+    u64 tail;
     u32 consumed;
     alignas(64) Submission entries[depth];
 };
@@ -255,7 +275,7 @@ struct alignas(64) ThreadInfo {
 };
 
 struct alignas(64) Completions {
-    u32 submitted;
+    u64 submitted;
     u32 tail;
     alignas(64) Event entries[depth];
     ThreadInfo thread;

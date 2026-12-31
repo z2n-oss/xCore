@@ -126,7 +126,7 @@ struct Channel {
     bool submit(u32 batch, u32 count = width) {
         for (u32 slot = 0; slot < count; ++slot) {
             const auto cookie = base(batch) + slot;
-            if (loop.post(port, cookie, payload(cookie, client), memory.get()) != Status::ok)
+            if (!loop.post(port, cookie, payload(cookie, client), memory.get()))
                 return team.fail("submission");
         }
         return true;
@@ -151,13 +151,13 @@ struct Channel {
     bool check(const Event &event, u32 batch, u32 &seen, Status status = Status::ok) const {
         UniqueHandle grant{event.memory};
         if (event.status != status || bool(grant) != (requests && team.grants) || event.badge ||
-            event.reserved)
+            (requests ? event.origin != 0 : event.origin != thread_id()))
             return team.fail("event metadata");
         if constexpr (requests) {
-            if (event.kind != Kind::request || !event.token || event.cookie ||
+            if (event.kind != Kind::request || !event.token() || event.cookie ||
                 event.source != client)
                 return team.fail("request identity");
-        } else if (event.kind != Kind::response || event.source || event.token) {
+        } else if (!event.ticket() || event.source) {
             return team.fail("response identity");
         }
         const auto &m = event.message;
@@ -202,7 +202,7 @@ struct Channel {
             if (!check<requests>(event, batch, seen))
                 return false;
             if constexpr (requests)
-                tokens[event.message.args[0] - base(batch)] = event.token;
+                tokens[event.message.args[0] - base(batch)] = event.token();
         }
         if (loop.try_pop(event))
             return team.fail("extra event");
@@ -255,8 +255,9 @@ struct Channel {
         memset(samples, 0, batches * sizeof(*samples));
         // The full local SQ rejects an extra post. After the first flush,
         // the second full SQ remains queued until the client returns credits.
-        if (!submit(0) || loop.post(port, 0, {}) != Status::busy || loop.flush() != Status::ok ||
-            !submit(1) || loop.flush() != Status::busy || loop.post(port, 0, {}) != Status::busy)
+        if (!submit(0) || loop.post(port, 0, {}) != std::unexpected(Status::busy) ||
+            loop.flush() != Status::ok || !submit(1) || loop.flush() != Status::busy ||
+            loop.post(port, 0, {}) != std::unexpected(Status::busy))
             return team.fail("credit pressure");
         if (!team.signal(queued, 1u << id) || !team.wait(answered) || !drain<false>(0) ||
             !drain<false>(1) || !team.signal(ready, 1u << id) || !team.wait(start))
@@ -330,7 +331,7 @@ struct Channel {
             if (tail - rings.submissions->consumed != width - 1)
                 return 1;
             item.cookie = event.message.args[0];
-            __atomic_store_n(&item.token, event.token, __ATOMIC_RELEASE);
+            __atomic_store_n(&item.token, event.token(), __ATOMIC_RELEASE);
             return 0;
         };
         Thread worker;
@@ -485,7 +486,7 @@ bool fan_in(Team &team, u64 &elapsed) {
             }
             if (!service.check<true>(event, batch, seen))
                 return false;
-            tokens[i] = event.token;
+            tokens[i] = event.token();
         }
         if (seen != (1u << fan_width) - 1)
             return team.fail("fan-in requests");
@@ -545,7 +546,7 @@ template <bool server> bool exchange(Channel &c, u32 cpus) {
                 sleep_ms(1);
             for (u32 i = 0; i < count; ++i) {
                 const auto cookie = c.base(turn) + i;
-                if (c.loop.post(c.port, cookie, c.payload(cookie, c.client)) != Status::ok)
+                if (!c.loop.post(c.port, cookie, c.payload(cookie, c.client)))
                     return team.fail("partial submission");
             }
             if (!turn && (c.loop.wait(event, 1) != Status::timeout ||
@@ -564,7 +565,7 @@ template <bool server> bool exchange(Channel &c, u32 cpus) {
             if (!c.check<server>(event, turn, seen) || event.message.args[0] != c.base(turn) + slot)
                 return team.fail("batch order");
             if constexpr (server)
-                tokens[i] = event.token;
+                tokens[i] = event.token();
         }
         if constexpr (server) {
             if (stale && reply(stale) != Status::denied)
@@ -585,14 +586,14 @@ template <bool server> bool exchange(Channel &c, u32 cpus) {
 
 bool wait_for_disconnect(Channel &c) {
     const auto first = c.base(turns);
-    if (c.loop.post(c.port, first, c.payload(first, c.client)) != Status::ok ||
-        c.loop.flush() != Status::ok || !c.team.wait(answered))
+    if (!c.loop.post(c.port, first, c.payload(first, c.client)) || c.loop.flush() != Status::ok ||
+        !c.team.wait(answered))
         return c.team.fail("accepted request");
     auto object = create_memory(1);
     if (!object)
         return c.team.fail("grant allocation");
     for (u32 i = 1; i < width; ++i)
-        if (c.loop.post(c.port, first + i, {}, object->get()) != Status::ok)
+        if (!c.loop.post(c.port, first + i, {}, object->get()))
             return c.team.fail("queued grant");
     if (c.loop.flush() != Status::ok)
         return c.team.fail("grant submission");
@@ -606,8 +607,8 @@ bool wait_for_disconnect(Channel &c) {
             return false;
     // A replacement listener must never receive traffic from the old handle.
     seen = 0;
-    return c.team.wait(release) && c.loop.post(c.port, c.base(turns + 1), {}) == Status::ok &&
-           c.receive(event) && event.cookie == c.base(turns + 1) &&
+    return c.team.wait(release) && c.loop.post(c.port, c.base(turns + 1), {}) && c.receive(event) &&
+           event.cookie == c.base(turns + 1) &&
            c.check<false>(event, turns + 1, seen, Status::peer_closed) && !c.loop.try_pop(event);
 }
 
@@ -636,7 +637,7 @@ bool session(Team &team, UniqueHandle &listener, u32 cpus, bool abandon) {
         // One consumed token and fifteen queued grants are still in flight.
         listener.reset();
         auto next = create_channel();
-        if (!next || next->get() == c.port || reply(event.token) != Status::denied)
+        if (!next || next->get() == c.port || reply(event.token()) != Status::denied)
             return team.fail("replace listener");
         listener.reset(next->release());
         return team.signal(release);
@@ -653,8 +654,8 @@ bool session(Team &team, UniqueHandle &listener, u32 cpus, bool abandon) {
         return team.fail("abandoned batch");
     for (u32 i = 0; i < width; ++i)
         if (!c.loop.try_pop(event) || event.kind != Kind::rejected_reply || event.memory ||
-            event.cookie || !event.token || event.status != Status::denied ||
-            event.token != sq->entries[(first + i) % width].token)
+            event.cookie || !event.token() || event.status != Status::denied ||
+            event.token() != sq->entries[(first + i) % width].token)
             return team.fail("abandoned token");
     return c.loop.wait(event, 0) == Status::timeout || team.fail("residual event");
 }

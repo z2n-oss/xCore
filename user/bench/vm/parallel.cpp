@@ -132,8 +132,7 @@ bool worker(Team &team, u32 id, u32 cpus, u64 &elapsed) {
         const auto cookie = tag(id, round, 0);
         ping.args[0] = cookie;
         ping.args[1] = environment().pid;
-        if (loop.post(service(Slot::echo), cookie, ping) != Status::ok ||
-            loop.flush() != Status::ok)
+        if (!loop.post(service(Slot::echo), cookie, ping) || loop.flush() != Status::ok)
             return team.fail(id, "submit");
 
         // Overlap the outstanding echo with writes to alternating views.

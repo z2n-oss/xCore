@@ -222,7 +222,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | U3 wire | Replaced the aggregate service header with explicit operation codes for each domain, scoped slots and badges, console I/O and lifecycle clients. The shell no longer includes tmpfs. KVM passed 18/18 and all 93 private and public headers compiled independently. |
 | U3 | Launch and recovery share a checked public listener table. File and manager clients validate replies. Service contracts and KVM service and volume scenarios passed 3/3. The dependency and link check covered 96 headers and 293 links. |
 | U4 grants | A reserved handle becomes visible at delivery. Ordered and claimed paths passed six fork, sibling and withdrawal cases, including exhausted generations. The IPC host model and four-CPU KVM standalone image passed 2/2. The child of a live anonymous listener could not inspect or map the queued grant. |
+| U4 identity | Native clients use tickets from a noncopyable loop. The IPC model and eight-CPU KVM SMP scenario passed 2/2, including reordered equal cookies across 2³², 64-bit exhaustion, invalid producer distances and independent grants. Event and delivery sizes remain 232 and 256 bytes. |
 
 ## Agent handoff
 
-Add submission sequence identity, then cancellation. Keep the completion record at 232 bytes and the queued delivery at 256 bytes.
+Withdraw queued and admitted tickets and test terminal outcomes. Then split exclusive synchronous waits from shared event dispatch.

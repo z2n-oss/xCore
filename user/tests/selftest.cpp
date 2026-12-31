@@ -71,7 +71,7 @@ bool rings() {
         return false;
     // A zero deadline submits work. Timing out the wait does not cancel
     // the accepted request or discard its completion credit.
-    if (loop.post(service(Slot::echo), 92, message(EchoOp::ping)) != Status::ok ||
+    if (!loop.post(service(Slot::echo), 92, message(EchoOp::ping)) ||
         loop.wait(e, 0) != Status::timeout || loop.wait(e, 2000) != Status::ok || e.cookie != 92 ||
         e.status != Status::ok)
         return false;
@@ -79,10 +79,11 @@ bool rings() {
         auto ping = message(EchoOp::ping);
         for (u64 i = 0; i < abi::depth; ++i) {
             ping.args[0] = 1000 * round + i;
-            if (loop.post(service(Slot::echo), i, ping) != Status::ok)
+            if (!loop.post(service(Slot::echo), i, ping))
                 return false;
         }
-        if (loop.post(service(Slot::echo), 99, ping) != Status::busy || loop.flush() != Status::ok)
+        if (loop.post(service(Slot::echo), 99, ping) != std::unexpected(Status::busy) ||
+            loop.flush() != Status::ok)
             return false;
         u32 seen = 0;
         for (usize i = 0; i < abi::depth; ++i) {
@@ -104,7 +105,7 @@ bool rings() {
         return false;
     for (u64 i = 0; i < abi::depth; ++i)
         if (!loop.try_pop(e) || e.kind != Kind::rejected_reply || e.status != Status::denied ||
-            e.token != i)
+            e.token() != i)
             return false;
     if (loop.try_pop(e))
         return false;
@@ -147,8 +148,7 @@ bool sharing() {
     auto &word = *mapping->data<u32>();
     __atomic_store_n(&word, 0, __ATOMIC_RELEASE);
     EventLoop loop;
-    if (loop.post(service(Slot::echo), 77, write, memory->get(), Rights::read | Rights::write) !=
-            Status::ok ||
+    if (!loop.post(service(Slot::echo), 77, write, memory->get(), Rights::read | Rights::write) ||
         loop.flush() != Status::ok)
         return false;
     auto status = wait_word(word, 0, 2000);

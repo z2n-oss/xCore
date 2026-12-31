@@ -59,7 +59,8 @@ enum class BatchKind : u8 { ordered, requests, grants, replies };
 class PendingBatch {
     Thread &caller_;
     const abi::Submission *items_;
-    u32 head_, count_;
+    u64 head_;
+    u32 count_;
     BatchKind kind_{BatchKind::ordered};
 
   public:

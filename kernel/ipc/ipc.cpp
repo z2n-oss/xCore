@@ -127,16 +127,16 @@ class [[nodiscard]] Publication {
         return true;
     }
 
-    void response(u64 cookie, Status status, const Message &message) {
+    void response(u64 position, u64 cookie, Status status, const Message &message) {
         publish([&](Event &event) {
             event = {.cookie = cookie,
-                     .token = 0,
+                     .correlation = position,
                      .source = 0,
                      .badge = 0,
                      .memory = {},
                      .status = status,
                      .kind = Kind::response,
-                     .reserved = 0,
+                     .origin = queue_.cq->thread.id,
                      .message = message};
             return true;
         });
@@ -174,10 +174,10 @@ void withdraw(Request &r, RetiredRegions &retired) {
 
 void complete(Request &r, Status status, const Message &message) {
     auto &origin = *r.origin;
-    const auto cookie = r.cookie;
+    const auto position = r.position, cookie = r.cookie;
     unlink(r);
     ++local().completed;
-    Publication(origin.queue).response(cookie, status, message);
+    Publication(origin.queue).response(position, cookie, status, message);
     if (origin.phase == Phase::event)
         origin.unblock(0);
 }
@@ -216,8 +216,9 @@ void fill(Thread &thread) {
     }
 }
 
-void deliver(Thread &thread, Process *server, u32 badge, const Submission &sqe, Handle attachment,
-             Publication *receiver) {
+void deliver(Thread &thread, const Destination &route, const Submission &sqe, u64 position,
+             Handle attachment, Publication *receiver) {
+    const auto [server, badge] = route;
     auto &box = server->endpoint.mailbox;
     auto &queue = thread.queue;
     const auto origin = &thread - threads;
@@ -228,18 +229,18 @@ void deliver(Thread &thread, Process *server, u32 badge, const Submission &sqe, 
     const auto token = (++sequence << 16) | (u64(origin) << 8) | slot;
     auto &pending = queue.pending[slot];
 
-    pending = {&thread, server, token, sqe.cookie, nullptr, {}};
+    pending = {&thread, server, token, sqe.cookie, position, nullptr, {}};
     box.active.push(pending);
     ++queue.reserved;
     const auto write = [&](Event &event) {
         event = {.cookie = 0,
-                 .token = token,
+                 .correlation = token,
                  .source = thread.process->id,
                  .badge = badge,
                  .memory = attachment,
                  .status = Status::ok,
                  .kind = Kind::request,
-                 .reserved = 0,
+                 .origin = 0,
                  .message = sqe.message};
         return true;
     };
@@ -255,14 +256,14 @@ void deliver(Thread &thread, Process *server, u32 badge, const Submission &sqe, 
     }
 }
 
-Status submit(Thread &thread, const Submission &sqe) {
+Status submit(Thread &thread, const Submission &sqe, u64 position) {
     if (!valid_request(sqe))
         return Status::invalid;
     auto &sender = *thread.process;
     auto route = destination(sender, sqe.port);
     if (!route)
         return route.error();
-    const auto [server, badge] = *route;
+    auto *server = route->server;
     auto *receiver = server->endpoint.receivers.first;
     auto &box = server->endpoint.mailbox;
     if (!receiver && box.waiting == inbox_size)
@@ -289,12 +290,12 @@ Status submit(Thread &thread, const Submission &sqe) {
     ++local().accepted;
     if (receiver) {
         Publication output(receiver->queue);
-        deliver(thread, server, badge, sqe, attachment, &output);
+        deliver(thread, *route, sqe, position, attachment, &output);
         output.commit();
         receiver->unblock(0);
     } else {
         ++local().queued;
-        deliver(thread, server, badge, sqe, attachment, nullptr);
+        deliver(thread, *route, sqe, position, attachment, nullptr);
     }
     return Status::ok;
 }
@@ -313,8 +314,8 @@ bool can_send(Thread &thread, Process &server, u32 count) {
 
 Thread *send_all(Thread &thread, const Destination &route, const Submission *items, u32 count,
                  auto attachment) {
-    const auto [server, badge] = route;
-    auto *receiver = server->endpoint.receivers.first;
+    const auto first = thread.queue.cq->submitted + 1;
+    auto *receiver = route.server->endpoint.receivers.first;
     auto &cpu = local();
     cpu.submitted += count;
     cpu.accepted += count;
@@ -322,11 +323,11 @@ Thread *send_all(Thread &thread, const Destination &route, const Submission *ite
     if (receiver) {
         Publication output(receiver->queue);
         for (; i < count && output.room(); ++i)
-            deliver(thread, server, badge, items[i], attachment(i), &output);
+            deliver(thread, route, items[i], first + i, attachment(i), &output);
     }
     cpu.queued += count - i;
     for (; i < count; ++i)
-        deliver(thread, server, badge, items[i], attachment(i), nullptr);
+        deliver(thread, route, items[i], first + i, attachment(i), nullptr);
     return receiver;
 }
 
@@ -357,9 +358,9 @@ void reply_all(Queue &queue, const Submission *items, u32 count) {
     for (u32 i = 0; i < count; ++i) {
         const auto &item = items[i];
         auto &r = queue.pending[item.token & 255];
-        const auto cookie = r.cookie;
+        const auto position = r.position, cookie = r.cookie;
         unlink(r);
-        output.response(cookie, item.status, item.message);
+        output.response(position, cookie, item.status, item.message);
     }
 }
 
@@ -474,7 +475,8 @@ void pump(Process &process) {
 PendingBatch::PendingBatch(Thread &thread) : caller_(thread) {
     auto &q = thread.queue;
     head_ = q.cq->submitted;
-    count_ = __atomic_load_n(&q.sq->tail, __ATOMIC_ACQUIRE) - head_;
+    const auto tail = __atomic_load_n(&q.sq->tail, __ATOMIC_ACQUIRE);
+    count_ = tail < head_ || tail - head_ > depth ? depth + 1 : u32(tail - head_);
     auto &batch = local();
     items_ = batch.items;
     if (!count_ || count_ > depth)
@@ -519,7 +521,8 @@ Status PendingBatch::enter(EventWait wait, TaskGuard &state) {
     auto &thread = caller_;
     auto &q = thread.queue;
     const auto *items = items_;
-    const auto head = head_, count = count_;
+    const auto head = head_;
+    const auto count = count_;
     if (count > depth)
         return Status::invalid;
     acquire_tasks(state);
@@ -550,16 +553,17 @@ Status PendingBatch::enter(EventWait wait, TaskGuard &state) {
                 Publication(q).publish([&](Event &event) {
                     event = {};
                     event.kind = Kind::rejected_reply;
-                    event.token = sqe.token;
+                    event.correlation = sqe.token;
                     event.status = status;
                     return true;
                 });
             continue;
         }
         ++local().submitted;
-        auto status = submit(thread, sqe);
+        const auto position = head + consumed;
+        auto status = submit(thread, sqe, position);
         if (status != Status::ok)
-            Publication(q).response(sqe.cookie, status, {});
+            Publication(q).response(position, sqe.cookie, status, {});
     }
     if (consumed)
         __atomic_store_n(&q.cq->submitted, head + consumed, __ATOMIC_RELEASE);
@@ -604,7 +608,7 @@ void abandon(Thread &thread, RetiredRegions &retired) {
             continue;
         if (event.memory)
             server.close(event.memory, retired);
-        auto *r = request(event.token);
+        auto *r = request(event.token());
         if (r && !r->delivery && r->target == &server)
             complete(*r, Status::cancelled, {});
     }

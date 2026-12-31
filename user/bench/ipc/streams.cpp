@@ -88,7 +88,7 @@ template <Slot target> bool batch(Shared &shared, EventLoop &loop, Handle port, 
             // These two directories are permanent, regardless of /tmp contents.
             copy_string(request.text, sizeof(request.text), i & 1 ? "/boot" : "/");
         }
-        if (loop.post(port, cookie, request) != Status::ok)
+        if (!loop.post(port, cookie, request))
             return shared.fail("submit");
     }
 
@@ -100,7 +100,7 @@ template <Slot target> bool batch(Shared &shared, EventLoop &loop, Handle port, 
             return shared.fail(describe(status));
         if (shared.flags() & Shared::stop)
             return false;
-        if (event.kind != Kind::response || event.memory || event.token)
+        if (!event.ticket() || event.memory)
             return shared.fail("unexpected event");
         if (event.status != Status::ok)
             return shared.fail(describe(event.status));
