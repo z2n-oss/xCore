@@ -1,7 +1,7 @@
 #pragma once
 #include "arch/x86_64/instructions.hpp"
 #include "log.hpp"
-#include "contention.hpp"
+#include "diag/contention.hpp"
 #include <xc/ownership.hpp>
 
 namespace kernel {

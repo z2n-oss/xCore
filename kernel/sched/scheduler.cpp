@@ -1,4 +1,4 @@
-#include "trace.hpp"
+#include "diag/trace.hpp"
 #include "sync.hpp"
 #include "index/local.hpp"
 #include "index/parking.hpp"

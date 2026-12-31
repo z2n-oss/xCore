@@ -1,4 +1,4 @@
-#include "trace.hpp"
+#include "diag/trace.hpp"
 #include "log.hpp"
 #include "vm.hpp"
 #include <xc/memory.hpp>

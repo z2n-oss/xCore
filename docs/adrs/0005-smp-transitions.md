@@ -88,7 +88,7 @@ dropping residency on eviction. The dispatcher can try a different VM
 lock once. On failure it leaves the old root and releases scheduling
 state before waiting.
 
-Divide each [handle table](../../kernel/handles.hpp) into cache-line aligned
+Divide each [handle table](../../kernel/cap/handles.hpp) into cache-line aligned
 banks. Prefer the local CPU's bank for memory objects. A relaxed full hint
 can skip a bank, but only an exclusive scan can report exhaustion. The slot
 and generation still name one process-wide capability. Retire exhausted
@@ -117,7 +117,7 @@ masked. It can leave the old root without either lock.
 
 ### Word waits
 
-A [word bucket](../../kernel/words.hpp) serializes the final value check
+A [word bucket](../../kernel/sched/words.hpp) serializes the final value check
 and insertion with wake and timeout. The full key is the process and
 virtual address for a private word, or the physical address of the word
 for a shared object. Hash collisions cannot wake unrelated threads. A
@@ -146,7 +146,7 @@ the final comparison under the bucket. See the
 
 The VM lock excludes new residents and serializes writers. A CPU records
 its departure only after changing CR3. A writer updates the PTEs, publishes
-one [command](../../kernel/tlb.hpp) with release ordering and sends an
+one [command](../../kernel/vm/tlb.hpp) with release ordering and sends an
 interrupt to the other residents. Map each logical CPU to its own bit in the flat xAPIC logical
 destination register. Use the physical ID for one recipient and a logical
 mask for an arbitrary subset. Keep the all-excluding-self shorthand

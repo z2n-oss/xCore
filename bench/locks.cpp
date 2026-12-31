@@ -1,4 +1,4 @@
-#include "../kernel/contention.hpp"
+#include "../kernel/diag/contention.hpp"
 #include "../tests/contention.hpp"
 #include <cstring>
 #include <cstdlib>

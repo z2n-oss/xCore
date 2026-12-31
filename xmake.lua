@@ -91,11 +91,13 @@ host_tool("serial-contracts", "tests/serial.cpp")
 target_end()
 
 host_tool("ipc-contracts", "tests/ipc.cpp")
-    add_files("kernel/ipc.cpp", "kernel/objects.cpp", "kernel/region.cpp")
+    add_includedirs("kernel")
+    add_files("kernel/ipc/ipc.cpp", "kernel/cap/objects.cpp", "kernel/vm/region.cpp")
     add_tests("ipc")
 target_end()
 
 host_tool("local-contracts", "tests/local.cpp")
+    add_includedirs("kernel")
     add_tests("local")
 target_end()
 
@@ -104,18 +106,29 @@ host_tool("quiescence-contracts", "tests/quiescence.cpp")
 target_end()
 
 host_tool("shootdown-contracts", "tests/shootdown.cpp")
+    add_includedirs("kernel")
     add_tests("shootdown")
 target_end()
 
 host_tool("ownership", "tests/ownership.cpp")
-    add_files("kernel/vm.cpp", "kernel/tables.cpp", "kernel/region.cpp")
+    add_includedirs("kernel")
+    add_files("kernel/vm/vm.cpp", "kernel/vm/tables.cpp", "kernel/vm/region.cpp")
     add_tests("rollback")
 target_end()
 
 for _, name in ipairs({"kernel", "profile-kernel", "locks-kernel"}) do
     elf(name, "kernel/arch/x86_64/kernel.ld")
         set_policy("build.fence", true)
-        add_files("common/memory.cpp", "kernel/*.cpp", "kernel/arch/x86_64/*.cpp", "kernel/arch/x86_64/*.S")
+        -- Keep link order independent of directory enumeration for paired kernel trials.
+        add_files("common/memory.cpp", "kernel/main.cpp", "kernel/device/devices.cpp",
+                  "kernel/task/loader.cpp", "kernel/task/process.cpp", "kernel/vm/frames.cpp",
+                  "kernel/diag/contention.cpp", "kernel/diag/trace.cpp", "kernel/vm/residency.cpp",
+                  "kernel/vm/vm.cpp", "kernel/sched/scheduler.cpp", "kernel/vm/tables.cpp",
+                  "kernel/task/syscall.cpp", "kernel/vm/region.cpp", "kernel/cap/objects.cpp",
+                  "kernel/ipc/ipc.cpp", "kernel/arch/x86_64/acpi.cpp",
+                  "kernel/arch/x86_64/platform.cpp", "kernel/arch/x86_64/log.cpp",
+                  "kernel/arch/x86_64/entry.S", "kernel/arch/x86_64/trampoline.S",
+                  "kernel/arch/x86_64/traps.S")
         add_includedirs("kernel")
         add_cxxflags("-mcmodel=kernel", "-mgeneral-regs-only", {force = true})
         if name == "profile-kernel" then
@@ -295,6 +308,7 @@ target_end()
 local function benchmark(name, source)
     host_tool(name .. "-bench", "bench/" .. source .. ".cpp")
         add_cxxflags("-fno-vectorize", "-fno-slp-vectorize", {force = true})
+        add_includedirs("kernel")
         add_tests(source)
     target_end()
 end
@@ -303,6 +317,7 @@ benchmark("scheduler", "scheduler")
 benchmark("pages", "pages")
 
 host_tool("frames-bench", "bench/frames.cpp")
+    add_includedirs("kernel")
     add_tests("frames")
 target_end()
 

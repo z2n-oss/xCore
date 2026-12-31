@@ -46,7 +46,7 @@ local and preserve raw control images independently of the working tree.
 
 ### Source layout and kernel
 
-- [ ] **K1.** Move kernel subsystems and update xmake inputs, host targets
+- [x] **K1.** Move kernel subsystems and update xmake inputs, host targets
   and source links. Keep code and data layout constant. Compile production,
   lock and trace kernels and run host contracts and KVM.
 - [ ] **K2.** Remove `core.hpp`. Separate limits, syscall conversion,
@@ -160,9 +160,8 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 | Check | Result |
 | --- | --- |
 | Entry | `445d719` passed 18/18 on both accelerators, host ownership and IPC sanitizers and 122 lint entries. The [implementation log](xcore.md#agent-handoff) identifies the protected samples. |
+| K1 | Moved 25 kernel files. A recursive glob changed section placement. Explicit xmake source order restored byte identity for the production and lock kernels, boot archive, volume and standalone EFI. Rebuilt all three kernels, passed 18/18 KVM checks and verified 246 local links. |
 
 ## Agent handoff
 
-Start with K1. Use `445d719` as the release control. Do not overwrite
-either capability checkpoint. Append test outcomes and the next unverified
-change here. Keep user-facing behavior in the guides and specifications.
+K2 starts with state declarations. Preserve link and object layouts on the first pass. Then group endpoint and device state and check ownership transitions.

@@ -1,5 +1,5 @@
 #include "core.hpp"
-#include "vm.hpp"
+#include "vm/vm.hpp"
 #include "arch/x86_64/platform.hpp"
 #include <xc/boot.hpp>
 #include <xc/archive.hpp>

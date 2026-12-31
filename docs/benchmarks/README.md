@@ -260,7 +260,7 @@ also records the peak number of overlapping snapshot walks.
 | One global lock, repeated | 12,199,030 | 16,814,694 | 31,119,530 |
 | 64, repeated | 9,620,914 | 10,345,176 | 13,654,108 |
 
-The [allocator](../../kernel/frames.cpp) distributes consecutive bands
+The [allocator](../../kernel/vm/frames.cpp) distributes consecutive bands
 over eight independently locked bitmaps. A CPU prefers its own arena and
 can draw from every other arena. The third `FrameMap` argument sets the
 band size in pages. A 64-page band maps one full bitmap word to adjacent
@@ -353,7 +353,7 @@ destination walk up to the next 2 MiB boundary. Local adds single-page
 invalidation when the leaf table survives and only the calling CPU holds
 the address space. That build still drained residency when reclaiming a table or
 changing a remote translation. The next experiment replaces that barrier. Batching count updates during snapshots saved
-little and complicated failure handling. The [selected implementation](../../kernel/tables.cpp)
+little and complicated failure handling. The [selected implementation](../../kernel/vm/tables.cpp)
 uses local invalidation with immediate updates and checked arithmetic.
 Its four- and eight-CPU totals were 4,225,908 and 4,265,132 ticks, compared
 with 5,169,948 and 5,142,278 for the scan. This workload measures a single

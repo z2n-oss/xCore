@@ -1,4 +1,4 @@
-#include "trace.hpp"
+#include "diag/trace.hpp"
 #include "core.hpp"
 
 namespace kernel {

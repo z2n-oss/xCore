@@ -1,5 +1,5 @@
 #pragma once
-#include "../slots.hpp"
+#include "slots.hpp"
 #include "../sync.hpp"
 
 namespace kernel::index {

@@ -1,4 +1,4 @@
-#include "../kernel/trace.hpp"
+#include "../kernel/diag/trace.hpp"
 #include "../tests/guest.hpp"
 #include <cstring>
 

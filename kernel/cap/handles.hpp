@@ -1,6 +1,6 @@
 #pragma once
 #include "arch/x86_64/platform.hpp"
-#include "slots.hpp"
+#include "index/slots.hpp"
 #include "sync.hpp"
 #include <xc/abi.hpp>
 #include <xc/result.hpp>

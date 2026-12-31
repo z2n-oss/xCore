@@ -1,6 +1,6 @@
 #pragma once
 #include "../kernel/index/ranges.hpp"
-#include "../kernel/trace.hpp"
+#include "../kernel/diag/trace.hpp"
 #include <xc/archive.hpp>
 #include <algorithm>
 #include <array>

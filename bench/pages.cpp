@@ -1,7 +1,7 @@
-#include "../kernel/handles.hpp"
+#include "../kernel/cap/handles.hpp"
 #include "../kernel/index/shared.hpp"
-#include "../kernel/slots.hpp"
-#include "../kernel/trace.hpp"
+#include "../kernel/index/slots.hpp"
+#include "../kernel/diag/trace.hpp"
 #include <xc/detail/bytes.hpp>
 #include <algorithm>
 #include <array>

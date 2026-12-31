@@ -1,6 +1,6 @@
 #include "../kernel/index/deadlines.hpp"
 #include "../kernel/index/ready.hpp"
-#include "../kernel/trace.hpp"
+#include "../kernel/diag/trace.hpp"
 
 #include <algorithm>
 #include <array>

@@ -80,7 +80,7 @@ waits for bounded exchanges to finish. Each address space has its own VM
 lock. Faults and snapshots in different processes can overlap. Submitting
 requests from an existing thread's rings needs no VM lock.
 
-The process's [handle table](../kernel/handles.hpp) has a preferred bank
+The process's [handle table](../kernel/cap/handles.hpp) has a preferred bank
 for each CPU. A thread can allocate in another bank when its own is full.
 Any CPU can look up or close that handle directly. The bank protects a
 slot until the caller takes its own reference or copies the metadata.

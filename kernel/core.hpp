@@ -1,9 +1,9 @@
 #pragma once
 #include "arch/x86_64/platform.hpp"
-#include "vm.hpp"
-#include "handles.hpp"
-#include "slots.hpp"
-#include "tasks.hpp"
+#include "vm/vm.hpp"
+#include "cap/handles.hpp"
+#include "index/slots.hpp"
+#include "task/lock.hpp"
 #include "index/list.hpp"
 #include "index/local.hpp"
 #include <xc/abi.hpp>
