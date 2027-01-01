@@ -364,7 +364,7 @@ Result<Resume> sched::try_posted(Cpu &local, arch::Frame &frame) {
     if (local.changes.pending())
         return std::unexpected(Status::busy);
     if (local.current)
-        return Resume::ready(frame);
+        return Resume::resume_current(local, frame);
     if (!local.ready.count() || local.parking.parked())
         return std::unexpected(Status::busy);
     return dispatch(local.take_ready(), local);

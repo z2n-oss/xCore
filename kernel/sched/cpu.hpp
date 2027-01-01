@@ -20,6 +20,7 @@ struct alignas(64) Cpu {
     vm::Residency *active{};
     LocalCount switches{}, ticks{}, preemptions{}, forks{};
     LocalBalance processes, threads;
+    u32 retry_irqs{};
     bool retry_events{};
     LocalCount local_wakes{}, remote_wakes{}, polls{}, hits{}, root_reuses{};
     LocalCount word_cached{}, word_resolved{}, word_ordered{}, word_early{};

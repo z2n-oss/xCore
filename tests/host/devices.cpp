@@ -14,10 +14,16 @@ extern thread_local std::latch *on_wait;
 
 namespace {
 u32 routed;
+thread_local unsigned acknowledgements;
 
 void check(bool value, const char *why) {
     if (!value)
         panic(why);
+}
+
+void signal(unsigned line) {
+    const auto before = acknowledgements;
+    check(interrupt(line) && acknowledgements == before + 1, "uncontended IRQ delivery");
 }
 
 Handle issued(Result<Handle> handle) {
@@ -120,8 +126,8 @@ void rollback(unsigned &budget, const std::atomic<unsigned> &pages) {
                   owner.devices.idle() && pages.load() == before,
               "device survived failed handle growth");
         state.reset();
-        interrupt(line.first, state);
-        check(!state, "failed grant published an IRQ owner");
+        signal(line.first);
+        check(!routed && owner.devices.idle(), "failed grant published an IRQ owner");
         state.acquire(Owner{owner});
     }
     budget = ~0u;
@@ -151,20 +157,36 @@ void leases() {
     drop(owner, issued(owner.claim({Object::interrupt, 1, 1})), state);
 
     state.reset();
-    interrupt(line.first, state);
+    signal(line.first);
+    state.acquire(Owner{peer});
     Event event{};
-    check(state.contains(Owner{peer}) && !routed && take_interrupt(peer, event) &&
-              event.kind == Kind::interrupt && event.correlation == lease.value &&
-              event.message.args[0] == line.first,
+    check(!routed && take_interrupt(peer, event) && event.kind == Kind::interrupt &&
+              event.correlation == lease.value && event.message.args[0] == line.first,
           "IRQ payload lost its lease");
     check(peer.use_device(lease, Object::interrupt, state) == Status::ok && routed == 1,
           "IRQ rearm");
+    const auto before = acknowledgements;
+    check(!interrupt(line.first) && acknowledgements == before + 1 && !routed &&
+              !take_interrupt(peer, event),
+          "IRQ waited behind a busy owner");
+    check(peer.use_device(lease, Object::interrupt, state) == Status::ok && !routed,
+          "rearmed a masked pending IRQ");
     state.reset();
-    interrupt(line.first, state);
+    retry_interrupt(line.first);
+    retry_interrupt(line.first);
+    state.acquire(Owner{peer});
+    check(!routed && take_interrupt(peer, event) && event.correlation == lease.value &&
+              !take_interrupt(peer, event),
+          "deferred IRQ was lost or duplicated");
+    check(peer.use_device(lease, Object::interrupt, state) == Status::ok && routed == 1,
+          "deferred IRQ rearm");
+    state.reset();
+    signal(line.first);
+    state.acquire(Owner{peer});
     drop(peer, lease, state);
     state.reset();
-    interrupt(line.first, state);
-    check(!state && !take_interrupt(peer, event) && peer.devices.idle() && !routed,
+    signal(line.first);
+    check(!take_interrupt(peer, event) && peer.devices.idle() && !routed,
           "IRQ survived the last handle");
     state.acquire(Owner{owner});
     drop(owner, issued(owner.claim(alias)), state);
@@ -189,9 +211,10 @@ void delayed_irq() {
     std::jthread pending([&] {
         host_cpu = 1;
         on_wait = &sampled;
-        TaskGuard state;
-        interrupt(line.first, state);
-        check(!on_wait, "IRQ skipped the owner gate");
+        check(!interrupt(line.first) && acknowledgements == 1 && !routed,
+              "busy IRQ acknowledgement");
+        retry_interrupt(line.first);
+        check(!on_wait, "retry skipped the owner gate");
     });
     sampled.wait();
     drop(old, source, owners);
@@ -200,7 +223,8 @@ void delayed_irq() {
     pending.join();
     check(routed == (1u << line.first) && old.devices.idle() && !next.devices.interrupts,
           "stale IRQ masked or notified the replacement");
-    interrupt(line.first, owners);
+    signal(line.first);
+    owners.acquire(Owner{next});
     Event event{};
     check(take_interrupt(next, event) && event.correlation == replacement.value && !routed,
           "replacement missed its IRQ");
@@ -254,8 +278,7 @@ void contenders() {
         const unsigned next = 1 - old;
         check(status[old] == Status::ok && status[next] == Status::busy, "contended device lease");
         if (range.kind == Object::interrupt) {
-            TaskGuard state;
-            interrupt(irq.first, state);
+            signal(irq.first);
             check(peers[old].devices.interrupts, "missing IRQ before lease change");
         }
         check(peers[old].close(shared[old]) == Status::ok && peers[old].devices.idle(),
@@ -279,6 +302,10 @@ u32 arch::irq_pin(unsigned line) {
     if (line == 1)
         return 31;
     return line == 4 ? 119 : line;
+}
+
+void arch::end_interrupt() {
+    ++acknowledgements;
 }
 
 void arch::route_interrupt(unsigned line, bool enable) {

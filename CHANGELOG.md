@@ -4,6 +4,8 @@
 
 ### Added
 
+- [IRQ delivery](docs/adrs/0009-device-authority.md) can defer a busy driver after acknowledging the hardware. An unrelated interrupted task can keep its address space active.
+
 - A [sparse unmap workload](docs/benchmarks/coordination/retirement/README.md) verifies repeated address reuse across CPUs. Sparse ranges can now retire in one asynchronous batch without evicting resident CPUs.
 
 - [Address wait experiments](docs/benchmarks/coordination/waits/README.md) compare queue indexes on the host and measure wake batches and independent address spaces under KVM.

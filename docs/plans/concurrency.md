@@ -340,7 +340,7 @@ parallel tails, shared relays and mixed service traffic in C4.
   waiting time, memory footprint and idle cost. Test return to the
   baseline after peak pressure, failed allocation, concurrent unmap and
   address-space destruction.
-- [ ] **C6. IRQ and clock.** Separate interrupt acknowledgement and
+- [ ] **C6. [IRQ and clock](../benchmarks/coordination/time/README.md).** Separate interrupt acknowledgement and
   delivery from unrelated scheduling work. Test revocation and masked
   pending events during driver restart. Separate monotonic time reading,
   deadline precision and preemption policy. Compare periodic timing with
@@ -375,6 +375,11 @@ parallel tails, shared relays and mixed service traffic in C4.
   run relevant lint, sanitizer and KVM checks and record residual trade-offs.
 
 ## Verification for coding agents
+
+- C6 interrupt acknowledgement passed the IPC contract under ASan,
+  UBSan, leak checks and TSan. [Live lease replacement](../benchmarks/coordination/time/README.md)
+  and the requests, SMP and services tests used the same kernel.
+  Follow with monotonic time and CPU-local alarms.
 
 - C5 selected the [one-walk retirement](../benchmarks/coordination/retirement/README.md)
   after comparing detached counts, sender bookkeeping, frame grouping

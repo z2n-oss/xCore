@@ -30,7 +30,10 @@ struct Device {
 };
 
 void initialize_devices(unsigned cpus);
-void interrupt(unsigned line, TaskGuard &state);
+// An unclaimed delivery leaves a masked line for this CPU's next
+// maintenance pass. It holds neither a process nor a handle reference.
+[[nodiscard]] bool interrupt(unsigned line);
+void retry_interrupt(unsigned line);
 bool take_interrupt(Process &p, abi::Event &event);
 void release_device(Device &device, Process &p, Handle handle);
 } // namespace kernel

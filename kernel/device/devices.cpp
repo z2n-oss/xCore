@@ -29,7 +29,7 @@ struct Lease {
 constinit BlockingLock controller{contention::Group::device};
 
 struct Line {
-    bool reserved{};
+    bool reserved{}, latched{};
     Lease lease;
 };
 
@@ -139,7 +139,7 @@ Status Process::use_device(Handle handle, Object kind, TaskGuard &state) {
     lease = owner;
     // An edge queued while the driver was handling the previous event
     // keeps the line masked until the next delivery.
-    if (!(devices.interrupts & (1u << line)))
+    if (!lines[line].latched && !(devices.interrupts & (1u << line)))
         arch::route_interrupt(line, true);
     return Status::ok;
 }
@@ -151,6 +151,7 @@ void release_device(Device &device, Process &p, Handle handle) {
         auto &lease = lines[line].lease;
         if (lease == Lease{p.gate, p.id, handle}) {
             arch::route_interrupt(line, false);
+            lines[line].latched = false;
             p.devices.interrupts &= ~(1u << line);
             lease = {};
         }
@@ -167,26 +168,56 @@ void release_device(Device &device, Process &p, Handle handle) {
     }
 }
 
-void interrupt(unsigned line, TaskGuard &state) {
-    Lease pending;
+namespace {
+void deliver(unsigned line, Lease pending, TaskGuard &state) {
     {
         BlockingGuard guard(controller);
-        pending = lines[line].lease;
-    }
-    if (!pending.gate)
-        return;
-    state.acquire(Owner{*pending.gate});
-    {
-        BlockingGuard guard(controller);
-        if (lines[line].lease != pending)
+        auto &pin = lines[line];
+        if (!pin.latched || pin.lease != pending)
             return;
-        arch::route_interrupt(line, false);
+        pin.latched = false;
     }
     auto *owner = pending.gate->object;
     if (!owner || owner->id != pending.pid || owner->life != Life::running)
         return;
     owner->devices.interrupts |= 1u << line;
     pump(*owner, state);
+}
+} // namespace
+
+bool interrupt(unsigned line) {
+    Lease pending;
+    {
+        BlockingGuard guard(controller);
+        auto &pin = lines[line];
+        pending = pin.lease;
+        if (pending.gate && !pin.latched) {
+            arch::route_interrupt(line, false);
+            pin.latched = true;
+        }
+    }
+    arch::end_interrupt();
+    if (!pending.gate)
+        return true;
+    TaskGuard state;
+    if (!state.try_acquire(Owner{*pending.gate}))
+        return false;
+    deliver(line, pending, state);
+    return true;
+}
+
+void retry_interrupt(unsigned line) {
+    Lease pending;
+    {
+        BlockingGuard guard(controller);
+        if (!lines[line].latched)
+            return;
+        pending = lines[line].lease;
+    }
+    // A ticket here prevents a stream of short readers from indefinitely
+    // delaying delivery. Revalidate after waiting for the owner.
+    TaskGuard state{Owner{*pending.gate}};
+    deliver(line, pending, state);
 }
 
 bool take_interrupt(Process &p, Event &event) {

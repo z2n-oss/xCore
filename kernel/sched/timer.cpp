@@ -2,6 +2,7 @@
 #include "admission.hpp"
 #include "clock.hpp"
 #include "dispatch.hpp"
+#include "device/device.hpp"
 #include "words.hpp"
 #include "task/syscall.hpp"
 #include "task/identity.hpp"
@@ -9,6 +10,11 @@
 namespace kernel::sched {
 void tick(Cpu &local) {
     local.ticks.add();
+    while (local.retry_irqs) {
+        const auto line = __builtin_ctzg(local.retry_irqs);
+        local.retry_irqs &= local.retry_irqs - 1;
+        retry_interrupt(line);
+    }
     if (local.retry_events)
         retry_lifecycle();
     if (local.current)

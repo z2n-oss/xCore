@@ -1,0 +1,73 @@
+study,variant,cpus,boot,phase,command,samples,p50_ns,p95_ns,max_ns
+irq,latch,2,a,0,hello dialog,64,575301,596392,605755
+irq,latch,2,a,0,pwd,64,169440,172686,181561
+irq,latch,2,a,0,svc status serial,64,861359,888065,890388
+irq,latch,2,a,1,hello dialog,64,578075,597080,606390
+irq,latch,2,a,1,pwd,64,211989,474237,538829
+irq,latch,2,a,1,svc status serial,64,929688,939256,949180
+irq,latch,4,a,0,hello dialog,64,592249,635658,775967
+irq,latch,4,a,0,pwd,64,173841,176626,179725
+irq,latch,4,a,0,svc status serial,64,905160,914671,923302
+irq,latch,4,a,1,hello dialog,64,606208,630073,640230
+irq,latch,4,a,1,pwd,64,189127,368639,388999
+irq,latch,4,a,1,svc status serial,64,947569,958434,967134
+irq,latch,8,a,0,hello dialog,64,597574,627187,640379
+irq,latch,8,a,0,pwd,64,163537,191775,211109
+irq,latch,8,a,0,svc status serial,64,866627,903444,941663
+irq,latch,8,a,1,hello dialog,64,591844,625641,749779
+irq,latch,8,a,1,pwd,64,228245,324219,354081
+irq,latch,8,a,1,svc status serial,64,898842,920104,936494
+irq,latch,2,b,0,hello dialog,64,595451,613131,620667
+irq,latch,2,b,0,pwd,64,173357,177957,181874
+irq,latch,2,b,0,svc status serial,64,902962,912002,924314
+irq,latch,2,b,1,hello dialog,64,601812,621811,646466
+irq,latch,2,b,1,pwd,64,182676,356653,392902
+irq,latch,2,b,1,svc status serial,64,944531,964939,980031
+irq,latch,4,b,0,hello dialog,64,586425,646440,713376
+irq,latch,4,b,0,pwd,64,166169,169357,172474
+irq,latch,4,b,0,svc status serial,64,860851,885089,891098
+irq,latch,4,b,1,hello dialog,64,586702,628786,647778
+irq,latch,4,b,1,pwd,64,244093,487769,572284
+irq,latch,4,b,1,svc status serial,64,932988,948733,955092
+irq,latch,8,b,0,hello dialog,64,592938,642466,659213
+irq,latch,8,b,0,pwd,64,167163,171539,201798
+irq,latch,8,b,0,svc status serial,64,865666,895381,903943
+irq,latch,8,b,1,hello dialog,64,592334,619643,664990
+irq,latch,8,b,1,pwd,64,192469,325076,346520
+irq,latch,8,b,1,svc status serial,64,937588,954084,954486
+irq,ordered,2,a,0,hello dialog,64,580393,598020,605099
+irq,ordered,2,a,0,pwd,64,162001,168215,180181
+irq,ordered,2,a,0,svc status serial,64,860836,896196,917972
+irq,ordered,2,a,1,hello dialog,64,580266,599342,606008
+irq,ordered,2,a,1,pwd,64,237212,507320,594683
+irq,ordered,2,a,1,svc status serial,64,934639,952165,983568
+irq,ordered,4,a,0,hello dialog,64,589994,630101,718959
+irq,ordered,4,a,0,pwd,64,161627,168518,169405
+irq,ordered,4,a,0,svc status serial,64,859392,867221,896891
+irq,ordered,4,a,1,hello dialog,64,587230,611522,625294
+irq,ordered,4,a,1,pwd,64,227646,447709,501098
+irq,ordered,4,a,1,svc status serial,64,932138,946591,959346
+irq,ordered,8,a,0,hello dialog,64,590298,609339,618631
+irq,ordered,8,a,0,pwd,64,166357,171931,182899
+irq,ordered,8,a,0,svc status serial,64,858695,884227,957084
+irq,ordered,8,a,1,hello dialog,64,620362,654834,679867
+irq,ordered,8,a,1,pwd,64,210098,461695,486964
+irq,ordered,8,a,1,svc status serial,64,941789,973396,1122278
+irq,ordered,2,b,0,hello dialog,64,578295,604494,651619
+irq,ordered,2,b,0,pwd,64,171322,183384,310437
+irq,ordered,2,b,0,svc status serial,64,861434,902183,922223
+irq,ordered,2,b,1,hello dialog,64,587584,611304,726787
+irq,ordered,2,b,1,pwd,64,210773,388792,432102
+irq,ordered,2,b,1,svc status serial,64,928851,953196,1103474
+irq,ordered,4,b,0,hello dialog,64,591372,626485,648358
+irq,ordered,4,b,0,pwd,64,163109,213922,221391
+irq,ordered,4,b,0,svc status serial,64,862217,1165692,1287968
+irq,ordered,4,b,1,hello dialog,64,583468,613781,644488
+irq,ordered,4,b,1,pwd,64,187373,330570,362251
+irq,ordered,4,b,1,svc status serial,64,900413,924083,975855
+irq,ordered,8,b,0,hello dialog,64,588268,635570,724644
+irq,ordered,8,b,0,pwd,64,174972,180708,194205
+irq,ordered,8,b,0,svc status serial,64,883276,921349,949965
+irq,ordered,8,b,1,hello dialog,64,618210,638885,644050
+irq,ordered,8,b,1,pwd,64,219383,390095,415720
+irq,ordered,8,b,1,svc status serial,64,951307,973872,987824

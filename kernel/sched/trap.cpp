@@ -106,20 +106,10 @@ Resume page_fault(Cpu &local, arch::Frame &frame, u64 address) {
 Resume ordered_trap(Cpu &local, arch::Frame &frame, u64 address) {
     SwitchLocks locks;
     locks.enter_interrupt(local);
-    const auto vector = frame.vector;
-    if (vector >= arch::irq_base && vector < arch::irq_base + arch::irq_count) {
-        interrupt(vector - arch::irq_base, locks.tasks);
-        arch::end_interrupt();
-    } else if (vector == arch::wake_vector) {
-        arch::end_interrupt();
-    } else if (vector == 255) {
-        // Spurious APIC interrupts have no in-service bit to acknowledge.
-    } else if (local.current) {
-        locks.tasks.acquire(Owner{*local.current->process});
-        local.current->process->stop(locks.tasks, -1, &frame, address);
-    } else {
+    if (!local.current)
         panic("unassigned kernel interrupt");
-    }
+    locks.tasks.acquire(Owner{*local.current->process});
+    local.current->process->stop(locks.tasks, -1, &frame, address);
     return finish_interrupt(local, frame, locks);
 }
 
@@ -146,14 +136,25 @@ Resume transition(Cpu &local, arch::Frame &frame) {
         // A delayed IPI can reach the idle loop. Park again in that case.
         return local.current ? Resume::resume_current(local, frame) : Resume::idle();
     }
-    if (vector == arch::wake_vector) {
-        if (auto done = try_posted(local, frame)) {
-            arch::end_interrupt();
-            return *done;
-        }
-    }
     if (!(frame.cs & 3) && (vector < 32 || local.current))
         kernel_fault(local, frame, address);
+    if (vector == arch::wake_vector ||
+        (vector >= arch::irq_base && vector < arch::irq_base + arch::irq_count)) {
+        static_assert(arch::irq_count <= 32);
+        if (vector == arch::wake_vector)
+            arch::end_interrupt();
+        else if (const auto line = vector - arch::irq_base; !interrupt(line))
+            local.retry_irqs |= 1u << line;
+        if (auto done = try_posted(local, frame))
+            return *done;
+        SwitchLocks locks;
+        locks.enter_interrupt(local);
+        return finish_interrupt(local, frame, locks);
+    }
+    if (vector == 255) {
+        // Spurious APIC interrupts have no in-service bit to acknowledge.
+        return local.current ? Resume::resume_current(local, frame) : Resume::idle();
+    }
     if (vector == arch::timer_vector) {
         arch::end_interrupt();
         tick(local);
