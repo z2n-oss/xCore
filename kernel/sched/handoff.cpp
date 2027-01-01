@@ -23,28 +23,29 @@ bool immediate(arch::Frame &frame, const Thread &caller, EventWait wait) {
     return true;
 }
 
-Resume transfer(const Exchange &transaction, EventWait wait, arch::Frame &frame, Cpu &local) {
+struct Handoff {
+    EventAction action;
+    Assignment assignment;
+};
+
+Handoff transfer(const Exchange &transaction, EventWait wait, arch::Frame &frame, Cpu &local) {
     auto &current = *local.current;
     const bool block = transaction.action == EventAction::block;
     if (block) {
         save_wait(current, frame);
         wait.block(current);
         current.assigned = false;
+        local.current = nullptr;
     }
     auto assignment = Assignment::additional;
     if (transaction.wake)
         assignment = resume_peer(*transaction.wake, local,
                                  block ? Assignment::replace_local : Assignment::additional);
-    // No shared mailbox or blocked thread is touched below this point.
-    if (!block) {
-        frame.rax = result(status_of(transaction.action));
-        return Resume::resume_current(local, frame);
-    }
-    return after_block(local, assignment, Idle::poll);
+    return {transaction.action, assignment};
 }
 
 Result<Resume> try_handoff(PendingBatch &batch, arch::Frame &frame, Cpu &local) {
-    return participate(local, batch.owners, [&](auto &participant) -> Result<Resume> {
+    auto outcome = participate(local, batch.owners, [&](auto &participant) -> Result<Handoff> {
         local.admit();
         if (local.changes.pending())
             return std::unexpected(Status::unsupported);
@@ -53,6 +54,14 @@ Result<Resume> try_handoff(PendingBatch &batch, arch::Frame &frame, Cpu &local) 
             return std::unexpected(transaction.error());
         return transfer(*transaction, batch.wait, frame, local);
     });
+    // The assignment pins the caller until it is saved. Only values can
+    // outlive the endpoint claims once the wait is committed.
+    if (!outcome)
+        return std::unexpected(outcome.error());
+    if (outcome->action == EventAction::block)
+        return after_block(local, outcome->assignment, Idle::poll);
+    frame.rax = result(status_of(outcome->action));
+    return Resume::resume_current(local, frame);
 }
 
 } // namespace

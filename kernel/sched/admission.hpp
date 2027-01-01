@@ -7,7 +7,7 @@ namespace kernel::sched {
 // A nested timer lock only edits its own heap and never calls out.
 // Service in-flight TLB invalidations while waiting for the owner.
 template <class F>
-auto participate(Cpu &local, InitialOwners owners, F operation)
+auto participate(Cpu &local, const InitialOwners &owners, F operation)
     -> std::invoke_result_t<F &, Participation &> {
     // Count refusals and claim conflicts against the same bound. A
     // sustained conflict must eventually fall back to exclusive control.

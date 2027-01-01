@@ -95,6 +95,8 @@
 
 ### Changed
 
+- A queued process writer now stops late claim attempts before they can delay its progress. An invalid lifetime measurement reports which CPU missed the overlap window and whether it started late.
+
 - The host suite now tests the production gate protocol directly. The fixed 32-slot admission models remain reproducible at `95a91b3`.
 - Each process now controls its own lifecycle, endpoint and local readers. The last assigned CPU reclaims the address space. Cross-CPU control posts and supervisor delivery no longer require a system-wide scheduler ticket. See [the protocol](docs/adrs/0005-smp-transitions.md#coordination).
 

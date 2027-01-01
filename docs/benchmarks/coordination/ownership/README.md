@@ -104,3 +104,106 @@ the vCPU count constant. A common queue tends to keep all workers in
 step by delaying the faster workers. Removing it improves absolute
 completion even for the slowest lane. The allocator does not guarantee
 FIFO order. These observations do not guarantee fairness at saturation.
+
+### Reducing work per call
+
+Each row of [trials.csv](trials.csv) identifies its control series.
+Compare variants within one series. The unchanged `split` kernel is
+`57d4ee1`. Different boots of that same kernel can land in different
+timing modes. In particular the two-CPU cross-channel median moved
+from 2.70M in `reduction` to 2.38M in `calls`. Both used the same bytes
+and pinned host CPUs. A difference between those two studies cannot
+establish a code change.
+
+| Series | Independent changes |
+| --- | --- |
+| reduction | `pin` scopes a memory handle operation to one reader lane and reuses the CPU index. `early` releases blocked caller claims before selecting the next assignment. `lookup` changes lane promotion and port revalidation. |
+| calls | `refs` passes the initial owners by reference. `here` inlines the GS read. `extend` attempts to claim peers during discovery without dropping the caller. |
+| paths | `compact` combines `pin` and `refs`. `isolated` additionally aligns the reader array in the metadata slab. `attach` instead adds the discovery extension to `compact`. |
+| policy | `apart` gives the endpoint claim another cache line. `once` sends the first conflict to ordered control. `intent` checks for writer intent before publishing a new reader. |
+| select | `guarded` combines `intent`, `pin` and `refs` and reads the sender's pinned CPU from the assignment. `promote` also transfers from a reader lane directly into a route claim. |
+
+Memory close admits one owner. The x86-64 stack reservation in
+`Process::try_close_memory` fell from 192 to 24 bytes with `pin`. It
+removed one of two calls to `arch::cpu` and the full batch constructor.
+Sibling handle time dropped 1.6 / 0.9 / 3.1% in `reduction`. All three
+alternatives in that series also slowed Echo plus tmpfs in both orders
+at every CPU count. Keep service costs visible in the combined test.
+
+An initial discovery extension retained an unrelated process after
+a listener changed. The replacement test rejected it. The measured
+`extend` version restricts this optimization to the first scan.
+It took 401 / 418 / 400 process tickets during the mixed-service
+profile, down from 473 / 494 / 485. These are whole boot counts.
+The elapsed changes were +1.4 / +0.4 / −0.7%. The extra acquisition
+rule has no clear end-to-end benefit. Keep one reservation protocol.
+
+Moving the route to another cache line halves the number of gates per
+directory page again. At two CPUs it increased contention p99 by 80%.
+Immediate ordered fallback failed the retry contract as expected and
+lost 36.5% of four-CPU fan-in throughput in both orders. Keep bounded
+retries. These results do not establish an optimal iteration count.
+
+### Making writer progress explicit
+
+When a writer reached the front of the FIFO, rejected arrivals could
+still touch the reader count or claim and immediately undo the change.
+The writer could observe a succession of these transient readers while
+no operation had permission to enter. In the [host experiment](refusals.csv)
+the gate starts closed. Every reader must fail. The writer checks for
+drain 50,000 times. Each column is the median of five trials. With
+11 readers the writer saw 38,905 false busy results on lanes and 37,984
+on the endpoint. The longest median uninterrupted streak on lanes was
+4,335 checks.
+
+Check writer intent before publishing, then check again after publication.
+The first check stops late arrivals from repeatedly writing to a closed
+gate. The second protects a reader racing the initial ticket. The same
+host experiment observed zero false busy checks with 1, 5 and 11 readers.
+An operation already in progress can still delay a writer. This is a
+progress property of the protocol, independent of the IPC rate.
+
+### Missing overlap
+
+One eight-CPU `apart` warmup failed in `policy`. Keep that run outside
+the timing export. Its original output did not identify the assertion.
+A separate diagnostic guest on the byte-identical kernel rejected two of
+36 boots because one lane had made no progress at the first finish.
+All lanes completed their full work. A second diagnostic recorded
+whether the first worker had already finished at lane entry. Seventy-two
+ordinary boots passed. Competing for one pinned host CPU reproduced
+three failures in six boots. All three started the delayed lane after
+another lane finished. Its first join took 14,386, 12,416 and 13,592
+ticks respectively. This establishes one cause of zero overlap. The
+original failure remains unattributed. Keep rejecting missing overlap
+and report CPU, late start, first join and full lane time on failure.
+
+### Releasing the outgoing assignment
+
+From `handoff` onward, all timing controls carry the same diagnostic
+guest package (`e0383340`). `p0`, `cut` and `basis` use the kernels of
+`before`, `split` and `guarded` respectively. Never mix the two guest
+packages in a pair. The two series cover 390 KVM boots.
+
+Under the endpoint claims, an IPC wait saves the frame, commits the
+wait, clears the CPU's pointer and transfers any ready peer. At that
+point both the old thread and the peer may be used elsewhere. Return
+only the action and assignment accounting to the CPU. Leave the claims
+by scope exit before selecting the next thread and entering another VM.
+The pending change check at dispatch is still required.
+
+In `handoff`, an explicit release in the IPC path (`post`) and passing
+ownership into dispatch for three waits (`detach`) increased four-CPU
+contention IPC p99 by 74% and 97% against `p0`. Both increased Echo
+plus tmpfs elapsed time in every pair. In `bounds`, the scoped return
+(`scope`) changed that p99 by −4.7% and mixed service time by
++0.2 / −0.2 / +1.8% at 2 / 4 / 8 CPUs. Cross-channel rate changed by
+−1.9 / −0.1 / +1.1%. Timing modes vary across boots. Keep the scoped
+return because its type also prevents a borrowed pointer crossing the
+boundary.
+
+Using reader lanes for a remote word wake (`wordpins`, also tested in
+`scopedpins`) saves a conflicting endpoint claim in some cases. It
+requires another lifetime path and did not give a consistent benefit
+for relay latency. Keep the existing pair protocol. Check the two-CPU
+relay time and the four-CPU grant rate again in the final series.

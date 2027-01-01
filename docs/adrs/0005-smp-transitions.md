@@ -110,9 +110,9 @@ the complete TID and releases the heap before looking up any owner.
 Acquire admission and the wait claim, then check the binding and timer
 owner again. The BSP publishes the common clock.
 
-The owner can complete ordinary sleeps without a mailbox claim. An IPC
-timeout takes the receiver's claim and checks ownership again in case
-a reply arrived first. Consume at most eight deadlines per admission.
+Sleep and event expiry claim the waiter's endpoint. Recheck the wait
+in case an early wake or a reply won. Word expiry also requires the
+matching bucket. Consume at most eight deadlines per admission.
 Changed affinity or a conflicting wait can take the ordered path.
 [The timer experiment](../benchmarks/README.md#local-deadlines) compares
 these policies under CPU load.
@@ -142,8 +142,8 @@ or publish a zombie. The supervisor consumes a FIFO of embedded birth
 and exit records. Producers post immutable records to its inbox. They
 try to notify the consumer without waiting. On conflict the posting CPU
 retries at a tick. A directory reference and an exit record reference
-keep the process alive until the last observer lets go. It can observe a very short-lived
-fork after the parent has already collected it. A zombie has no user
+keep the process alive until the last observer lets go. The supervisor
+can see a short-lived fork after its parent has already collected it. A zombie has no user
 mappings or thread payloads. It keeps its own record until the parent
 waits or departs and the supervisor has received the exit. Either
 consumer can go first. Neither exit nor delivery allocates a queue node.
@@ -173,11 +173,14 @@ A CPU running a thread can use a striped reader count in the process
 payload. Its assignment pins the storage. Multiple CPUs may use the same
 stripe. A handle bank or word bucket still protects the actual edit.
 The endpoint claim can coexist with these local readers. The gate keeps
-that claim addressable even when the payload is absent. A reader publishes
-its count or claim before checking for a writer. A writer takes a ticket
-before checking for readers. Sequential consistency on these steps
-prevents both sides from seeing the other as absent. Release of a claim
-or decrement of a count publishes the completed work.
+that claim addressable even when the payload is absent. Check writer
+intent before publishing a reader, then check again after publishing.
+The first check prevents a succession of refusals from keeping a writer
+busy. The second handles a ticket issued between the first check and
+publication. A writer takes a ticket before looking for readers.
+Sequential consistency on these steps prevents both sides from seeing
+the other as absent. Release of a claim or decrement of a count publishes
+the completed work.
 
 [Control transactions](../../kernel/task/lock.hpp) need at most one caller
 and one peer per submission. Discover stable keys under caller protection.

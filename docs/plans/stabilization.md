@@ -190,6 +190,11 @@ Keep this work separate from the scheduling comparison.
   kernel and user flags. Audit local algorithms, views, bit operations,
   numeric conversions and lifetime utilities for available freestanding
   equivalents. Compare semantics and generated code before deleting helpers.
+  One concrete C3 probe is `std::bit_width` for a directory tier count.
+  The hosted build passed. With the kernel's `-mgeneral-regs-only`, the
+  installed libc++ `<bit>` pulled in `long double` declarations from
+  `<limits>` that Clang rejected. Recheck toolchain support before moving
+  this calculation off the integer builtin.
 - [ ] Review [kernel diagnostics](../../kernel/log.hpp) and
   [user text output](../../include/xc/text.hpp). Evaluate compile-time
   format and type checking in the style of `fmt` and `std::format`.

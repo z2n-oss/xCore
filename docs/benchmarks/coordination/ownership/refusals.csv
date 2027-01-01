@@ -1,0 +1,13 @@
+claim,readers,variant,checks,trials,false_busy,longest_streak,attempts
+lane,1,split,50000,5,20,5,49729
+lane,1,intent,50000,5,0,0,49652
+lane,5,split,50000,5,2727,33,262952
+lane,5,intent,50000,5,0,0,260845
+lane,11,split,50000,5,38905,4335,836251
+lane,11,intent,50000,5,0,0,533909
+route,1,split,50000,5,144,6,37374
+route,1,intent,50000,5,0,0,49864
+route,5,split,50000,5,30154,83,210830
+route,5,intent,50000,5,0,0,248163
+route,11,split,50000,5,37984,98,520308
+route,11,intent,50000,5,0,0,980893

@@ -190,8 +190,8 @@ over the selected TCB in C7 and C8.
 The release control is `3815470`. Retain the [capacity measurements](../benchmarks/coordination/capacity/README.md#separating-slot-order-from-image-layout)
 and the separate validation workload. The removal criterion is progress
 on disjoint processes while an owner is delayed. A common lock for all
-control operations, a full CPU scan, or a global epoch on the ordinary
-path would still violate it.
+control operations, an admission scan of all CPUs or a global epoch on
+the ordinary path would still violate it.
 
 1. **Observations.** Each non-preemptible CPU publishes its own counts.
    Read removals before additions across CPUs. A busy sample can include
@@ -227,88 +227,30 @@ path would still violate it.
    profiles against the control, then independent validation. Explain
    remaining limits and remove superseded protocols.
 
-1. Distinguish the cost of reserving an unpublished slot from the cost
-   of publishing a runnable thread. Compare a registry-only first ticket,
-   staging the mappings before taking a single publication ticket, and
-   per-process publication. An unpublished draft owns rollback. A thread
-   ID and its ring must become visible together. Reuse is legal only after
-   the previous CPU has released the slot. Avoid introducing a new lock
-   that duplicates the scheduler's registry protection.
-2. For a self-directed affinity change, distinguish a query, a request
-   that keeps the current CPU and a migration. The current CPU alone can
-   relinquish live registers. Save before posting. Preserve notification,
-   lifetime and pressure accounting when a change or a stop races the post.
-3. Trace join registration, termination, abandoned calls, the last thread
-   and the last departure separately. Check whether the existing VM
-   guard and process participant can cover ordinary joins. A retiring
-   thread can owe deliveries to other processes. Complete all withdrawals
-   and unlink wakes under their proper scopes. Keep cleanup and TLB waits
-   out of ordered control.
-4. Measure local and remote creation, repeated migration, reclamation
-   beside IPC and service tails separately. Require no leaked slots,
-   mappings, handles or resident CPUs and compare against the C2 build
-   before changing the CRT in T3 and T4.
+#### Review and acceptance
 
-#### Writer retirement criteria
+The [pre-cutover review](../kernel-review.md) separates ticket contention
+from waiting for readers. The [earlier lifetime study](../benchmarks/coordination/lifetime.md)
+isolates mapping, join, migration and park costs. Keep those controls
+alongside the [per-process study](../benchmarks/coordination/ownership/README.md).
+Use [ADR-0005](../adrs/0005-smp-transitions.md#coordination) for the
+current acquisition and retirement rules.
 
-The [kernel review](../kernel-review.md) identifies two different costs
-in the current kernel. A ticket serializes writers globally. Closing
-a gate then scans CPU rows and waits only for affected participants.
-A replacement must let independent writers progress even when one
-participant or writer is delayed.
-
-- Start with observations. Keep ordinary statistics off the all-owner
-  path. Define per-field sampling guarantees. Preserve exact cross-CPU
-  balances at a quiescent diagnostic checkpoint. Unsynchronized loads
-  of the current plain counters would race. Sampling independent totals
-  can also underflow when acceptance and completion occur on different CPUs.
-- Only the CPU running a thread can hand off its live registers.
-  Compare CPU-owned publication with short per-process critical sections
-  for membership and join. Isolate registry growth from ordinary slot reuse.
-  Stop new references, drain existing obligations, release the last CPU
-  assignment and reclaim after the final reference. Preserve generation
-  checks on every new binding.
-- Replace each dependency on the single writer before removing the ticket.
-  This includes control-list links, the closure list, the single blocking
-  waiter assumption in [word buckets](../../kernel/sched/words.hpp), device
-  leases and lifecycle records. Track residual uses through C4 and C6.
-  Do not block under partial payload claims. When several writer queues
-  remain busy, reserve tickets in increasing key order before draining
-  any reader or touching a payload.
-  Keep final shutdown coordination explicit.
-- Delay one owner while unrelated processes create, join, deliver and
-  retire. Check independent progress and bound retry work. Compare
-  cache-line writes, remote atomic operations, scans, IPIs, spin time,
-  memory use and worst-client tails. Measure same-core handoff, cores
-  sharing a cache and more distant cores where available. Derive placement
-  from discovered hardware. Keep test topology out of production policy.
-
-#### Publication and reclamation trials
-
-The [first screen](../benchmarks/coordination/lifetime.md) isolates
-mapping, join and migration. Pair early and late slot acquisition with
-the direct join. Separate a worker with a registered joiner and an
-empty CQ from one that owes replies or withdrawals. Hold the VM lock,
-the process participant and the endpoint claim while observing the
-queue and publishing exit. After publication an affinity update cannot
-write the header. The assigned CPU pins the owner even across stop.
-Unmap without a task ticket. Only then publish the result, detach
-membership and recycle.
-
-Compare ordered slot reservation in the growing registry with atomic
-reservation before publication. A private slot has no published owner
-and a retiring assignment must finish before another CPU can initialize
-its storage. A directory lookup that gains a binding after the first
-scope calculation must revalidate coverage before reading payload.
-Check stale timers, stale replies, process stop, full tables, partial
-mapping failure and simultaneous creation on separate CPUs. Keep the
-registry simpler if these changes do not improve the paired results.
-
-For migration compare immediate park with the normal bounded poll.
-Measure the cost of rewriting a still-scheduled phase and releasing
-and reacquiring assignment. Keep full register capture on the source
-before posting the slot. Release admission before polling and keep
-the ordinary final drain on every idle path.
+- Delay a writer while an unrelated process creates, joins and retires
+  a thread. Check a complete request and reply independently. Distinguish
+  scheduler progress from a short run in which a host CPU did not run.
+- Keep a queued writer ahead of later attempts. A refused reader must
+  not be able to advertise work indefinitely. Test disjoint owners,
+  opposing reservations, a replaced binding and colliding reader lanes.
+- Measure independent and shared destinations, sibling handles, unrelated
+  joins, migration, service time and address wakes. Inspect per-owner
+  contention, slowest completion and progress at first completion.
+  Compare physical cores, shared hardware threads and uneven placement
+  without making production decisions from host topology.
+- Verify resource return at quiescent checkpoints. Preserve stale ID,
+  late timer, cancellation, failed publication and last-departure checks.
+  Incomplete work and missing overlap both invalidate timed samples.
+  Retain the reason for every rejected run.
 
 ### C4 experiments on endpoint ownership
 
@@ -381,6 +323,14 @@ the ordinary final drain on every idle path.
   run relevant lint, sanitizer and KVM checks and record residual trade-offs.
 
 ## Verification for coding agents
+
+- C3 reader progress. A closed gate now rejects late readers before
+  publication. One RAII pin protects a local handle operation. The IPC
+  path drops its endpoint claims by scope exit before dispatch. Host
+  IPC, local, registry and ownership checks passed. See [refused
+  arrivals](../benchmarks/coordination/ownership/README.md#making-writer-progress-explicit)
+  and [IPC handoff](../benchmarks/coordination/ownership/README.md#releasing-the-outgoing-assignment).
+  A missing overlap now reports the first affected worker.
 
 - C3 control checkpoint. The per-process FIFO, local reader and endpoint
   code passed 169 clang-tidy inputs, all standalone headers, 24 script
@@ -463,4 +413,9 @@ the ordinary final drain on every idle path.
 
 ## Agent handoff
 
-P0 capacity work precedes C3 and all further small-scale tuning. Preserve the C2 controls. Remove process and thread cardinality from admission, identity, IPC, lifecycle and user management before extending retirement experiments.
+P0.6 is complete. The [C3 ownership study](../benchmarks/coordination/ownership/README.md)
+covers the removal of the scheduler ticket and admission table. Keep
+`3815470` as the single-writer control, `57d4ee1` as the first
+per-process checkpoint and `21f3bde` as the revised diagnostic guest.
+Complete the directory density and delayed-owner checks, then freeze
+the selected build before opening the independent validation workload.

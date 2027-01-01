@@ -564,7 +564,7 @@ PendingBatch::PendingBatch(Thread &caller, const Submission *items, u64 head, u3
                            BatchKind kind, EventWait intent)
     : caller_(caller), items_(items), head_(head), count_(count), kind_(kind),
       owners(kind == BatchKind::requests || kind == BatchKind::grants
-                 ? InitialOwners::local(Owner{*caller.process}, arch::cpu())
+                 ? InitialOwners::local(Owner{*caller.process}, caller.cpu)
                  : InitialOwners{Owner{*caller.process}, kind == BatchKind::replies
                                                              ? ReplyKey{items[0].token}.owners()
                                                              : Owner{}}),

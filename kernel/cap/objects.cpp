@@ -25,11 +25,11 @@ constinit arch::PerCpu<HandleDelta> deltas;
 // operation on another CPU. Refusal leaves the table unchanged.
 class [[nodiscard]] LocalTable {
     Guard table_;
-    Participation admitted_;
+    LocalReaders::Pin admitted_;
 
   public:
-    LocalTable(Process &owner, TicketLock &lock)
-        : table_(lock), admitted_(InitialOwners::local(Owner{owner}, arch::cpu())) {}
+    LocalTable(ProcessGate &gate, unsigned cpu, TicketLock &lock)
+        : table_(lock), admitted_(gate.enter((*gate.local)[cpu])) {}
 
     explicit operator bool() const { return bool(admitted_); }
 };
@@ -52,9 +52,9 @@ Result<Handle> install(Process &process, Capability next) {
     return handle;
 }
 
-void remove_locked(Process &owner, unsigned index) {
+void remove_locked(Process &owner, unsigned index, unsigned cpu) {
     owner.handles.vacate(index);
-    deltas[arch::cpu()].live.debit();
+    deltas[cpu].live.debit();
 }
 } // namespace
 
@@ -102,7 +102,7 @@ void Capability::clear(Process &owner, u32 index, RetiredRegions &retired) {
         // Exclusive process control prevents slot reuse until
         // release of any port or device state has completed.
         Guard table(owner.handles.bank(HandleTable::stripe(index)).lock);
-        remove_locked(owner, index);
+        remove_locked(owner, index, arch::cpu());
     }
     if (previous == Object::region)
         retired.drop(*region);
@@ -230,7 +230,8 @@ Result<u32> GrantBatch::transfer(Process &sender, Process &server, const Submiss
 
 Status Process::try_close_memory(Handle handle) {
     vm::RegionRef retired;
-    LocalTable table(*this, handles.lock(handle));
+    const auto cpu = arch::cpu();
+    LocalTable table(*gate, cpu, handles.lock(handle));
     if (!table)
         return Status::busy;
     if (life != Life::running)
@@ -241,7 +242,7 @@ Status Process::try_close_memory(Handle handle) {
     if (cap->kind != Object::region)
         return Status::unsupported;
     retired = vm::RegionRef::adopt(cap->region);
-    remove_locked(*this, HandleTable::index(handle));
+    remove_locked(*this, HandleTable::index(handle), cpu);
     return Status::ok;
 }
 
@@ -343,20 +344,21 @@ Result<Handle> Process::memory(usize pages) {
     // reference only after the table guard and admission have gone away.
     const Capability next{
         .kind = Object::region, .rights = Rights::memory_all, .region = object.get()};
-    const auto first = arch::cpu() % HandleTable::count;
+    const auto cpu = arch::cpu();
+    const auto first = cpu % HandleTable::count;
     const auto stripes = handles.segments() ? HandleTable::count : 0u;
     for (unsigned i = 0; i < stripes; ++i) {
         const auto b = (first + i) % HandleTable::count;
         auto &bank = handles.bank(b);
         if (bank.full_hint())
             continue;
-        LocalTable table(*this, bank.lock);
+        LocalTable table(*gate, cpu, bank.lock);
         if (!table)
             break;
         if (life != Life::running)
             return std::unexpected(Status::cancelled);
         if (auto handle = handles.issue(b, next)) {
-            deltas[arch::cpu()].live.credit();
+            deltas[cpu].live.credit();
             (void)object.release();
             return handle;
         }
@@ -369,7 +371,7 @@ Result<Handle> Process::memory(usize pages) {
     auto handle = handles.install(first, next);
     if (!handle)
         return std::unexpected(handle.error());
-    deltas[arch::cpu()].live.credit();
+    deltas[cpu].live.credit();
     (void)object.release();
     return handle;
 }

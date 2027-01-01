@@ -54,29 +54,26 @@ class Owners {
 // later. All other entries hold endpoint claims. A failed extension
 // leaves the original claims intact and never waits.
 class [[nodiscard]] Participation final : public Owners {
-    LocalReaders::Lane *lane_{};
+    LocalReaders::Pin lane_;
 
     void reset() {
         while (size_ > 1)
             keys_[--size_]->route.unlock();
         if (!size_)
             return;
-        if (lane_) {
-            lane_->leave();
-            lane_ = nullptr;
-        } else {
+        if (lane_)
+            lane_.reset();
+        else
             keys_[0]->route.unlock();
-        }
         size_ = 0;
     }
 
   public:
-    explicit Participation(InitialOwners owners) {
+    explicit Participation(const InitialOwners &owners) {
         if (owners.lane) {
-            if (owners.caller.gate->enter(*owners.lane)) {
-                lane_ = owners.lane;
+            lane_ = owners.caller.gate->enter(*owners.lane);
+            if (lane_)
                 keys_[size_++] = owners.caller.gate;
-            }
         } else if (owners.caller.gate && owners.caller.gate->try_route()) {
             keys_[size_++] = owners.caller.gate;
             if (owners.peer.gate && owners.peer != owners.caller && !extend(owners.peer))
@@ -96,8 +93,7 @@ class [[nodiscard]] Participation final : public Owners {
     [[nodiscard]] bool claim_caller() {
         if (!lane_ || !keys_[0]->try_route())
             return false;
-        lane_->leave();
-        lane_ = nullptr;
+        lane_.reset();
         return true;
     }
 

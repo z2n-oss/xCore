@@ -29,6 +29,9 @@ struct LocalReaders {
         void leave() { __atomic_fetch_sub(&count, 1, __ATOMIC_RELEASE); }
     };
 
+    static void release(Lane *lane) { lane->leave(); }
+
+    using Pin = UniqueResource<Lane *, release>;
     static constexpr unsigned width = 512 / sizeof(Lane);
     Lane lanes[width]{};
 
@@ -51,8 +54,11 @@ struct alignas(64) ProcessGate {
     LocalReaders *local{};
     ClaimLock route{contention::Group::route};
 
-    bool try_route() {
-        if (!route.try_lock())
+    // Refuse late arrivals before publishing anything. Otherwise a stream
+    // of failed claims can keep a draining writer busy forever. The second
+    // check closes the race with a writer taking its ticket in between.
+    [[nodiscard]] bool try_route() {
+        if (access.busy() || !route.try_lock())
             return false;
         if (!access.busy())
             return true;
@@ -65,12 +71,14 @@ struct alignas(64) ProcessGate {
     // Sequential consistency orders the writer's ticket against this
     // publication. Either the reader sees the ticket or the owner sees
     // the reader. Only an existing assignment may use this entry.
-    bool enter(LocalReaders::Lane &lane) {
+    [[nodiscard]] LocalReaders::Pin enter(LocalReaders::Lane &lane) {
+        if (access.busy())
+            return {};
         __atomic_fetch_add(&lane.count, 1, __ATOMIC_SEQ_CST);
         if (!access.busy())
-            return true;
+            return LocalReaders::Pin{&lane};
         lane.leave();
-        return false;
+        return {};
     }
 
     void drain(auto wait) {

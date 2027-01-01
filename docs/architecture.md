@@ -131,7 +131,8 @@ cell. A CPU can use a handle bank or a word bucket while a sibling uses a
 different one. Delivery claims the endpoint. Stop, migration and join
 take exclusive control of the affected process. Operations on several
 processes reserve their gates together and check identities again.
-They never close admission to the machine or scan all CPUs.
+Gate acquisition never closes admission to the machine or scans CPUs.
+Placing an unpinned thread may still read the load of every eligible CPU.
 The [earlier review](kernel-review.md) explains why the common queue
 limited progress. [ADR-0005](adrs/0005-smp-transitions.md#coordination)
 gives the current lock order and the cost of conflicts.
