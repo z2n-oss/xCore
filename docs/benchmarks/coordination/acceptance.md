@@ -241,7 +241,7 @@ VM switch after ordinary rotation without and with that yield.
 on entry. `delivermove` repeats the common completion code. `minimalset`
 also folds the port helper and shares the credit check.
 
-| Five-CPU C | Million requests per billion ticks | Worst p99 | Minimum early share | Switches per run |
+| Five-CPU C | Million requests per billion ticks | Worst p99 | Minimum early share | [Switches per run](direct/handoff.csv) |
 | --- | ---: | ---: | ---: | ---: |
 | firstmove | 2.30 | 219,358 | 23% | 2,924 |
 | frontmove | 1.89 | 55,586 | 69% | 3,680 |

@@ -84,6 +84,29 @@ Record the decision, verification and residual risks in the stage log.
 - [Scheduling coordination](coordination/README.md) measures unrelated
   work sharing the scheduling admission protocol.
 
+## Local storage
+
+Track tables that support published claims and the history query. Keep
+active images, experimental patches and private validation inputs under
+`artifacts/benchmarks/`. A scratch checkout is disposable after its source
+revision, delta, results and recovery path have been verified. Delete obsolete
+generated detail after checking the retained observations against it.
+Use `cloc --vcs=git` for a source inventory.
+
+The history command works from a clean checkout. Optional artifact
+verification reads local images first. For cold captures it streams
+`checkpoints/*/experiments.tar.zst` with Python 3.14 or newer. It hashes
+the original image and driver bytes without restoring the tree.
+To recover one experiment, choose an empty destination and extract the
+member named in the stage registry. For example, from the checkout root
+with `dest` set to that directory, run
+
+```sh
+snapshot=artifacts/benchmarks/checkpoints/20261231T130920Z
+(cd "$snapshot" && sha256sum --check SHA256SUMS)
+tar --zstd -xf "$snapshot/experiments.tar.zst" -C "$dest" artifacts/benchmarks/concurrency/cpuids
+```
+
 ## Querying the ledger
 
 Run from the repository root. No VM or third-party Python package is
@@ -133,7 +156,7 @@ The registry records the rebuilt driver for replay. Its historical
 samples keep their published values. `Fix` is U9 with the queue, tmpfs
 and byte routine changes. `Main` also contains the C1 workload and C2
 identity publication. Source patches and per-boot logs remain in the
-local capture directories.
+[local checkpoint](#local-storage) under their original paths.
 
 ## Earlier records
 

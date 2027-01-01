@@ -161,8 +161,9 @@ Paused at the user's request after the width audit. P0.6 remains open.
 The local checkpoint at `artifacts/benchmarks/checkpoints/20261231T130920Z/`
 contains the Git bundle, archived experiments and release build, restore
 instructions and SHA256SUMS. The paths below are relative to
-`artifacts/benchmarks/concurrency/`. Experimental patches are isolated
-from production.
+`artifacts/benchmarks/concurrency/` inside that checkpoint. Use the
+[selective restore instructions](../benchmarks/baselines.md#local-storage)
+for a single candidate. Experimental patches are isolated from production.
 
 - `cpuids` preserves the clean `e88dc78` control. The directory images
   `dirbase`, `dirfirst`, `dirlink` and `dircombo` were built with matching

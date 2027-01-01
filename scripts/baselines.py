@@ -5,6 +5,7 @@ import csv
 import hashlib
 import statistics
 import sys
+import tarfile
 from collections import defaultdict
 from pathlib import Path
 
@@ -86,12 +87,35 @@ def delta(value, reference):
     return [name, base, round((value / base - 1) * 100, 2) if base else ""]
 
 
-def verify_artifacts(stage):
-    capture = ROOT / "artifacts/benchmarks" / stage["capture"]
-    for filename, key in (("xcore.img", "volume_sha256"), ("scaling", "driver_sha256")):
-        with (capture / filename).open("rb") as f:
-            actual = hashlib.file_digest(f, "sha256").hexdigest()
-        require(actual == stage[key], f"unexpected {filename} for {stage['stage']}")
+def verify_artifacts(stages):
+    """Read active captures directly and scan each cold checkpoint at most once."""
+    base = Path("artifacts/benchmarks")
+    pending = {}
+
+    def verify(path, stream):
+        actual = hashlib.file_digest(stream, "sha256").hexdigest()
+        require(actual == pending.pop(path), f"unexpected contents of {path}")
+
+    for stage in stages:
+        for name, key in (("xcore.img", "volume_sha256"), ("scaling", "driver_sha256")):
+            path = base / stage["capture"] / name
+            require(pending.setdefault(path, stage[key]) == stage[key], f"conflicting hashes for {path}")
+    for path in list(pending):
+        if (ROOT / path).is_file():
+            with (ROOT / path).open("rb") as stream:
+                verify(path, stream)
+    for archive in sorted((ROOT / base / "checkpoints").glob("*/experiments.tar.zst"), reverse=True):
+        if not pending:
+            break
+        with tarfile.open(archive, "r|*", bufsize=1024 * 1024, stream=True) as capture:
+            for member in capture:
+                path = Path(member.name)
+                if path in pending and member.isfile():
+                    with capture.extractfile(member) as stream:
+                        verify(path, stream)
+                    if not pending:
+                        return
+    require(not pending, f"missing capture {next(iter(pending), '')}")
 
 
 def comparison(stage, data, previous, best, control=None):
@@ -132,6 +156,9 @@ def main():
     require(len(set(names)) == len(names), "duplicate stage")
     if args.stage and args.stage not in names:
         parser.error(f"unknown stage {args.stage}")
+    if args.verify_artifacts:
+        relevant = stages[:names.index(args.stage) + 1] if args.stage else stages
+        verify_artifacts(relevant)
     if args.trial:
         directory, variant = args.trial
         stages.append(dict(stage="trial", source=str(Path(directory).resolve()),
@@ -150,8 +177,6 @@ def main():
     for stage in stages:
         name, role = stage["stage"], stage["role"]
         require(role in ("reference", "accepted", "trial"), f"unknown role for {name}")
-        if args.verify_artifacts and role != "trial":
-            verify_artifacts(stage)
         directory = REPORTS / stage["source"]
         data = observations(directory, stage["variant"])
         current = name == args.stage or role == "trial"

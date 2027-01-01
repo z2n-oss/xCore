@@ -10,7 +10,7 @@
 - Keep object storage, lifetime, identity, synchronization and quotas independent. Bound local operations explicitly. Avoid [system-wide capacity assumptions](docs/plans/capacity.md).
 - Prefer RAII for ownership and rollback. Keep explicit transfers at resource boundaries.
 - Start with the [documentation map](docs/README.md). Save decisions, progress, and check results as you work so others can resume without the chat.
-- Keep irreplaceable results under `artifacts/benchmarks/` outside the build tree. Before ending each conversation, check project files in volatile `/tmp` and verify any needed copies on persistent storage.
+- Track evidence used by documentation and baselines in Git. Keep [active work and recovery archives](docs/benchmarks/baselines.md#local-storage) under ignored `artifacts/benchmarks/`. Remove obsolete exports and scratch trees. Before each handoff check volatile `/tmp` and verify needed copies on persistent storage.
 - Keep reader guides separate from agent instructions. Label agent-only sections and handoff notes explicitly.
 - Update this file when project-wide rules change. Keep it brief. Put details and less frequent instructions in `docs/`.
 - Edit an architecture decision record (ADR) freely until its first SemVer release commit. After that, [supersede it with a new ADR](docs/adrs/README.md) and leave the original untouched.

@@ -57,7 +57,10 @@ images supply timing samples.
 
 ### Provisional KVM evidence
 
-These observations remain outside the accepted performance ledger.
+The [paired measurements](../benchmarks/coordination/diagnostics.csv)
+remain outside the accepted performance ledger. In the fixed-ABI series
+`noroot` removes the CPU scan, `nowalk` drops the snapshot observer and
+`neither` removes both.
 Each pair used the same host driver, CPU pinning and firmware. Each
 boot contributed nine observations after warmup. The isolation series
 kept the old user archive and statistics layout across all four
@@ -127,6 +130,22 @@ Retain rollback and structural checks against live implementations.
 Use the archived point of comparison for a historical rerun. Check the
 compiled executable sections before scheduling more guest work. This step
 does not change admission, queue ownership, polling or retry policies.
+
+## Evidence retention
+
+Of 464 tracked CSVs at the start of the review, 407 served direct
+documentation links or ledger reads. The other 57 required a review
+of the corresponding reports. Keep supporting profile and handoff
+tables, including switch counts used by the cross-process rotation
+study, and the original and independent acceptance traces. Remove six
+per-lane exports for superseded intermediate designs. The independent
+decoder checked the reported work, retry counts, partial progress,
+fairness and worst-lane p99 against the recorded lane data for
+11,097 timed runs in 1,233 boots. Historical summaries and all 340
+ledger entries stay available. The old exports remain in `c034a0a`.
+The full history query produced identical bytes before and after the
+removals, including a run that read image and driver bytes directly
+from the local checkpoint.
 
 ## Agent handoff
 
