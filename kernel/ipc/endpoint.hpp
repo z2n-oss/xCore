@@ -4,10 +4,8 @@
 #include "sync.hpp"
 
 namespace kernel {
-// One endpoint per process. Local participants may only try the claim.
-// Ordered control has already drained the participants and can edit directly.
+// One endpoint per process. Its gate serializes delivery and consumption.
 struct Endpoint {
-    alignas(64) ClaimLock lock{contention::Group::route};
     Port *listener{};
     alignas(64) index::List<Thread> receivers;
     Mailbox mailbox;

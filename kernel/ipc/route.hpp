@@ -13,18 +13,6 @@ class RetiredRegions;
 
 void initialize_ipc(unsigned cpus);
 
-struct RouteClaims {
-    Admission::Participant &scope;
-    Claim server, client;
-
-    explicit RouteClaims(Admission::Participant &admission) : scope(admission) {}
-
-    void reset() {
-        client.reset();
-        server.reset();
-    }
-};
-
 // Completion availability takes precedence over a partial submission.
 // A wait timeout leaves previously accepted requests outstanding.
 enum class EventAction : u8 { complete, block, busy, timeout };
@@ -72,8 +60,8 @@ class PendingBatch {
     u32 count_;
     BatchKind kind_;
 
-    [[nodiscard]] EventAction apply(u32 consumed = 0);
-    [[nodiscard]] Result<Exchange> try_group(RouteClaims &claims);
+    [[nodiscard]] EventAction apply(const Owners &scope, u32 consumed = 0);
+    [[nodiscard]] Result<Exchange> try_group(Participation &claims);
 
     PendingBatch(Thread &caller, const abi::Submission *items, u64 head, u32 count, BatchKind kind,
                  EventWait intent);
@@ -84,7 +72,7 @@ class PendingBatch {
 
     [[nodiscard]] static Result<PendingBatch> freeze(Thread &caller, EventWait wait);
 
-    [[nodiscard]] Result<Exchange> try_route(RouteClaims &claims);
+    [[nodiscard]] Result<Exchange> try_route(Participation &claims);
     [[nodiscard]] Status enter(TaskGuard &state);
 };
 

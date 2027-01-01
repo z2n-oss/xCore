@@ -115,12 +115,11 @@ template <class T> class alignas(64) Inbox {
 template <class T, auto Hook> class alignas(64) Changes {
     BlockingLock lock_{contention::Group::control};
     List<T, Hook> list_;
-    bool pending_{};
+    u32 count_{};
 
     void unlink(T &item) {
         list_.erase(item);
-        if (!list_.first)
-            __atomic_store_n(&pending_, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&count_, count() - 1, __ATOMIC_RELEASE);
     }
 
   public:
@@ -128,14 +127,16 @@ template <class T, auto Hook> class alignas(64) Changes {
     Changes(const Changes &) = delete;
     Changes &operator=(const Changes &) = delete;
 
-    bool pending() const { return __atomic_load_n(&pending_, __ATOMIC_ACQUIRE); }
+    u32 count() const { return __atomic_load_n(&count_, __ATOMIC_ACQUIRE); }
+
+    bool pending() const { return count() != 0; }
 
     bool post(T &item) {
         BlockingGuard guard(lock_);
         if (list_.contains(item))
             return false;
         list_.push(item);
-        __atomic_store_n(&pending_, true, __ATOMIC_RELEASE);
+        __atomic_store_n(&count_, count() + 1, __ATOMIC_RELEASE);
         return true;
     }
 

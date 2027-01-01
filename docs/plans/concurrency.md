@@ -207,7 +207,8 @@ path would still violate it.
 3. **Control transactions.** Resolve stable gates without borrowing a
    payload. Acquire only the caller and the affected gates, then reread
    publication and identity before any effect. A conflict releases the
-   partial set before waiting. Keep batches bounded by the submission
+   partial set before waiting. A second collision requires canonical
+   FIFO reservation to bound retries. Keep batches bounded by the submission
    ring. Split unbounded teardown into withdrawals with revalidation.
    Compare reader admission with direct process ownership. Interrupts
    stay masked. Waits continue to service address-space revocation.
@@ -271,7 +272,9 @@ participant or writer is delayed.
   This includes control-list links, the closure list, the single blocking
   waiter assumption in [word buckets](../../kernel/sched/words.hpp), device
   leases and lifecycle records. Track residual uses through C4 and C6.
-  No cross-owner operation may block while holding a partial set of claims.
+  Do not block under partial payload claims. When several writer queues
+  remain busy, reserve tickets in increasing key order before draining
+  any reader or touching a payload.
   Keep final shutdown coordination explicit.
 - Delay one owner while unrelated processes create, join, deliver and
   retire. Check independent progress and bound retry work. Compare
@@ -378,6 +381,24 @@ the ordinary final drain on every idle path.
   run relevant lint, sanitizer and KVM checks and record residual trade-offs.
 
 ## Verification for coding agents
+
+- C3 control checkpoint. The per-process FIFO, local reader and endpoint
+  code passed 169 clang-tidy inputs, all standalone headers, 24 script
+  tests, growth, rollback, KVM volume, SMP, requests, services, population
+  and diagnostic overlap. The [first 1,110 KVM boots](../benchmarks/coordination/ownership/README.md#removing-the-common-writer)
+  are screening evidence. Follow up the remaining IPC and handle costs
+  before selecting a kernel for independent validation.
+
+- C3 ownership cutover. Removed the shared writer, CPU admission table,
+  closure list and all-owner operations. [ADR-0005](../adrs/0005-smp-transitions.md#coordination)
+  records ordered reservation, endpoint claims, local readers and release
+  rules. The initial control pass processes only the published backlog
+  and releases the outgoing VM before entering other processes. The
+  bounded version passed registry, ownership, local and IPC contracts
+  under ASan, UBSan, leak detection and TSan. KVM volume, requests, SMP,
+  services, population and the four-CPU lifetime profile passed. The
+  subsequent FIFO change also passed the host contracts. Independent
+  KVM validation remains sealed until selection.
 
 - Word queues support multiple blocking callers. Shared wakes keep at
   most a caller and one other gate on the control path, release the

@@ -56,7 +56,7 @@ void require(bool ok, const char *why,
 alignas(page_size) u8 pages[64][page_size];
 Slots<64> frames;
 std::mutex frame_lock;
-bool parallel_allocations;
+thread_local InitialOwners frame_owners{Owner{}};
 unsigned allocated;
 constexpr unsigned fixture_threads = 131;
 u64 waits[fixture_threads];
@@ -64,8 +64,14 @@ std::latch mapping_pinned(1), resume_mapping(1);
 std::atomic<unsigned> metadata_pages{};
 thread_local unsigned remaining_pages = ~0u;
 constexpr unsigned fixture_cpus = 8;
-thread_local std::latch *on_drain;
 thread_local const char *forbidden_wait;
+
+// Only observe known owners in fixtures without competing frame users.
+// Unrelated gates can remain held throughout allocation and reclaim.
+auto watch_frames(InitialOwners owners) {
+    const auto previous = std::exchange(frame_owners, owners);
+    return ScopeExit{[previous] { frame_owners = previous; }};
+}
 } // namespace
 
 // Run the real rings, capability table and region allocator on the host.
@@ -73,6 +79,7 @@ thread_local const char *forbidden_wait;
 namespace kernel {
 using namespace xc::abi;
 thread_local unsigned host_cpu;
+thread_local std::latch *on_wait;
 Thread threads[fixture_threads]{};
 ThreadCell cells[fixture_threads]{};
 
@@ -80,12 +87,10 @@ ThreadCell *thread_cell(u32 i) {
     return i < fixture_threads ? &cells[i] : nullptr;
 }
 
-constinit TaskLock scheduler_lock;
-
 void task_wait() {
     if (forbidden_wait)
         panic(forbidden_wait);
-    if (auto *waiter = std::exchange(on_drain, nullptr))
+    if (auto *waiter = std::exchange(on_wait, nullptr))
         waiter->count_down();
 }
 
@@ -99,22 +104,16 @@ unsigned arch::cpu() {
 }
 
 namespace vm {
-// A blocking acquisition calls task_wait before waiting for a ticket
-// or draining a participant. Fail at that point in the serial fixtures.
-void check_unlocked(TaskGuard &guard, const char *reason) {
-    if (parallel_allocations)
-        return;
-    forbidden_wait = reason;
-    guard.acquire(scheduler_lock, all_owners);
-    forbidden_wait = nullptr;
+void check_frame_owners() {
+    for (auto owner : {frame_owners.caller, frame_owners.peer})
+        require(!owner.gate || !owner.gate->access.busy(), "frame operation under a process gate");
 }
 
 void Residency::revoke() {
     require(!readers(), "unexpected resident during host device revocation");
 }
 
-// Registry pages form a leaf allocation domain. Keep the stronger
-// no-writer checks below for VM and ordinary region storage.
+// Registry pages form a leaf allocation domain.
 u64 metadata_frame() {
     if (!remaining_pages)
         return 0;
@@ -134,8 +133,7 @@ void release_metadata(u64 pa) {
 
 u64 allocate() {
     std::lock_guard guard(frame_lock);
-    TaskGuard unlocked;
-    check_unlocked(unlocked, "slab allocation under the scheduler lock");
+    check_frame_owners();
     const auto slot = frames.take();
     require(slot < 64, "unexpected host memory exhaustion");
     ++allocated;
@@ -151,8 +149,7 @@ void FrameBatch::flush() {
 
 void release(u64 pa) {
     std::lock_guard guard(frame_lock);
-    TaskGuard unlocked;
-    check_unlocked(unlocked, "final free under the scheduler lock");
+    check_frame_owners();
     const auto offset = reinterpret_cast<u64>(direct(pa)) - reinterpret_cast<u64>(pages);
     require(allocated && offset < sizeof(pages) && offset % page_size == 0 &&
                 frames.give(offset / page_size),
@@ -227,29 +224,25 @@ PendingBatch prepare(Thread &thread, EventWait intent = {EnterMode::flush, 0}) {
     return *batch;
 }
 
-Admission::Participant admit(const PendingBatch &batch) {
-    return {scheduler_lock.domain, arch::cpu(), batch.owners};
-}
-
 Status respond(Process &server, ReplyToken token, Status status, const Message &message) {
-    TaskGuard state(scheduler_lock, Owner{});
+    TaskGuard state;
     return kernel::respond(server, token, status, message, state);
 }
 
 void pump(Process &process) {
-    TaskGuard state(scheduler_lock, Owner{});
+    TaskGuard state(Owner{process});
     kernel::pump(process, state);
 }
 
 void abandon(Thread &thread) {
     RetiredRegions retired;
-    TaskGuard state(scheduler_lock, Owner{});
+    TaskGuard state;
     kernel::abandon(thread, retired, state);
 }
 
 void disconnect(Process &process) {
     RetiredRegions retired;
-    TaskGuard state(scheduler_lock, Owner{});
+    TaskGuard state;
     kernel::disconnect(process, retired, state);
 }
 
@@ -281,8 +274,8 @@ struct Channel {
         disconnect(server);
         {
             RetiredRegions retired;
-            TaskGuard state(scheduler_lock, all_owners);
             for (auto *process : {&client, &server}) {
+                TaskGuard state(Owner{*process});
                 process->handles.allocated(
                     [&](unsigned i) { process->handles[i].clear(*process, i, retired); });
                 process->endpoint.reset();
@@ -562,6 +555,7 @@ void direct_delivery() {
 void last_grants() {
     for (bool sender_exit : {false, true}) {
         Channel c;
+        auto observation = watch_frames({Owner{c.client}, Owner{c.server}});
         ThreadRings tx(c.client, 0);
         for (u32 i = 0; i < depth; ++i) {
             if (i) {
@@ -578,7 +572,7 @@ void last_grants() {
         require(allocated == depth + 1 && Region::count() == depth, "resident mailbox grants");
         {
             RetiredRegions retired;
-            TaskGuard state(scheduler_lock, all_owners);
+            TaskGuard state;
             if (sender_exit)
                 kernel::abandon(tx.thread, retired, state);
             else
@@ -634,8 +628,10 @@ void mapping_pin() {
     auto original = owner.memory(1);
     require(original.has_value(), "original mapping handle");
     const MapRequest request{.memory = *original};
-    std::jthread mapper(
-        [&] { require(owner.map(request) == page_size, "mapping changed after handle reuse"); });
+    std::jthread mapper([&] {
+        host_cpu = 1;
+        require(owner.map(request) == page_size, "mapping changed after handle reuse");
+    });
     mapping_pinned.wait();
     Guard table;
     require(table.try_acquire(owner.handles.lock(*original)), "mapping retained the handle lock");
@@ -654,6 +650,7 @@ void mapping_pin() {
 
 void handle_limits() {
     FixtureProcess p{};
+    auto observation = watch_frames(Owner{p});
     p.life = Life::running;
     constexpr unsigned quota = 2 * HandleTable::per_segment + 7;
     require(p.handles.prepare({quota}) == Status::ok, "partial handle segment");
@@ -673,7 +670,7 @@ void handle_limits() {
                 count_handles() == quota - 1,
             "failed publication leaked an object");
     {
-        TaskGuard control(scheduler_lock, all_owners);
+        TaskGuard control(Owner{p});
         require(p.try_close_memory(live[0]) == Status::busy, "entered closed admission");
         p.life = Life::stopping;
     }
@@ -716,7 +713,7 @@ void table_growth() {
     auto object = Region::create(page_size);
     require(bool(object), "shared test object");
     RetiredRegions retired;
-    TaskGuard state(scheduler_lock, Owner{owner});
+    TaskGuard state(Owner{owner});
     const auto grant = [&] { return owner.grant(*object, Rights::read); };
     const auto first = issued(grant());
     const auto *stable = owner.lookup(first);
@@ -795,8 +792,6 @@ void competing_growth() {
     p.life = Life::running;
     const auto root = issued(p.memory(1));
     const auto *stable = p.lookup(root);
-    parallel_allocations = true;
-    ScopeExit restore{[] { parallel_allocations = false; }};
     std::barrier phase(workers + 1);
     std::jthread cpu[workers];
     Handle slots[workers][per_worker]{};
@@ -857,10 +852,6 @@ void concurrent_handles() {
     FixtureProcess p{};
     p.life = Life::running;
     Handle live[lanes]{};
-    // The mock allocator cannot demand exclusive admission when unrelated
-    // threads are also allocating. Keep the stronger check in serial tests.
-    parallel_allocations = true;
-    ScopeExit restore{[] { parallel_allocations = false; }};
     std::barrier phase(lanes + 1);
     std::jthread workers[lanes];
     for (unsigned i = 0; i < lanes; ++i) {
@@ -895,7 +886,7 @@ void concurrent_handles() {
         });
     }
     const auto inspect = [&] {
-        TaskGuard control(scheduler_lock, all_owners);
+        TaskGuard control(Owner{p});
         FixtureProcess child{};
         require(child.inherit_handles(p) == Status::ok, "concurrent handle snapshot");
         unsigned count = 0;
@@ -1133,6 +1124,38 @@ void saturated_inbox() {
     }
     require(!collect_stats().in_flight && !c.server.endpoint.mailbox.waiting,
             "unreleased mailbox slot");
+}
+
+// A detached server can owe responses to more distinct owners than
+// fit in a submission's gate set. Each pending grant is its last pin.
+void disconnect_fan_in() {
+    constexpr unsigned count = depth + 1;
+    FixtureProcess server{}, sources[count]{};
+    server.life = Life::running;
+    server.endpoint.mailbox.limit = count;
+    const auto listener = issued(make_port(server, PortMode::bound));
+    std::optional<ThreadRings> clients[count];
+    for (unsigned i = 0; i < count; ++i) {
+        auto &source = sources[i];
+        source.life = Life::running;
+        source.id = TaskId{}.next(i);
+        auto &tx = clients[i].emplace(source, i);
+        const auto send = issued(source.grant(*server.endpoint.listener, 0, Rights::send));
+        const auto region = issued(source.memory(1));
+        require(tx.loop.post(send, cookie(i), {}, region).has_value(), "fan-in grant");
+        tx.flush();
+        require(source.close(send) == Status::ok && source.close(region) == Status::ok,
+                "drop fan-in source references");
+    }
+    require(server.endpoint.mailbox.waiting == count && Region::count() == count,
+            "missing fan-in grants");
+    disconnect(server);
+    for (unsigned i = 0; i < count; ++i)
+        clients[i]->response(i, Status::peer_closed);
+    require(!collect_stats().in_flight && !server.endpoint.mailbox.active.first &&
+                !server.endpoint.mailbox.waiting && !Region::count() && !allocated &&
+                server.close(listener) == Status::ok && !count_handles(),
+            "multi-owner disconnect retained grants or credits");
 }
 
 void backpressure() {
@@ -1391,11 +1414,10 @@ void route(ThreadRings &endpoint, bool block, Thread *wake) {
     const EventWait wait{block ? EnterMode::wait : EnterMode::flush, 7};
     auto batch = prepare(endpoint.thread, wait);
     for (unsigned attempt = 0; attempt < 100000; ++attempt, std::this_thread::yield()) {
-        auto participant = admit(batch);
+        Participation participant(batch.owners);
         if (!participant)
             continue;
-        RouteClaims claims(participant);
-        auto exchange = batch.try_route(claims);
+        auto exchange = batch.try_route(participant);
         if (!exchange) {
             require(exchange.error() == Status::busy, "uniform batch required ordered admission");
             continue;
@@ -1419,10 +1441,9 @@ static_assert(Deadline::after(forever - 1, 6).remaining(4) == 0);
 // A binding may change while the batch is frozen. A failed
 // attempt leaves the same bytes for ordered validation and publication.
 bool attempt(PendingBatch &batch) {
-    auto participant = admit(batch);
+    Participation participant(batch.owners);
     require(bool(participant), "unexpected writer in frozen route");
-    RouteClaims claims(participant);
-    auto outcome = batch.try_route(claims);
+    auto outcome = batch.try_route(participant);
     if (!outcome) {
         require(outcome.error() == Status::unsupported, "unexpected rejection");
         return false;
@@ -1511,9 +1532,8 @@ void sequence_limit() {
 
 enum class Withdrawal { cancel, abandon };
 
-// A receive-only participant can remove a pending delivery while a writer
-// holds the origin. Both paths must cover the target before deciding who
-// owns the last reference to the region.
+// A receiver can dequeue while withdrawal waits for its process gate.
+// Only after covering both owners can withdrawal decide who owns the grant.
 void withdraw_in_delivery(Withdrawal reason, bool dequeue) {
     Channel c;
     ThreadRings tx(c.client, 0), rx(c.server, 1);
@@ -1528,21 +1548,21 @@ void withdraw_in_delivery(Withdrawal reason, bool dequeue) {
     std::jthread writer;
     {
         auto batch = prepare(rx.thread);
-        auto reader = admit(batch);
+        Participation reader(batch.owners);
         require(bool(reader), "receive admission");
         writer = std::jthread([&] {
             host_cpu = 1;
-            on_drain = &draining;
+            auto observation = watch_frames({Owner{c.client}, Owner{c.server}});
+            on_wait = &draining;
             if (reason == Withdrawal::abandon)
                 abandon(tx.thread);
             else
                 require(cancel_request(tx.thread, ticket) == Status::ok, "cancel queued grant");
-            require(!on_drain, "withdrawal failed to drain receiver");
+            require(!on_wait, "withdrawal failed to drain receiver");
         });
         draining.wait();
         if (dequeue) {
-            RouteClaims claims(reader);
-            require(batch.try_route(claims).has_value(), "receive while draining");
+            require(batch.try_route(reader).has_value(), "receive while draining");
         }
     }
     writer.join();
@@ -1573,10 +1593,9 @@ void crossing_peers() {
     const auto forward = issued(c.server.grant(*third.endpoint.listener, c.badge, Rights::send));
     require(send && back && forward, "crossing grants");
     ThreadRings tx(c.client, 0), worker(c.server, 1), side(third, 2);
-    const auto check = [&](const TaskGuard &state) {
-        require(state.contains(Owner{c.client}) && state.contains(Owner{c.server}) &&
-                    state.contains(Owner{third}) && !state.contains(Owner{idle}),
-                "wrong ordered scope");
+    const auto check = [&](const TaskGuard &state, Process &caller) {
+        require(state.contains(Owner{caller}) && !state.contains(Owner{idle}),
+                "lost caller or acquired unrelated process");
     };
 
     // Drive the same mixed prefix through both entry paths. Arm both
@@ -1596,11 +1615,10 @@ void crossing_peers() {
         tx.last_submission().port = c.port;
         if (claimed) {
             for (auto *busy : {&third, &c.client}) {
-                auto participant = admit(requests);
-                Claim held;
-                RouteClaims claims(participant);
-                require(participant && held.try_acquire(busy->endpoint.lock) &&
-                            requests.try_route(claims) == std::unexpected(Status::busy),
+                Participation held(Owner{*busy});
+                Participation participant(requests.owners);
+                require(held && (!participant ||
+                                 requests.try_route(participant) == std::unexpected(Status::busy)),
                         "entered a contended mixed route");
                 require(tx.cq.submitted + 2 == tx.sq.tail && !tx.thread.queue.reserved &&
                             worker.thread.phase == Phase::event &&
@@ -1664,9 +1682,8 @@ void crossing_peers() {
     auto denied = prepare(tx.thread);
     tx.last_submission().port = send;
     {
-        auto participant = admit(denied);
-        RouteClaims claims(participant);
-        require(participant && !denied.try_route(claims) && !tx.thread.queue.reserved &&
+        Participation participant(denied.owners);
+        require(participant && !denied.try_route(participant) && !tx.thread.queue.reserved &&
                     !c.server.endpoint.mailbox.waiting,
                 "unauthorized mixed route");
     }
@@ -1689,16 +1706,18 @@ void crossing_peers() {
     {
         TaskGuard state;
         require(grants.enter(state) == Status::ok, "mixed ordered send");
-        check(state);
+        check(state, c.client);
     }
     route(worker);
     require(worker.loop.post(forward, cookie(3), payload(3)).has_value(), "forward request");
     route(worker);
     {
         RetiredRegions retired;
-        TaskGuard state(scheduler_lock, Owner{});
+        TaskGuard state;
         kernel::abandon(worker.thread, retired, state);
-        check(state);
+        check(state, c.server);
+        require(!worker.thread.queue.reserved && third.endpoint.mailbox.waiting == 1,
+                "abandon lost a neighboring delivery or kept a credit");
     }
     tx.response(1, Status::cancelled);
     route(side);
@@ -1715,19 +1734,23 @@ void crossing_peers() {
     std::latch draining(1);
     std::jthread writer;
     {
-        Admission::Participant origin(scheduler_lock.domain, 2, Owner{third});
+        Participation origin(Owner{third});
         require(bool(origin), "active origin admission");
         writer = std::jthread([&] {
             host_cpu = 1;
             RetiredRegions retired;
-            TaskGuard state(scheduler_lock, Owner{});
-            on_drain = &draining;
+            TaskGuard state;
+            on_wait = &draining;
             kernel::disconnect(c.server, retired, state);
-            require(!on_drain, "disconnect failed to drain origin");
-            check(state);
+            require(!on_wait, "disconnect failed to drain origin");
+            check(state, c.server);
+            const auto &box = c.server.endpoint.mailbox;
+            require(!c.server.endpoint.listener && !box.active.first && !box.queued.first &&
+                        !box.waiting,
+                    "disconnect retained a binding or request");
         });
         draining.wait();
-        Admission::Participant unrelated(scheduler_lock.domain, arch::cpu(), Owner{idle});
+        Participation unrelated(Owner{idle});
         require(bool(unrelated), "disconnect blocked unrelated participant");
     }
     writer.join();
@@ -1752,11 +1775,16 @@ void closed_listener() {
     std::latch closed(1), release(1);
     std::jthread writer([&] {
         host_cpu = 1;
-        TaskGuard control(scheduler_lock, Owner{c.server});
+        TaskGuard control(Owner{c.server});
         closed.count_down();
         release.wait();
     });
     closed.wait();
+    {
+        forbidden_wait = "independent writer stalled on a closed listener";
+        TaskGuard control(Owner{other});
+        forbidden_wait = nullptr;
+    }
     require(tx.loop.post(side, cookie(1), payload(1)).has_value(), "independent send");
     route(tx);
     route(rx);
@@ -1767,10 +1795,9 @@ void closed_listener() {
     tx.post(c, 2, true);
     auto pending = prepare(tx.thread);
     {
-        auto participant = admit(pending);
+        Participation participant(pending.owners);
         require(bool(participant), "refused unrelated owner");
-        RouteClaims claims(participant);
-        require(pending.try_route(claims) == std::unexpected(Status::busy) &&
+        require(pending.try_route(participant) == std::unexpected(Status::busy) &&
                     participant.contains(Owner{c.client}) && !participant.contains(Owner{c.server}),
                 "refusal lost ownership or entered a closed target");
     }
@@ -1815,6 +1842,34 @@ void rebound_port() {
             "replacement lost call or grant");
     tx.response(1, Status::ok);
 
+    // Force ordered discovery to see the old gate, then rebind before
+    // the sender can acquire it. The grant must follow the new binding.
+    ThreadRings original(c.server, 2);
+    tx.post(c, 3, true);
+    TaskGuard targets;
+    targets.acquire(Owner{other}, Owner{c.server});
+    std::latch blocked(1);
+    std::jthread sender([&] {
+        host_cpu = 1;
+        on_wait = &blocked;
+        tx.flush();
+        require(!on_wait, "sender skipped the old gate");
+    });
+    blocked.wait();
+    other.endpoint.unbind(other);
+    require(port.bind(c.server), "rebind during discovery");
+    c.server.endpoint.listener = &port;
+    port.publish(true);
+    targets.reset();
+    sender.join();
+    route(original);
+    const auto rerouted = original.receive(c, 3);
+    require(!other.endpoint.mailbox.active.first && !other.endpoint.mailbox.waiting &&
+                c.server.close(rerouted.memory) == Status::ok &&
+                respond(c.server, rerouted.token(), Status::ok, {}) == Status::ok,
+            "delayed send used an uncovered binding");
+    tx.response(3, Status::ok);
+
     // Reissue the same slot with a different badge. A valid new handle
     // in the user's ring must never authorize the frozen old generation.
     tx.post(c, 2);
@@ -1825,11 +1880,10 @@ void rebound_port() {
     const auto replacement = issued(c.client.grant(port, 99, Rights::send));
     require(replacement != c.port && HandleTable::index(replacement) == i, "port slot not reused");
     tx.last_submission().port = replacement;
-    require(!attempt(stale) && tx.cq.submitted == 1, "stale badge reached target");
+    require(!attempt(stale) && tx.cq.submitted == 2, "stale badge reached target");
     retry_ordered(stale);
     tx.response(2, Status::denied);
-    require(!other.endpoint.mailbox.waiting, "unearned request");
-    disconnect(other);
+    require(!c.server.endpoint.mailbox.waiting, "unearned request");
 }
 
 void reused_origin(bool same) {
@@ -1948,9 +2002,8 @@ void exclusive_call(bool claimed) {
         const auto before = tx.cq.submitted;
         {
             auto batch = prepare(tx.thread, call);
-            auto participant = admit(batch);
-            RouteClaims claims(participant);
-            require(!batch.try_route(claims), "claim took a busy ring");
+            Participation participant(batch.owners);
+            require(!batch.try_route(participant), "claim took a busy ring");
         }
         require(invoke() == Status::busy && tx.cq.submitted == before, "accepted a busy call");
     };
@@ -1977,9 +2030,8 @@ void exclusive_call(bool claimed) {
     c.client.endpoint.signal();
     if (claimed) {
         auto batch = prepare(tx.thread, call);
-        auto participant = admit(batch);
-        RouteClaims claims(participant);
-        auto delivery = batch.try_route(claims);
+        Participation participant(batch.owners);
+        auto delivery = batch.try_route(participant);
         require(delivery && delivery->action == EventAction::block && !delivery->wake,
                 "claimed synchronous route");
         batch.wait.block(tx.thread);
@@ -2122,6 +2174,29 @@ void withdrawal() {
 void cancellation_race() {
     Channel c;
     ThreadRings tx(c.client, 0), rx(c.server, 1);
+    // A cancellation that found a matching slot can lose it while
+    // waiting to cover the target. Discovery must be repeated.
+    tx.post(c, 1);
+    route(tx);
+    route(rx);
+    const auto token = rx.receive(c, 1).token();
+    const Ticket ticket{tx.cq.submitted, tx.thread.id};
+    TaskGuard receiver(Owner{c.server});
+    std::latch blocked(1);
+    std::jthread cancellation([&] {
+        host_cpu = 1;
+        on_wait = &blocked;
+        require(cancel_request(tx.thread, ticket) == Status::missing && !on_wait,
+                "late cancellation consumed a completed request");
+    });
+    blocked.wait();
+    require(kernel::respond(c.server, token, Status::ok, {}, receiver) == Status::ok,
+            "reply while cancelling");
+    receiver.reset();
+    cancellation.join();
+    tx.response(1, Status::ok);
+    tx.empty();
+
     constexpr auto rounds = 64u;
     std::barrier sync(2);
     std::jthread server([&] {
@@ -2162,8 +2237,8 @@ void segmented_grants() {
     constexpr unsigned segment = HandleTable::per_segment;
     Handle source{};
     {
-        TaskGuard state(scheduler_lock, Owner{c.client});
-        state.cover(Owner{c.server});
+        TaskGuard state;
+        state.acquire(Owner{c.client}, Owner{c.server});
         for (unsigned i = 0; i < 2 * segment; ++i)
             source = issued(c.client.grant(object, Rights::memory_all));
         for (unsigned i = 1; i < segment; ++i)
@@ -2181,9 +2256,8 @@ void segmented_grants() {
         send(90);
         auto batch = prepare(tx.thread);
         {
-            auto participant = admit(batch);
-            RouteClaims claims(participant);
-            require(participant && !batch.try_route(claims) && !tx.cq.submitted &&
+            Participation participant(batch.owners);
+            require(participant && !batch.try_route(participant) && !tx.cq.submitted &&
                         !tx.thread.queue.reserved && object.refs == refs,
                     "unprovisioned route committed a grant");
         }
@@ -2207,7 +2281,7 @@ void segmented_grants() {
     Handle holes[3]{};
     {
         RetiredRegions retired;
-        TaskGuard state(scheduler_lock, Owner{c.server});
+        TaskGuard state(Owner{c.server});
         for (unsigned i = 0; i < 2 * segment; ++i)
             (void)issued(c.server.grant(object, Rights::read));
         for (unsigned i = 0; i < 3; ++i) {
@@ -2244,10 +2318,9 @@ void rejected_grants() {
         const auto before = collect_stats();
         const auto head = tx.cq.submitted;
         {
-            auto participant = admit(batch);
-            RouteClaims claims(participant);
+            Participation participant(batch.owners);
             require(bool(participant), "admission refused");
-            auto exchange = batch.try_route(claims);
+            auto exchange = batch.try_route(participant);
             require(!exchange && exchange.error() == expected, "unexpected preflight result");
         }
         const auto after = collect_stats();
@@ -2407,7 +2480,7 @@ void fork_grant(bool claimed, GrantOutcome outcome) {
     auto listener = make_port(parent, PortMode::anonymous);
     require(listener.has_value(), "anonymous fork listener");
     {
-        TaskGuard state(scheduler_lock, all_owners);
+        TaskGuard state(Owner{parent});
         require(sender.inherit_handles(parent) == Status::ok, "copy anonymous sender");
     }
     auto source = sender.memory(1);
@@ -2428,7 +2501,7 @@ void fork_grant(bool claimed, GrantOutcome outcome) {
         require(tx.loop.post(*listener, cookie(1), {}, *source, Rights::memory_all).has_value(),
                 "submit to fork listener");
         {
-            TaskGuard state(scheduler_lock, all_owners);
+            TaskGuard state(Owner{parent});
             // Injection point for fork_process's VM clone window.
             state.unlocked(Owner{parent}, [&] {
                 if (claimed)
@@ -2461,7 +2534,7 @@ void fork_grant(bool claimed, GrantOutcome outcome) {
                     "fork inherited a reservation or reset its generation");
             {
                 RetiredRegions retired;
-                TaskGuard state(scheduler_lock, all_owners);
+                TaskGuard state(Owner{child});
                 child.handles.next = bank;
                 auto fresh = issued(child.grant(*region, Rights::read));
                 require(fresh && fresh != grant &&
@@ -2517,8 +2590,8 @@ void concurrent_port_replacement() {
         host_cpu = 1;
         for (unsigned i = 0; i < rounds; ++i) {
             RetiredRegions retired;
-            TaskGuard state(scheduler_lock, Owner{c.client});
-            state.cover(Owner{c.server});
+            TaskGuard state;
+            state.acquire(Owner{c.client}, Owner{c.server});
             phase.arrive_and_wait();
             if (i % 2) {
                 listener.publish(false);
@@ -2540,7 +2613,7 @@ void concurrent_port_replacement() {
     for (unsigned i = 0; i < rounds; ++i) {
         phase.arrive_and_wait();
         frozen.emplace(prepare(tx.thread));
-        auto reader = admit(*frozen);
+        Participation reader(frozen->owners);
         require(!reader, "entered a replacing sender");
         phase.arrive_and_wait();
     }
@@ -2578,8 +2651,6 @@ void concurrent_port_filter() {
     const auto wrong = HandleTable::encode(HandleTable::width, 1);
     require(tx.loop.post(wrong, cookie(8), {}).has_value(), "submit wrong object");
     auto batch = prepare(tx.thread);
-    parallel_allocations = true;
-    ScopeExit restore{[] { parallel_allocations = false; }};
     std::barrier phase(2);
     constexpr unsigned rounds = 1024;
     std::jthread churn([&] {
@@ -2590,15 +2661,16 @@ void concurrent_port_filter() {
             require(region && HandleTable::index(*region) == HandleTable::index(wrong) &&
                         c.client.try_close_memory(*region) == Status::ok,
                     "port filter churn");
+            phase.arrive_and_wait();
         }
     });
     for (unsigned round = 0; round < rounds; ++round) {
+        Participation participant(batch.owners);
+        require(bool(participant), "port filter admission");
         phase.arrive_and_wait();
-        auto participant = admit(batch);
-        RouteClaims claims(participant);
-        require(bool(participant) &&
-                    batch.try_route(claims) == std::unexpected(Status::unsupported),
+        require(batch.try_route(participant) == std::unexpected(Status::unsupported),
                 "wrong type reached a route");
+        phase.arrive_and_wait();
     }
     churn.join();
     tx.flush();
@@ -2650,11 +2722,18 @@ void concurrent_routes() {
     const auto attached = [](unsigned round, unsigned i) {
         return (round & 4) && (!(round & 1) || !(i & 1));
     };
-    // The control CPU sees only complete transactions, even when called
-    // in the middle of a concurrent send, drain or reply phase.
+    // Sample only this workload's gates. Their union must expose whole
+    // transactions during concurrent send, drain and reply phases.
     ReplyToken previous[lanes][depth]{};
     const auto inspect = [&](bool all_sent = false) {
-        TaskGuard control(scheduler_lock, all_owners);
+        static_assert(2 * lanes <= depth + 1);
+        TaskGuard control;
+        control.gather(Owner{clients[0]}, [&](auto include) {
+            for (unsigned i = 0; i < lanes; ++i) {
+                include(Owner{clients[i]});
+                include(Owner{servers[i]});
+            }
+        });
         const auto sample = collect_stats();
         u64 reserved = 0, active = 0, queued = 0;
         for (unsigned i = 0; i < lanes; ++i) {
@@ -2787,7 +2866,6 @@ void concurrent_routes() {
 
 int main() {
     kernel::vm::Region::initialize(fixture_cpus);
-    kernel::scheduler_lock.domain.initialize(fixture_cpus);
     kernel::initialize_handles(fixture_cpus);
     kernel::initialize_ipc(fixture_cpus);
     kernel::check_devices(remaining_pages, metadata_pages);
@@ -2809,6 +2887,7 @@ int main() {
     receiver_exit();
     timeout();
     saturated_inbox();
+    disconnect_fan_in();
     backpressure();
     for (auto reason : {Withdrawal::cancel, Withdrawal::abandon})
         for (bool dequeue : {false, true})

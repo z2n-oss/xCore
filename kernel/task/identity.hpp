@@ -1,4 +1,5 @@
 #pragma once
+#include "sync.hpp"
 #include <xc/base.hpp>
 
 namespace kernel {
@@ -18,13 +19,75 @@ struct TaskId {
     }
 };
 
+// A running assignment pins these counters. CPUs sharing a lane may
+// enter together. Distinct lanes do not compete for a cache line.
+struct LocalReaders {
+    struct Lane {
+        u32 count{};
+        u8 padding[64 - sizeof(count)];
+
+        void leave() { __atomic_fetch_sub(&count, 1, __ATOMIC_RELEASE); }
+    };
+
+    static constexpr unsigned width = 512 / sizeof(Lane);
+    Lane lanes[width]{};
+
+    Lane &operator[](unsigned cpu) { return lanes[cpu % width]; }
+
+    bool empty() const {
+        for (const auto &lane : lanes)
+            if (__atomic_load_n(&lane.count, __ATOMIC_SEQ_CST))
+                return false;
+        return true;
+    }
+};
+
 // The process directory retains this gate after the object is gone.
 // Closing a gate grants exclusive access to its current binding.
-struct ProcessGate {
+struct alignas(64) ProcessGate {
     TaskId name{};
     Process *object{};
-    ProcessGate *next{};
-    xc::u32 closed{};
+    TicketLock access{contention::Group::process};
+    LocalReaders *local{};
+    ClaimLock route{contention::Group::route};
+
+    bool try_route() {
+        if (!route.try_lock())
+            return false;
+        if (!access.busy())
+            return true;
+        route.unlock();
+        return false;
+    }
+
+    bool drained() const { return !route.busy() && (!local || local->empty()); }
+
+    // Sequential consistency orders the writer's ticket against this
+    // publication. Either the reader sees the ticket or the owner sees
+    // the reader. Only an existing assignment may use this entry.
+    bool enter(LocalReaders::Lane &lane) {
+        __atomic_fetch_add(&lane.count, 1, __ATOMIC_SEQ_CST);
+        if (!access.busy())
+            return true;
+        lane.leave();
+        return false;
+    }
+
+    void drain(auto wait) {
+        while (!drained()) {
+            wait();
+            arch::relax();
+        }
+    }
+
+    bool try_lock() {
+        if (!access.try_lock())
+            return false;
+        if (drained())
+            return true;
+        access.unlock();
+        return false;
+    }
 };
 
 // A lookup selects the gate to protect without borrowing a payload.

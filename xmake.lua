@@ -128,7 +128,6 @@ target_end()
 
 host_tool("quiescence-contracts", "tests/host/quiescence.cpp")
     add_includedirs("kernel")
-    add_files("tests/host/boot.cpp")
     add_tests("quiescence")
 target_end()
 
@@ -374,12 +373,6 @@ benchmark("growth", "growth")
 
 host_tool("supervisor-bench", "bench/services.cpp")
     add_includedirs("user")
-target_end()
-
-host_tool("admission-bench", "bench/admission/main.cpp")
-    add_files("bench/admission/check.cpp")
-    add_includedirs("kernel")
-    add_tests("admission")
 target_end()
 
 host_tool("frames-bench", "bench/frames.cpp")

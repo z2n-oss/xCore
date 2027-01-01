@@ -5,7 +5,7 @@ namespace kernel::contention {
 using namespace xc;
 
 enum class Group : unsigned {
-    scheduler,
+    process,
     vm,
     region,
     pool,
@@ -28,25 +28,14 @@ struct Metric {
 };
 
 struct Report {
-    char signature[8] = "XCLOCKS";
+    char signature[8] = "XCLOCK2";
+    u32 cpu_count{};
+    u32 group_count{groups};
     Metric metrics[groups]{};
 };
 
-// The closure report precedes XCLOCKS. Each row belongs to one CPU.
-// Count each intersecting CPU once per closure. Extending an existing
-// ticket is a new closure, even if its initial owner set was empty.
-struct Drain {
-    u64 closures, contended, observed, close_tsc, max_close_tsc;
-    u64 admission_busy, extensions;
-};
-
-struct DrainHeader {
-    char signature[8] = "XCSCOPE";
-    u32 row_bytes = sizeof(Drain);
-    u32 cpu_count;
-};
-
-static_assert(sizeof(Drain) == 7 * sizeof(u64) && sizeof(DrainHeader) == 16);
+static_assert(sizeof(Metric) == (7 + groups) * sizeof(u64));
+static_assert(sizeof(Report) == 16 + groups * sizeof(Metric));
 
 #ifdef XCORE_LOCK_PROFILE
 inline constexpr bool profiling = true;
@@ -76,8 +65,6 @@ class Probe {
 };
 
 void begin();
-void closed(u64 elapsed, unsigned observed, bool extending);
-void admission_busy();
 void dump();
 #else
 inline constexpr bool profiling = false;
@@ -95,10 +82,6 @@ struct Probe {
 };
 
 inline void begin() {}
-
-inline void closed(u64, unsigned, bool) {}
-
-inline void admission_busy() {}
 
 inline void dump() {}
 #endif

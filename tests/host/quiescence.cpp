@@ -1,210 +1,224 @@
-#include "task/owners.hpp"
+#include "task/lock.hpp"
 #include <array>
 #include <atomic>
+#include <barrier>
 #include <cstdio>
 #include <cstdlib>
-#include <optional>
+#include <latch>
 #include <thread>
 
 namespace kernel {
-[[noreturn]] void panic(const char *) {
+thread_local std::latch *waiting{};
+
+void task_wait() {
+    if (waiting) {
+        waiting->count_down();
+        waiting = nullptr;
+    }
+    std::this_thread::yield();
+}
+
+[[noreturn]] void panic(const char *reason) {
+    std::fprintf(stderr, "gate failure: %s\n", reason);
     std::abort();
 }
 } // namespace kernel
 
 namespace {
-constexpr unsigned cpus = 8;
-using kernel::Owner;
-using Domain = kernel::Admission;
-kernel::ProcessGate gates[3];
-constexpr Owner source{gates[0]}, target{gates[1]}, independent{gates[2]};
-using Participant = Domain::Participant;
-using xc::u64;
+using namespace kernel;
 
 void require(bool condition, const char *why) {
-    if (!condition) {
-        std::fprintf(stderr, "quiescence check failed: %s\n", why);
-        std::abort();
-    }
+    if (!condition)
+        panic(why);
 }
 
-void drain() {
-    // Model all CPUs already inside. Retire one per wait callback so
-    // this case exercises the slow path even on a single host CPU.
-    Domain domain;
-    domain.initialize(cpus);
-    std::optional<Participant> active[cpus];
-    for (unsigned first = 0; first < cpus; ++first) {
-        for (unsigned cpu = 0; cpu < cpus; ++cpu)
-            require(bool(active[cpu].emplace(domain, cpu, source)), "missing admission");
-        unsigned left = 0;
-        unsigned observed = 0;
-        domain.mark(kernel::all_owners);
-        domain.drain([&](bool initial) {
-            observed += initial;
-            require(left < cpus, "wait after final exit");
-            const auto cpu = (first + left++) % cpus;
-            active[cpu].reset();
-            require(!Participant(domain, cpu, source), "admission during drain");
-        });
-        require(left == cpus, "premature closure");
-        // The scan starts at zero. Slots retired while waiting for
-        // slot zero are already empty when the scan reaches them.
-        require(observed == (first ? first : cpus), "counted unobserved or repeated slots");
-        domain.open();
-        domain.mark(kernel::all_owners);
-        domain.drain([](bool) { std::abort(); });
-        require(!Participant(domain, first, source), "admission after closure");
-        domain.open();
-    }
-}
-
-void scoped() {
-    Domain domain;
-    domain.initialize(cpus);
-    std::optional<Participant> reader, peer;
-    require(bool(reader.emplace(domain, 0, source)), "source admission");
-    require(reader->extend(independent) && reader->contains(source) &&
-                reader->contains(independent),
-            "extension dropped an owner");
-    require(!domain.mark(Owner{}), "unexpected registry closure");
-    require(bool(peer.emplace(domain, 1, target)), "registry ticket blocked a participant");
-    domain.mark(target);
-    domain.drain([&](bool first) {
-        require(first && peer, "waited for a disjoint reader");
-        require(!reader->extend(target) && !reader->contains(target) && reader->contains(source) &&
-                    reader->contains(independent),
-                "refusal lost prior owners");
-        peer.reset();
-    });
-    require(!peer && !Participant(domain, 1, target), "target escaped closure");
-    Participant unrelated(domain, 2, source);
-    require(bool(unrelated), "disjoint admission refused");
-    domain.mark(independent);
-    domain.drain([&](bool first) {
-        require(first && reader, "waited beyond the newly covered set");
-        reader.reset();
-    });
-    require(!reader, "refusal unpublished the extension");
-    require(!unrelated.extend(independent) && !unrelated.extend(target), "partial writer closure");
-    domain.open();
-    require(unrelated.extend(independent) && unrelated.extend(target), "reopening lost");
-}
-
-void large_scope() {
-    Domain domain;
-    domain.initialize(cpus);
-    std::array<kernel::ProcessGate, 4097> objects{};
-    const auto owner = [&](unsigned i) { return Owner{objects[i]}; };
+// An operation on the far gate is delayed. First queue a writer there,
+// then request the pair. Neither may obstruct the near gate or a third
+// independent process. Repeat with a delayed exclusive owner.
+void progress(bool writer) {
+    ProcessGate cells[3];
+    const Owner near{cells[0]}, far{cells[1]}, other{cells[2]};
+    std::latch wait_reader(1), wait_pair(1);
+    std::atomic<unsigned> finished{};
+    std::jthread single, pair;
     {
-        Participant batch(domain, 0, {owner(0), owner(1)});
-        require(batch && batch.size() == 2, "initial pair");
-        for (unsigned i = 2; i <= xc::abi::depth; ++i)
-            require(batch.extend(owner(i)), "incomplete short scope");
-        require(batch.full() && !batch.extend(owner(2048)) && batch.extend(owner(1)),
-                "overflow changed scope");
-        for (unsigned i = 0; i <= xc::abi::depth; ++i)
-            require(batch.contains(owner(i)), "lost prefix");
+        TaskGuard exclusive;
+        if (writer)
+            exclusive.acquire(far);
+        Participation shared(writer ? Owner{} : far);
+        require(bool(shared) != writer, "reader setup");
+        single = std::jthread([&] {
+            waiting = &wait_reader;
+            TaskGuard lock(far);
+            ++finished;
+        });
+        wait_reader.wait();
+        require(!Participation(far), "reader bypassed queued writer");
+        pair = std::jthread([&] {
+            waiting = &wait_pair;
+            TaskGuard lock;
+            lock.acquire(near, far);
+            require(lock.contains(near) && lock.contains(far), "unprotected pair");
+            ++finished;
+        });
+        wait_pair.wait();
+        for (auto owner : {near, other}) {
+            {
+                TaskGuard independent(owner);
+                require(!Participation(owner), "reader crossed exclusive writer");
+            }
+            Participation reader(owner);
+            require(bool(reader) && !reader.extend(far) && reader.size() == 1,
+                    "failed extension invalidated independent reader");
+        }
+        require(!finished, "writer crossed delayed owner");
     }
-    Participant disjoint(domain, 1, owner(1));
-    std::optional<Participant> last;
-    require(bool(last.emplace(domain, 0, owner(4096))), "last entry admission");
-    for (unsigned i = 0; i < objects.size(); i += 2)
-        require(domain.mark(owner(i)) && !domain.mark(owner(i)), "duplicate mark");
-    domain.drain([&](bool first) {
-        require(first && last && disjoint && !disjoint.extend(owner(4096)), "wrong drain");
-        last.reset();
+    pair.join();
+    single.join();
+    require(finished == 2 && Participation({near, far}), "owner leaked after drain");
+}
+
+// Existing readers overlap on both gates. The writer must close the
+// complete set before waiting, including when two CPUs share a lane.
+void overlapping_readers() {
+    LocalReaders rows[2];
+    ProcessGate cells[3]{{.local = &rows[0]}, {.local = &rows[1]}, {}};
+    const Owner first{cells[0]}, second{cells[1]};
+    std::jthread writer;
+    std::latch queued(1);
+    std::atomic<bool> done{};
+    {
+        Participation one(InitialOwners::local(first, 0));
+        Participation two(InitialOwners::local(second, 0));
+        Participation three(InitialOwners::local(first, LocalReaders::width));
+        require(one && two && three, "overlapping readers rejected");
+        writer = std::jthread([&] {
+            waiting = &queued;
+            TaskGuard lock;
+            lock.acquire(second, first);
+            done = true;
+        });
+        queued.wait();
+        require(!Participation(second) && !Participation(InitialOwners::local(first, 1)),
+                "late reader crossed a draining transaction");
+        TaskGuard independent(Owner{cells[2]});
+        require(!done, "writer ignored an active reader");
+    }
+    writer.join();
+    require(done && rows[0].empty() && rows[1].empty(), "reader claim leak");
+}
+
+// Once a writer has joined a busy queue, later single-owner writers
+// cannot overtake it indefinitely by keeping the queue nonempty.
+void queued_pair() {
+    ProcessGate cells[2];
+    const Owner first{cells[0]}, second{cells[1]};
+    TaskGuard held(second);
+    std::latch queued(1), behind(1);
+    bool finished{};
+    std::jthread pair([&] {
+        waiting = &queued;
+        TaskGuard lock;
+        lock.acquire(first, second);
+        finished = true;
     });
-    require(!last && disjoint.extend(owner(4095)), "disjoint extension");
-    for (unsigned i = 0; i < objects.size(); ++i)
-        require(bool(Participant(domain, 0, owner(i))) == bool(i % 2), "sparse exclusion");
-    domain.open();
-    for (unsigned i = 0; i < objects.size(); ++i)
-        require(bool(Participant(domain, 0, owner(i))), "sparse reopening");
+    queued.wait();
+    std::jthread follower([&] {
+        waiting = &behind;
+        TaskGuard single(second);
+        require(finished, "queued pair lost its turn to a later writer");
+    });
+    behind.wait();
+    held.reset();
 }
 
-using Data = std::array<u64, 8>;
-
-Data message(unsigned cpu, unsigned round, u64 count) {
-    const auto tag = (u64(round) << 32) | cpu;
-    return {tag, ~tag, count, ~count, tag + count, tag - count, tag ^ count, ~(tag ^ count)};
-}
-
-struct alignas(64) Lane {
-    std::atomic<unsigned> started{}, denied{};
-    u64 count{};
-    Data data{};
-};
-
-void concurrent() {
-    constexpr unsigned rounds = 512;
-    Domain domain;
-    domain.initialize(cpus);
-    Lane lanes[cpus];
-    std::atomic<unsigned> closed{};
-    std::array<std::jthread, cpus> workers;
-    for (unsigned cpu = 0; cpu < cpus; ++cpu) {
-        lanes[cpu].data = message(cpu, 1, 0);
-        workers[cpu] = std::jthread([&, cpu] {
-            auto &lane = lanes[cpu];
-            for (unsigned round = 1; round <= rounds; ++round) {
-                unsigned attempts = 0;
-                while (closed.load(std::memory_order_acquire) != round) {
-                    if (++attempts % 16 == 0)
-                        std::this_thread::yield();
-                    // Half of the CPUs acquire target through an extension.
-                    // The writer leaves source available throughout.
-                    Participant work(domain, cpu, cpu % 2 ? source : target);
-                    if (!work || !work.extend(target))
-                        continue;
-                    require(lane.data == message(cpu, round, lane.count), "stale reopening");
-                    // Announce entry before modifying the ordinary data.
-                    // Only leaving the domain publishes these writes.
-                    if (!lane.count)
-                        lane.started.store(round, std::memory_order_release);
-                    lane.data = message(cpu, round, ++lane.count);
+void opposing_claims() {
+    ProcessGate gates[3];
+    const Owner a{gates[0]}, b{gates[1]}, c{gates[2]};
+    constexpr unsigned workers = 6, rounds = 10000;
+    unsigned value{};
+    std::barrier start(workers);
+    std::array<std::jthread, workers> group;
+    for (unsigned i = 0; i < workers; ++i)
+        group[i] = std::jthread([&, i] {
+            start.arrive_and_wait();
+            for (unsigned n = 0; n < rounds; ++n) {
+                TaskGuard guard;
+                if (i < 2)
+                    guard.acquire(i ? a : b, i ? b : a);
+                else if (i < 4)
+                    guard.gather(c, [&](auto include) {
+                        include(i & 1 ? a : b);
+                        include(i & 1 ? b : a);
+                        include(a);
+                    });
+                else {
+                    Participation reader(a);
+                    if (reader)
+                        require(value <= 4 * rounds, "reader saw incomplete mutation");
+                    continue;
                 }
-                require(!Participant(domain, cpu, target), "admission while closed");
-                {
-                    Participant other(domain, cpu, source);
-                    require(other && !other.extend(target) && other.contains(source),
-                            "disjoint work during closure");
-                }
-                lane.denied.store(round, std::memory_order_release);
+                require(guard.contains(a) && guard.contains(b), "missing writer claim");
+                ++value;
             }
         });
-    }
+    for (auto &worker : group)
+        worker.join();
+    require(value == 4 * rounds, "concurrent writers lost updates");
+}
 
-    for (unsigned round = 1; round <= rounds; ++round) {
-        for (auto &lane : lanes)
-            while (lane.started.load(std::memory_order_acquire) != round)
-                std::this_thread::yield();
-        domain.mark(independent);
-        domain.drain([](bool) { std::abort(); });
-        domain.mark(target);
-        domain.drain([](bool) { std::this_thread::yield(); });
-        for (unsigned cpu = 0; cpu < cpus; ++cpu) {
-            auto &lane = lanes[cpu];
-            require(lane.count && lane.data == message(cpu, round, lane.count), "torn update");
-        }
-        closed.store(round, std::memory_order_release);
-        for (auto &lane : lanes)
-            while (lane.denied.load(std::memory_order_acquire) != round)
-                std::this_thread::yield();
-        // No test handshake publishes the next round's ordinary data.
-        for (unsigned cpu = 0; cpu < cpus; ++cpu) {
-            lanes[cpu].count = 0;
-            lanes[cpu].data = message(cpu, round + 1, 0);
-        }
-        domain.open();
+void replacement() {
+    ProcessGate gates[3];
+    const Owner source{gates[0]}, previous{gates[1]}, next{gates[2]};
+    Owner target = previous;
+    std::latch wait_pair(1);
+    TaskGuard delayed(previous);
+    std::jthread peer([&] {
+        waiting = &wait_pair;
+        TaskGuard transaction;
+        unsigned scans{};
+        transaction.gather(source, [&](auto include) {
+            ++scans;
+            include(target);
+        });
+        require(scans == 2 && transaction.contains(next) && !transaction.contains(previous),
+                "missed a rebind or continued chasing stale discovery");
+    });
+    wait_pair.wait();
+    {
+        TaskGuard rebound(source);
+        target = next;
     }
+    delayed.reset();
+}
+
+void boundaries() {
+    std::array<ProcessGate, abi::depth + 2> cells;
+    {
+        Participation reader(Owner{cells.front()});
+        for (unsigned i = 1; i <= abi::depth; ++i)
+            require(reader.extend(Owner{cells[i]}), "premature admission limit");
+        require(reader.full() && reader.extend(Owner{cells.front()}) &&
+                    !reader.extend(Owner{cells.back()}),
+                "admission exceeded one submission ring");
+    }
+    TaskGuard all;
+    all.gather(Owner{cells.front()}, [&](auto include) {
+        for (unsigned i = abi::depth; i; --i)
+            include(Owner{cells[i]});
+    });
+    require(all.size() == abi::depth + 1 && Participation(Owner{cells.back()}),
+            "unrelated gate closed at capacity");
 }
 } // namespace
 
 int main() {
-    drain();
-    scoped();
-    large_scope();
-    concurrent();
-    std::puts("Quiescence checks passed");
+    progress(false);
+    progress(true);
+    overlapping_readers();
+    queued_pair();
+    opposing_claims();
+    replacement();
+    boundaries();
+    std::puts("Independent process gates passed");
 }

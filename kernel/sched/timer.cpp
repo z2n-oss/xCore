@@ -9,6 +9,8 @@
 namespace kernel::sched {
 void tick(Cpu &local) {
     local.ticks.add();
+    if (local.retry_events)
+        retry_lifecycle();
     if (local.current)
         local.preemptions.add();
     if (!local.id())
@@ -41,7 +43,7 @@ void expire(Cpu &local, TaskGuard &state) {
         auto *owner = timer_owner(id);
         if (!owner)
             continue;
-        state.cover(Owner{*owner});
+        state.acquire(Owner{*owner});
         auto *thread = timer_thread(id, owner);
         if (!thread)
             continue;
@@ -73,18 +75,13 @@ bool expire_local(Cpu &local) {
                 const auto wait = thread->phase.read();
                 if (!wait.armed_on(local.id()))
                     continue;
-                Claim endpoint;
                 BucketGuard word;
-                if (wait.reason == Phase::event || wait.reason == Phase::word) {
-                    if (wait.reason == Phase::event
-                            ? !endpoint.try_acquire(thread->process->endpoint.lock)
-                            : !word.try_acquire(word_bucket(wait.bucket).lock))
+                if (wait.reason == Phase::word) {
+                    if (!word.try_acquire(word_bucket(wait.bucket).lock))
                         return std::unexpected(Status::busy);
-                    // A racing wake can run and migrate the thread. Check
-                    // its wait under the claim before reading affinity.
                     if (!thread->phase.read().armed_on(local.id()))
                         continue;
-                } else if (wait.reason != Phase::sleep) {
+                } else if (wait.reason != Phase::sleep && wait.reason != Phase::event) {
                     return std::unexpected(Status::unsupported);
                 }
                 if (!thread->affinity.contains(local.id()))

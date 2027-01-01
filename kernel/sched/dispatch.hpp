@@ -2,11 +2,11 @@
 #include "context.hpp"
 
 namespace kernel::sched {
-// If both guards are needed, acquire the VM first. Scope exit opens
-// scheduling admission before releasing the address space.
+// Acquire the VM before process control. On departure release the
+// outgoing VM guard before another owner can retire its address space.
 struct SwitchLocks {
-    Guard memory;
     TaskGuard tasks;
+    Guard memory;
 
     void enter_interrupt(Cpu &local);
 

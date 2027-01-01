@@ -50,6 +50,13 @@ def measurements(serial):
 DRAIN_FIELDS = ["accelerator", "cpus", "cpu", "closures", "contended", "observed",
                 "close_tsc", "max_close_tsc", "try_close_busy", "admission_busy", "extensions"]
 
+LOCK_FIELDS = ["accelerator", "cpus", "group", "acquired", "queued", "try_busy", "wait_tsc",
+               "held_tsc", "max_wait", "max_hold"]
+# Preserve the historical positions of retired groups in mixed exports.
+LOCK_GROUPS = ["scheduler", "process", "vm", "region", "pool", "frames", "ready", "handles",
+               "route", "word", "timer", "control", "device", "directory"]
+PROCESS_GROUPS = [name for name in LOCK_GROUPS if name not in ("scheduler", "ready")]
+
 
 def drain_rows(prefix, cpus, acquired):
     _, current, payload = prefix.partition(b"XCSCOPE\0")
@@ -78,6 +85,44 @@ def drain_rows(prefix, cpus, acquired):
         rows.append(["kvm", cpus, cpu, *values])
     require(tickets == acquired > 0, "scheduler count mismatch")
     return rows
+
+
+def lock_report(binary, cpus, columns, rows):
+    groups = [row[2] for row in rows]
+    require(groups and columns == LOCK_FIELDS + ["under_" + name for name in groups],
+            "incomplete lock groups")
+    current = groups[0] == "process"
+    if current:
+        require(groups == PROCESS_GROUPS, "invalid process lock groups")
+    else:
+        # Ready and handles used the same column in different archive versions.
+        legacy = [name for name in LOCK_GROUPS if name not in ("process", "ready")]
+        ready = [*legacy[:legacy.index("handles")], "ready"]
+        require(groups in (legacy[:len(groups)], ready),
+                "invalid scheduler lock groups")
+    marker = b"XCLOCK2\0" if current else b"XCLOCKS\0"
+    prefix, found, payload = binary.partition(marker)
+    require(found and cpus > 0, "invalid lock report")
+    if current:
+        require(b"XCSCOPE\0" not in prefix and b"XCDRAIN\0" not in prefix,
+                "unexpected closure report")
+        require(len(payload) >= 8 and struct.unpack_from("<II", payload) == (cpus, len(groups)),
+                "lock profile dimensions mismatch")
+        payload = payload[8:]
+    record = struct.Struct(f"<{len(columns) - 3}Q")
+    require(len(payload) == len(groups) * record.size, "truncated lock report")
+    for row, counts in zip(rows, record.iter_unpack(payload)):
+        require(tuple(map(int, row[3:])) == counts, f"incorrect {row[2]} counts")
+        if current:
+            acquired, queued, _, wait, held, max_wait, max_hold, *under = counts
+            require(queued <= acquired and max_wait <= wait and max_hold <= held and
+                    (queued or not wait) and (acquired or not held) and max(under) <= acquired,
+                    f"inconsistent {row[2]} counts")
+    writers = int(rows[0][3])
+    if current:
+        require(writers, "missing process writer activity")
+        return []
+    return drain_rows(prefix, cpus, writers)
 
 
 def lifegroup_runs(serial, cpus, runs):
@@ -137,30 +182,26 @@ def verify(path, lane_records=None):
                 require(int(sample["awakened"]) <= int(sample["wakes"]), "invalid wake count")
                 row.append(sample["awakened"])
     else:
-        require(driver == "locks" and columns[2] == "group", "unknown driver")
-        groups = [key.removeprefix("under_") for key in columns if key.startswith("under_")]
-        require([row[2] for row in rows] == groups and groups, "incomplete lock groups")
+        require(driver == "locks" and columns[:3] == LOCK_FIELDS[:3], "unknown driver")
         binary = log.with_suffix(".log").read_bytes()
-        marker = b"XCLOCKS\0"
-        record = struct.Struct(f"<{len(columns) - 3}Q")
-        prefix, _, payload = binary.rpartition(marker)
-        require(len(payload) == len(groups) * record.size, "truncated lock report")
-        for row, counts in zip(rows, record.iter_unpack(payload)):
-            require(tuple(map(int, row[3:])) == counts, f"incorrect {row[2]} counts")
-        drains = drain_rows(prefix, int(cpus), int(rows[groups.index("scheduler")][3]))
+        drains = lock_report(binary, int(cpus), columns, rows)
     return round_id, workload, driver, cpus, columns, rows, drains
 
 
 def align_lock_groups(header, data, columns, rows):
-    """Keep absent nesting counters empty across an append-only group change."""
-    if len(header) < len(columns):
-        header, data, columns, rows = columns, rows, header, data
-    extra = header[len(columns):]
-    require(header[:len(columns)] == columns and all(k.startswith("under_") for k in extra),
-            "incompatible lock columns")
-    columns.extend(extra)
-    for row in rows:
-        row.extend([""] * len(extra))
+    """Join by name after native verification. A missing counter stays empty."""
+    base = [key for key in header if not key.startswith("under_")]
+    combined = ["under_" + group for group in LOCK_GROUPS
+                if "under_" + group in header or "under_" + group in columns]
+    for keys, records in ((header, data), (columns, rows)):
+        present = [key for key in combined if key in keys]
+        require(present and keys == base + present, "incompatible lock columns")
+        if present != combined:
+            # Existing rows already carry workload, variant and boot prefixes.
+            index = {key: i for i, key in enumerate(present, -len(present))}
+            for row in records:
+                row[-len(present):] = [row[index[k]] if k in index else "" for k in combined]
+            keys[:] = base + combined
 
 
 def summarize(variants, destination):

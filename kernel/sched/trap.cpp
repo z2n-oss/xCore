@@ -92,7 +92,7 @@ Resume page_fault(Cpu &local, arch::Frame &frame, u64 address) {
     SwitchLocks locks;
     locks.enter_vm(process, local);
     if (!process.space.fault(address, frame.error)) {
-        locks.tasks.acquire(scheduler_lock, Owner{process});
+        locks.tasks.acquire(Owner{process});
         process.stop(locks.tasks, -1, &frame, address);
     }
     return finish_call(local, frame, process, locks);
@@ -110,6 +110,7 @@ Resume ordered_trap(Cpu &local, arch::Frame &frame, u64 address) {
     } else if (vector == 255) {
         // Spurious APIC interrupts have no in-service bit to acknowledge.
     } else if (local.current) {
+        locks.tasks.acquire(Owner{*local.current->process});
         local.current->process->stop(locks.tasks, -1, &frame, address);
     } else {
         panic("unassigned kernel interrupt");

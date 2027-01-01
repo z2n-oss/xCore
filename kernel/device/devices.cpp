@@ -175,7 +175,7 @@ void interrupt(unsigned line, TaskGuard &state) {
     }
     if (!pending.gate)
         return;
-    state.cover(Owner{*pending.gate});
+    state.acquire(Owner{*pending.gate});
     {
         BlockingGuard guard(controller);
         if (lines[line].lease != pending)

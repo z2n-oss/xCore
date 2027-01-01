@@ -11,10 +11,17 @@ namespace kernel {
 // exclusive ownership of the name between writers. Readers need the cell's
 // separate publication protocol to borrow its replaceable payload.
 template <class Cell, class Backend> class Registry {
-    static constexpr unsigned width = 64;
+    // A group and its link must fit one metadata page. Use the largest
+    // power-of-two prefix of a vacancy word that leaves room for both.
+    static constexpr usize header =
+        align_up(sizeof(u64) + sizeof(void *) + sizeof(u32), alignof(Cell));
+    static constexpr unsigned slots = min(64, (page_size - header) / sizeof(Cell));
+    static constexpr unsigned width = 1u << (31 - __builtin_clz(slots));
+
+    static_assert(width >= 2);
 
     struct Group {
-        u64 vacant{~u64{}};
+        u64 vacant{~u64{} >> (64 - width)};
         Group *next{};
         u32 base{};
         Cell cells[width];

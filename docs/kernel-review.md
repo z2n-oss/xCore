@@ -1,5 +1,9 @@
 # Kernel review at `f85044d`
 
+> This review describes the system before C3. The [current coordination
+> protocol](adrs/0005-smp-transitions.md#coordination) and [measurements](benchmarks/coordination/ownership/README.md)
+> cover the replacement of the shared writer queue.
+
 xCore already gives each CPU control over the running thread and its
 ready queue. Its main scaling risk is the **one queue shared by all
 ordered writers**. Even writers working on disjoint processes wait for

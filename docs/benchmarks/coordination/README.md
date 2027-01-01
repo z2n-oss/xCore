@@ -1,5 +1,8 @@
 # Scheduling coordination
 
+The [ownership study](ownership/README.md) covers the removal of the common
+writer and the effect of contention, placement and progress on KVM.
+
 The [diagnostic review](../../plans/review.md#provisional-kvm-evidence)
 records the cost of removing two test counters and an open four-CPU
 snapshot regression.
@@ -81,7 +84,12 @@ This motivates separate experiments on service data movement.
 
 ## Host models of admission
 
-[Three layouts](../../../bench/admission/model.hpp) use the same
+These historical models use a fixed eight-CPU, 32-slot universe.
+For reproduction use `bench/admission` at `95a91b3` with that revision's
+build files. The [current contracts](../../../tests/host/quiescence.cpp)
+exercise the real process gates, including overlapping writers and reuse.
+
+The three layouts use the same
 sequentially consistent handshake. Readers publish their set and check
 closure. A writer closes each selected gate and drains the corresponding
 readers. A reader that discovers a peer must preserve its original
@@ -113,10 +121,9 @@ Neither scoped layout refused a reader of an unrelated pair. Separate
 rows keep unrelated writers from reading an active CPU's cache line.
 They also need more space and cost another publication for a pair.
 In the delayed case the other lanes dominate total throughput. Inspect
-the delayed lane separately. The [checks](../../../bench/admission/check.cpp)
-verify progress while one matching participant stays suspended. Try
-both representations on the real kernel with process lifetime protected
-before changing writer serialization.
+the delayed lane separately. The model checks progress while one
+matching participant stays suspended. See [the kernel trials](ownership/README.md)
+for process lifetime and writer serialization.
 
 ## Replaying older baselines
 

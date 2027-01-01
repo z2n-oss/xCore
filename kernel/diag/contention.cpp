@@ -11,31 +11,28 @@ namespace {
 struct alignas(64) Local {
     Metric metrics[groups]{};
     unsigned held[groups]{};
-    Drain drain{};
 };
 
 constinit arch::PerCpu<Local> cpus;
-constinit arch::PerCpu<Drain> rows;
 bool enabled;
 unsigned active_snapshots, snapshot_peak;
 
 u64 read(const u64 &field) {
-    return __atomic_load_n(&field, __ATOMIC_RELAXED);
+    return __atomic_load_n(&field, __ATOMIC_ACQUIRE);
 }
 
 void add(u64 &field, u64 value = 1) {
-    __atomic_store_n(&field, read(field) + value, __ATOMIC_RELAXED);
+    __atomic_store_n(&field, read(field) + value, __ATOMIC_RELEASE);
 }
 
 void maximum(u64 &field, u64 value) {
     if (value > read(field))
-        __atomic_store_n(&field, value, __ATOMIC_RELAXED);
+        __atomic_store_n(&field, value, __ATOMIC_RELEASE);
 }
 } // namespace
 
 void begin() {
     cpus.initialize(arch::cpu_count());
-    rows.initialize(arch::cpu_count());
     enabled = true;
 }
 
@@ -94,56 +91,28 @@ void Probe::released() {
     maximum(counter.longest_hold, elapsed);
 }
 
-void closed(u64 elapsed, unsigned observed, bool extending) {
-    if (!enabled)
-        return;
-    auto &row = cpus[arch::cpu()].drain;
-    add(row.closures);
-    if (extending)
-        add(row.extensions);
-    if (observed) {
-        add(row.contended);
-        add(row.observed, observed);
-    }
-    add(row.close_tsc, elapsed);
-    maximum(row.max_close_tsc, elapsed);
-}
-
-void admission_busy() {
-    if (enabled)
-        add(cpus[arch::cpu()].drain.admission_busy);
-}
-
 void dump() {
-    // Snapshot both reports before debug output extends the shutdown
-    // critical section. Peers may still record admission failures.
-    const DrainHeader header{.cpu_count = arch::cpu_count()};
-    for (unsigned i = 0; i < header.cpu_count; ++i) {
-        const auto &d = cpus[i].drain;
-        rows[i] = {read(d.closures),  read(d.contended),     read(d.observed),
-                   read(d.close_tsc), read(d.max_close_tsc), read(d.admission_busy),
-                   read(d.extensions)};
-    }
-    Report report;
+    // Peers keep running. Read monotone counters in reverse publication order.
+    // Observing a maximum includes its duration in the later total. Observing
+    // a duration or nested acquisition includes the corresponding acquisition.
+    Report report{.cpu_count = cpus.size()};
     for (const auto &cpu : cpus)
         for (unsigned i = 0; i < groups; ++i) {
             const auto &src = cpu.metrics[i];
             auto &out = report.metrics[i];
-            out.taken += read(src.taken);
-            out.queued += read(src.queued);
-            out.missed += read(src.missed);
-            out.wait_tsc += read(src.wait_tsc);
-            out.held_tsc += read(src.held_tsc);
-            out.longest_wait = max(out.longest_wait, read(src.longest_wait));
             out.longest_hold = max(out.longest_hold, read(src.longest_hold));
+            out.held_tsc += read(src.held_tsc);
             for (unsigned j = 0; j < groups; ++j)
                 out.under[j] += read(src.under[j]);
+            out.longest_wait = max(out.longest_wait, read(src.longest_wait));
+            out.wait_tsc += read(src.wait_tsc);
+            out.queued += read(src.queued);
+            out.taken += read(src.taken);
+            out.missed += read(src.missed);
         }
     log("xCore: snapshot peak=");
     hex(__atomic_load_n(&snapshot_peak, __ATOMIC_RELAXED));
     log("\n");
-    emit(&header, sizeof(header));
-    emit(rows.begin(), header.cpu_count * sizeof(Drain));
     emit(&report, sizeof(report));
 }
 } // namespace kernel::contention

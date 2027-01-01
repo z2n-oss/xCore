@@ -58,39 +58,41 @@ Result<Resume> try_word(const Operation &op, arch::Frame &frame, Cpu &local, Gua
                         const Word *resolved = nullptr) {
     auto &caller = *local.current;
     auto &process = *caller.process;
-    return participate(local, Owner{process}, [&](auto &participant) -> Result<Resume> {
-        if (local.changes.pending() || process.life != Life::running ||
-            (!resolved && local.active != &process.space.residents()))
-            return std::unexpected(Status::unsupported);
-        const auto word = resolved ? *resolved : local.word_cache.lookup(process, op.address);
-        if (!resolved && !word.pa)
-            return std::unexpected(Status::unsupported);
-        const auto key = word.bucket(process);
-        BucketGuard claim;
-        if (!claim.try_acquire(buckets[key].lock))
-            return std::unexpected(Status::busy);
-        const auto rc =
-            op.waiting()
-                ? op.wait(word, key, caller, [&] { save_wait(caller, frame); })
-                : buckets[key].wake(
-                      word, process, op.argument,
-                      [&](Owner peer) { return participant.extend(peer); },
-                      [&](Thread &peer) { resume_peer(peer, local, Assignment::additional); });
-        if (!rc && rc.error() == Status::busy)
-            return std::unexpected(participant.full() ? Status::unsupported : Status::busy);
-        (resolved ? local.word_resolved : local.word_cached).add();
-        if (rc && op.waiting()) {
-            // No old slot access after releasing the bucket. Only the ID
-            // can cross the brief poll to identify a live register file.
-            const u64 live_id = caller.id;
-            caller.assigned = false;
-            claim.reset();
-            memory.reset();
-            return after_block(local, Assignment::additional, Idle::poll, live_id);
-        }
-        frame.rax = encode(rc);
-        return Resume::resume_current(local, frame);
-    });
+    return participate(
+        local, InitialOwners::local(Owner{process}, local.id()),
+        [&](auto &participant) -> Result<Resume> {
+            if (local.changes.pending() || process.life != Life::running ||
+                (!resolved && local.active != &process.space.residents()))
+                return std::unexpected(Status::unsupported);
+            const auto word = resolved ? *resolved : local.word_cache.lookup(process, op.address);
+            if (!resolved && !word.pa)
+                return std::unexpected(Status::unsupported);
+            const auto key = word.bucket(process);
+            BucketGuard claim;
+            if (!claim.try_acquire(buckets[key].lock))
+                return std::unexpected(Status::busy);
+            const auto rc =
+                op.waiting()
+                    ? op.wait(word, key, caller, [&] { save_wait(caller, frame); })
+                    : buckets[key].wake(
+                          word, process, op.argument,
+                          [&](Owner peer) { return participant.extend(peer); },
+                          [&](Thread &peer) { resume_peer(peer, local, Assignment::additional); });
+            if (!rc && rc.error() == Status::busy)
+                return std::unexpected(participant.full() ? Status::unsupported : Status::busy);
+            (resolved ? local.word_resolved : local.word_cached).add();
+            if (rc && op.waiting()) {
+                // No old slot access after releasing the bucket. Only the ID
+                // can cross the brief poll to identify a live register file.
+                const u64 live_id = caller.id;
+                caller.assigned = false;
+                claim.reset();
+                memory.reset();
+                return after_block(local, Assignment::additional, Idle::poll, live_id);
+            }
+            frame.rax = encode(rc);
+            return Resume::resume_current(local, frame);
+        });
 }
 } // namespace
 
@@ -125,7 +127,7 @@ Resume handle_word(arch::Frame &frame, Cpu &local) {
 
     local.word_ordered.add();
     const Owner self{process};
-    locks.tasks.acquire(scheduler_lock, self);
+    locks.tasks.acquire(self);
     if (process.life != Life::running) {
         frame.rax = result(Status::cancelled);
         return finish_call(local, frame, process, locks);
@@ -137,9 +139,7 @@ Resume handle_word(arch::Frame &frame, Cpu &local) {
         frame.rax = encode(op.wait(*word, key, caller, [] {}));
     } else {
         const auto acquire_pair = [&](Owner peer) {
-            locks.tasks.reset();
-            locks.tasks.acquire(scheduler_lock, self);
-            locks.tasks.cover(peer);
+            locks.tasks.acquire(self, peer);
             return process.life == Life::running;
         };
         frame.rax = encode(bucket.wake_ordered(

@@ -25,14 +25,11 @@ constinit arch::PerCpu<HandleDelta> deltas;
 // operation on another CPU. Refusal leaves the table unchanged.
 class [[nodiscard]] LocalTable {
     Guard table_;
-    Admission::Participant admitted_;
+    Participation admitted_;
 
   public:
     LocalTable(Process &owner, TicketLock &lock)
-        : table_(lock), admitted_(scheduler_lock.domain, arch::cpu(), Owner{owner}) {
-        if (!admitted_)
-            contention::admission_busy();
-    }
+        : table_(lock), admitted_(InitialOwners::local(Owner{owner}, arch::cpu())) {}
 
     explicit operator bool() const { return bool(admitted_); }
 };
@@ -102,7 +99,7 @@ void Capability::clear(Process &owner, u32 index, RetiredRegions &retired) {
         return;
     const auto previous = kind;
     {
-        // Exclusive scheduling ownership prevents slot reuse until
+        // Exclusive process control prevents slot reuse until
         // release of any port or device state has completed.
         Guard table(owner.handles.bank(HandleTable::stripe(index)).lock);
         remove_locked(owner, index);
@@ -250,7 +247,7 @@ Status Process::try_close_memory(Handle handle) {
 
 Status Process::close(Handle handle) {
     RetiredRegions retired;
-    TaskGuard state(scheduler_lock, Owner{*this});
+    TaskGuard state(Owner{*this});
     if (life != Life::running)
         return Status::cancelled;
     if (devices.io_lease && devices.io_lease == handle) {
@@ -272,6 +269,9 @@ Status Process::close(Handle handle, RetiredRegions &retired, TaskGuard &state) 
         if (!cap->port->anonymous)
             return Status::busy;
         disconnect(*this, retired, state);
+        cap = lookup(handle, Object::port);
+        if (!cap)
+            return Status::denied;
     }
     cap->clear(*this, HandleTable::index(handle), retired);
     return Status::ok;
@@ -363,7 +363,7 @@ Result<Handle> Process::memory(usize pages) {
     }
     // Recheck apparent exhaustion at a single point in time. A remote
     // close could have freed a previously visited bank during the scan.
-    TaskGuard state(scheduler_lock, Owner{*this});
+    TaskGuard state(Owner{*this});
     if (life != Life::running)
         return std::unexpected(Status::cancelled);
     auto handle = handles.install(first, next);

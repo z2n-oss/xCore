@@ -23,8 +23,7 @@ bool immediate(arch::Frame &frame, const Thread &caller, EventWait wait) {
     return true;
 }
 
-Resume transfer(const Exchange &transaction, RouteClaims &claims, EventWait wait,
-                arch::Frame &frame, Cpu &local) {
+Resume transfer(const Exchange &transaction, EventWait wait, arch::Frame &frame, Cpu &local) {
     auto &current = *local.current;
     const bool block = transaction.action == EventAction::block;
     if (block) {
@@ -37,7 +36,6 @@ Resume transfer(const Exchange &transaction, RouteClaims &claims, EventWait wait
         assignment = resume_peer(*transaction.wake, local,
                                  block ? Assignment::replace_local : Assignment::additional);
     // No shared mailbox or blocked thread is touched below this point.
-    claims.reset();
     if (!block) {
         frame.rax = result(status_of(transaction.action));
         return Resume::resume_current(local, frame);
@@ -50,11 +48,10 @@ Result<Resume> try_handoff(PendingBatch &batch, arch::Frame &frame, Cpu &local) 
         local.admit();
         if (local.changes.pending())
             return std::unexpected(Status::unsupported);
-        RouteClaims claims(participant);
-        auto transaction = batch.try_route(claims);
+        auto transaction = batch.try_route(participant);
         if (!transaction)
             return std::unexpected(transaction.error());
-        return transfer(*transaction, claims, batch.wait, frame, local);
+        return transfer(*transaction, batch.wait, frame, local);
     });
 }
 

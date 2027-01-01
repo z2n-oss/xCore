@@ -118,7 +118,7 @@ template <class T> class Tasks {
         const auto result = storage_.create();
         require(bool(result));
         auto *task = *result;
-        auto *cell = lookup(task->id);
+        auto *cell = &storage_.publish(*task);
         if constexpr (thread)
             cell->owner.set(&owner_);
         else {
@@ -133,6 +133,7 @@ template <class T> class Tasks {
         require(task);
         if constexpr (thread)
             lookup(id)->owner.set(nullptr);
+        storage_.withdraw(*task);
         storage_.release(*task);
     }
 

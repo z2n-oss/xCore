@@ -36,8 +36,7 @@ struct Header {
     u32 count;
 };
 
-// Writers reserve disjoint slots. Publication is independent of the
-// scheduler lock, as VM operations can record on different CPUs at once.
+// VM operations on different CPUs reserve and publish disjoint slots.
 template <u32 Capacity> class Buffer {
     Record records_[Capacity]{};
     bool ready_[Capacity]{};

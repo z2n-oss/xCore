@@ -1,10 +1,16 @@
 #pragma once
-#include "lock.hpp"
 #include <xc/abi.hpp>
 #include <xc/result.hpp>
 #include <type_traits>
 
 namespace kernel {
+using namespace xc;
+
+namespace arch {
+struct Frame;
+}
+
+class TaskGuard;
 struct Thread;
 
 constexpr i64 result(Status status) {

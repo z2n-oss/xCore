@@ -25,7 +25,10 @@
 
 namespace kernel {
 constinit Thread threads[3]{};
-constinit TaskLock scheduler_lock;
+
+void task_wait() {
+    std::this_thread::yield();
+}
 
 void sched::cooperate(sched::Cpu &) {}
 
@@ -69,7 +72,7 @@ void require(bool condition, const char *why) {
 // using try_lock must not join the queue or skip the current ticket.
 template <class Lock> void tickets() {
     using namespace kernel;
-    Lock lock(contention::Group::scheduler, ~u32{} - 1);
+    Lock lock(contention::Group::process, ~u32{} - 1);
     lock.lock([] {});
     unsigned counter{};
     std::atomic<bool> issued{};
@@ -435,7 +438,7 @@ void parking() {
             LocalQueue<Node> ready;
             for (unsigned round = 0; round < rounds; ++round) {
                 // The ordinary scheduling path can now overlap a peer's
-                // final rescan even while holding scheduler state.
+                // final rescan even while holding a process gate.
                 if (cpu == control) {
                     phase.arrive_and_wait();
                     for (unsigned i = 0; i < owners; ++i)
@@ -752,12 +755,9 @@ void cpu_samples() {
 
 void bounded_admission() {
     using namespace kernel;
-    auto &domain = scheduler_lock.domain;
     ProcessGate gates[3];
     const Owner caller{gates[0]}, target{gates[1]}, closed{gates[2]};
-    const auto idle = [](bool) { require(false, "leaked participant"); };
-    domain.mark(closed);
-    domain.drain(idle);
+    TaskGuard delayed(closed);
     unsigned calls{};
     auto outcome = sched::participate(sched::Cpu::local(), caller, [&](auto &row) -> Result<> {
         require(row.contains(caller) && !row.contains(closed) && !row.contains(target) &&
@@ -773,9 +773,8 @@ void bounded_admission() {
         return {};
     });
     require(refused == std::unexpected(Status::busy) && calls == 2, "entered a closed owner");
-    domain.mark(all_owners);
-    domain.drain(idle);
-    domain.open();
+    TaskGuard drained;
+    drained.acquire(caller, target);
 }
 
 void ordered_bucket() {
@@ -869,9 +868,16 @@ void publication() {
             boundary.arrive_and_wait();
             admit();
             require(!posted.pending() && ready.count() == queue_items, "lost remote assignment");
-            while (auto *node = changes.take())
+            const auto batch = changes.count();
+            require(batch == 2, "uncoalesced or missing control request");
+            for (unsigned i = 0; i < batch; ++i) {
+                auto *node = changes.take();
                 require((node == &nodes[63] || node == &nodes[64]) && ready.erase(*node),
                         "change before admission");
+                if (!i)
+                    require(changes.post(*node), "racing repost after removal");
+            }
+            require(changes.count() == 1 && changes.take(), "new request extended the batch");
             require(!changes.pending() && ready.count() == queue_items - 2,
                     "missed coalesced change");
             for (unsigned n = 0; n < queue_items - 2; ++n) {
@@ -932,7 +938,6 @@ void reuse() {
 
 int main() {
     kernel::sched::Cpu::initialize();
-    kernel::scheduler_lock.domain.initialize(cpus);
     tickets<kernel::TicketLock>();
     tickets<kernel::BlockingLock>();
     queues();

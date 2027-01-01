@@ -45,21 +45,21 @@ struct TryTickets {
     constexpr explicit TryTickets(u32 first) : state(issue * first + first) {}
 
     Tickets::Turn take() {
-        const auto before = __atomic_fetch_add(&state, issue, __ATOMIC_ACQUIRE);
+        const auto before = __atomic_fetch_add(&state, issue, __ATOMIC_SEQ_CST);
         return {u32(before >> 32), u32(before)};
     }
 
     u32 owner() const { return u32(__atomic_load_n(&state, __ATOMIC_ACQUIRE)); }
 
     bool busy() const {
-        const auto snapshot = __atomic_load_n(&state, __ATOMIC_RELAXED);
+        const auto snapshot = __atomic_load_n(&state, __ATOMIC_SEQ_CST);
         return (snapshot >> 32) != u32(snapshot);
     }
 
     bool claim() {
         auto before = __atomic_load_n(&state, __ATOMIC_RELAXED);
         return (before >> 32) == u32(before) &&
-               __atomic_compare_exchange_n(&state, &before, before + issue, false, __ATOMIC_ACQUIRE,
+               __atomic_compare_exchange_n(&state, &before, before + issue, false, __ATOMIC_SEQ_CST,
                                            __ATOMIC_RELAXED);
     }
 
@@ -133,7 +133,7 @@ class ClaimLock {
     bool claim() {
         u32 free = 0;
         return !__atomic_load_n(&held_, __ATOMIC_RELAXED) &&
-               __atomic_compare_exchange_n(&held_, &free, 1, false, __ATOMIC_ACQUIRE,
+               __atomic_compare_exchange_n(&held_, &free, 1, false, __ATOMIC_SEQ_CST,
                                            __ATOMIC_RELAXED);
     }
 
@@ -151,6 +151,8 @@ class ClaimLock {
         probe_.acquired(0);
         return true;
     }
+
+    bool busy() const { return __atomic_load_n(&held_, __ATOMIC_SEQ_CST); }
 
     void unlock() {
         probe_.released();
@@ -215,5 +217,4 @@ template <class Lock> class [[nodiscard]] HeldLock {
 
 using BlockingGuard = HeldLock<BlockingLock>;
 using Guard = HeldLock<TicketLock>;
-using Claim = HeldLock<ClaimLock>;
 } // namespace kernel

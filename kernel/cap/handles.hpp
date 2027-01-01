@@ -177,7 +177,7 @@ class HandleTable {
     }
 
     // Delivery and withdrawal are mutually exclusive under the endpoint
-    // claim or scheduling ownership. Only delivery can make the slot
+    // claim or process control. Only delivery can make the slot
     // visible to a sibling that holds just its bank guard.
     Capability &reservation(Handle handle) {
         if (!valid(handle))

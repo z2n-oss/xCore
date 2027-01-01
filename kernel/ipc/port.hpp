@@ -35,11 +35,6 @@ struct Port {
     // and server identity before following its payload.
     ProcessGate *binding() const { return __atomic_load_n(&bound_, __ATOMIC_ACQUIRE); }
 
-    Process *bound() const {
-        auto *gate = binding();
-        return gate ? gate->object : nullptr;
-    }
-
     // Publication and unbinding share the bound server's exclusion.
     void publish(bool ready) { published_.set(ready ? binding() : nullptr); }
 

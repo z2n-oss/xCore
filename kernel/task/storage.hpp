@@ -4,7 +4,8 @@
 
 namespace kernel {
 // A stable cell remembers the generation even when its payload page
-// has been returned. Only the task writer creates and retires bindings.
+// has been returned. A draft owns an unpublished slot. Only the owner
+// gate may publish or withdraw its binding. Recycling can follow later.
 template <class T, class Cell> class TaskStorage {
     static_assert(sizeof(T) <= page_size && alignof(T) <= page_size);
     Registry<Cell, vm::Metadata> directory_;
@@ -22,15 +23,28 @@ template <class T, class Cell> class TaskStorage {
         auto &cell = **slot;
         auto *object = ::new (vm::direct(page.release())) T{};
         object->id = cell.name.value;
-        cell.object = object;
         return object;
+    }
+
+    Cell &publish(T &object) {
+        auto *cell = lookup(TaskId{object.id}.index());
+        if (!cell || cell->object || cell->name.value != object.id)
+            panic("invalid task publication");
+        cell->object = &object;
+        return *cell;
+    }
+
+    void withdraw(T &object) {
+        auto *cell = lookup(TaskId{object.id}.index());
+        if (!cell || cell->object != &object)
+            panic("invalid task withdrawal");
+        cell->object = nullptr;
     }
 
     void release(T &object) {
         auto *cell = lookup(TaskId{object.id}.index());
-        if (!cell || cell->object != &object || cell->name.value != object.id)
-            panic("invalid task binding");
-        cell->object = nullptr;
+        if (!cell || cell->object || cell->name.value != object.id)
+            panic("invalid task retirement");
         const auto pa = reinterpret_cast<u64>(&object) - boot::direct_base;
         object.~T();
         vm::release_metadata(pa);

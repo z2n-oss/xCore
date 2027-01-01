@@ -9,40 +9,23 @@ using namespace kernel::contention;
 using checks::require;
 
 Report read_report(std::string_view bytes, unsigned cpus) {
-    const auto start = bytes.find(std::string_view("XCSCOPE", 8));
-    require(start != bytes.npos, "missing closure report");
-    bytes.remove_prefix(start);
-    const auto read = [&](auto &record) {
-        require(bytes.size() >= sizeof(record), "truncated lock profile");
-        std::memcpy(&record, bytes.data(), sizeof(record));
-        bytes.remove_prefix(sizeof(record));
-    };
-
-    DrainHeader header;
-    read(header);
-    require(cpus && header.cpu_count == cpus && header.row_bytes == sizeof(Drain),
-            "invalid closure header");
-    using Count = unsigned __int128;
-    Count acquisitions = 0;
-    for (unsigned i = 0; i < cpus; ++i) {
-        Drain row{};
-        read(row);
-        require((!row.extensions || row.extensions < row.closures) &&
-                    row.contended <= row.closures && row.contended <= row.observed &&
-                    row.observed <= Count(row.contended) * (cpus - 1) &&
-                    row.max_close_tsc <= row.close_tsc &&
-                    row.close_tsc <= Count(row.max_close_tsc) * row.closures,
-                "inconsistent closure counts");
-        acquisitions += row.closures - row.extensions;
-    }
     Report report;
-    read(report);
-    require(!std::memcmp(report.signature, "XCLOCKS", 8) && bytes.empty(), "invalid lock report");
-    // Every granted ticket leads to one initial closure.
-    // The shutdown ticket is held during the dump, so its hold time
-    // is still open even though its closure is already accounted for.
-    require(acquisitions && acquisitions == report.metrics[unsigned(Group::scheduler)].taken,
-            "closure counts disagree with scheduler tickets");
+    require(bytes.size() >= sizeof(report), "truncated lock profile");
+    const auto payload = bytes.substr(bytes.size() - sizeof(report));
+    require(!std::memcmp(payload.data(), report.signature, sizeof(report.signature)),
+            "invalid lock report");
+    std::memcpy(&report, payload.data(), sizeof(report));
+    require(cpus && report.cpu_count == cpus && report.group_count == groups,
+            "invalid lock profile dimensions");
+    require(report.metrics[unsigned(Group::process)].taken, "missing process writer activity");
+    for (const auto &m : report.metrics) {
+        require(m.taken >= m.queued && m.wait_tsc >= m.longest_wait &&
+                    m.held_tsc >= m.longest_hold && (m.queued || !m.wait_tsc) &&
+                    (m.taken || !m.held_tsc),
+                "inconsistent lock records");
+        for (const auto count : m.under)
+            require(count <= m.taken, "inconsistent nested lock count");
+    }
     return report;
 }
 } // namespace
@@ -92,9 +75,8 @@ int main(int argc, char **argv) try {
         return 0;
     }
 
-    constexpr const char *names[] = {"scheduler", "vm",      "region", "pool",
-                                     "frames",    "handles", "route",  "word",
-                                     "timer",     "control", "device", "directory"};
+    constexpr const char *names[] = {"process", "vm",   "region", "pool",    "frames", "handles",
+                                     "route",   "word", "timer",  "control", "device", "directory"};
     static_assert(std::size(names) == groups);
     std::cout
         << "accelerator,cpus,group,acquired,queued,try_busy,wait_tsc,held_tsc,max_wait,max_hold";
@@ -103,8 +85,6 @@ int main(int argc, char **argv) try {
     std::cout << '\n';
     for (unsigned i = 0; i < groups; ++i) {
         const auto &m = report.metrics[i];
-        require(m.taken >= m.queued && m.wait_tsc >= m.longest_wait && m.held_tsc >= m.longest_hold,
-                "inconsistent lock records");
         std::cout << config.accelerator << ',' << config.cpus << ',' << names[i] << ',' << m.taken
                   << ',' << m.queued << ',' << m.missed << ',' << m.wait_tsc << ',' << m.held_tsc
                   << ',' << m.longest_wait << ',' << m.longest_hold;

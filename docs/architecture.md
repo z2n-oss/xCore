@@ -119,19 +119,29 @@ the TID and timer owner again before acting.
 
 [IPC entry](adrs/0006-async-rings.md) freezes the submitted prefix and
 wait policy once. Requests extend admission to the current port owner.
-Uniform replies use the origin thread in the token to resolve and cover
-both parties in one publication. For several peers, the caller can claim each
+Uniform replies use the origin thread in the token to identify the
+client. Both directions claim the server before the client. For several peers, the caller can claim each
 involved mailbox once. Both local and ordered delivery use the same
 frozen data and recheck authority before committing. A waiting peer
 receives the completed batch directly. A busy server drains accepted
 requests from its mailbox later.
 
-A stop, device lease change or persistent conflict takes the same
-global writer ticket, even for unrelated processes. The writer closes
-gates for the affected processes, scans every CPU and waits only for
-participating operations on those processes. Other clients can continue
-exchanging messages. See the [kernel review](kernel-review.md) for the
-original scope and cost of these operations.
+A [process gate](../kernel/task/identity.hpp) belongs to a stable directory
+cell. A CPU can use a handle bank or a word bucket while a sibling uses a
+different one. Delivery claims the endpoint. Stop, migration and join
+take exclusive control of the affected process. Operations on several
+processes reserve their gates together and check identities again.
+They never close admission to the machine or scan all CPUs.
+The [earlier review](kernel-review.md) explains why the common queue
+limited progress. [ADR-0005](adrs/0005-smp-transitions.md#coordination)
+gives the current lock order and the cost of conflicts.
+
+A stop or affinity change posts a control request to the CPU holding
+the assignment. That CPU coalesces duplicate requests and handles a
+bounded batch. The last departing CPU releases the address space.
+The supervisor learns about births and exits from embedded records.
+A busy supervisor can delay notification without delaying retirement
+of the address space.
 
 Statistics sample CPU-owned counters. The sampler reads all removals
 before additions so a cross-CPU completion cannot appear without its

@@ -19,6 +19,11 @@ struct Lifecycle {
     index::Links<Lifecycle> links{};
 };
 
+struct ProcessLinks {
+    WordWaits waits;
+    LocalReaders local;
+};
+
 struct Process {
     Life life{Life::constructing};
     ProcessGate *gate{};
@@ -28,10 +33,10 @@ struct Process {
     abi::TaskLimits limits;
     u32 thread_count, live_threads, child_count;
     index::List<Thread, &Thread::member_links> members;
-    vm::MetadataPool<WordWaits>::Item word_waits;
+    vm::SharedMetadataPool<ProcessLinks>::Item links;
     TicketLock vm_lock{contention::Group::vm};
     vm::Space space;
-    // A region edit requires scheduling ownership or local admission
+    // A region edit requires process control or local admission
     // plus its bank lock. Readers can pin an object with the lock alone.
     // The endpoint can publish an existing reservation with a release store.
     HandleTable handles;
@@ -44,6 +49,9 @@ struct Process {
     Lifecycle birth{this}, exit{this};
     u32 image;
     u32 departures; // Counted once on entry to Life::stopping.
+    // The directory (then the parent, if any) and supervisor exit FIFO
+    // each release one reference. A private draft never enters this protocol.
+    u32 references{2};
     // The cold exit record can share the padding after the final receive hint.
     [[no_unique_address]] Endpoint endpoint;
     abi::Event death;
@@ -80,9 +88,10 @@ inline Owner::Owner(const Process &process) : gate(process.gate) {}
 extern Process *supervisor;
 
 void bootstrap(const boot::Info &info);
-Process *find_process(u64 pid);
+Process *find_process(Process &caller, u64 pid, TaskGuard &state);
 bool take_lifecycle(abi::Event &event);
+void retry_lifecycle();
 [[nodiscard]] Result<u64> launch(Process *parent, const abi::Launch &spec, TaskGuard &state);
 [[nodiscard]] Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &state);
-i64 wait_process(Thread &caller, u64 pid);
+i64 wait_process(Thread &caller, u64 pid, TaskGuard &state);
 } // namespace kernel

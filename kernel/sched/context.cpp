@@ -56,7 +56,7 @@ void cooperate(Cpu &local) {
         auto *thread = local.current;
         if (!thread || action_ == Action::poll)
             panic("invalid deferred context switch");
-        // No scheduler lock is held while acquiring a VM lock.
+        // No process gate is held while acquiring a VM lock.
         Guard memory(thread->process->vm_lock);
         activate(*thread, local,
                  action_ == Action::switch_thread ? Registers::saved : Registers::live);

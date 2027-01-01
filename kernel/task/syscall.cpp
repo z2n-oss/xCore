@@ -46,7 +46,7 @@ i64 controlled(Process &p, TaskGuard &state, u64 handle, Rights required, u64 ad
     Spec request;
     if (!p.space.fetch(address, request))
         return result(Status::fault);
-    state.acquire(scheduler_lock, Owner{p});
+    state.acquire(Owner{p});
     if (p.life != Life::running)
         return result(Status::cancelled);
     if (!p.authorized(authority, required))
@@ -72,7 +72,7 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
     const auto a = frame.rdi, b = frame.rsi, c = frame.rdx;
 
     // The executing thread pins its process and owns the VM lock. Acquire
-    // scheduler state only for handles, other tasks, delivery or blocking.
+    // process control only for handles, other tasks, delivery or blocking.
     switch (call) {
     case Call::stats: {
         auto snapshot = collect_stats();
@@ -106,8 +106,8 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
         vm::RetiredAreas removed;
         auto status = call == Call::unmap ? p.space.unmap(a, b, false, &removed)
                                           : p.space.protect(a, b, Access(c), call == Call::seal);
-        if (status == Status::ok && (call == Call::unmap || !c) && p.word_waits->pending()) {
-            TaskGuard tasks(scheduler_lock, Owner{p});
+        if (status == Status::ok && (call == Call::unmap || !c) && p.links->waits.pending()) {
+            TaskGuard tasks(Owner{p});
             p.cancel_waits(a, b);
         }
         return result(status);
@@ -119,7 +119,7 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
         });
         if (status != Status::ok)
             return result(status);
-        state.acquire(scheduler_lock, Owner{p});
+        state.acquire(Owner{p});
         if (p.life != Life::running)
             return result(Status::cancelled);
         auto *other = find_thread(t, a);
@@ -135,7 +135,7 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
         Message message{};
         if (c && !p.space.fetch(c, message))
             return result(Status::fault);
-        state.acquire(scheduler_lock, Owner{p});
+        state.acquire(Owner{p});
         if (p.life != Life::running)
             return result(Status::cancelled);
         return result(respond(p, {a, b}, Status(frame.r10), message, state));
@@ -143,7 +143,7 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
     default:
         break;
     }
-    state.acquire(scheduler_lock, Owner{p});
+    state.acquire(Owner{p});
     if (p.life != Life::running)
         return result(Status::cancelled);
     switch (call) {
@@ -168,10 +168,19 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
         auto *cap = p.lookup(Handle{a}, Object::port);
         if (!cap || !has(cap->rights, Rights::bind) || cap->port->anonymous)
             return result(Status::denied);
-        const auto *server = cap->port->bound();
-        if (!server || server->id != b || server->life != Life::running)
+        auto *gate = cap->port->binding();
+        if (!gate)
             return result(Status::missing);
-        state.cover(Owner{*server});
+        state.acquire(Owner{p}, Owner{*gate});
+        if (p.life != Life::running)
+            return result(Status::cancelled);
+        cap = p.lookup(Handle{a}, Object::port);
+        if (!cap || !has(cap->rights, Rights::bind) || cap->port->anonymous)
+            return result(Status::denied);
+        auto *server = gate->object;
+        if (!server || server->id != b || server->life != Life::running ||
+            cap->port->binding() != gate || server->endpoint.listener != cap->port)
+            return result(Status::missing);
         cap->port->publish(c != 0);
         return 0;
     }
@@ -179,10 +188,13 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
     case Call::stop:
         if (!p.authorized(Handle{c}, Rights::manage))
             return result(Status::denied);
-        if (auto *other = find_process(a);
+        if (auto *other = find_process(p, a, state);
             other && other->life == Life::running && !other->supervisor) {
+            if (p.life != Life::running)
+                return result(Status::cancelled);
+            if (!p.authorized(Handle{c}, Rights::manage))
+                return result(Status::denied);
             if (call == Call::notify) {
-                state.cover(Owner{*other});
                 other->endpoint.notifications |= b;
                 pump(*other, state);
             } else
@@ -229,7 +241,7 @@ bool handle_control(Thread &t, arch::Frame &frame, TaskGuard &state) {
     auto &p = *t.process;
     const auto a = frame.rdi, b = frame.rsi;
     const auto route = [&](auto work) {
-        state.acquire(scheduler_lock, Owner{p});
+        state.acquire(Owner{p});
         frame.rax = p.life == Life::running ? work() : result(Status::cancelled);
         return true;
     };
@@ -285,7 +297,7 @@ bool handle_control(Thread &t, arch::Frame &frame, TaskGuard &state) {
             return 0;
         });
     case Call::wait_process:
-        return route([&] { return wait_process(t, a); });
+        return route([&] { return wait_process(t, a, state); });
     case Call::memory_size: {
         const Handle handle{a};
         Guard table(p.handles.lock(handle));

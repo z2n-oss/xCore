@@ -1,123 +1,154 @@
 #pragma once
-#include "arch/x86_64/platform.hpp"
 #include "owners.hpp"
-#include "sync.hpp"
 
 namespace kernel {
-class TaskLock {
-    friend class TaskGuard;
-    alignas(64) BlockingLock order_{contention::Group::scheduler};
-
-  public:
-    Admission domain;
-};
-
-extern TaskLock scheduler_lock;
 void task_wait();
 
-class [[nodiscard]] TaskGuard {
-    TaskLock *lock_{};
-    Owner initial_;
+// Only stable keys participate in reservation. No process payload may
+// be used until the entire transaction has excluded earlier readers.
+class [[nodiscard]] TaskGuard final : public Owners {
+    struct Plan {
+        ProcessGate *keys[capacity];
+        unsigned size{};
 
-    void drain(bool extending) {
-        const auto start = contention::Probe::timestamp();
-        unsigned observed = 0;
-        lock_->domain.drain([&](bool first) {
-            if constexpr (contention::profiling)
-                observed += first;
-            task_wait();
-            arch::relax();
-        });
-        contention::closed(contention::Probe::timestamp() - start, observed, extending);
+        void include(Owner owner) {
+            if (!owner.gate)
+                return;
+            unsigned i = size;
+            while (i && reinterpret_cast<usize>(keys[i - 1]) > reinterpret_cast<usize>(owner.gate))
+                --i;
+            if (i && keys[i - 1] == owner.gate)
+                return;
+            if (size == capacity)
+                panic("unbounded owner transaction");
+            for (unsigned j = size++; j > i; --j)
+                keys[j] = keys[j - 1];
+            keys[i] = owner.gate;
+        }
+    };
+
+    ProcessGate *reserve(const Plan &plan, ProcessGate *held = nullptr) {
+        for (unsigned i = 0; i < plan.size; ++i) {
+            auto *gate = plan.keys[i];
+            if (gate == held)
+                continue;
+            if (!gate->access.try_lock())
+                return gate;
+            keys_[size_++] = gate;
+        }
+        return nullptr;
     }
 
-    void enter(TaskLock &lock, Owner initial) {
-        if (lock_)
-            panic("task ticket already held");
-        lock.order_.lock(task_wait);
-        lock_ = &lock;
-        initial_ = initial;
+    void enqueue(ProcessGate &gate) {
+        gate.access.lock(task_wait);
+        keys_[size_++] = &gate;
+    }
+
+    void claim(const Plan &plan) {
+        reset();
+        if (auto *busy = reserve(plan)) {
+            // Join the busy queue alone. Waiting for the entire queue
+            // to empty could starve behind a continuous stream of writers.
+            reset();
+            enqueue(*busy);
+            if (reserve(plan, busy)) {
+                // Multiple contended owners. Stop speculating and reserve
+                // in strictly increasing order. No opposing cycle is possible.
+                reset();
+                for (unsigned i = 0; i < plan.size; ++i)
+                    enqueue(*plan.keys[i]);
+            }
+        }
+        // Only now wait for readers. Overlapping readers cannot replace
+        // each other once all the writer tickets are visible.
+        for (unsigned i = 0; i < size_; ++i)
+            keys_[i]->drain(task_wait);
     }
 
   public:
     TaskGuard() = default;
 
-    explicit TaskGuard(TaskLock &lock, Owner owner) { acquire(lock, owner); }
-
-    explicit TaskGuard(TaskLock &lock, AllOwners owners) { acquire(lock, owners); }
+    explicit TaskGuard(Owner owner) { acquire(owner); }
 
     TaskGuard(const TaskGuard &) = delete;
     TaskGuard &operator=(const TaskGuard &) = delete;
 
     ~TaskGuard() { reset(); }
 
-    explicit operator bool() const { return lock_ != nullptr; }
-
-    bool contains(Owner owner) const { return lock_ && lock_->domain.contains(owner); }
-
-    void cover(auto owner) {
-        if (!lock_)
-            panic("missing task ticket");
-        if (lock_->domain.mark(owner))
-            drain(true);
-    }
-
-    // The callback can only inspect links already protected by its
-    // original scope or a short claim. It must drop the claim before
-    // returning. Newly marked owners become usable after the drain.
-    template <class F> void gather(F scan) {
-        if (!lock_)
-            panic("missing task ticket");
-        bool changed = false;
-        scan([&](Owner owner) {
-            const bool added = lock_->domain.mark(owner);
-            changed |= added;
-            return !added;
-        });
-        if (changed)
-            drain(true);
-    }
-
-    void acquire(TaskLock &lock, Owner owner) {
-        if (lock_ == &lock)
-            return cover(owner);
-        enter(lock, owner);
-        if (lock.domain.mark(owner))
-            drain(false);
-        else
-            contention::closed(0, 0, false);
-    }
-
-    void acquire(TaskLock &lock, AllOwners owners) {
-        enter(lock, {});
-        lock.domain.mark(owners);
-        drain(false);
-    }
+    explicit operator bool() const { return size_ != 0; }
 
     void reset() {
-        if (lock_) {
-            lock_->domain.open();
-            lock_->order_.unlock();
-            lock_ = nullptr;
+        while (size_)
+            keys_[--size_]->access.unlock();
+    }
+
+    // A sender can defer notification instead of waiting for a busy receiver.
+    [[nodiscard]] bool try_acquire(Owner owner) {
+        if (size_ || !owner.gate || !owner.gate->try_lock())
+            return false;
+        keys_[size_++] = owner.gate;
+        return true;
+    }
+
+    void acquire(Owner owner) {
+        if (owner.gate && contains(owner)) {
+            for (unsigned i = 0; i < size_; ++i)
+                if (keys_[i] != owner.gate)
+                    keys_[i]->access.unlock();
+            keys_[0] = owner.gate;
+            size_ = 1;
+            return;
+        }
+        reset();
+        if (owner.gate) {
+            enqueue(*owner.gate);
+            owner.gate->drain(task_wait);
         }
     }
 
-    // Only the original caller and the object pinned across this
-    // suspension are needed on re-entry. Temporary peer claims expire.
+    // The caller must revalidate any borrowed references after this call.
+    void acquire(Owner owner, Owner peer) {
+        if (!peer.gate || owner == peer)
+            return acquire(owner);
+        if (!owner.gate)
+            return acquire(peer);
+        if (contains(owner) && contains(peer))
+            return;
+        if (size_ == 1 && keys_[0] == owner.gate && peer.gate->try_lock()) {
+            keys_[size_++] = peer.gate;
+            return;
+        }
+        Plan plan;
+        plan.include(owner);
+        plan.include(peer);
+        claim(plan);
+    }
+
+    // Reread links once after dropping the caller. A listener can rebind
+    // during the wait, and an old TID can point at an unrelated gate.
+    // Never chase further replacements. Validate each item at commit.
+    template <class F> void gather(Owner primary, F scan) {
+        acquire(primary);
+        const auto discover = [&] {
+            Plan plan;
+            plan.include(primary);
+            bool covered = true;
+            scan([&](Owner peer) {
+                plan.include(peer);
+                covered &= contains(peer);
+            });
+            if (!covered)
+                claim(plan);
+            return !covered;
+        };
+        if (discover())
+            discover();
+    }
+
     template <class F> decltype(auto) unlocked(Owner resume, F work) {
-        if (!lock_)
-            panic("cannot suspend an empty task guard");
-        auto &lock = *lock_;
-        const auto caller = initial_;
         reset();
-        ScopeExit restore{[&] {
-            enter(lock, caller);
-            lock.domain.mark(caller);
-            lock.domain.mark(resume);
-            drain(false);
-        }};
+        ScopeExit restore{[&] { acquire(resume); }};
         return work();
     }
 };
-
 } // namespace kernel

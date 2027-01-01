@@ -4,11 +4,13 @@
 #include "vm/metadata.hpp"
 #include <atomic>
 #include <barrier>
+#include <latch>
 #include <thread>
 
 namespace kernel {
 using namespace xc::abi;
 extern thread_local unsigned host_cpu;
+extern thread_local std::latch *on_wait;
 
 namespace {
 u32 routed;
@@ -25,7 +27,8 @@ Handle issued(Result<Handle> handle) {
 
 void drop(Process &owner, Handle handle, TaskGuard &state) {
     RetiredRegions retired;
-    check(owner.close(handle, retired, state) == Status::ok && !retired && !owner.lookup(handle),
+    check(state.contains(Owner{owner}) && owner.close(handle, retired, state) == Status::ok &&
+              !retired && !owner.lookup(handle),
           "device close did not retire its handle");
 }
 
@@ -35,7 +38,7 @@ void growth(const std::atomic<unsigned> &pages) {
     static_assert(total > 64 && total * 2 <= 65536);
     FixtureProcess owner{};
     owner.life = Life::running;
-    TaskGuard state(scheduler_lock, Owner{owner});
+    TaskGuard state(Owner{owner});
     check(owner.handles.prepare() == Status::ok, "device owner startup");
     Handle handles[total];
     Device *anchors[4];
@@ -76,7 +79,7 @@ void rollback(unsigned &budget, const std::atomic<unsigned> &pages) {
     {
         FixtureProcess owner{};
         owner.life = Life::running;
-        TaskGuard state(scheduler_lock, Owner{owner});
+        TaskGuard state(Owner{owner});
         check(owner.handles.prepare({.slots = 1}) == Status::ok, "limited owner startup");
         const auto before = pages.load();
         const auto blocker = issued(owner.authority());
@@ -103,7 +106,7 @@ void rollback(unsigned &budget, const std::atomic<unsigned> &pages) {
     }
     FixtureProcess owner{};
     owner.life = Life::running;
-    TaskGuard state(scheduler_lock, Owner{owner});
+    TaskGuard state(Owner{owner});
     check(owner.handles.prepare() == Status::ok, "table owner startup");
     Handle blockers[HandleTable::per_segment];
     for (auto &handle : blockers)
@@ -116,7 +119,10 @@ void rollback(unsigned &budget, const std::atomic<unsigned> &pages) {
         check(owner.claim(line) == std::unexpected(Status::no_memory) && !budget &&
                   owner.devices.idle() && pages.load() == before,
               "device survived failed handle growth");
+        state.reset();
         interrupt(line.first, state);
+        check(!state, "failed grant published an IRQ owner");
+        state.acquire(Owner{owner});
     }
     budget = ~0u;
     drop(owner, issued(owner.claim(line)), state);
@@ -127,8 +133,8 @@ void rollback(unsigned &budget, const std::atomic<unsigned> &pages) {
 void leases() {
     FixtureProcess owner{}, peer{};
     owner.life = peer.life = Life::running;
-    TaskGuard state(scheduler_lock, Owner{owner});
-    state.cover(Owner{peer});
+    TaskGuard state;
+    state.acquire(Owner{owner}, Owner{peer});
     check(owner.handles.prepare() == Status::ok && peer.handles.prepare() == Status::ok,
           "lease owner startup");
     constexpr Resource line{Object::interrupt, 0, 1}, alias{Object::interrupt, 2, 1};
@@ -144,19 +150,61 @@ void leases() {
     // Pins 95 and 31 are distinct even though they share their low five bits.
     drop(owner, issued(owner.claim({Object::interrupt, 1, 1})), state);
 
+    state.reset();
     interrupt(line.first, state);
     Event event{};
-    check(!routed && take_interrupt(peer, event) && event.kind == Kind::interrupt &&
-              event.correlation == lease.value && event.message.args[0] == line.first,
+    check(state.contains(Owner{peer}) && !routed && take_interrupt(peer, event) &&
+              event.kind == Kind::interrupt && event.correlation == lease.value &&
+              event.message.args[0] == line.first,
           "IRQ payload lost its lease");
     check(peer.use_device(lease, Object::interrupt, state) == Status::ok && routed == 1,
           "IRQ rearm");
+    state.reset();
     interrupt(line.first, state);
     drop(peer, lease, state);
+    state.reset();
     interrupt(line.first, state);
-    check(!take_interrupt(peer, event) && peer.devices.idle() && !routed,
+    check(!state && !take_interrupt(peer, event) && peer.devices.idle() && !routed,
           "IRQ survived the last handle");
+    state.acquire(Owner{owner});
     drop(owner, issued(owner.claim(alias)), state);
+}
+
+// Pause after the controller snapshot, then replace the lease while the
+// old CPU is waiting for the process. Both handles can have the same value.
+void delayed_irq() {
+    FixtureProcess old{}, next{};
+    old.life = next.life = Life::running;
+    old.id = TaskId{}.next(0);
+    next.id = TaskId{}.next(1);
+    constexpr Resource line{Object::interrupt, 4, 1};
+    TaskGuard owners;
+    owners.acquire(Owner{old}, Owner{next});
+    auto source = issued(old.claim(line));
+    Handle replacement;
+    check(next.inherit(old, {source, Rights::use, 0}, replacement) == Status::ok &&
+              old.use_device(source, line.kind, owners) == Status::ok,
+          "delayed IRQ setup");
+    std::latch sampled(1);
+    std::jthread pending([&] {
+        host_cpu = 1;
+        on_wait = &sampled;
+        TaskGuard state;
+        interrupt(line.first, state);
+        check(!on_wait, "IRQ skipped the owner gate");
+    });
+    sampled.wait();
+    drop(old, source, owners);
+    check(next.use_device(replacement, line.kind, owners) == Status::ok, "IRQ lease handoff");
+    owners.reset();
+    pending.join();
+    check(routed == (1u << line.first) && old.devices.idle() && !next.devices.interrupts,
+          "stale IRQ masked or notified the replacement");
+    interrupt(line.first, owners);
+    Event event{};
+    check(take_interrupt(next, event) && event.correlation == replacement.value && !routed,
+          "replacement missed its IRQ");
+    drop(next, replacement, owners);
 }
 
 void contenders() {
@@ -180,7 +228,7 @@ void contenders() {
             host_cpu = i + 1;
             // Each worker has exclusive ownership of its fixture. Only
             // the resource, lease and port are shared between workers.
-            TaskGuard state;
+            TaskGuard state(Owner{peers[i]});
             start.arrive_and_wait();
             overlap[i] = peers[i].claim({Object::io_ports, 63 + i, 2});
             start.arrive_and_wait();
@@ -198,23 +246,29 @@ void contenders() {
         auto &server = peers[bound[0] ? 0 : 1];
         check(bound[0] != bound[1] && listener.binding() == server.gate && !listener.destination(),
               "concurrent port binding");
-        listener.unbind(server);
+        {
+            TaskGuard state(Owner{server});
+            listener.unbind(server);
+        }
         const unsigned old = status[0] == Status::ok ? 0 : 1;
         const unsigned next = 1 - old;
         check(status[old] == Status::ok && status[next] == Status::busy, "contended device lease");
         if (range.kind == Object::interrupt) {
-            TaskGuard state(scheduler_lock, Owner{peers[old]});
+            TaskGuard state;
             interrupt(irq.first, state);
             check(peers[old].devices.interrupts, "missing IRQ before lease change");
         }
         check(peers[old].close(shared[old]) == Status::ok && peers[old].devices.idle(),
               "old device lease survived close");
-        TaskGuard state;
-        check(peers[next].use_device(shared[next], range.kind, state) == Status::ok &&
-                  !peers[next].devices.interrupts &&
-                  peers[next].close(shared[next]) == Status::ok && peers[next].devices.idle() &&
+        {
+            TaskGuard state(Owner{peers[next]});
+            check(peers[next].use_device(shared[next], range.kind, state) == Status::ok &&
+                      !peers[next].devices.interrupts,
+                  "device takeover");
+        }
+        check(peers[next].close(shared[next]) == Status::ok && peers[next].devices.idle() &&
                   !routed,
-              "device takeover or final release");
+              "device final release");
     }
 }
 } // namespace
@@ -241,6 +295,7 @@ void check_devices(unsigned &budget, const std::atomic<unsigned> &pages) {
     growth(pages);
     rollback(budget, pages);
     leases();
+    delayed_irq();
     contenders();
     check(pages.load() == before && count_handles() == handles, "device test leaked ownership");
 }

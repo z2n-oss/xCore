@@ -21,11 +21,13 @@ void Thread::detach() {
     const auto wait = phase.read();
     if (wait.reason == Phase::word) {
         word_bucket(wait.bucket).erase(*this);
-        process->word_waits->erase(wait.bucket, *this);
+        process->links->waits.erase(wait.bucket, *this);
     } else if (wait_queue) {
         wait_queue->erase(*this);
         wait_queue = nullptr;
     }
+    // The waiting parent's gate owns both links. The child must take
+    // that gate before it can orphan itself or wake the parent.
     if (waiting_for) {
         waiting_for->waiter = nullptr;
         waiting_for = nullptr;
@@ -47,7 +49,7 @@ void Thread::unblock(i64 value) {
 void Thread::block(Phase reason, u64 timeout, unsigned bucket) {
     if (reason == Phase::word) {
         word_bucket(bucket).push(*this);
-        process->word_waits->insert(bucket, *this);
+        process->links->waits.insert(bucket, *this);
     } else if (wait_queue)
         wait_queue->push(*this);
     const auto deadline = timeout == forever ? forever : expires_at(now(), timeout);

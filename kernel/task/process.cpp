@@ -17,10 +17,13 @@ using namespace xc::abi;
 Process *supervisor;
 
 namespace {
-constinit vm::MetadataPool<WordWaits>::LocalPool word_indexes;
+using Links = vm::SharedMetadataPool<ProcessLinks>;
 [[clang::no_destroy]] constinit TaskStorage<Process, ProcessGate> process_storage;
 [[clang::no_destroy]] constinit TaskStorage<Thread, ThreadCell> thread_storage;
-constinit index::List<Lifecycle> lifecycle;
+// Producers only post immutable records. The supervisor gate protects
+// the detached FIFO and the act of filling a waiting receive queue.
+constinit index::Inbox<Lifecycle> pending;
+constinit index::LocalQueue<Lifecycle> lifecycle;
 boot::Archive images;
 boot::Range volume;
 [[clang::no_destroy]] constinit vm::OwnedFrame clock_page;
@@ -50,17 +53,36 @@ bool publish(Process &process, Startup &start) {
     return true;
 }
 
-// The parent and the supervisor consume their records independently.
-// Release the payload only after both references have been withdrawn.
 void recycle(Process &p) {
-    if (p.parent || p.members.first || p.children.first || lifecycle.contains(p.birth) ||
-        lifecycle.contains(p.exit))
+    if (p.parent || p.members.first || p.children.first)
         panic("recycling a referenced process");
     process_storage.release(p);
 }
 
-// Only the ordered writer creates and publishes bindings. The draft
-// owns its payload across VM work and rolls back a partial address space.
+void release(Process &p) {
+    if (!__atomic_sub_fetch(&p.references, 1, __ATOMIC_ACQ_REL))
+        recycle(p);
+}
+
+// The binding belongs to the live process, then to a waiting parent.
+// Unpublish before dropping it. Supervisor delivery needs no child gate.
+void withdraw(Process &p) {
+    process_storage.withdraw(p);
+    release(p);
+}
+
+void announce(Lifecycle &record, TaskGuard &state) {
+    if (!pending.post(record))
+        panic("duplicate process event");
+    // The consumer can now recycle the subject. Never wait for it.
+    if (state.contains(Owner{*supervisor}))
+        pump(*supervisor, state);
+    else
+        retry_lifecycle();
+}
+
+// A draft owns its unpublished payload across VM work and rolls back
+// a partial address space. No lookup can observe the draft.
 class NewProcess {
     TaskGuard &state_;
     Result<Process *> slot_;
@@ -71,8 +93,8 @@ class NewProcess {
             return;
         auto &p = **slot_;
         p.gate = process_storage.lookup(TaskId{p.id}.index());
-        p.word_waits = word_indexes.take();
-        if (!p.word_waits) {
+        p.links = Links::take();
+        if (!p.links) {
             recycle(p);
             slot_ = std::unexpected(Status::no_memory);
         }
@@ -120,7 +142,7 @@ void start_thread(Thread *thread) {
     auto &p = *thread->process;
     thread->queue.cq->thread = {thread->id, 0, thread->affinity.word(0)};
     p.members.push(*thread);
-    thread_cell(TaskId{thread->id}.index())->owner.set(p.gate);
+    thread_storage.publish(*thread).owner.set(p.gate);
     ++p.thread_count;
     ++p.live_threads;
     sched::Cpu::local().threads.credit();
@@ -198,11 +220,13 @@ Result<u64> prepare(Process &p, Process *parent, const Launch &spec, TaskGuard &
     auto thread = build_thread(p, *entry, p.startup, state);
     if (!thread)
         return std::unexpected(thread.error());
-    state.cover(Owner{p});
+    state.acquire(Owner{p});
     (*thread)->affinity.allow_all(arch::cpu_count());
     p.life = Life::running;
     if (p.supervisor)
         supervisor = &p;
+    p.gate->local = &p.links->local;
+    process_storage.publish(p);
     sched::Cpu::local().processes.credit();
     // Publishing a runnable slot lets a remote CPU execute immediately.
     // Finish the process and bind the listener before posting its first slot.
@@ -218,8 +242,8 @@ void orphan(Process &parent, Process &child) {
     --parent.child_count;
     child.parent = nullptr;
     child.waiter = nullptr;
-    if (child.life == Life::zombie && !lifecycle.contains(child.exit))
-        recycle(child);
+    if (child.life == Life::zombie)
+        withdraw(child);
 }
 
 i64 collect(Process &parent, Process &child) {
@@ -235,10 +259,13 @@ ThreadCell *thread_cell(u32 slot) {
     return thread_storage.lookup(slot);
 }
 
-Process *find_process(u64 pid) {
+Process *find_process(Process &caller, u64 pid, TaskGuard &state) {
     auto *cell = process_storage.lookup(TaskId{pid}.index());
-    auto *p = cell ? cell->object : nullptr;
-    return p && p->life != Life::constructing && p->id == pid ? p : nullptr;
+    if (!cell)
+        return nullptr;
+    state.acquire(Owner{caller}, Owner{*cell});
+    auto *p = cell->object;
+    return p && p->id == pid ? p : nullptr;
 }
 
 Thread *find_thread(Thread &self, u64 id) {
@@ -251,13 +278,22 @@ Thread *find_thread(Thread &self, u64 id) {
     return t->id == id ? t : nullptr;
 }
 
+void retry_lifecycle() {
+    auto &local = sched::Cpu::local();
+    TaskGuard receiver;
+    local.retry_events = !receiver.try_acquire(Owner{*supervisor});
+    if (receiver)
+        pump(*supervisor, receiver);
+}
+
 bool take_lifecycle(Event &event) {
-    auto *record = lifecycle.first;
+    if (!lifecycle.count())
+        pending.drain(lifecycle);
+    auto *record = lifecycle.take();
     if (!record)
         return false;
-    // FIFO delivery preserves fork before exit even for a short-lived
-    // child and prevents repeated low-slot reuse from starving a peer.
-    lifecycle.erase(*record);
+    // FIFO delivery preserves fork before exit, even if both records
+    // arrived before the supervisor could run.
     auto &p = *record->subject;
     if (record == &p.birth) {
         event = {};
@@ -266,8 +302,7 @@ bool take_lifecycle(Event &event) {
         event.message.args[0] = p.image;
     } else {
         event = p.death;
-        if (!p.parent)
-            recycle(p);
+        release(p);
     }
     return true;
 }
@@ -277,7 +312,7 @@ void bootstrap(const boot::Info &info) {
     if (!clock_page)
         panic("cannot allocate clock page");
     const auto cpus = arch::cpu_count();
-    scheduler_lock.domain.initialize(cpus);
+    Links::initialize(cpus);
     Affinity::initialize(cpus);
     initialize_handles(cpus);
     initialize_ipc(cpus);
@@ -291,7 +326,7 @@ void bootstrap(const boot::Info &info) {
         panic("initial image missing");
     Launch spec{};
     spec.image = image;
-    TaskGuard state(scheduler_lock, Owner{});
+    TaskGuard state;
     if (!launch(nullptr, spec, state))
         panic("cannot launch initial task");
     log("xCore: initial task ");
@@ -408,6 +443,7 @@ Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
     });
     if (!cloned)
         return std::unexpected(Status::no_memory);
+    state.acquire(Owner{parent}, Owner{child});
     if (parent.life != Life::running)
         return std::unexpected(Status::cancelled);
     if (auto status = child.inherit_handles(parent); status != Status::ok)
@@ -419,23 +455,25 @@ Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
     t->fpu.save();
     t->frame = frame;
     t->frame.rax = 0;
-    state.cover(Owner{child});
     child.life = Life::running;
     child.parent = &parent;
     parent.children.push(child);
     ++parent.child_count;
-    lifecycle.push(child.birth);
+    child.gate->local = &child.links->local;
+    process_storage.publish(child);
+    announce(child.birth, state);
     sched::Cpu::local().processes.credit();
     sched::Cpu::local().forks.add();
     const auto id = child.id;
     start_thread(t.release());
     process.commit();
-    pump(*supervisor, state);
     return id;
 }
 
-i64 wait_process(Thread &caller, u64 pid) {
-    auto *child = find_process(pid);
+i64 wait_process(Thread &caller, u64 pid, TaskGuard &state) {
+    auto *child = find_process(*caller.process, pid, state);
+    if (caller.process->life != Life::running)
+        return result(Status::cancelled);
     if (!child || child->parent != caller.process)
         return result(Status::missing);
     if (child->life == Life::zombie)
@@ -449,7 +487,7 @@ i64 wait_process(Thread &caller, u64 pid) {
 }
 
 void Process::cancel_waits(u64 base, u64 bytes) {
-    word_waits->each([&](Thread &t) {
+    links->waits.each([&](Thread &t) {
         if (t.word_va >= base && t.word_va - base < bytes) {
             auto links = sched::lock_wait(t.phase.read());
             t.unblock(result(Status::cancelled));
@@ -464,6 +502,7 @@ void Thread::retire() {
     process->members.erase(*this);
     --process->thread_count;
     sched::Cpu::local().threads.debit();
+    thread_storage.withdraw(*this);
     thread_storage.release(*this);
 }
 
@@ -501,7 +540,7 @@ void end_thread(Thread &t, i32 status, TaskGuard &state) {
 }
 
 void Process::stop(TaskGuard &state, i32 code, const arch::Frame *fault, u64 address) {
-    state.cover(Owner{*this});
+    state.acquire(Owner{*this});
     if (life != Life::running)
         return;
     if (supervisor) {
@@ -555,9 +594,10 @@ void Process::reset(TaskGuard &state, RetiredRegions &retired) {
     });
     if (!devices.idle())
         panic("retiring a device owner");
-    if (word_waits && word_waits->pending())
+    if (links && links->waits.pending())
         panic("retiring a live word index");
-    word_waits.reset();
+    gate->local = nullptr;
+    links.reset();
     endpoint.reset();
 }
 
@@ -566,15 +606,23 @@ void Process::reclaim(TaskGuard &state) {
         panic("reclaim of active address space");
     // No assignment can enter this stopped root. A CPU may still be
     // polling for a return post after its last transfer. Revoke outside
-    // scheduler state before dropping the device lease or the page tree.
+    // process control before dropping the device lease or the page tree.
     if (space.residents().readers())
         state.unlocked(Owner{*this}, [&] { space.residents().revoke(); });
     RetiredRegions retired;
     disconnect(*this, retired, state);
     for (auto *t = members.first; t; t = t->member_links.next)
         abandon(*t, retired, state);
-    while (children.first)
-        orphan(*this, *children.first);
+    // A parent pins each child until this link is removed. Drop the
+    // previous pair before looking at another child. A concurrent exit
+    // can change the head while we wait, so always check the live link.
+    const Owner self{*this};
+    while (auto *child = children.first) {
+        state.acquire(self, Owner{*child});
+        if (children.first == child)
+            orphan(*this, *child);
+    }
+    state.acquire(self);
     // The last dispatch still refers to its outgoing thread. Keep all
     // slots reserved until the private page tree has been destroyed.
     reset(state, retired);
@@ -582,13 +630,20 @@ void Process::reclaim(TaskGuard &state) {
         thread->retire();
     if (thread_count)
         panic("incomplete thread retirement");
+    // The parent can orphan us while we wait. A link cannot be
+    // replaced after birth. The remaining pointer is covered by both
+    // gates, and only the parent gate touches the waiter's two links.
+    if (parent)
+        state.acquire(self, Owner{*parent});
     life = Life::zombie;
-    lifecycle.push(exit);
     sched::Cpu::local().processes.debit();
-    if (auto *joiner = waiter) {
-        state.cover(Owner{*joiner->process});
-        joiner->unblock(collect(*joiner->process, *this));
+    if (!parent) {
+        withdraw(*this);
+    } else if (auto *joiner = waiter) {
+        joiner->waiting_for = nullptr;
+        const auto value = collect(*parent, *this);
+        joiner->unblock(value);
     }
-    pump(*kernel::supervisor, state);
+    announce(exit, state);
 }
 } // namespace kernel

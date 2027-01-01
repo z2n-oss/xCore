@@ -18,7 +18,7 @@
 
 - Six IPC traces vary batch widths, CPU placement and destination sharing. The [acceptance study](docs/benchmarks/coordination/acceptance.md) includes client progress, fairness and per-lane tails.
 - `lifegroup` times concurrent creation and retirement in one process per CPU. `dispatch transfer` checks TLS and placement on every leg of a timed migration.
-- Scheduler diagnostics count additional process scopes covered by an ordered operation. Analysis tools can still read the original per-CPU drain report.
+- Lock diagnostics distinguish process, control queue, device and directory contention. Analysis tools still read the previous global admission reports.
 - `sysbench base` checks actual FS changes against unchanged pointers. `sysbench threadlife` and `sysbench thread_remote` measure creation, first user entry and join. `tls` isolates user access to the thread pointer and rings.
 - A [KVM baseline ledger](docs/benchmarks/baselines.md) compares each workload, topology and metric with both the prior stage and earlier best measurements.
 - The KVM scaling driver measures independent IPC beside thread creation and retirement. Lock profiles distinguish scheduler ticket wait from time spent closing admission.
@@ -94,6 +94,9 @@
 - Release capture, paired KVM launches and independent CSV verification for archived builds. Lock profiles also cover retirement, service traffic and pinned dispatch.
 
 ### Changed
+
+- The host suite now tests the production gate protocol directly. The fixed 32-slot admission models remain reproducible at `95a91b3`.
+- Each process now controls its own lifecycle, endpoint and local readers. The last assigned CPU reclaims the address space. Cross-CPU control posts and supervisor delivery no longer require a system-wide scheduler ticket. See [the protocol](docs/adrs/0005-smp-transitions.md#coordination).
 
 - Shared address wakes recheck the queue after switching owners. A busy bucket can accept multiple queued callers without a system-wide writer.
 
@@ -173,9 +176,9 @@
 - Sources and benchmark data are grouped by subsystem. Host models and QEMU drivers have separate test directories. xmake preserves kernel link order and boot program names independently of their paths.
 - Process, thread, endpoint, capability and device state have distinct internal interfaces. Process teardown checks for outstanding device leases, requests and waiters before slot reuse.
 - The scheduler separates CPU ownership, placement, clock events, address waits, IPC handoff, machine state and trap dispatch. Event waits share one rule for completion, backpressure and timeout.
-- Memory handles prefer a CPU-local bank within the existing process quota. Creation and close can proceed without taking the VM or scheduler lock.
+- Memory handles prefer a CPU-local bank within the existing process quota. Creation and close can proceed without taking the VM lock or exclusive process control.
 - Native `describe_handle` returns its metadata in registers. Rebuild the kernel and boot archive together. The C++ `inspect` interface is unchanged.
-- Asynchronous requests to one peer can transfer memory capabilities in batches without taking the scheduler lock. Each grant keeps its own rights, generation and lifetime. The native statistics record grew by one counter.
+- Asynchronous requests to one peer can transfer memory capabilities in batches under the endpoint claims. Each grant keeps its own rights, generation and lifetime. The native statistics record grew by one counter.
 
 ### Fixed
 

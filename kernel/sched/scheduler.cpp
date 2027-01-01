@@ -7,7 +7,6 @@
 
 namespace kernel {
 using namespace sched;
-alignas(64) constinit TaskLock scheduler_lock;
 
 namespace {
 unsigned idle_target(const Affinity &eligible) {
@@ -92,29 +91,34 @@ Resume rotate(arch::Frame *frame, Cpu &local) {
     return Resume::switch_to(*next);
 }
 
-// Process stop and affinity changes at the owner. The running thread
-// is handled separately since its live state can still be in registers.
+// A ready assignment pins its process. Only its CPU may remove it.
+// A racing repost is withdrawn under the gate before migration.
+bool retain(Thread &thread, Cpu &local, TaskGuard &state) {
+    auto &p = *thread.process;
+    state.acquire(Owner{p});
+    if (p.life == Life::running && thread.affinity.contains(local.id()))
+        return true;
+    if (!local.ready.erase(thread))
+        panic("control request without an assignment");
+    unassign(thread, p, local);
+    if (p.life == Life::running)
+        assign(thread, local);
+    else if (!p.departures)
+        p.reclaim(state);
+    return false;
+}
+
 void reconsider_ready(Cpu &local, TaskGuard &state) {
-    // Reaping a process may drop the writer ticket. Detach only the
-    // current request, then admit any posts published during that gap
-    // before interpreting the shared links as FIFO membership.
-    while (auto *thread = local.changes.take()) {
+    // Process at most the initial backlog. A new post sends its own
+    // notification. Recheck the selected assignment before dispatch.
+    for (auto left = local.changes.count(); left; --left) {
+        auto *thread = local.changes.take();
+        if (!thread)
+            break;
         if (thread == local.current)
             continue;
         local.admit();
-        auto &p = *thread->process;
-        // A ready thread pins its process. Control of other CPUs does
-        // not freeze posters, so protect this owner before moving it.
-        state.cover(Owner{p});
-        if (p.life == Life::running && thread->affinity.contains(local.id()))
-            continue;
-        if (!local.ready.erase(*thread))
-            panic("control request without an assignment");
-        unassign(*thread, p, local);
-        if (p.life == Life::running)
-            assign(*thread, local);
-        else if (!p.departures)
-            p.reclaim(state);
+        retain(*thread, local, state);
     }
 }
 
@@ -124,8 +128,7 @@ Resume dispatch(Thread &next, Cpu &local) {
     return Resume::switch_to(next);
 }
 
-// A writer ticket can coexist with unrelated remote posters. Even
-// ordered dispatch must mark idle before its last admission and check.
+// Mark idle before the final rescan so a racing post cannot miss a wake.
 bool park_empty(Cpu &local) {
     return local.parking.park([&] {
         local.admit();
@@ -218,12 +221,14 @@ Resume keep_current(Cpu &local, arch::Frame &frame, SwitchLocks &locks) {
 // if an exit has already detached the thread from the process table.
 Resume reschedule(Cpu &local, arch::Frame *frame, Process *p, SwitchLocks &locks,
                   Rotation rotation) {
-    auto &[memory, state] = locks;
+    auto &[state, memory] = locks;
     auto *current = local.current;
     // A slot stays assigned across temporary lock drops in the syscall.
     // Complete migration only after saving the live register file. Reap
-    // can drop scheduler state, so recheck the caller after each batch.
-    for (;;) {
+    // can drop the gate, so recheck the caller after processing control.
+    const auto reconsider_current = [&] {
+        if (current)
+            state.acquire(Owner{*p});
         if (current &&
             (!runnable(*current, *p, local) ||
              (rotation == Rotation::donate && idle_target(current->affinity) != Affinity::none))) {
@@ -247,19 +252,22 @@ Resume reschedule(Cpu &local, arch::Frame *frame, Process *p, SwitchLocks &locks
             // queue can now recycle it before the next iteration.
             current = nullptr;
         }
-        local.admit();
-        if (!current && !local.ready.count() && park_empty(local))
-            return parked(local);
-        if (!local.changes.pending())
-            break;
-        // Never retain an unassigned root or its guard while reaping
-        // another process, which can allow a slot to be recycled.
+    };
+    const auto release_context = [&] {
+        // An unrelated request can recycle an unassigned process. Do
+        // not carry its root, VM guard or borrowed pointer into that work.
         deactivate(local);
-        if (!current) {
-            memory.reset();
+        memory.reset();
+        state.reset();
+        if (!current)
             p = nullptr;
-        }
+    };
+    reconsider_current();
+    local.admit();
+    if (local.changes.pending()) {
+        release_context();
         reconsider_ready(local, state);
+        reconsider_current();
     }
 
     if (current) {
@@ -267,6 +275,18 @@ Resume reschedule(Cpu &local, arch::Frame *frame, Process *p, SwitchLocks &locks
             return keep_current(local, *frame, locks);
         save(*current, *frame);
         local.enqueue(*current);
+        local.current = current = nullptr;
+    }
+    for (;;) {
+        if (!local.ready.count() && park_empty(local))
+            return parked(local);
+        if (!local.changes.pending())
+            break;
+        // New requests cannot extend the old batch. Only an ineligible
+        // FIFO head can force another selection before returning to user.
+        release_context();
+        if (auto *head = local.ready.first(); head && retain(*head, local, state))
+            break;
     }
     auto &next = local.take_ready();
     const auto handoff = dispatch(next, local);
@@ -280,7 +300,7 @@ Resume reschedule(Cpu &local, arch::Frame *frame, Process *p, SwitchLocks &locks
     }
     if (local.active) {
         Guard destination;
-        // No blocking VM acquisition under scheduler state. A direct root
+        // No blocking VM acquisition under a process gate. A direct root
         // switch also retires the unassigned caller's final residency bit.
         if (destination.try_acquire(next.process->vm_lock)) {
             select_root(*next.process, local);
@@ -312,6 +332,8 @@ Resume ordered_idle(Cpu &local) {
 Resume sched::finish_call(Cpu &local, arch::Frame &frame, Process &process, SwitchLocks &locks) {
     // A private VM operation has no scheduling side effects. A stop or
     // remote affinity change sends an IPI to this pinned thread.
+    if (locks.tasks && !locks.tasks.contains(Owner{process}))
+        locks.tasks.acquire(Owner{process});
     if (!locks.tasks || (!local.changes.pending() && runnable(*local.current, process, local)))
         return keep_current(local, frame, locks);
     return reschedule(local, &frame, &process, locks, Rotation::keep);
@@ -348,7 +370,6 @@ Resume sched::end_slice(Cpu &local, arch::Frame &frame, SliceEnd cause) {
         return dispatch(local.take_ready(), local);
     }
     SwitchLocks locks;
-    locks.tasks.acquire(scheduler_lock, current ? Owner{*current->process} : Owner{});
     local.parking.activate();
     if (timer)
         expire(local, locks.tasks);
@@ -358,7 +379,6 @@ Resume sched::end_slice(Cpu &local, arch::Frame &frame, SliceEnd cause) {
 
 void sched::SwitchLocks::enter_interrupt(Cpu &local) {
     deactivate(local);
-    tasks.acquire(scheduler_lock, local.current ? Owner{*local.current->process} : Owner{});
     local.parking.activate();
 }
 

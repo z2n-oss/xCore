@@ -41,8 +41,7 @@ and public header in isolation with its freestanding Clang search paths.
 | `serial-contracts/uart` | UART service queue and interrupt behavior |
 | `ipc-contracts/ipc` | Ring credits, cancellation, mixed grants, stale slots, partial delivery, concurrent transfers, capability lifetime and reply tokens |
 | `local-contracts/local` | CPU-owned FIFO and concurrent remote posts |
-| `quiescence-contracts/quiescence` | Eight CPU slots, overlapping and disjoint process sets, extension refusal, reopening and release ordering |
-| `admission-bench/admission` | Concurrent publication, conflicting and disjoint writers, extension, reuse and fallback for three admission layouts |
+| `quiescence-contracts/quiescence` | Disjoint process progress, queued writers, overlapping local readers, opposing transactions, binding changes and bounded extension |
 | `shootdown-contracts/shootdown` | Translation invalidation, acknowledgment and departure |
 | `registry-contracts/registry` | Concurrent directory publication, identity reuse, generation exhaustion and allocation rollback |
 | `vacancies-bench/vacancies` | Vacancy selection and reuse in sparse and dense sets |

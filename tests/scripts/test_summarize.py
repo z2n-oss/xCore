@@ -1,7 +1,14 @@
+from contextlib import redirect_stdout
+import csv
+import hashlib
+import io
+from pathlib import Path
 import struct
+from tempfile import TemporaryDirectory
 import unittest
 
-from scripts.summarize import DRAIN_FIELDS, align_lock_groups, drain_rows, lifegroup_runs, measurements
+from scripts.summarize import (DRAIN_FIELDS, LOCK_FIELDS, PROCESS_GROUPS, align_lock_groups,
+                               drain_rows, lifegroup_runs, lock_report, measurements, summarize)
 
 
 def report(*rows, signature=b"XCDRAIN"):
@@ -40,6 +47,86 @@ class LockColumns(unittest.TestCase):
         for new in (["group", "under_vm", "under_scheduler"], ["group", "under_scheduler", "us"]):
             with self.assertRaises(ValueError):
                 align_lock_groups(["group", "under_scheduler"], [], new, [])
+
+
+class LockReport(unittest.TestCase):
+    @staticmethod
+    def profile(groups=PROCESS_GROUPS, first=None, prefix=b""):
+        width = len(groups)
+        current = groups[0] == "process"
+        columns = LOCK_FIELDS + ["under_" + group for group in groups]
+        binary = prefix + (struct.pack("<8sII", b"XCLOCK2", 2, width) if current else b"XCLOCKS\0")
+        rows = []
+        for i, group in enumerate(groups):
+            counts = [2, 1, 0, 20, 30, 20, 15, int(i > 0), *([0] * (width - 1))]
+            if not i and first:
+                counts[:len(first)] = first
+            binary += struct.pack(f"<{7 + width}Q", *counts)
+            rows.append(["kvm", "2", group, *map(str, counts)])
+        return binary, columns, rows
+
+    def test_current_boundaries(self):
+        binary, columns, rows = self.profile()
+        self.assertEqual(lock_report(binary, 2, columns, rows), [])
+        for bad in (binary[:12], binary[:-1], binary + b"x", b"XCLOCKS\0" + binary[16:],
+                    b"XCSCOPE\0" + binary, b"XCDRAIN\0" + binary,
+                    binary[:12] + struct.pack("<I", 9) + binary[16:]):
+            with self.subTest(size=len(bad)), self.assertRaises(ValueError):
+                lock_report(bad, 2, columns, rows)
+        with self.assertRaisesRegex(ValueError, "dimensions"):
+            lock_report(binary, 3, columns, rows)
+        rows[1][-1] = "1"
+        with self.assertRaisesRegex(ValueError, "incorrect vm"):
+            lock_report(binary, 2, columns, rows)
+
+    def test_concurrent_snapshot_bounds(self):
+        # An acquisition can still be in progress at shutdown.
+        binary, columns, rows = self.profile(first=[1, 1, 0, 0, 0, 0, 0])
+        self.assertEqual(lock_report(binary, 2, columns, rows), [])
+        for first in ([1, 2], [1, 0], [2, 1, 0, 19], [2, 1, 0, 20, 14],
+                      [2, 1, 0, 20, 30, 20, 15, 3], [0] * 7):
+            binary, columns, rows = self.profile(first=first)
+            with self.subTest(first=first), self.assertRaises(ValueError):
+                lock_report(binary, 2, columns, rows)
+
+    def test_mixed_archive_export(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            legacy = ["scheduler", *PROCESS_GROUPS[1:]]
+            scope = report((2, 1, 1, 60, 40, 5, 0), (0,) * 7, signature=b"XCSCOPE")
+            variants = []
+            for label, profile in (("before", self.profile(legacy, prefix=scope)),
+                                   ("after", self.profile()),
+                                   ("early", self.profile([*legacy[:5], "ready"]))):
+                binary, columns, rows = profile
+                directory = root / label
+                variants.append(directory)
+                checks = directory / "checks"
+                checks.mkdir(parents=True)
+                source = directory / "a-mixed-locks-2.csv"
+                with source.open("w", newline="") as stream:
+                    csv.writer(stream).writerows([columns, *rows])
+                (checks / "a-mixed-locks-2-kvm.log").write_bytes(binary)
+                (checks / "a-mixed-locks-2-kvm.serial.txt").write_text("Shutting down xCore\n")
+                digest = hashlib.sha256(source.read_bytes()).hexdigest()
+                (directory / "SHA256SUMS").write_text(f"{digest}  {source.name}\n")
+            for i, order in enumerate((variants, variants[::-1])):
+                output = root / str(i)
+                with redirect_stdout(io.StringIO()):
+                    summarize(order, output)
+                with (output / "locks.csv").open() as stream:
+                    records = list(csv.DictReader(stream))
+                vm = {row["variant"]: row for row in records if row["group"] == "vm"}
+                self.assertEqual(len(records), 2 * len(legacy) + 6)
+                for label, values in (("before", ["1", "", "", "0", "0"]),
+                                      ("after", ["", "1", "", "0", "0"]),
+                                      ("early", ["1", "", "0", "", ""])):
+                    self.assertEqual([vm[label]["under_" + key] for key in
+                                      ("scheduler", "process", "ready", "handles", "directory")],
+                                     values)
+                with (output / "drain.csv").open() as stream:
+                    self.assertEqual([row["variant"] for row in csv.DictReader(stream)],
+                                     ["before", "before"])
 
 
 class ClosureReport(unittest.TestCase):

@@ -34,8 +34,12 @@ Producers never dereference the head they observed. Only the destination
 CPU detaches a batch, completes its forward links in publication order
 and appends it to the FIFO. A thread reuses one pair of links for
 waiting, transfer and the runnable queue. Control requests have their
-own links. The ordered writer coalesces repeated requests and withdraws
-a pending change before an assignment can end.
+own links. A destination lock covers only posting, removal and withdrawal
+of these links. A post requires the assignment's process gate. The CPU
+pops before taking that gate and withdraws a racing repost before ending
+an assignment. It processes at most the initial backlog, then rechecks
+the selected thread if more requests arrived. Ineligible FIFO heads can
+still require further selection. No fixed trap time is promised.
 
 A sender publishes the thread before checking the idle
 flag in the destination CPU's cache line. A busy target needs no write.
@@ -86,7 +90,7 @@ restores that record on a real switch. No hardware read is required
 at save. See the [paired measurements](../benchmarks/coordination/thread.md).
 
 A stopping process
-drains any remaining pollers outside the scheduler lock before releasing
+drains any remaining pollers outside process control before releasing
 devices or page tables.
 A busy CPU can donate one eligible thread at the next timer tick.
 
@@ -124,7 +128,7 @@ increments the generation on reservation and retires an exhausted slot.
 Growing the directory never relocates an old gate. This costs permanent
 metadata proportional to the peak number of simultaneous bindings.
 
-Only the ordered writer reads a process from a PID. An IPC participant
+A PID lookup takes the gate of the selected cell. An IPC participant
 or timer may read a stable gate address before admission. It must hold
 coverage and validate the published binding again before reading the
 payload. A closing process removes the port binding and thread owners
@@ -132,8 +136,13 @@ before releasing their payloads. The [launch and inherited limits](../specs/runt
 are separate from allocation. The VM lock serializes creation with a
 policy reduction across temporary writer releases.
 
-The parent links only direct children. The supervisor consumes a FIFO
-of embedded birth and exit records. It can observe a very short-lived
+The parent links only direct children. Its gate protects both ends of a
+child-wait link. The child also needs its own gate to change its parent
+or publish a zombie. The supervisor consumes a FIFO of embedded birth
+and exit records. Producers post immutable records to its inbox. They
+try to notify the consumer without waiting. On conflict the posting CPU
+retries at a tick. A directory reference and an exit record reference
+keep the process alive until the last observer lets go. It can observe a very short-lived
 fork after the parent has already collected it. A zombie has no user
 mappings or thread payloads. It keeps its own record until the parent
 waits or departs and the supervisor has received the exit. Either
@@ -153,48 +162,49 @@ no write to a shared reference count on a block or wake.
 
 ### Coordination
 
-Process lifetime, migration, port and device changes and general delivery
-share a writer ticket. The ticket protects the registry and orders writers.
-Every caller queues. Use the [blocking ticket queue](../../kernel/sync.hpp)
-with separate issued and serving counters so the owner releases by
-store. Conditional acquisition is required by VM and handle transactions.
-The [writer comparison](../benchmarks/coordination/scopes.md#writer-queue-decision)
-records the trade-offs.
-Only the [gates of named owners](../../kernel/task/owners.hpp) exclude
-local work. A ticket alone covers no process. Exact statistics and the
-shutdown report explicitly close admission to everyone.
+Each permanent [process cell](../../kernel/task/identity.hpp) has its own
+writer queue and endpoint claim. Writers exclude other writers, endpoint
+operations and local operations on that binding. Independent processes
+can publish, stop and retire at the same time. The directory protects
+only reservation and return. A vacancy word transfers a slot. A directory
+lock covers growth and transitions of extended groups to or from full.
 
-A non-preemptible operation writes gate addresses into its CPU row and
-publishes the count. It then checks the global and individual gates.
-The writer marks every gate in the operation and checks the published
-counts. Sequential consistency orders a concurrent closure. A writer
-either observes the active prefix or a later publication, or the new
-reader sees the closure. Overwriting a key publishes the preceding
-operation's release. Even a writer reading an older count and a newer
-key sees the earlier work finish. The gate outlives both observations.
-A failed extension restores the old count. Drop all claims and leave
-admission before retrying. Participants cannot nest, sleep, allocate
-or wait for broader ownership. A timer edit can take a leaf lock whose
-holder never calls into any other subsystem.
+A CPU running a thread can use a striped reader count in the process
+payload. Its assignment pins the storage. Multiple CPUs may use the same
+stripe. A handle bank or word bucket still protects the actual edit.
+The endpoint claim can coexist with these local readers. The gate keeps
+that claim addressable even when the payload is absent. A reader publishes
+its count or claim before checking for a writer. A writer takes a ticket
+before checking for readers. Sequential consistency on these steps
+prevents both sides from seeing the other as absent. Release of a claim
+or decrement of a count publishes the completed work.
 
-The row holds a caller and one peer per submission. The ordered writer
-can cover an arbitrary number of owners. It links the gates it has
-closed and drains the CPU rows once per group of new gates. No process
-table scan or allocation is needed. Gather links only from a covered
-object or under its queue lock. Leave that lock before draining. Use
-the newly covered objects only after the drain. Reopen the linked
-gates when releasing the ticket. After a suspension cover the original
-caller and the owner pinned for the private work. Revalidate identities
-and reacquire any other peer needed after the suspension. Service
-translation requests while waiting for tickets or draining participants.
+[Control transactions](../../kernel/task/lock.hpp) need at most one caller
+and one peer per submission. Discover stable keys under caller protection.
+Try to reserve the set without waiting. On collision drop the prefix and
+join the busy FIFO alone. If a second owner is also busy, release the
+reservation and queue in increasing stable address order. In this last
+case an earlier participant can queue behind another participant.
+Ordered reservations prevent a cycle. No user of the payload may begin
+until the entire set is reserved and earlier readers have left. Readers
+never wait for a writer. Waiting CPUs service TLB requests. No unrelated
+gate participates in the transaction.
+
+A change of scope can invalidate every borrowed pointer. Reread links
+once after dropping the caller, then check coverage, generation and
+authority at the point of use. Reject a further replacement without
+chasing a stale token. Split larger teardowns into withdrawals. Keep a
+port unpublished but reserved until the old mailbox is empty. Drop all
+claims before private VM work. Reacquire only the owner protected across
+the suspension and revalidate other bindings on demand.
 
 Begin request admission with the caller. Resolve the port, extend to
 its destination and recheck the binding before accessing peer state.
 A uniform reply has a [token naming the origin thread](0006-async-rings.md).
-Read the published origin owner and admit both processes at once.
+Read the published origin owner and claim the server then the client.
 Recheck that the directory still selects a covered process.
 Neither direction needs a record of the previous client.
-Claim the two processes without blocking under their joint coverage.
+For a request a local reader protects lookup until both endpoints are claimed.
 A mixed prefix can extend this set once per distinct peer. Every
 extension and claim must succeed before the first delivery.
 Each claim covers the mailbox, the list of receivers,
@@ -206,7 +216,7 @@ by affinity, a service can stay with its client when there is no backlog.
 A failed attempt reuses the frozen ring
 prefix for general delivery. A [single limit](../benchmarks/coordination/simplification.md)
 bounds refusals and conflicting claims together. Service TLB requests
-between attempts. Persistent contention joins the ordered queue.
+between attempts. Persistent contention enters process control.
 
 A per-process VM lock protects address ranges, page-table edits and
 re-entry. A caller needing both locks takes the VM lock first. A thread
@@ -229,20 +239,20 @@ An unsigned slot and a positive generation name one process-wide capability.
 Keep the sign bit for hidden reservations, reject it on input and retire
 exhausted slots permanently. Fork copies live slots, generation history
 and vacancy maps into a private child while the parent is covered.
-A private slab pool under the ordered writer owns ports. The last handle
+A shared slab pool with per-CPU arenas owns ports. The last handle
 returns its slot even if the listener detached long ago.
 
 Allocate a region before taking a bank lock. Queue for one bank before
 trying local admission. If the owner is closed, drop the bank before joining
-the ordered queue. An admitted CPU never waits for another bank. A read
+the process queue. An admitted CPU never waits for another bank. A read
 can pin the object with just its bank lock. Mapping drops that lock before
 entering the address space. Removal hides the slot before releasing the
 reference. Reclaim the last reference outside both admission and the bank.
 An ordered writer can wait for one bank because a bank holder cannot wait
 for scheduling ownership or another CPU.
 
-Charge handle additions and removals to the executing CPU. Sum the unsigned
-deltas under exclusive ownership. Region lifetimes extend outside admission,
+Charge handle additions and removals to the executing CPU. Sample all
+removals before additions. The totals are exact after work settles. Region lifetimes extend outside admission,
 so charge both ends to the object's immutable slab owner. Each arena count
 stays nonnegative and their sum is exact at rest. See the
 [bank comparisons](../benchmarks/README.md#memory-handles-and-grants).
@@ -265,17 +275,15 @@ nonempty buckets. A range cancellation checks only that process's active
 word waits. A wake can empty its bucket independently of other buckets.
 Teardown covers the owner, then takes the bucket before editing any links.
 A hash collision can link nodes from unrelated processes even when the word
-is private. A participant tries the bucket once. The ticket holder is the
-only blocking contender and can keep subsequent attempts out until it
-acquires the bucket.
+is private. A participant tries the bucket once. Multiple writers can
+queue for the same bucket. Never wait for a process while holding it.
 
-Before waking a shared prefix, collect the owners of all its matching
-nodes under the bucket. A local participant can extend its row in place.
-A writer that needs more owners drops the bucket before draining their
-rows and rescans on return. Each retry adds at least one owner. Neither
-path can publish half a prefix and then ask to retry the operation.
-A remote wake can recycle a slot immediately. Read the following link
-before publishing each thread.
+A local shared wake covers the matching prefix before publishing a single
+wake. On overflow, control retains the caller's VM guard, drops the bucket
+and acquires the caller and one target. It rechecks the head under the
+bucket. The initial queue length bounds both the wake count and the number
+of handoffs. A remote wake can recycle a slot immediately. Read the next
+link before publishing each thread.
 
 Each CPU can remember four readable page translations. Cache only a
 positive lookup completed under the VM guard. Check the process ID,
