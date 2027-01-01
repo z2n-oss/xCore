@@ -95,6 +95,7 @@
 
 ### Changed
 
+- A newly runnable local peer gets a FIFO turn on syscall return. Local rotation and a blocking handoff share a direct address-space switch. Dense directory pages hold 63 stable process gates in the ordinary kernel, reducing memory retained after a high population.
 - A queued process writer now stops late claim attempts before they can delay its progress. An invalid lifetime measurement reports which CPU missed the overlap window and whether it started late.
 
 - The host suite now tests the production gate protocol directly. The fixed 32-slot admission models remain reproducible at `95a91b3`.

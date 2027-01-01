@@ -207,3 +207,182 @@ Using reader lanes for a remote word wake (`wordpins`, also tested in
 requires another lifetime path and did not give a consistent benefit
 for relay latency. Keep the existing pair protocol. Check the two-CPU
 relay time and the four-CPU grant rate again in the final series.
+
+## Space left after a peak
+
+One cache-aligned process gate takes 64 bytes in the release build.
+The original vacancy word indexed a power-of-two prefix. With a header
+in the same page, 32 gates fit that rule and 31 more fit the page. The
+diagnostic build had the same problem at 16 and 31 entries. There is
+no need for a power-of-two count of cells inside a segment. The radix
+tree indexes whole segments and the claim operation indexes one word.
+
+Repeat the [host growth procedure](../capacity/README.md#after-a-peak)
+on host CPU 10, with eight rotations per row. [Growth results](growth.csv)
+use the median of run means and the median of run p99s for batches,
+both in ns per operation. Exclude payloads and live reader lanes when
+counting retained directory pages. A directory always includes the
+stable ID, binding and exclusion state.
+
+| Layout | Pages at peak 65,664 | Lookup after shrinking to 24 | Resolve live ID | Replace |
+| --- | ---: | ---: | ---: | ---: |
+| `scope`, 32 cells | 2,058 | 1.062 | 1.305 | 95.847 |
+| `packed`, 63 cells | 1,047 | 1.391 | 1.766 | 94.094 |
+| `prefix`, explicit first segment branch | 1,047 | 0.938 | 1.789 | 93.516 |
+| `stride`, skip unbacked IDs | 1,047 | 1.031 | 2.039 | 93.731 |
+
+The first-segment branch and unused names both helped raw lookup.
+Neither shortened the full payload check. Keep dense indexing and a
+single lookup rule. The cost of constant-divisor arithmetic is visible
+in this microbenchmark. It saves 1,011 permanent pages at this peak.
+The thread layout is unchanged. Growth still needs one directory
+lock. Recycling a direct slot touches only its own vacancy word.
+
+### Guest check
+
+The `density` series tested all four layouts against `p0` over 255
+boots. At four and eight CPUs, lifetime rate for `packed` rose 40.6%
+and 136.1%. At two it fell 0.7%. Shared-service latency needs a
+separate check. In the 216-boot `confirm` series at four CPUs, pooled
+IPC p99 rose from 39,040 to about 143,000 ticks while total contention
+time fell 0.6%. The 32-cell version also lost p99 in all four pairs.
+Echo plus tmpfs elapsed time for `packed` rose 1.2 / 3.4 / 3.8%.
+Neither the echo nor the file operation looks up a PID in its hot loop.
+Both carry a handle, follow a published gate and look up the replying
+thread. Division in the process directory cannot explain the timing
+difference on those paths.
+
+### Checking address placement
+
+The `placement` series moves only the process translation unit's text
+to the end of the kernel in `tailplain` and `tailpack`. It also boots
+both normal controls. The [machine code hashes](placement.csv) cover
+the final ELF text at each entry and length. With the normal link the
+directory change moved eight scheduling, IPC and word functions by
+64 bytes. With the alternate link the same eight functions have
+identical addresses and bytes. Process reclamation still differs.
+
+In 192 boots, normal packing raised service time by 2.6 / 2.0 / 2.5%
+against `scope`. With matched addresses the changes were −1.1 / +0.1 /
++0.4%. Four-CPU cross-channel rate changed from a 10.1% loss to a 0.5%
+loss. Four-CPU relay time still rose 16.7% in the second comparison
+and the competing IPC tail varied in both directions. The data show
+sensitivity to layout. They do not identify a cache set or explain
+every timing mode. Keep the normal linker script.
+
+## Which thread waits?
+
+A good pooled percentile can hide the longest pauses. The diagnostic
+package `649ca107` retains each client's batch samples until all threads
+have joined. Before sorting the complete array it records the maximum
+and percentiles within each client. In the service test it takes a
+timestamp on the client CPU before the first batch and after the last.
+Printing and sorting occur outside the measured loops. The first
+diagnostic used the same labels as the normal service totals. The
+driver rejected it. No observation from that build is in the tables.
+
+[Client intervals](lanes.csv) give medians over nine runs per boot.
+`lane_max` is the slowest single request batch in a run. `lane_p99`
+is the largest of the client p99s. The two client totals are the
+smallest and largest sum of batch times, with their ratio in `skew`.
+Switch and IPC counts are the median differences between the last two
+statistics calls over the nine runs. They include reporting overhead.
+Compare only within a series. The unchanged timing drivers accepted
+96 boots each in `timing` and `signal`.
+
+In `timing`, four-CPU `p0` recorded a typical pooled p99 of 46,507
+ticks but a maximum of 2.42M. `packed` had a higher pooled p99 of
+73,774 and a lower maximum of 1.96M. At eight CPUs both exceeded
+6.7M for a single batch. Once a continuously busy service wakes a
+local client it can still consume more requests from elsewhere. That
+client may wait almost the entire interval, then finish a series of
+short batches. In an eight-CPU run, one long pause among 1,024
+samples barely affects the pooled p99.
+
+In `signal`, `reverse` drops the promoted caller's endpoint before
+the destination. A competing sender sees the destination as available
+only after the caller is free. Four-CPU worst client p99 changed from
+404,557 to 409,988. Reordering those releases does not solve the delay.
+
+The `turn` diagnostic rotates on a local wake during direct IPC if
+the original caller remains runnable. It holds no endpoint claims
+at rotation. Four-CPU maximum fell from 1,580,197 to 60,457, worst
+client p99 fell to 45,408 and skew fell from 1.21 to 1.01. Switches
+rose from 6,114 to 6,418. At eight CPUs maximum fell from 6,232,913
+to 88,143, with 11,401 switches against 11,224. These results motivate
+a scheduling experiment. A decision embedded in a single IPC path
+would leave different wake rules for equivalent submissions.
+
+### Trigger and dispatch
+
+`arrival` has 378 accepted boots. One additional eight-CPU `packed`
+lifetime run lacked overlap. CPU 5 first ran after the fastest finish.
+Its first join took 14,194 ticks and its own interval was 2,295,194.
+Keep the rejection and replace the entire boot. The retry used the same
+image, driver and placement. In the separate lock profiles reversing
+claim release changed failed route attempts in shared contention from
+9,790 / 19,700 / 10,769 to 8,557 / 22,907 / 7,502. It does not remove
+the conflict. There were no such failures for Echo plus tmpfs.
+
+`ipcturn` moves the experiment to the common IPC return. `arrivals`
+applies it to all syscalls. A local increase in ready work and a return
+to the original trap frame together authorize one FIFO rotation. A
+blocked or switched caller cannot trigger another turn. There is no
+per-task credit, service classifier, elapsed-time threshold or extra
+notification. Posted work that the owner has not admitted can still
+wait for an interrupt or another trap.
+
+The 375-boot `rootturn` series isolates the existing direct root
+transition. `shared` uses it for ordinary FIFO rotation as well as
+blocking handoff. `unified` also uses the syscall decision. The switch
+attempts the destination VM only after selecting its pinned thread.
+Failure leaves the old root before a blocking acquire. This uses one
+routine for same-root, direct and deferred restoration. It does not
+put IPC admission into the scheduler.
+
+### Small calls
+
+The [two-CPU syscall comparison](calls.csv) has four alternating boots
+per image, each with a warmup and nine measured runs. Each run times
+1,024 individual calls and a separate 4,096-call loop. Report the
+median of percentiles and of mean loop cost in guest ticks. Use the
+original guest from `before` through `guarded` and the revised one
+from `p0` through `unified`. The driver applies the system test's
+normal return and measurement checks.
+
+Against `packed`, the unified return decision costs two median ticks
+on self and poll. Empty enter stays at 190. Empty wake already rose
+from 304 at `before` to 316 at `leaves` and 344 at `split`. Both
+`shared` and `unified` measured 340. Word buckets now support more
+than one blocking writer, and readers update the process stripe on
+entry and release. The series bounds where the cost appeared. It does
+not give a cycle attribution to individual instructions. Preserve
+the [wait study](../../../plans/placement-and-waits.md) as the next
+place to test work avoided when no address is registered.
+
+### Decision before independent validation
+
+The 96 `verifyturn` boots compare `p0`, `packed`, `arrivals` and
+`unified` on the same diagnostic guest. At four CPUs the maximum batch
+duration in a typical run fell from 2.56M to 45,246 ticks against
+`p0`. At eight CPUs it fell from 6.85M to 89,406. Skew fell from
+1.24 to 1.01 and from 1.11 to 1.01 respectively. Eight-CPU pooled
+p99 rose from 67,674 to 75,819. Two-CPU pooled p99 rose from 14,887
+to 25,574. A new ready client is no longer left until a service
+voluntarily blocks, but switching earlier can interrupt useful work.
+
+Compared with `arrivals`, the direct switch in `unified` reduced the
+slowest client interval at eight CPUs from 8.95M to 8.18M ticks.
+With two it fell from 1.98M to 1.69M. Four-CPU intervals were within
+one percent. Select the common syscall decision and direct transition.
+It needs no flag or control-specific scheduling branch. The decision
+is local to observed queue growth and does not guarantee a global
+fairness bound. Preserve the cost of more frequent turns on short
+requests in the ordinary comparison.
+
+The 25 screening and diagnostic series in [trials.csv](trials.csv)
+and [profiles.csv](profiles.csv) cover 4,236 accepted boots in total.
+The separate syscall checks used 36 more. Freeze `unified` at release
+kernel `34e1ff571055`, diagnostic kernel `e2847be7d8b5` and guest
+`e0383340efb2`. Preserve the previous and historical controls before
+running the independently specified input.

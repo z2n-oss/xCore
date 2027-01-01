@@ -28,6 +28,17 @@ one frame or live ID and an action. Resuming live registers after eviction
 requires the root and I/O map. Switching threads also restores the FPU
 and FS base. An idle CPU has no current assignment.
 
+On return from a syscall, compare the local FIFO length with its
+length at entry. If it grew and the continuation still targets the
+original trap frame, offer a FIFO turn after dropping all guards.
+A blocked or replaced caller has already made a scheduling decision.
+A saved frame points into its pinned thread. Only the uninterrupted
+call returns to the trap stack. Check the continuation kind before
+inspecting the frame so a poll ID cannot masquerade as a frame.
+Use the same root transition after local rotation and after blocking.
+This rule does not poll remote inboxes on register-only calls. Delayed
+posts still rely on admission, interrupts or a later scheduling point.
+
 A sender transfers its assignment through a [single-consumer inbox](../../kernel/index/local.hpp).
 A successful compare and exchange links the fully initialized thread.
 Producers never dereference the head they observed. Only the destination
@@ -127,6 +138,9 @@ radix digits. Vacancy groups link only non-full segments. A writer
 increments the generation on reservation and retires an exhausted slot.
 Growing the directory never relocates an old gate. This costs permanent
 metadata proportional to the peak number of simultaneous bindings.
+A segment uses as many cells as fit beside its vacancy word and link.
+The radix tree indexes whole segments. The final vacancy mask excludes
+unrepresentable names, including the reserved zero in the low word.
 
 A PID lookup takes the gate of the selected cell. An IPC participant
 or timer may read a stable gate address before admission. It must hold

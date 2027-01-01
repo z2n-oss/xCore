@@ -60,6 +60,10 @@ class [[nodiscard]] Resume {
     // A protected early activation has already loaded this assignment.
     Resume activated() const { return ready(*frame_); }
 
+    bool continues(const arch::Frame &frame) const {
+        return (action_ == Action::ready || action_ == Action::reenter) && frame_ == &frame;
+    }
+
     bool polling() const { return action_ == Action::poll; }
 
     u64 live_id() const { return polling() ? live_id_ : 0; }

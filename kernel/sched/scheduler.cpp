@@ -72,6 +72,20 @@ void unassign(Thread &thread, Process &process, Cpu &local) {
     local.depart();
 }
 
+Resume resume_selected(Thread &next, Cpu &local) {
+    Guard destination;
+    if (local.active == &next.process->space.residents()) {
+        restore_thread(next);
+        return Resume::ready(next.frame);
+    }
+    if (destination.try_acquire(next.process->vm_lock)) {
+        activate(next, local, Registers::saved);
+        return Resume::ready(next.frame);
+    }
+    deactivate(local);
+    return Resume::switch_to(next);
+}
+
 // A local rotation changes neither ownership nor the runnable set.
 // No shared lock, remote counter, or CR3 write is needed for siblings.
 Resume rotate(arch::Frame *frame, Cpu &local) {
@@ -83,12 +97,7 @@ Resume rotate(arch::Frame *frame, Cpu &local) {
     local.enqueue(old);
     local.current = next;
     local.switches.add();
-    if (next->process == old.process && local.active) {
-        restore_thread(*next);
-        return Resume::ready(next->frame);
-    }
-    deactivate(local);
-    return Resume::switch_to(*next);
+    return resume_selected(*next, local);
 }
 
 // A ready assignment pins its process. Only its CPU may remove it.
@@ -187,17 +196,7 @@ Resume sched::after_block(Cpu &local, Assignment assignment, Idle idle, u64 live
     auto *next = local.dispatch_after_wait();
     if (!next)
         return Resume::poll();
-    Guard destination;
-    if (local.active == &next->process->space.residents()) {
-        restore_thread(*next);
-        return Resume::ready(next->frame);
-    }
-    if (destination.try_acquire(next->process->vm_lock)) {
-        activate(*next, local, Registers::saved);
-        return Resume::ready(next->frame);
-    }
-    deactivate(local);
-    return Resume::switch_to(*next);
+    return resume_selected(*next, local);
 }
 
 namespace {

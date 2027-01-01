@@ -357,6 +357,13 @@ costs and the original fixed buckets as controls.
 
 ## Verification for coding agents
 
+- C3 selection. The [screening series](../benchmarks/coordination/ownership/README.md#decision-before-independent-validation)
+  covers 4,236 accepted boots and 36 separate syscall probes. Retain
+  dense gates, a FIFO turn on new local work at syscall return and
+  the shared direct root switch. Registry, local, quiescence and IPC
+  passed ASan, UBSan, leak checks and TSan. Freeze the selected kernel
+  and archive before examining the separate C3 workload.
+
 - C3 reader progress. A closed gate now rejects late readers before
   publication. One RAII pin protects a local handle operation. The IPC
   path drops its endpoint claims by scope exit before dispatch. Host

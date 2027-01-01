@@ -155,8 +155,14 @@ Resume transition(Cpu &local, arch::Frame &frame) {
         return end_slice(local, frame, SliceEnd::timer);
     }
     if (local.current) {
-        if (vector == arch::syscall_vector && frame.rip < vm::user_end && frame.rsp < vm::user_end)
-            return system_call(local, frame);
+        if (vector == arch::syscall_vector && frame.rip < vm::user_end &&
+            frame.rsp < vm::user_end) {
+            const auto before = local.ready.count();
+            auto outcome = system_call(local, frame);
+            if (local.ready.count() > before && outcome.continues(frame))
+                return end_slice(local, frame, SliceEnd::yield);
+            return outcome;
+        }
         if (vector == 14)
             return page_fault(local, frame, address);
     }

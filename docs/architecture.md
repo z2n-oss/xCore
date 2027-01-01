@@ -110,7 +110,10 @@ the same CPU. The [timer](../kernel/sched/timer.cpp) and [address wait](../kerne
 code share the same runnable-slot publication step.
 
 Each CPU owns a ready queue, a deadline heap and a current thread.
-Runnable siblings can alternate without taking a shared lock. To move
+Runnable siblings can alternate without taking a shared lock. If a
+syscall grows this CPU's ready queue and would resume the same caller,
+the next waiting thread gets a turn. A busy service can therefore
+wake a local client without making it wait for the next timer. To move
 a thread, the owner saves its registers and posts the thread to the
 other CPU. A busy CPU can share work with an idle peer when affinity
 permits. A timed wait puts a node into the local heap. A reply from
