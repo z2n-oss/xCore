@@ -6,18 +6,18 @@ Use an ADR to explain a choice that affects future work, such as a public interf
 
 | Decision | First release | Superseded by |
 | --- | --- | --- |
-| [ADR-0001 — Boot x86-64 through UEFI on headless QEMU](0001-boot-platform.md) | Unreleased | |
-| [ADR-0002 — Isolate services behind asynchronous capabilities](0002-user-services.md) | Unreleased | |
-| [ADR-0003 — Keep tmpfs data alive for one boot](0003-tmpfs-lifetime.md) | Unreleased | |
-| [ADR-0004 — Separate boot adapters from the kernel with XCBP](0004-boot-protocol.md) | Unreleased | |
-| [ADR-0005 — Separate address-space work from scheduling](0005-smp-transitions.md) | Unreleased | |
-| [ADR-0006 — Give each thread a pair of message rings](0006-async-rings.md) | Unreleased | |
-| [ADR-0007 — Resolve memory through address-space intervals](0007-memory.md) | Unreleased | |
-| [ADR-0008 — Split executable loading and native dynamic linking](0008-linking.md) | Unreleased | |
-| [ADR-0009 — Delegate device ranges and interrupts with capabilities](0009-device-authority.md) | Unreleased | |
-| [ADR-0010 — Drive user services from a boot manifest and events](0010-supervision.md) | Unreleased | |
-| [ADR-0011 — Keep performance changes simple and general](0011-simplicity.md) | Unreleased | |
-| [ADR-0012 — Keep recovery resources independent of the service manager](0012-root-recovery.md) | Unreleased | |
+| [ADR-0001 — Boot x86-64 through UEFI on headless QEMU](0001-boot-platform.md) | 0.1.0 | |
+| [ADR-0002 — Isolate services behind asynchronous capabilities](0002-user-services.md) | 0.1.0 | |
+| [ADR-0003 — Keep tmpfs data alive for one boot](0003-tmpfs-lifetime.md) | 0.1.0 | |
+| [ADR-0004 — Separate boot adapters from the kernel with XCBP](0004-boot-protocol.md) | 0.1.0 | |
+| [ADR-0005 — Separate address-space work from scheduling](0005-smp-transitions.md) | 0.1.0 | |
+| [ADR-0006 — Give each thread a pair of message rings](0006-async-rings.md) | 0.1.0 | |
+| [ADR-0007 — Resolve memory through address-space intervals](0007-memory.md) | 0.1.0 | |
+| [ADR-0008 — Split executable loading and native dynamic linking](0008-linking.md) | 0.1.0 | |
+| [ADR-0009 — Delegate device ranges and interrupts with capabilities](0009-device-authority.md) | 0.1.0 | |
+| [ADR-0010 — Drive user services from a boot manifest and events](0010-supervision.md) | 0.1.0 | |
+| [ADR-0011 — Keep performance changes simple and general](0011-simplicity.md) | 0.1.0 | |
+| [ADR-0012 — Keep recovery resources independent of the service manager](0012-root-recovery.md) | 0.1.0 | |
 
 ## Recording a decision
 

@@ -4,6 +4,8 @@
 
 **A C++26 microkernel operating system for x86-64**
 
+[0.1.0 release notes](CHANGELOG.md#010---2027-01-02) · [Apache 2.0](LICENSE)
+
 [First boot](docs/guide.md) · [Architecture](docs/architecture.md) · [Tests and results](docs/verification.md) · [Documentation](docs/README.md)
 
 </div>
@@ -20,6 +22,7 @@ OVMF. The [setup guide](docs/guide.md) includes the Arch Linux package names
 and the firmware override.
 
 ```sh
+xmake f -m release
 xmake
 xmake run image
 ```
@@ -32,15 +35,21 @@ standalone EFI application.
 
 ```text
 xcore> write /tmp/note hello
+xcore> crash manager
+manager disconnected, replacement ready
 xcore> crash tmpfs
 tmpfs disconnected, replacement ready
 xcore> cat /tmp/note
 hello
 ```
 
-The file lives in RAM for one boot. Use `svc status tmpfs` to inspect the
-restart and `ps` to see the replacement process. Try `dynamic` to run a
-program with shared libraries and `smp stress` to exercise the scheduler. Type `shutdown` to exit QEMU.
+Try `ps` before and after each crash. Replacing the manager leaves the
+shell, drivers, applications and file service running. Replacing tmpfs
+preserves acknowledged writes until reboot. Run `svc status tmpfs` to
+inspect its restart history.
+
+Use `dynamic` to run a program with shared libraries and `smp stress`
+to exercise the scheduler. Type `shutdown` to exit QEMU.
 
 ## Explore the design
 
@@ -49,7 +58,8 @@ program with shared libraries and `smp stress` to exercise the scheduler. Type `
 | [Microkernel](kernel/) | Per-process address spaces, demand paging, copy-on-write fork and preemptive SMP scheduling |
 | [IPC](include/xc/events.hpp) | Per-thread submission and completion rings with capability checks and one-shot replies |
 | [User services](docs/specs/services.md) | Manifest, readiness, recovery, one-shot jobs and periodic tasks |
-| [Native runtime](docs/specs/runtime.md) | C++ objects, threads, TLS, static PIE and a user-space ELF interpreter |
+| [Native runtime](docs/specs/runtime.md) | Threads, TLS, scoped coroutines, static PIE and a user-space ELF interpreter |
+| [Process construction](docs/plans/construction.md) | A static root, user-space ELF loading and an atomic launch transaction |
 | [Boot protocol](docs/specs/boot.md) | Two UEFI image formats and one versioned kernel handoff |
 
 ## Check a change
@@ -66,8 +76,9 @@ for individual checks and performance measurements.
 ## Project status
 
 xCore is in early development. The native ABI can change. The current target
-is QEMU q35 with UEFI. KVM checks cover 2 through 8 virtual CPUs and
-[boundary cases at 9 and 65](docs/verification.md). Persistent storage, networking,
+is QEMU q35 with UEFI. KVM tests include 2, 4 and 8 virtual CPUs and
+[boundary cases at 9 and 65](docs/verification.md). The [release comparison](docs/benchmarks/coordination/integration/README.md#release-comparison)
+records remaining throughput and latency costs. Persistent storage, networking,
 graphics, POSIX compatibility and physical hardware support are future work.
 The [libc plan](docs/plans/libc.md) describes the next runtime milestones.
 

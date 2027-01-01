@@ -1,9 +1,9 @@
 # Test and architecture review
 
-This maintenance pass starts at `0a7a89f`. The implementation baseline,
-kernel and user separation, C1, C2 and P0.1 through P0.5 have landed.
-[P0.6](capacity.md) remains open. This review does not select a directory
-or wake candidate or close any historical performance regression.
+This review records the state at `0a7a89f`, between P0.5 and P0.6.
+See the subsequent [capacity work](capacity.md) for the selection
+and the [integration study](../benchmarks/coordination/integration/README.md)
+for the first release's remaining performance costs.
 
 ## Scope and order
 
@@ -166,9 +166,9 @@ from the local checkpoint.
 The [review at `f85044d`](../kernel-review.md) separates writer
 serialization from participant drain. It identifies the shared endpoint,
 device delivery and deadline clock as remaining coupling points.
-The [retirement criteria](concurrency.md#writer-retirement-criteria)
-apply after P0.6. No further timing runs or changes to dispatch policy
-were made during this audit.
+The [C3 review criteria](concurrency.md#review-and-acceptance)
+and [ownership study](../benchmarks/coordination/ownership/README.md#removing-the-common-writer)
+record how the shared writer was subsequently retired.
 
 ## Agent handoff
 

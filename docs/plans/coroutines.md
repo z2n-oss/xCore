@@ -82,8 +82,9 @@ allocation per message.
 
 ## Agent handoff
 
-C8 follows the kernel coordination and user heap checkpoints. Prototype the
-language and lifecycle contracts independently of production guest changes.
+C8 follows the kernel coordination and user heap checkpoints. The
+[results](#integration-checkpoint-for-coding-agents) describe the selection
+and its scope.
 
 ### First implementation contract
 

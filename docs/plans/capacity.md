@@ -215,12 +215,14 @@ capture is `development/20270101T130602Z/p06/screen2/direct` under
 if the capture has moved into an archive. The wake inputs have now
 been used. The [C3 validation workload](../benchmarks/coordination/ownership/README.md#concurrent-siblings-in-one-address-space) is now a regression input.
 
-- `work-capacity-user/tmpfs/NOTES.md` describes paged tmpfs growth and
-  service manifest experiments. The proposed `xc::populate(void *, usize)`
-  returning `Status` in `xc/syscall.hpp` is still missing. It must be
-  possible to report `no_memory` before writing and handle a committed
-  prefix. Preserve the VM emergency reserve for new shared pages even
-  for a system service. Existing pages must remain remappable.
+The [initial tmpfs format](../adrs/0003-tmpfs-lifetime.md) bounds one
+RAM tree to 64 slots with two 4 KiB banks per file. This is a limit
+of the file service in 0.1.0. The archived `work-capacity-user/tmpfs/NOTES.md`
+describes a possible larger format. Before growing the backing store,
+provide a way to report `no_memory` before publication and handle a
+partially populated range. Preserve the VM emergency reserve for new
+shared pages even for a system service. Existing pages must remain
+remappable.
 
 The fixed-slot C3 trials in [the lifetime record](../benchmarks/coordination/lifetime.md)
 are evidence for ordering and costs. Their fixed-size slot pool and

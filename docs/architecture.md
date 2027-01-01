@@ -5,7 +5,7 @@ path crosses most of the system.
 
 1. The serial driver receives an interrupt event. It reads the UART and
    replies to the shell's outstanding input request.
-2. The shell posts two requests. It asks the supervisor to launch a
+2. The shell posts two requests. It asks the service manager to launch a
    foreground application and the serial driver to watch for Ctrl+C.
    Its control capabilities authorize both operations.
 3. The manager finds `hello` in the boot archive, selects its grants
@@ -21,7 +21,7 @@ path crosses most of the system.
    and prints a new prompt.
 
 If Ctrl+C arrives first, the [foreground loop](../user/shell/foreground.hpp)
-asks the supervisor to interrupt that job. The supervisor checks both the
+asks the manager to interrupt that job. The manager checks both the
 shell identity and job number, so a delayed interrupt cannot reach the
 next job. The driver buffers ordinary characters for the next prompt.
 The console can run with echo and tmpfs stopped. Use `svc` to see
@@ -255,6 +255,6 @@ directories. A writable file holds up to 4096 bytes.
 
 The manager can crash without stopping healthy services. Losing init or
 taking a fatal kernel exception stops the system. Tolerating arbitrary
-checkpoint corruption, restoring
-files across power loss, and running existing POSIX binaries are outside the
+checkpoint corruption, restoring files across power loss and running
+existing POSIX binaries are outside the
 current [scope](specs/xcore.md).

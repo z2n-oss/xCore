@@ -45,4 +45,4 @@ and detached pages need no class lock. There is no worker-exit drain.
 The [fork boundary](../specs/runtime.md) covers list consistency in both
 copies. The volume test compares warm counts after remote return, the VM
 test releases allocations from an exited worker and the fork test runs
-with a sibling using multiple size classes. Continue with [C8](coroutines.md).
+with a sibling using multiple size classes. The [C8 task scope](coroutines.md) uses bounded frame storage.

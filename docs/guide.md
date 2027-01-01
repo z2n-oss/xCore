@@ -81,11 +81,16 @@ for manual startup options.
 
 ```text
 xcore> cat /boot/welcome.txt
+Welcome to xCore by Z2N Open Source.
+Run 'hello world' to start a native program.
+Files under /boot come from the image. Files in /tmp live for this boot.
+See /boot/NOTICE and /boot/LICENSE for attribution and license terms.
 xcore> mkdir /tmp/demo
 xcore> cd /tmp/demo
 xcore> write log first
 xcore> append log -second
 xcore> ls
+log  12 bytes
 xcore> cat log
 first-second
 xcore> crash tmpfs

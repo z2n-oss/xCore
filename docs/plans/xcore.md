@@ -11,8 +11,8 @@ and verify it with C++26, assembly, Clang/LLVM, xmake and headless QEMU.
 ## First release integration
 
 The [system specification](../specs/xcore.md) defines the first delivery.
-Finish the [coordination work](concurrency.md) with ownership, asynchronous
-progress and recovery ahead of optional alternatives. Keep a comparison
+The [coordination work](concurrency.md) prioritizes ownership, asynchronous
+progress and recovery. Keep a comparison
 short when the actual call frequency or owner population rules out a
 candidate. Compile-time policies can customize a reusable container when
 callers actually differ. Keep locks, lifetime and resource policy at the
@@ -26,7 +26,7 @@ caller. Do not add a generic manager or a second implementation per user.
 | T3–T4 and C7 | [Native TCB and worker setup](../benchmarks/coordination/threads/README.md) and [concurrent allocation](../benchmarks/coordination/heap/README.md) complete. Verified cross-thread release and fork cleanup. |
 | C8 | [Bounded tasks and file groups](../benchmarks/coordination/tasks/README.md) complete. Direct batches remain available. |
 | C9 and library review | [Mixed failure tests and comparisons](../benchmarks/coordination/integration/README.md) and [freestanding checks](../benchmarks/coordination/integration/diagnostics.md) complete. Two-CPU grant delivery and shared receiver tails remain performance risks. |
-| Release | Verify all selected results against the delivered artifacts. Follow the [approval and publication procedure](../releases.md). |
+| Release | 0.1.0 approved. Both images match the selected artifacts. See the [handoff](#agent-handoff) and [release procedure](../releases.md). |
 
 The [libc roadmap](libc.md) concerns future source compatibility. The
 initial delivery has a native C++ runtime and an evolving private ABI.
@@ -171,3 +171,32 @@ transactional launch and manager recovery. See the
 failure contract. Keep all older image and driver pairs identified
 by the [baseline ledger](../benchmarks/baselines.md#local-storage).
 The archived captures retain their original paths.
+
+### 0.1.0 acceptance
+
+- The release build under xmake matched the selected C9 kernel, archive
+  and firmware volume. Its standalone EFI application matched the
+  checked build as well. SHA-256 prefixes are `9a0fc73cfce9`,
+  `5095ba2edb75`, `8d3541980df7` and `4d01636f1672`, respectively.
+- `XCORE_ACCEL=kvm xmake test -j1` passed all 35 tests. The 14 guest
+  scenarios include the diagnostic overlap guest, 65 CPUs, 5 GiB of
+  RAM, two firmware packages, loader failure, adoption, mixed clients
+  and a fresh boot. A separate KVM session through `xmake run image`
+  followed 19 README and guide commands and powered off normally.
+- `xmake lint` passed with 186 clang-tidy inputs. All 150 standalone
+  headers and 25 Python tests passed. The [coordination checkpoints](concurrency.md#verification-for-coding-agents)
+  identify the sanitizer builds and affected tests. Development and
+  release guest checks in this phase used KVM exclusively.
+- The cold archive check verified 393 image and driver pairs across
+  419 registered stages. All 40,302 history rows matched the tracked
+  sources byte for byte. The compressed measurements, checks and
+  candidate patches live under
+  `artifacts/benchmarks/checkpoints/20270101T130602Z/`. The two
+  boot artifacts and checksums live under `artifacts/releases/0.1.0/`.
+  No experiment depends on volatile temporary storage.
+
+The [remaining costs](../benchmarks/coordination/integration/README.md#rechecks-and-remaining-costs)
+include two-CPU grant transfer and shared receiver throughput and tails.
+Keep the recorded controls. Bring a new, testable explanation before
+changing the IPC protocol. The next release must supersede any changed
+[decision](../adrs/README.md#release-boundary) with a new ADR.

@@ -72,5 +72,5 @@ A single owner serializes policy decisions. Independent processes execute
 concurrently. The kernel supports generic port publication and coalescing
 notifications. An invalid manifest fails before executing its services.
 An unavailable prerequisite leaves dependents waiting and exposes the reason
-through the console. Boot configuration and recovery of the initial task
-remain trusted responsibilities.
+through the console. The initial task is trusted. Its failure stops
+the system. The manager can be replaced during the same boot.
