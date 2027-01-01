@@ -392,6 +392,77 @@ void foreground(Guest &guest) {
     contains(guest.interrupt("spin", "hello new-shell"), "Hello, new-shell!");
 }
 
+void mixed(Guest &guest) {
+    auto progress = [&](std::string_view wanted) {
+        const auto limit = Clock::now() + 10s;
+        for (;;) {
+            const auto report = guest.command("cat /tmp/progress");
+            if (report.starts_with(wanted))
+                return report;
+            require(Clock::now() < limit,
+                    "client stopped before " + std::string(wanted) + ": " + report);
+            poll(nullptr, 0, 1);
+        }
+    };
+    const auto cycle = [&](bool inject) {
+        guest.quiet("write /tmp/progress waiting");
+        guest.quiet("write /tmp/phase A");
+        const auto before = guest.command("stats");
+        const auto spin = std::to_string(field(guest.command("bg spin"), "started pid="));
+        const auto client = std::to_string(field(guest.command("bg mixed"), "started pid="));
+        progress("A\n");
+        if (inject)
+            replace_manager(guest);
+        const auto tasks = guest.command("ps");
+        contains(tasks, spin + "  spin  app");
+        contains(tasks, client + "  mixed  app");
+        guest.expect("hello mixed", "Hello, mixed!");
+        if (inject) {
+            guest.expect("svc stop echo", "inactive");
+            progress("X\n");
+            guest.expect("svc start echo", "running");
+        }
+        guest.quiet("write /tmp/phase B");
+        progress("B\n");
+        guest.expect("fault page", "fault vector=14");
+        if (inject)
+            guest.expect("crash tmpfs", "tmpfs disconnected, replacement ready");
+        guest.expect("cat /tmp/phase", "B");
+        guest.quiet("write /tmp/phase C");
+        progress("C\n");
+        guest.expect("dynamic", "DYNAMIC LATE TLS PASS");
+        guest.quiet("write /tmp/phase Q");
+        const auto report = progress("done ");
+        const auto grants = field(report, "grants=");
+        const auto rounds = field(report, "n=");
+        require(grants >= 4 && (inject ? grants < rounds : grants == rounds) &&
+                    field(report, "p50=") <= field(report, "p99=") &&
+                    field(report, "p99=") <= field(report, "max="),
+                "invalid mixed sample");
+        guest.quiet("kill " + spin);
+        const auto limit = Clock::now() + 5s;
+        for (;;) {
+            auto after = guest.command("stats");
+            if (field(after, "processes=") == field(before, "processes=")) {
+                require(field(after, "preemptions=") > field(before, "preemptions=") &&
+                            field(after, "cow_copies=") >= field(before, "cow_copies=") + rounds,
+                        "missing preemption or COW copy");
+                for (auto key : {"threads=", "regions=", "handles=", "in_flight="})
+                    require(field(after, key) == field(before, key),
+                            std::string("retained resource ") + key);
+                require(!field(after, "in_flight="), "outstanding requests after recovery");
+                return after;
+            }
+            require(Clock::now() < limit, "background process survived\n" + after);
+        }
+    };
+    // Replacement can change which per-CPU slabs hold the running services.
+    // Repeat against the same owners for an exact free-page comparison.
+    const auto warm = cycle(true);
+    const auto final = cycle(false);
+    require(resources(warm) == resources(final), "mixed resource drift\n" + warm + final);
+}
+
 void invalid_images(Guest &guest) {
     guest.expect("cat /boot/welcome.txt", "Welcome to xCore");
     for (const auto *file : {"short-elf", "wrong-machine", "libseed.so"})
@@ -431,14 +502,17 @@ void run(const Config &config) {
         contains(std::string(std::istreambuf_iterator<char>(log), {}), "xCore: shutdown");
         return;
     }
-    if (config.mode == "loader" || config.mode == "services" || config.mode == "adoption")
+    if (config.mode == "loader" || config.mode == "services" || config.mode == "adoption" ||
+        config.mode == "mixed")
         Fixtures{}.build(config);
     Guest guest(config);
     if (config.mode == "services")
         guest.boot("failed  last=exit code=1");
     else
         guest.boot();
-    if (config.mode == "ram") {
+    if (config.mode == "mixed") {
+        mixed(guest);
+    } else if (config.mode == "ram") {
         high_memory(guest, config);
     } else if (config.mode == "loader") {
         invalid_images(guest);

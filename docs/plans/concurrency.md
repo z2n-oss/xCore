@@ -387,7 +387,35 @@ parallel tails, shared relays and mixed service traffic in C4.
   candidate. Re-read the final ownership graph, remove redundant variants,
   run relevant lint, sanitizer and KVM checks and record residual trade-offs.
 
+### C9 acceptance workload
+
+Use a test-only application in an alternate archive. The regular shell
+starts a CPU-bound process and a client at the same time. The client
+edits a private mapping, verifies a COW snapshot and posts a read-only
+grant to Echo together with a file request on a separate port. The host
+uses files to require progress before and after a management outage,
+a deliberate Echo outage and a file owner fault. Interleave normal
+static and dynamic launches with an application failure. Require the
+same background PIDs across manager replacement. Observe a real
+disconnect and verify replies by full ticket and payload.
+
+Check client-verified grants, private copies, continued preemption and the
+client's bounded latency sample. Check object counts across replacement.
+Compare free pages after repeating the cycle against the same owners.
+Keep the
+helper out of distribution images. Use KVM on a small and a larger
+guest, then run a finite comparison of unchanged normal workloads
+against the previous stage and the historical ledger. Treat sustained
+resource growth or lost progress as failures. Timing effects of the
+fault sequence are observations, without a latency threshold.
+
 ## Verification for coding agents
+
+- C9 workload. [Nine mixed boots](../benchmarks/coordination/integration/README.md)
+  passed with the normal kernel and test-only client. Nine additional
+  diagnostic boots identify the placement effect on live slab counts.
+  Deleted temporary instrumentation. Exact post-warm-up page, handle,
+  process, thread, region and in-flight counts match.
 
 - C8 service review. [Fifty KVM boots](../benchmarks/coordination/tasks/README.md#directory-and-console-work)
   cover file replies and two rejected alternatives. SMP, services and

@@ -183,6 +183,8 @@ stop_ms=30
         };
         if (config.mode == "adoption")
             files_.at("shell") = alternate();
+        else if (config.mode == "mixed")
+            files_.emplace("mixed", alternate());
         else if (config.mode == "construction") {
             files_.emplace("construction", alternate());
             firmware = config.path(".cfg");

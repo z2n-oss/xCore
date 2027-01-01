@@ -41,7 +41,10 @@ class Recovery {
   public:
     [[nodiscard]] bool open(u32 count) {
         const auto size = page_size + align_up(sizeof(Header) + count * sizeof(History<UnitState>));
-        auto handle = service(Slot::recovery);
+        // The mapping pins the object. Only the first manager needs a
+        // handle after open(), to deposit the new checkpoint in init.
+        UniqueHandle inherited{service(Slot::recovery)};
+        auto handle = inherited.get();
         if (!handle) {
             auto region = create_memory(size / page_size);
             if (!region)

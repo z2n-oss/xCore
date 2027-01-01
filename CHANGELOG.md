@@ -219,6 +219,8 @@
 
 ### Fixed
 
+- The service manager releases the inherited checkpoint handle after mapping it. A new mixed-load test checks background work and resource recovery through service outages.
+
 - Shell recovery distinguishes an unavailable service from a disconnected manager. Replacing a terminal watch keeps its original timeout. A retiring foreground PID stays reserved through its exit receipt.
 
 - The user loader can place a movable image below a fixed executable or interpreter near the top of the address space.
