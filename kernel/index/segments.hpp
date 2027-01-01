@@ -10,7 +10,7 @@ template <class Backend, unsigned Width> class SegmentTail {
     static_assert(Width && (Width & (Width - 1)) == 0);
     static constexpr unsigned bits = __builtin_ctz(page_size / sizeof(u64));
     static constexpr unsigned tiers = (32 - __builtin_ctz(Width) + bits - 1) / bits;
-    Pages<Backend, 1, 0> tree_[tiers];
+    Pages<Backend, 1> tree_[tiers];
 
     static unsigned tier(u32 number) { return (31 - __builtin_clz(number)) / bits; }
 

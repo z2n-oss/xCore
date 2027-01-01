@@ -1,5 +1,4 @@
 #include "workloads.hpp"
-#include "../kernel/index/binary.hpp"
 #include "bplus.hpp"
 #include "linear.hpp"
 #include "../kernel/index/packed.hpp"
@@ -44,6 +43,10 @@ template <class T> class Blocks {
         b->parent = free_;
         free_ = b;
     }
+};
+
+template <unsigned N> struct Leaf {
+    template <class T> using Index = Packed<T, N>;
 };
 
 template <unsigned N, bool Search, bool Chunked = false> struct Fan {
@@ -214,7 +217,6 @@ struct Candidate {
 const Candidate candidates[] = {
     Candidate::make<Trial<List>>("list"),
     Candidate::make<Trial<Flat>>("flat"),
-    Candidate::make<Trial<Avl>>("avl"),
     Candidate::make<Trial<RedBlack>>("rb"),
     Candidate::make<Trial<Fan<4, false>::Index>>("b4-linear"),
     Candidate::make<Trial<Fan<8, false>::Index>>("b8-linear"),
@@ -228,17 +230,13 @@ const Candidate candidates[] = {
     Candidate::make<Trial<Small<RedBlack, 15>::Table>>("rb-small15"),
     Candidate::make<Trial<Small<RedBlack, 31>::Table>>("rb-small31"),
     Candidate::make<Trial<Small<RedBlack, 63>::Table>>("rb-small63"),
-    Candidate::make<Trial<Small<Avl, 31>::Table>>("avl-small31"),
-    Candidate::make<Trial<Packed<RedBlack, 31>::Table>>("rb-packed31"),
-    Candidate::make<Trial<Packed<RedBlack, 63>::Table>>("rb-packed63"),
-    Candidate::make<Trial<Packed<RedBlack, 127>::Table>>("rb-packed127"),
-    Candidate::make<Trial<Packed<RedBlack, 63, true>::Table>>("rb-packed63-step"),
-    Candidate::make<Trial<Packed<RedBlack, 127, true>::Table>>("rb-packed127-step"),
+    Candidate::make<Trial<Leaf<31>::Index>>("rb-packed31"),
+    Candidate::make<Trial<Leaf<63>::Index>>("rb-packed63"),
+    Candidate::make<Trial<Leaf<127>::Index>>("rb-packed127"),
     Candidate::make<Trial<Small<Fan<16, false>::Index, 14>::Table>>("b16-small14"),
     Candidate::make<Trial<Small<Fan<24, false>::Index, 20>::Table>>("b24-small20"),
     Candidate::make<Trial<Small<Fan<32, false>::Index, 24>::Table>>("b32-small24"),
     Candidate::make<Trial<Small<Fan<32, false, true>::Index, 24>::Table>>("b32-small24-step"),
-    Candidate::make<Trial<Avl, 4>>("avl-cache4"),
     Candidate::make<Trial<RedBlack, 4>>("rb-cache4"),
     Candidate::make<Trial<Fan<8, false>::Index, 4>>("b8-cache4"),
 };

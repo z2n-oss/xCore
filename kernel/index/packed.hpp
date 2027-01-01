@@ -1,12 +1,14 @@
 #pragma once
 #include <xc/detail/bytes.hpp>
-#include "ranges.hpp"
+#include "red_black.hpp"
 
 namespace kernel::index {
 
 // Bounded inline leaf. The records already carry the links needed to bulk
 // promote to an intrusive tree. Split and merge need no secondary allocation.
-template <class T, class Tree, unsigned Limit, bool Stepped> class Inline : public Tree {
+template <class T, unsigned Limit> class Packed : public RedBlack<T> {
+    using Tree = RedBlack<T>;
+
     struct Entry {
         u64 begin, end;
         T *node;
@@ -20,22 +22,15 @@ template <class T, class Tree, unsigned Limit, bool Stepped> class Inline : publ
         if (!size_ || entries_[size_ - 1].end <= va)
             return size_;
         unsigned i = 0;
-        if constexpr (Stepped) {
-            while (i + 4 <= size_ && entries_[i + 3].end <= va)
-                i += 4;
-            while (entries_[i].end <= va)
-                ++i;
-        } else {
-            // Exclude the last entry, already known to be above va.
-            unsigned len = size_ - 1;
-            while (len) {
-                const auto step = len / 2;
-                if (entries_[i + step].end <= va) {
-                    i += step + 1;
-                    len -= step + 1;
-                } else
-                    len = step;
-            }
+        // Exclude the last entry, already known to be above va.
+        unsigned len = size_ - 1;
+        while (len) {
+            const auto step = len / 2;
+            if (entries_[i + step].end <= va) {
+                i += step + 1;
+                len -= step + 1;
+            } else
+                len = step;
         }
         return i;
     }
@@ -130,9 +125,5 @@ template <class T, class Tree, unsigned Limit, bool Stepped> class Inline : publ
         }
         return n == size_ && previous == this->last_;
     }
-};
-
-template <template <class> class Index, unsigned Limit, bool Stepped = false> struct Packed {
-    template <class T> using Table = Inline<T, Index<T>, Limit, Stepped>;
 };
 } // namespace kernel::index

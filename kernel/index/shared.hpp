@@ -149,7 +149,8 @@ class SharedPages {
         Lane units[Lanes]{};
     };
 
-    Pages<Backend, 2, 0> dense_;
+    using Dense = Pages<Backend, 2>;
+    Dense dense_;
     BlockingLock lock_{contention::Group::region};
     u64 directory_{};
 
@@ -199,7 +200,7 @@ class SharedPages {
     u64 frame(u64 page, u64 capacity, bool create) {
         if (page >= capacity)
             return 0;
-        if (Pages<Backend>::sparse(capacity))
+        if (capacity > Dense::two_level_capacity)
             return sparse(page, create);
         return resolve(
             lock_, create, [&] { return dense_.lookup(page, capacity); },

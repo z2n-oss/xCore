@@ -91,6 +91,8 @@
 
 ### Changed
 
+- Kernel range and page indexes no longer include superseded AVL, stepped-search or split-leaf experiments. The packed range index and concurrent sparse page implementation retain their existing behavior.
+
 - The [benchmark ledger](docs/benchmarks/baselines.md#local-storage) verifies archived images without expanded experiment trees. Intermediate per-lane exports were retired after replay against retained timings.
 
 - System tests check progress between successive rounds and validate complete output fields. Both host measurement drivers share the workload checks. The volume smoke test collects one sample, and the IPC and syscall reports share the percentile implementation.

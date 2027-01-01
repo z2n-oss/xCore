@@ -246,9 +246,8 @@ template <unsigned Buckets> class Hashed {
     }
 };
 
-template <unsigned Inline> using Radix = kernel::index::Pages<Arena, Inline, 0>;
+template <unsigned Inline> using Radix = kernel::index::Pages<Arena, Inline>;
 using Published = kernel::index::SharedPages<Arena>;
-template <unsigned Bits> using Adaptive = kernel::index::Pages<Arena, 2, Bits>;
 
 template <class Index> void check_pages() {
     for (const u64 length : {1ull, 2ull, 3ull, 144ull, 511ull, 512ull, 513ull, 1024ull, 1025ull,
@@ -285,43 +284,6 @@ template <class Index> void check_pages() {
     require(!Arena::used(), "pages leaked on destruction");
 }
 
-template <unsigned Bits> void check_splits() {
-    constexpr u64 size = 1ull << 35;
-    Adaptive<Bits> index;
-    std::vector<std::pair<u64, u64>> live;
-    const auto check = [&] {
-        for (const auto &[page, pa] : live)
-            require(index.frame(page, size, false) == pa, "frame changed by split");
-    };
-    ScopeExit reset{[] { Arena::budget = -1; }};
-    unsigned splits = 0;
-    for (u64 i = 0; live.size() < 4096; ++i) {
-        // Force the first split to skip several shared high digits, then
-        // add pages with other prefixes and split child leaves as well.
-        const auto page = i * 104729 % size;
-        if (live.size() < 384 && page * 0x9e3779b97f4a7c15ull >> 58)
-            continue;
-        const auto before = Arena::used();
-        require(!index.frame(page, size, false), "page unexpectedly present");
-        for (int n = 0;; ++n) {
-            Arena::budget = n;
-            const auto pa = index.frame(page, size, true);
-            if (pa) {
-                if (n > 2)
-                    ++splits;
-                live.emplace_back(page, pa);
-                break;
-            }
-            require(n <= (1 << Bits) && !index.frame(page, size, false) && Arena::used() == before,
-                    "partial sparse split");
-            if (n)
-                check();
-        }
-    }
-    require(splits >= 2 && !index.frame(live.front().first, size + 1, true), "sparse shape");
-    check();
-}
-
 void validate() {
     Random random(82367);
     check_slots<1, true>(random);
@@ -339,14 +301,7 @@ void validate() {
     check_pages<Radix<1>>();
     check_pages<Radix<2>>();
     check_pages<Radix<8>>();
-    check_pages<Adaptive<2>>();
-    check_pages<Adaptive<3>>();
-    check_pages<Adaptive<4>>();
     check_pages<Published>();
-    check_splits<2>();
-    check_splits<3>();
-    check_splits<4>();
-    require(!Arena::used(), "sparse page leak");
 }
 
 struct Sample {
@@ -740,9 +695,6 @@ template <bool Cold> void compare_pages(const PageWork &work, Random &random) {
             {"radix-1", page_trial<Radix<1>, Cold>},
             {"radix-2", page_trial<Radix<2>, Cold>},
             {"radix-8", page_trial<Radix<8>, Cold>},
-            {"adaptive-4", page_trial<Adaptive<2>, Cold>},
-            {"adaptive-8", page_trial<Adaptive<3>, Cold>},
-            {"adaptive-16", page_trial<Adaptive<4>, Cold>},
             {"published-8", page_trial<kernel::index::SharedPages<Arena, 8>, Cold>},
             {"published-16", page_trial<Published, Cold>},
             {"published-wide", page_trial<kernel::index::SharedPages<Arena, 16, 12, 2>, Cold>},

@@ -2,7 +2,6 @@
 #include "tables.hpp"
 #include "index/packed.hpp"
 #include "index/shared.hpp"
-#include "index/binary.hpp"
 #include <xc/result.hpp>
 
 namespace kernel::vm {
@@ -116,7 +115,7 @@ class [[nodiscard]] RegionRef {
 enum class Use : u8 { anonymous, shared, image, borrowed, startup, stack, guard, ring };
 
 struct Area;
-using AreaIndex = index::Packed<index::RedBlack, 127>::Table<Area>;
+using AreaIndex = index::Packed<Area, 127>;
 
 struct Area {
     u64 begin, end;

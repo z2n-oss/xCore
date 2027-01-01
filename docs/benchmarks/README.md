@@ -46,6 +46,10 @@ different operations and counts.
 | B+ fanout 32, four-key steps | 12.69 | 22.30 | 47 | 92 | 482 |
 | **Inline 127 then red-black** | **7.74** | **11.12** | 42 | 98 | 1594 |
 
+The current [range index](../../kernel/index/packed.hpp) keeps the packed
+leaf and a [red-black tree](../../kernel/index/red_black.hpp). The AVL
+and stepped packed-leaf comparisons can be replayed at `c034a0a`.
+
 Numbers are median **host nanoseconds per index operation**. The last three
 columns are synthetic workloads with the second seed. Edits count a search,
 an erase and an insert as three operations. Gaps vary size, starting address,
@@ -225,6 +229,9 @@ gives up lowest-slot allocation. Shared objects store up to two page
 addresses inline, use radix pages up to 2 GiB, and originally split hashed leaves
 by a distinguishing three-bit digit for larger objects. The parallel
 [sparse page design](#sparse-shared-pages) supersedes that last case.
+The original split-leaf model and its replay harness are available at
+`c034a0a`. Current checks cover failure during publication, concurrent
+insertions and the identity of existing pages after rollback.
 In the scattered case the original index needed 36,896 bytes against 7,303,200 for two-root
 radix. Fixed hash tables also performed well on this distribution. The
 splitting implementation bounds probe lengths without a fixed capacity

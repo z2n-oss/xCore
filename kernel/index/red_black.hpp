@@ -3,10 +3,8 @@
 
 namespace kernel::index {
 
-// Intrusive AVL and red-black trees share the same search, gap augmentation,
-// rotation, and successor transplant. All ranges are page-aligned. The low
-// bits of the gap carry the AVL height or the red-black color.
-template <class T, bool Avl> class Binary : public Ordered<T> {
+// Page alignment leaves room for the red bit in the subtree gap summary.
+template <class T> class RedBlack : public Ordered<T> {
   public:
     struct Hook {
         T *parent, *child[2];
@@ -37,9 +35,7 @@ template <class T, bool Avl> class Binary : public Ordered<T> {
         return max(p->begin - Ordered<T>::before(p), max(gap(child(p, 0)), gap(child(p, 1))));
     }
 
-    static unsigned height(T *p) { return 1 + max(tag(child(p, 0)), tag(child(p, 1))); }
-
-    static void refresh(T *p) { data(p).summary = width(p) | (Avl ? height(p) : tag(p)); }
+    static void refresh(T *p) { data(p).summary = width(p) | tag(p); }
 
     static void gaps(T *p) {
         while (p && gap(p) != width(p)) {
@@ -72,24 +68,6 @@ template <class T, bool Avl> class Binary : public Ordered<T> {
         refresh(p);
         refresh(next);
         return next;
-    }
-
-    void balance(T *p) {
-        while (p) {
-            auto *a = child(p, 0);
-            auto *b = child(p, 1);
-            const int diff = int(tag(a)) - int(tag(b));
-            if (diff > 1 || diff < -1) {
-                const auto dir = unsigned(diff < 0);
-                auto *heavy = child(p, dir);
-                if (tag(child(heavy, !dir)) > tag(child(heavy, dir)))
-                    rotate(heavy, !dir);
-                p = rotate(p, dir);
-            } else {
-                refresh(p);
-            }
-            p = parent(p);
-        }
     }
 
     void insert_color(T *node) {
@@ -171,8 +149,6 @@ template <class T, bool Avl> class Binary : public Ordered<T> {
         const auto b = verify(child(node, 1), node, previous);
         if (b < 0)
             return -1;
-        if constexpr (Avl)
-            return a - b <= 1 && b - a <= 1 && tag(node) == height(node) ? int(tag(node)) : -1;
         const bool adjacent = tag(node) && (tag(child(node, 0)) || tag(child(node, 1)));
         return adjacent || a != b ? -1 : a + !tag(node);
     }
@@ -201,8 +177,7 @@ template <class T, bool Avl> class Binary : public Ordered<T> {
 
     bool valid() const {
         T *previous = nullptr;
-        return (Avl || !tag(root_)) && verify(root_, nullptr, previous) >= 0 &&
-               previous == this->last_;
+        return !tag(root_) && verify(root_, nullptr, previous) >= 0 && previous == this->last_;
     }
 
     T *lower(u64 va) const {
@@ -252,12 +227,8 @@ template <class T, bool Avl> class Binary : public Ordered<T> {
         else
             connect(item->previous, 1, item);
         gaps(next);
-        if constexpr (Avl)
-            balance(parent(item));
-        else {
-            gaps(parent(item));
-            insert_color(item);
-        }
+        gaps(parent(item));
+        insert_color(item);
         return true;
     }
 
@@ -295,19 +266,13 @@ template <class T, bool Avl> class Binary : public Ordered<T> {
             connect(next, 0, child(item, 0));
             data(next).summary = data(item).summary;
         }
-        if constexpr (Avl)
-            balance(up);
-        else {
-            // Repair both the old successor path and its new subtree.
-            for (auto *p = up; p; p = parent(p))
-                refresh(p);
-            if (!removed_tag)
-                erase_color(x, up);
-        }
+        // Repair both the old successor path and its new subtree.
+        for (auto *p = up; p; p = parent(p))
+            refresh(p);
+        if (!removed_tag)
+            erase_color(x, up);
     }
 
     usize storage() const { return 0; }
 };
-template <class T> using Avl = Binary<T, true>;
-template <class T> using RedBlack = Binary<T, false>;
 } // namespace kernel::index

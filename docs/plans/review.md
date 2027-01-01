@@ -131,6 +131,20 @@ Use the archived point of comparison for a historical rerun. Check the
 compiled executable sections before scheduling more guest work. This step
 does not change admission, queue ownership, polling or retry policies.
 
+The range and page cleanup retired the AVL variant, stepped inline
+search and split-leaf implementation. The latter was instantiated only
+in the host comparison. The registry and dense mapping code now depend
+on a radix index, and the shared object chooses its sparse representation.
+The selected page and range layouts remain unchanged. The normal, trace
+and lock kernels had identical program headers and loadable bytes across
+this change. The ELF symbol data changed. Range and page checks, registry,
+IPC and ownership passed. ASan, UBSan and leak checks covered both index
+suites, ownership and registry. TSan covered ownership and registry.
+All ten KVM system scenarios passed with the revised output checks,
+and the separate overlap diagnostic passed. Volume and overlap both
+passed again after the driver changes.
+`xmake lint` covered 172 files. The standalone check compiled 124 headers.
+
 ## Evidence retention
 
 Of 464 tracked CSVs at the start of the review, 407 served direct
