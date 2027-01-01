@@ -53,12 +53,16 @@ bool migrate(Peer &peer, const u64 *words, u32 count, u64 stale) {
     bool valid = await(peer.entered) && tid != stale;
     for (u32 i = 0; valid && i < count; ++i)
         valid = affinity_word(i, tid) == words[i];
-    valid = valid && pin_cpu(peer.destination, tid) == Status::ok &&
+    if (valid && cpu_count() >= 64)
+        valid = set_affinity(~u64{}, tid) == Status::ok && affinity(tid) == ~u64{};
+    valid = valid && affinity(stale) == std::unexpected(Status::invalid) &&
+            pin_cpu(peer.destination, tid) == Status::ok &&
             pin_cpu(peer.low, stale) == Status::invalid;
     if (!post(peer.resume))
         valid = false;
     const auto status = worker.join();
-    return valid && status && !*status && pin_cpu(peer.low, tid) == Status::invalid;
+    return valid && status && !*status && affinity(tid) == std::unexpected(Status::invalid) &&
+           pin_cpu(peer.low, tid) == Status::invalid;
 }
 
 bool fork_inherits(const Peer &peer) {
@@ -87,6 +91,9 @@ const char *exercise(u32 cpus) {
     if (cpus >= 64 &&
         (set_affinity(1ull << 63) != Status::ok || !pinned(63) || affinity() != 1ull << 63))
         return "sign bit";
+    if (cpus >= 64 && (set_affinity(~u64{}) != Status::ok || affinity() != ~u64{} ||
+                       affinity(thread_id()) != ~u64{}))
+        return "full word";
     if (cpus > 64 && (pin_cpu(64) != Status::ok || !pinned(64) || affinity() != 0))
         return "second word";
     if (pin_cpu(high) != Status::ok || !pinned(high))

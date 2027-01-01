@@ -26,9 +26,12 @@ static_assert(sizeof(Image) == 512 && offsetof(Image, mxcsr) == 24 && offsetof(I
 
 struct Observation {
     i64 result;
+    u64 second;
     bool intact;
 
     bool matches(i64 expected) const { return intact && result == expected; }
+
+    bool matches(i64 expected, u64 value) const { return matches(expected) && second == value; }
 };
 
 class Pattern {
@@ -96,17 +99,18 @@ class Pattern {
                      "movq %%fs:0, %%r11\n"
                      "movq %%r11, %[fs]\n"
                      "fxrstor64 %[saved]"
-                     : "+&a"(result), [saved] "+m"(saved), [actual] "+m"(actual),
-                       [output] "=m"(integer), [fs] "=m"(fs), [live] "+m"(live), [gs] "+m"(gs)
+                     : "+&a"(result), "+&S"(b),
+                       "+&d"(c), [saved] "+m"(saved), [actual] "+m"(actual), [output] "=m"(integer),
+                       [fs] "=m"(fs), [live] "+m"(live), [gs] "+m"(gs)
                      : [direct] "m"(direct_), [probe] "r"(alternate()), [home] "r"(tp_),
                        [pattern] "m"(image_), [input] "m"(integer_), [handoff] "i"(Handoff),
-                       [count] "i"(rounds), "D"(a), "S"(b), "d"(c)
+                       [count] "i"(rounds), "D"(a)
                      : "rcx", "r11", "cc", "memory");
         const bool ok = (!direct_ || (live == alternate() && gs == alternate())) && fs == tp_ &&
                         integer == integer_ && marker == integer_ &&
                         actual.control == image_.control && actual.mxcsr == image_.mxcsr &&
                         !memcmp(actual.xmm, image_.xmm, sizeof(actual.xmm));
-        return {result, ok};
+        return {result, b, ok};
     }
 };
 
@@ -137,7 +141,7 @@ i32 worker(void *argument) {
         const auto before = clock_ms();
         if (!state.observe(Call::affinity, 0, mask).matches(0) ||
             !state.observe(Call::core).matches(target) || cpu() != target || affinity() != mask ||
-            !state.observe(Call::affinity).matches(mask))
+            !state.observe(Call::affinity).matches(0, mask))
             return 2;
         if (!state.observe(Call::self).matches(tid) ||
             !state.observe(Call::get_thread_pointer).matches(i64(state.alternate())))

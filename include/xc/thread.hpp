@@ -81,13 +81,28 @@ class ConditionVariable {
     }
 };
 
-inline u64 affinity_word(u32 index, u64 id = 0) {
-    if (!id && !index)
-        return __atomic_load_n(&current_rings().completions->thread.affinity, __ATOMIC_ACQUIRE);
-    return detail::invoke(abi::Call::affinity, id, 0, index);
+// Every bit pattern is a valid word on a sufficiently wide machine.
+// Keep the status and mask in separate registers for a fallible lookup.
+[[nodiscard]] inline Result<u64> affinity_word(u32 index, u64 id) {
+    u64 mask{}, word = index;
+    const auto rc = detail::invoke_registers(abi::Call::affinity, id, mask, word);
+    if (rc < 0)
+        return std::unexpected(Status(rc));
+    return mask;
 }
 
-inline u64 affinity(u64 id = 0) {
+inline u64 affinity_word(u32 index) {
+    if (!index)
+        return __atomic_load_n(&current_rings().completions->thread.affinity, __ATOMIC_ACQUIRE);
+    // The current thread stays live and words beyond the set read as zero.
+    return *affinity_word(index, 0);
+}
+
+inline u64 affinity() {
+    return affinity_word(0);
+}
+
+[[nodiscard]] inline Result<u64> affinity(u64 id) {
     return affinity_word(0, id);
 }
 

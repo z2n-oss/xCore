@@ -148,10 +148,16 @@ A logical CPU ID occupies 16 bits. Counts include the possibility of
 65,536 CPUs. The current xAPIC adapter has a smaller physical address
 space. CPU membership is fixed during a boot.
 
-- `affinity_word(i, tid)` samples CPUs 64i through 64i + 63. A zero thread
-  ID denotes the caller. `affinity()` reads word zero. A zero low word is
-  valid when all eligible CPUs are higher. A sequence of samples can span
-  a concurrent update.
+- `affinity_word(i)` samples CPUs 64i through 64i + 63 of the caller.
+  `affinity()` reads word zero directly from the completion page.
+  Words past the online set read as zero. A zero low word is valid when
+  all eligible CPUs are higher. Samples can span a concurrent update.
+- `affinity_word(i, tid)` and `affinity(tid)` return `Result<u64>`.
+  A zero thread ID denotes the caller. A stale ID returns `Status::invalid`.
+  A raw query passes the thread ID in RDI, zero in RSI and the word
+  index in RDX.
+  On return RAX holds the status and RSI holds the full mask on success.
+  This preserves all 64 bits, including a mask of all ones.
 - `set_affinity(mask, tid)` selects a nonempty low word and clears the
   others. `pin_cpu(cpu, tid)` selects one CPU anywhere in the set.
 - `set_affinity_words(data, count, tid)` requires exactly
@@ -161,8 +167,10 @@ space. CPU membership is fixed during a boot.
 - `Thread::start` with the default mask and `fork_process` inherit the
   complete set at publication. `Thread::start_on` pins a new worker.
 
-After TLS setup, the C++ library reads these values without a system call.
-The ring pointers live in ordinary thread-local storage. FS.base stays
+After TLS setup, the C++ library reads the clock and the caller's thread
+ID, CPU and low affinity word without a system call. Higher words and
+explicit thread IDs go through the kernel. The ring pointers live in
+ordinary thread-local storage. FS.base stays
 available as the thread pointer. Early runtime code can use the raw
 `clock`, `self`, `core` and `affinity` calls. The kernel retains authority
 over scheduling and never trusts the application to supply its own state.

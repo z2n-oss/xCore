@@ -278,8 +278,10 @@ bool handle_control(Thread &t, arch::Frame &frame, TaskGuard &state) {
                 return result(Status::invalid);
             const auto cpus = arch::cpu_count();
             const auto word = frame.rdx;
-            if (!b)
-                return word < Affinity::count(cpus) ? other->affinity.word(unsigned(word)) : 0;
+            if (!b) {
+                frame.rsi = word < Affinity::count(cpus) ? other->affinity.word(unsigned(word)) : 0;
+                return 0;
+            }
             if (!Affinity::valid(cpus, word, b))
                 return result(Status::invalid);
             other->affinity.select(unsigned(word), b);

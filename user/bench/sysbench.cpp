@@ -99,6 +99,7 @@ bool run() {
     if (id <= 0 || !tp || time < 0)
         return false;
     Series series;
+    u64 mask{};
     if (!series.measure("timer", timer_only) ||
         !series.measure(
             "self", [] { return invoke(Call::self); }, [id](i64 v) { return v == id; }) ||
@@ -116,8 +117,13 @@ bool run() {
             [tp](i64 v) { return u64(v) == tp; }) ||
         !series.measure("set_tls", [tp] { return invoke(Call::set_thread_pointer, tp); }) ||
         !series.measure(
-            "affinity", [] { return invoke(Call::affinity, 0, 0); },
-            [](i64 v) { return v == 1; }) ||
+            "affinity",
+            [&] {
+                mask = 0;
+                u64 index{};
+                return detail::invoke_registers(Call::affinity, 0, mask, index);
+            },
+            [&](i64 status) { return !status && mask == 1; }) ||
         set_thread_pointer(~u64{}) != Status::invalid || thread_pointer() != tp ||
         u64(invoke(Call::get_thread_pointer)) != tp)
         return false;

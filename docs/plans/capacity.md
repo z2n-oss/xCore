@@ -176,6 +176,12 @@ older images and raw inputs. Reuse identical test artifacts.
 
 **P0.6 wake comparison** The [two KVM series](../benchmarks/coordination/capacity/wakes.md) cover 144 boots. The compact and inline layouts did not sustain a general improvement. Keep the existing linked rows. The history check verified the artifacts for all six reference entries. The post-growth host harness and isolated alternatives are preserved for the remaining capacity review.
 
+**P0.6 growth and affinity** The 137-child population test passed on
+KVM with three waves of 822 transfers in total. A fallible peer query
+now returns its status separately from the CPU mask. The live all-ones
+mask and a retired TID are distinct. Volume, topology and the 65-vCPU
+wide case passed, including the raw register and syscall checks.
+
 ## Agent handoff
 
 Paused at the user's request after the width audit. P0.6 remains open.
