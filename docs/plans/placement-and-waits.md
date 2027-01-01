@@ -5,7 +5,8 @@
 The [C3 comparison](../benchmarks/coordination/ownership/README.md) and
 [placement study](../benchmarks/coordination/placement/README.md) are complete.
 Keep their guests, drivers, source, rejected candidates and per-client tails.
-Finish the address wait comparison before C4. A change to a different subsystem
+The [address wait comparison](../benchmarks/coordination/waits/README.md)
+selected per-owner wait directories and a shared red-black implementation. A change to a different subsystem
 must have its own control. Keep polling, timer frequency, IPC admission
 and the VM policy fixed while comparing indexes.
 
@@ -79,20 +80,20 @@ another representation justifies replacing them.
 
 ### Waiting by object
 
-The [baseline](../../kernel/sched/words.hpp) puts all waiters in 128
+The baseline at `1b30619` puts all waiters in 128
 global locked chains. Hash collisions couple lookup, synchronization
-and cancellation. [Every process](../../kernel/task/word_waits.hpp)
+and cancellation. Every process
 pays for 128 heads and two active words, 1,040 bytes on x86-64, even
 with no waiters. Adding buckets would amplify this coupling. A shared
 wake can search and validate a prefix more than once. Preserve the
 [older wake and poll results](../benchmarks/coordination/README.md#separating-yield-and-wake)
 as controls for different mechanisms.
 
-- [ ] Measure empty, unique and contended keys, chain visits, repeat
+- [x] Measure empty, unique and contended keys, chain visits, repeat
   probes, blocking and failed claims, live memory and retained space
   after a peak. Account for both shared and private waits. Separate
   lookup, queue work and CPU dispatch.
-- [ ] Give each distinct key a FIFO. A private key belongs to an
+- [x] Give each distinct key a FIFO. A private key belongs to an
   address space and uses the virtual byte offset so COW preserves it.
   A shared key belongs to the backing region and uses its byte offset.
   Pin or otherwise prove the owner's lifetime before following a queue
@@ -100,7 +101,7 @@ as controls for different mechanisms.
   generation of an old object. Keep cancellation by mapping and thread
   independent of index size. Compare stable nodes embedded in waiters
   with separately owned queues, including first and last waiter cost.
-- [ ] Serialize comparison and registration against wake under the same
+- [x] Serialize comparison and registration against wake under the same
   key protection. Registration may not fail after publishing a link
   unless it removes every link. Timer, cancellation, unmap, process
   stop and wake compete for exactly one removal. Unlink before posting
@@ -109,12 +110,12 @@ as controls for different mechanisms.
   live binding again. Define the visibility and final release point of
   a key and of the last mapping. A failed allocation must leave no
   published waiter or orphaned key.
-- [ ] Use direct links for arbitrary cancellation. Aim for constant
+- [x] Use direct links for arbitrary cancellation. Aim for constant
   work to append or detach on an existing FIFO and work proportional
   to deliveries for a batch. Distinguish the cost to find or remove
   the key from the cost of changing its queue. Measure the degenerate
   case of one key with many owners and alias mappings.
-- [ ] Test aliasing at different virtual addresses, a shared object
+- [x] Test aliasing at different virtual addresses, a shared object
   mapped twice in one process, COW, remap of the same VA, stale timer
   entries, concurrent registration and delivery, timeout, cancellation,
   unmap, forced exit and recovery, allocation failure and high-water
@@ -171,6 +172,21 @@ cache line or one allocation segment does not justify capping the
 system at that size. Choose types, RAII and compile-time layout checks
 that remove work and encode lifetimes without extra dispatch.
 
+| Index | Growth and ownership | Current cost and follow-up |
+| --- | --- | --- |
+| [CPU masks](../../kernel/task/affinity.hpp) and [translation residency](../../kernel/vm/residency.cpp) | Flat words follow actual CPUs. An assignment owns its affinity. The address space publishes a revocation before checking reader acknowledgements. | A placement may read eligible CPUs. A shootdown may inspect empty words and fence remote readers. Keep these protocols separate. Count actual targets in C5. |
+| [Handles](../../kernel/cap/handles.hpp) | Per-process segments own generations and vacant slots. Banks protect independent groups. The endpoint publishes an already reserved slot. Closing a grant transfers the last release out of the claim. | Aliasing a bank costs exclusion without extending key search. Audit full-group search and disconnect during C4. |
+| [Endpoint](../../kernel/ipc/state.hpp) | Sender credits own the storage. The recipient owns active and unread lists. A reply or terminal event frees a credit after unlink. | A single target claim serializes fan-in. Unread and delivered requests need different order guarantees. Measure the lifetime of the target claim in C4. |
+| [Virtual ranges](../../kernel/index/packed.hpp) | Each space owns an inline sorted prefix, then a tree with gap summaries. Translation retirement precedes release. | Local leaf shifts are bounded. Bulk changes still visit affected ranges. Keep range metadata outside the wait index. |
+| [Frames](../../kernel/index/frame_bands.hpp) | Arena maps grow with available physical memory. Slabs remember the owning arena for remote return. | Last-reference drops and fallback arena probes can share cache lines. Check after bursts in C5. |
+| [IRQs](../../kernel/device/devices.cpp) | Lines and port ranges follow hardware resources. The lease owns a binding and removal revokes it before reuse. | The controller serializes hardware programming. Audit delivery and the retry scan separately in C6. |
+| [Timers](../../kernel/index/deadlines.hpp) | The scheduler lends each armed thread's node to one CPU. Removing a known node requires no system-wide search. | A remote completion still acquires the timer heap lock. Test expiry with migration and measure programming cost in C6. |
+
+The shared [red-black implementation](../../kernel/index/rb_links.hpp)
+is an example of using a small compile-time interface. Additional
+parameters need an actual second caller. A container must not acquire
+process gates, select a CPU or decide a resource limit.
+
 ### Wait comparison boundaries
 
 Use `1b30619` for the chain code. Freeze input traces before linking
@@ -213,3 +229,33 @@ use a saved raw thread after unlocking. Keep the cancellation path
 small for an idle process. Reuse active hooks instead of allocating a
 per-process array. Record the final protocol in the SMP decision after
 the comparison.
+
+### Separating unrelated keys within an owner
+
+The [one-lock control](../benchmarks/coordination/waits/README.md#one-lock-per-owner)
+regressed both the multiple-controller and cross-process work.
+Compare independent lock and tree roots within one owner. Size the
+first allocation by metadata page and cache line. A local partition
+can hold arbitrarily many keys. Do not replicate cancellation heads
+per partition. Keep publication under a process or mapping pin. An
+owner with no directory has no registered waits. Before returning zero,
+order that observation against publishing the directory and rechecking
+the user value. Prove that a timer can locate the same lock after an
+early wake without borrowing a retired map. Measure activation, memory
+retained by one key and by a drained owner, scan costs during unmap,
+and the cost of contending on a compact active summary before keeping
+one. Compare alternatives only for demonstrated costs.
+
+### Isolating tree balance
+
+The VM choice cannot settle the point-key case. Keep the same intrusive
+parent links, exact key lookup, head replacement and FIFO splice.
+Compare the VM red-black insertion and deletion repairs stripped of
+gap propagation and range ordering against the height-based version.
+Check parent links, red adjacency, equal black heights, root color and
+FIFO order before timing. Compare both under one owner and partitioned
+owners. Count index hits, first and last registrations, repeated keys,
+rotations and repair work. A wait and its eventual wake can entail
+both lookup and mutation. Do not infer a preference for AVL from a
+presumed read ratio. Keep the unselected implementation out of the
+release kernel.

@@ -183,7 +183,7 @@ bool take_lifecycle(Event &) {
     return false;
 }
 
-void Thread::block(Phase reason, u64 timeout, unsigned) {
+void Thread::block(Phase reason, u64 timeout, u8) {
     require(reason == Phase::event && phase == Phase::scheduled && timeout, "invalid event wait");
     phase = reason;
     waits[this - threads] = timeout;

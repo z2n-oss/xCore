@@ -38,8 +38,23 @@ void vm::release(u64) {
     panic("unexpected frame in scheduler fixture");
 }
 
-void vm::release_metadata(u64) {
-    panic("unexpected IPC metadata in scheduler fixture");
+std::atomic<unsigned> word_frames;
+std::atomic<bool> fail_word_frame;
+
+u64 vm::metadata_frame() {
+    if (fail_word_frame.load())
+        return 0;
+    void *data = std::aligned_alloc(page_size, page_size);
+    if (!data)
+        return 0;
+    word_frames.fetch_add(1);
+    return reinterpret_cast<u64>(data) - boot::direct_base;
+}
+
+void vm::release_metadata(u64 pa) {
+    if (!pa || !word_frames.fetch_sub(1))
+        panic("unexpected wait metadata");
+    std::free(vm::direct(pa));
 }
 
 constinit arch::PerCpu<sched::Cpu> sched::Cpu::owners_;
@@ -325,8 +340,8 @@ void remote_timers() {
                 state[i] = Phase::scheduled;
                 if (i % 3) {
                     next.arm(nodes[i], moved(i), round + i % 3);
-                    state[i].publish(
-                        {1, xc::u16(i), true, i % 3 == 1 ? Phase::word : Phase::sleep});
+                    state[i].publish({1, xc::u8(i), i % 3 == 1 && i % 2, true,
+                                      i % 3 == 1 ? Phase::word : Phase::sleep});
                 }
             }
             step.arrive_and_wait();
@@ -354,7 +369,8 @@ void remote_timers() {
                 const auto wait = state[i].read();
                 require(wait.armed_on(1), "timer lost its owner");
                 if (delay == 1)
-                    require(wait.reason == Phase::word && wait.bucket == i &&
+                    require(wait.reason == Phase::word && wait.lane == xc::u8(i) &&
+                                wait.shared == bool(i % 2) &&
                                 wait.expiration() == xc::Status::timeout,
                             "address wait changed on migration");
                 else
@@ -386,9 +402,9 @@ void wake_targets() {
     WakeTargets::initialize(count, [&](unsigned i) -> WakeTargets & { return targets[i]; });
     kernel::WaitState state;
     for (const auto cpu : {8u, 31u, 63u, 64u, 65u, 254u, 255u, 512u, 65535u}) {
-        state.publish({xc::CpuId(cpu), 127, true, kernel::Phase::word});
+        state.publish({xc::CpuId(cpu), xc::u8(cpu), true, true, kernel::Phase::word});
         const auto wait = state.read();
-        require(wait.armed_on(cpu) && wait.bucket == 127, "overlapping timer owner");
+        require(wait.armed_on(cpu) && wait.shared, "overlapping timer owner");
         state = kernel::Phase::scheduled;
         require(!state.read().armed_on(cpu), "live timer after wake");
     }
@@ -547,9 +563,9 @@ void key_queues() {
         require(hook.parent == parent && low <= hook.key && hook.key < high, "wrong tree link");
         const auto a = self(self, hook.child[0], item, low, hook.key);
         const auto b = self(self, hook.child[1], item, hook.key + 1, high);
-        require(a <= b + 1 && b <= a + 1 && hook.height == 1 + std::max(a, b),
-                "unbalanced word tree");
-        return hook.height;
+        require(hook.active && a == b && (!hook.red || (parent && !parent->word_hook.red)),
+                "unbalanced red black tree");
+        return a + !hook.red;
     };
     auto validate = [&] {
         auto *top = queues.lower(0);
@@ -594,166 +610,147 @@ void key_queues() {
 }
 
 void cancellation_index() {
-    struct Wait {
-        Links<Wait> word_links;
-        unsigned bucket{};
-        bool visited{};
-    };
-
-    kernel::WordChains<Wait> index;
-    std::array<Wait, 4097> items{};
-    require(!index.pending(), "fresh wait index");
+    using namespace kernel;
+    WordDirectory index;
+    Thread item{};
+    fail_word_frame = true;
+    require(!index.install(0) && !index.pending(), "partial directory");
+    fail_word_frame = false;
     {
-        // Different word locks protect different chains in the same
-        // summary word. Each writer also removes interior entries.
-        std::jthread workers[4];
-        for (unsigned i = 0; i < 4; ++i)
-            workers[i] = std::jthread([&, i] {
-                for (unsigned j = i; j < items.size(); j += 4) {
-                    auto &entry = items[j];
-                    entry.bucket = j % index.buckets;
-                    index.insert(entry.bucket, entry);
-                }
-                for (unsigned j = i; j < items.size(); j += 12) {
-                    auto &entry = items[j];
-                    index.erase(entry.bucket, entry);
-                }
+        std::barrier start(5);
+        std::jthread participants[4];
+        for (auto &worker : participants)
+            worker = std::jthread([&] {
+                start.arrive_and_wait();
+                auto *lane = index.install(0);
+                require(lane && index.lookup(0) == lane, "directory race");
             });
+        start.arrive_and_wait();
     }
-    require(index.pending(), "lost wait index");
-    index.each([&](Wait &entry) {
-        require(!entry.visited, "duplicate wait");
-        entry.visited = true;
-        index.erase(entry.bucket, entry);
-    });
-    for (unsigned i = 0; i < items.size(); ++i)
-        require(items[i].visited == (i % 12 >= 4), "missing wait after concurrent erase");
-    require(!index.pending(), "stale wait index");
-    index.each([](Wait &) { require(false, "nonempty wait index"); });
+    require(word_frames == 1, "lost a publication race");
+    require(index.lookup(0)->queues.push(0, item) && index.pending(), "unpublished wait");
+    index.each([&](WordDomain &lane) { lane.queues.erase(item); });
+    require(!index.pending(), "stale cancellation link");
 }
 
-// Deliberately share a bucket across unrelated keys. A failed extension
-// must leave the complete prefix linked and the next occupant untouched.
 void word_waiters() {
     using namespace kernel;
     using namespace kernel::sched;
     [[clang::no_destroy]] static FixtureProcess peers[3]{};
+    [[clang::no_destroy]] static vm::Region region{};
     static Thread nodes[6]{};
-    WordBucket bucket;
-    const Word shared{0x1000, 0x8000, true}, private_word{0x1000};
-    const auto link = [&](unsigned index, unsigned owner, u64 va, u64 pa) {
+    WordDomain domain;
+    const Word shared{0x1000, 0x2000, &region, 0x8000};
+    WordWake wake(domain, shared);
+    const auto link = [&](unsigned index, unsigned owner, u64 va, u64 offset) {
         auto &t = nodes[index];
         t.process = &peers[owner];
         t.word_va = va;
-        t.word_pa = pa;
-        bucket.push(t);
+        t.word_region = &region;
+        t.word_order = ++domain.issued;
+        require(domain.queues.push(offset, t), "missing shared registration");
     };
-    link(0, 0, 0x3000, 0x8000);
-    link(1, 1, 0x1000, 0);
-    link(2, 1, 0x4000, 0x8000);
+    link(0, 0, 0x3000, shared.offset);
+    link(2, 1, 0x4000, shared.offset);
     link(3, 2, 0x5000, 0x9000);
-    link(4, 2, 0x6000, 0x8000);
-    link(5, 0, 0x1000, 0);
-    unsigned probed = 0;
-    unsigned woke = 0;
+    link(4, 2, 0x6000, shared.offset);
+
+    unsigned probed = 0, woke = 0;
     const auto deliver = [&](Thread &t) {
-        bucket.erase(t);
+        require(!t.links.next && !t.links.previous, "published a linked waiter");
         woke |= 1u << (&t - nodes);
-        // Publication can immediately recycle the old links.
-        t.links.next = &nodes[3];
+        t.links.next = nodes + 3; // Immediate reuse.
     };
-    auto result = bucket.wake(
-        shared, peers[0], 3,
-        [&](Owner targets) {
-            require(targets == Owner{peers[probed++]}, "shared wake missed an owner");
+    auto result = wake.attempt(
+        3,
+        [&](Owner target) {
+            require(target == Owner{peers[probed++]}, "shared wake missed an owner");
             return probed < 3;
         },
         deliver);
-    require(!result && result.error() == Status::busy && !woke && !nodes[0].links.previous &&
-                !nodes[5].links.next,
+    require(result == std::unexpected(Status::busy) && !woke &&
+                domain.queues.find(shared.offset) == nodes && nodes[0].links.previous == nodes + 4,
             "partial shared wake");
-    result = bucket.wake(
-        shared, peers[0], 2,
-        [&](Owner targets) {
-            require(targets == Owner{peers[0]} || targets == Owner{peers[1]},
-                    "overextended shared wake");
+    result = wake.attempt(
+        2,
+        [&](Owner target) {
+            require(target != Owner{peers[2]}, "overextended shared wake");
             return true;
         },
         deliver);
-    require(result && *result == 2 && woke == 5 && nodes[1].links.next == nodes + 3,
+    require(result && *result == 2 && woke == 5 && domain.queues.find(shared.offset) == nodes + 4,
             "wrong shared prefix");
-    result = bucket.wake(private_word, peers[0], 3, [](Owner) { return false; }, deliver);
-    require(result && *result == 1 && woke == 37 && !nodes[1].links.previous,
-            "private collision escaped owner");
-    result = bucket.wake(
-        shared, peers[0], 1, [&](Owner targets) { return Owner{peers[2]} == targets; }, deliver);
-    require(result && *result == 1 && woke == 53 && nodes[3].links.previous == nodes + 1 &&
-                !nodes[3].links.next,
-            "skipped shared alias or corrupted neighbors");
-    bucket.erase(nodes[1]);
-    bucket.erase(nodes[3]);
+    result = wake.attempt(1, [&](Owner target) { return target == Owner{peers[2]}; }, deliver);
+    require(result && *result == 1 && woke == 21 && domain.queues.find(0x9000) == nodes + 3,
+            "skipped alias or corrupted offset");
+    domain.queues.erase(nodes[3]);
+
+    WordDomain local;
+    require(local.queues.push(shared.va, nodes[5]), "missing private registration");
+    result = WordWake(local, Word{shared.va}).attempt(3, [](Owner) { return false; }, deliver);
+    require(result && *result == 1 && woke == 53 && !local.queues.pending(), "wrong private wake");
 
     // Change the head while the caller re-acquires its peer. The old
-    // thread is immediately reused on a different key in the same bucket.
+    // thread is immediately reused on a different key in the same region.
     woke = 0;
-    link(0, 0, 0x3000, shared.pa);
-    link(1, 1, 0x4000, shared.pa);
-    link(2, 2, 0x5000, shared.pa);
-    link(3, 2, 0x6000, shared.pa);
-    link(4, 0, 0x7000, shared.pa);
-    link(5, 1, 0x8000, shared.pa);
+    link(0, 0, 0x3000, shared.offset);
+    link(1, 1, 0x4000, shared.offset);
+    link(2, 2, 0x5000, shared.offset);
+    link(3, 2, 0x6000, shared.offset);
+    link(4, 0, 0x7000, shared.offset);
+    link(5, 1, 0x8000, shared.offset);
     Owner held;
     const auto covered = [&](Owner peer) { return peer == Owner{peers[0]} || peer == held; };
     unsigned handoffs = 0;
-    result = bucket.wake_ordered(
-        shared, peers[0], 4, covered,
+    result = wake.ordered(
+        4, covered,
         [&](Owner peer) {
-            BucketGuard other;
-            require(other.try_acquire(bucket.lock), "waiting for owner under word lock");
+            Guard other;
+            require(other.try_acquire(domain.lock), "waiting for owner under word lock");
             require(++handoffs <= 2 && peer == Owner{peers[handoffs]}, "stale word handoff");
             if (handoffs == 1) {
-                bucket.erase(nodes[1]);
+                domain.queues.erase(nodes[1]);
                 link(1, 1, 0x9000, 0xa000);
             }
             held = peer;
             return true;
         },
         deliver);
-    require(result && *result == 4 && woke == 29 && handoffs == 2 && !nodes[5].links.previous,
+    require(result && *result == 4 && woke == 29 && handoffs == 2 &&
+                nodes[5].links.next == nodes + 5,
             "wrong ordered wake prefix");
-    bucket.erase(nodes[1]);
-    bucket.erase(nodes[5]);
+    domain.queues.erase(nodes[1]);
+    domain.queues.erase(nodes[5]);
 
     // A stream of replacements must not extend the first observation.
     held = {};
     woke = handoffs = 0;
-    link(0, 1, 0x3000, shared.pa);
-    result = bucket.wake_ordered(
-        shared, peers[0], ~usize{}, covered,
+    link(0, 1, 0x3000, shared.offset);
+    result = wake.ordered(
+        ~usize{}, covered,
         [&](Owner peer) {
-            BucketGuard other(bucket.lock);
+            Guard other(domain.lock);
             require(++handoffs == 1, "unbounded owner retries");
-            bucket.erase(nodes[0]);
-            link(0, 2, 0x3000, shared.pa);
+            domain.queues.erase(nodes[0]);
+            link(0, 2, 0x3000, shared.offset);
             held = peer;
             return true;
         },
         deliver);
     require(result && !*result && !woke && handoffs == 1, "woke an uncovered replacement");
-    result =
-        bucket.wake_ordered(shared, peers[0], 1, covered, [](Owner) { return false; }, deliver);
+    result = wake.ordered(1, covered, [](Owner) { return false; }, deliver);
     require(result == std::unexpected(Status::cancelled) && !woke, "stopped caller woke a peer");
-    result = bucket.wake_ordered(
-        shared, peers[0], ~usize{}, covered,
+    result = wake.ordered(
+        ~usize{}, covered,
         [&](Owner peer) {
-            BucketGuard other(bucket.lock);
-            link(1, 2, 0x4000, shared.pa);
+            Guard other(domain.lock);
+            link(1, 2, 0x4000, shared.offset);
             held = peer;
             return true;
         },
         deliver);
     require(result && *result == 1 && woke == 1, "new arrivals enlarged the wake limit");
-    bucket.erase(nodes[1]);
+    domain.queues.erase(nodes[1]);
 }
 
 // A blocks in IPC while waking C on this CPU. B was already queued
@@ -845,17 +842,17 @@ void bounded_admission() {
     drained.acquire(caller, target);
 }
 
-void ordered_bucket() {
-    using namespace kernel::sched;
-    WordBucket bucket;
-    auto &lock = bucket.lock;
-    BucketGuard first;
+void ordered_domain() {
+    using namespace kernel;
+    WordDomain domain;
+    auto &lock = domain.lock;
+    Guard first;
     require(first.try_acquire(lock), "initial word claim");
     std::latch queued(1), behind(1), resume(1);
     unsigned sequence{};
     auto wait = [&](std::latch &ready, unsigned turn) {
         bool announced = false;
-        BucketGuard ordered;
+        Guard ordered;
         ordered.acquire(lock, [&] {
             if (!announced) {
                 announced = true;
@@ -872,7 +869,7 @@ void ordered_bucket() {
     behind.wait();
     sequence = 1;
     first.reset();
-    BucketGuard late;
+    Guard late;
     require(!late.try_acquire(lock), "late claim passed ordered word waiter");
     resume.count_down();
     waiter.join();
@@ -1015,9 +1012,10 @@ int main() {
     remote_timers();
     key_queues();
     cancellation_index();
+    require(!kernel::word_frames, "leaked wait directory");
     word_waiters();
     bounded_admission();
-    ordered_bucket();
+    ordered_domain();
     replacement();
     sample_balances();
     cpu_samples();

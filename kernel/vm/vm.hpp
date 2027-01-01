@@ -2,6 +2,7 @@
 #include "tables.hpp"
 #include "index/packed.hpp"
 #include "index/shared.hpp"
+#include "index/word_domain.hpp"
 #include <xc/result.hpp>
 
 namespace kernel::vm {
@@ -25,6 +26,7 @@ struct Region {
     index::SharedPages<Backend> pages;
     u64 length;
     usize refs;
+    WordDirectory waits;
 
   private:
     friend class RetiredRegions;
@@ -138,8 +140,8 @@ struct Area {
     }
 };
 
-// Detached areas pin shared frames until invalidation and any physical
-// wait-key cancellations have completed. Use the detached list nodes to
+// Detached areas pin shared regions through invalidation and wait
+// cancellation. Use the detached list nodes to
 // avoid allocating a second list while under memory pressure.
 class [[nodiscard]] RetiredAreas {
     Area *head_{};
@@ -149,6 +151,8 @@ class [[nodiscard]] RetiredAreas {
     RetiredAreas(const RetiredAreas &) = delete;
     RetiredAreas &operator=(const RetiredAreas &) = delete;
     ~RetiredAreas();
+
+    const Area *first() const { return head_; }
 
     void add(Area *area) {
         area->next = head_;

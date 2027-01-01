@@ -49,7 +49,7 @@ void expire(Cpu &local, TaskGuard &state) {
             continue;
         const auto wait = thread->phase.read();
         if (wait.armed_on(local.id())) {
-            auto links = lock_wait(wait);
+            WaitGuard links(*thread);
             thread->unblock(result(wait.expiration()));
         }
     }
@@ -75,9 +75,9 @@ bool expire_local(Cpu &local) {
                 const auto wait = thread->phase.read();
                 if (!wait.armed_on(local.id()))
                     continue;
-                BucketGuard word;
+                WaitGuard word;
                 if (wait.reason == Phase::word) {
-                    if (!word.try_acquire(word_bucket(wait.bucket).lock))
+                    if (!word.try_acquire(*thread, wait))
                         return std::unexpected(Status::busy);
                     if (!thread->phase.read().armed_on(local.id()))
                         continue;

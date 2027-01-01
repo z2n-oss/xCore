@@ -1,5 +1,6 @@
 #pragma once
 #include "list.hpp"
+#include "rb_links.hpp"
 #include <xc/base.hpp>
 
 namespace kernel::index {
@@ -11,67 +12,22 @@ template <class T> class WaitTree {
     struct Hook {
         xc::u64 key{};
         T *parent{}, *child[2]{};
-        unsigned height{};
+        bool red{}, active{};
 
-        bool linked() const { return height != 0; }
+        bool linked() const { return active; }
     };
 
   private:
-    T *root_{};
+    friend class RbLinks<T, WaitTree>;
+    RbLinks<T, WaitTree> tree_;
 
-    static unsigned height(const T *item) { return item ? item->word_hook.height : 0; }
+    static Hook &data(T *node) { return node->word_hook; }
 
-    static int skew(const Hook &node) {
-        return int(height(node.child[1])) - int(height(node.child[0]));
-    }
+    static bool tag(T *node) { return node && data(node).red; }
 
-    static void refresh(Hook &node) {
-        node.height = 1 + xc::max(height(node.child[0]), height(node.child[1]));
-    }
-
-    static void link(T &parent, bool side, T *child) {
-        parent.word_hook.child[side] = child;
-        if (child)
-            child->word_hook.parent = &parent;
-    }
-
-    void replace_child(T &item, T *child) {
-        if (auto *parent = item.word_hook.parent)
-            link(*parent, parent->word_hook.child[1] == &item, child);
-        else {
-            if (child)
-                child->word_hook.parent = nullptr;
-            __atomic_store_n(&root_, child, __ATOMIC_RELEASE);
-        }
-    }
-
-    T *rotate(T &item, bool side) {
-        auto *top = item.word_hook.child[side];
-        replace_child(item, top);
-        link(item, side, top->word_hook.child[!side]);
-        link(*top, !side, &item);
-        refresh(item.word_hook);
-        refresh(top->word_hook);
-        return top;
-    }
-
-    void balance(T *item) {
-        while (item) {
-            auto &node = item->word_hook;
-            const auto before = node.height;
-            const int delta = skew(node);
-            if (delta < -1 || delta > 1) {
-                const bool side = delta > 0;
-                auto *pivot = node.child[side];
-                if (skew(pivot->word_hook) * delta < 0)
-                    rotate(*pivot, !side);
-                item = rotate(*item, side);
-            } else
-                refresh(node);
-            if (before == item->word_hook.height)
-                break;
-            item = item->word_hook.parent;
-        }
+    static void color(T *node, bool red) {
+        if (node)
+            data(node).red = red;
     }
 
   public:
@@ -79,10 +35,10 @@ template <class T> class WaitTree {
     WaitTree(const WaitTree &) = delete;
     WaitTree &operator=(const WaitTree &) = delete;
 
-    bool pending() const { return __atomic_load_n(&root_, __ATOMIC_ACQUIRE); }
+    bool pending() const { return tree_.pending(); }
 
     T *find(xc::u64 key) const {
-        auto *item = root_;
+        auto *item = tree_.root();
         while (item && item->word_hook.key != key)
             item = item->word_hook.child[key > item->word_hook.key];
         return item;
@@ -90,7 +46,7 @@ template <class T> class WaitTree {
 
     T *lower(xc::u64 key) const {
         T *best{};
-        for (auto *item = root_; item;) {
+        for (auto *item = tree_.root(); item;) {
             const bool right = item->word_hook.key < key;
             if (!right)
                 best = item;
@@ -103,52 +59,37 @@ template <class T> class WaitTree {
     T *insert(xc::u64 key, T &item) {
         T *parent{};
         bool right{};
-        for (auto *cur = root_; cur;) {
+        for (auto *cur = tree_.root(); cur;) {
             if (key == cur->word_hook.key)
                 return cur;
             parent = cur;
             right = key > cur->word_hook.key;
             cur = cur->word_hook.child[right];
         }
-        item.word_hook = {.key = key, .parent = parent, .height = 1};
+        item.word_hook = {.key = key, .red = parent != nullptr, .active = true};
         if (parent) {
-            parent->word_hook.child[right] = &item;
-            balance(parent);
+            tree_.connect(parent, right, &item);
+            tree_.insert_color(&item);
         } else
-            __atomic_store_n(&root_, &item, __ATOMIC_RELEASE);
+            tree_.install(&item);
         return &item;
     }
 
-    // Move topology to a new FIFO head without a second search or rotation.
+    // Move topology to the new FIFO head without a second search or rotation.
     void replace(T &old, T &next) {
         next.word_hook = old.word_hook;
-        replace_child(old, &next);
-        for (auto *child : next.word_hook.child)
-            if (child)
-                child->word_hook.parent = &next;
-        old.word_hook.height = 0;
+        tree_.relocate(&old, &next);
+        old.word_hook.active = false;
     }
 
     void erase(T &item) {
-        auto &node = item.word_hook;
-        auto *start = node.parent;
-        if (!node.child[0] || !node.child[1]) {
-            replace_child(item, node.child[0] ? node.child[0] : node.child[1]);
-            node.height = 0;
-        } else {
-            // Detach the successor before copying the remaining links.
-            auto *next = node.child[1];
-            while (next->word_hook.child[0])
-                next = next->word_hook.child[0];
-            const auto next_key = next->word_hook.key;
-            start = next->word_hook.parent;
-            replace_child(*next, next->word_hook.child[1]);
-            replace(item, *next);
-            next->word_hook.key = next_key;
-            if (start == &item)
-                start = next;
-        }
-        balance(start);
+        tree_.erase(&item, [](T *node) {
+            auto *next = data(node).child[1];
+            while (data(next).child[0])
+                next = data(next).child[0];
+            return next;
+        });
+        item.word_hook.active = false;
     }
 };
 

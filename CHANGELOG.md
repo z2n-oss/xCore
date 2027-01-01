@@ -97,6 +97,13 @@
 
 ### Changed
 
+- Waiters on a private virtual address or shared memory offset now have
+  a FIFO in their own address space or backing object. This removes
+  the machine-wide wait chains and the 1,040-byte cancellation index
+  from every process. The first wait in an owner allocates a page
+  retained until teardown. The [comparison](docs/benchmarks/coordination/waits/README.md)
+  covers collision bounds, memory and remaining handoff costs.
+
 - [CPU placement](docs/benchmarks/coordination/placement/README.md#choosing-among-many-cpus) recognizes a single CPU in any affinity word and checks load once per candidate. Concurrent mask changes now have a KVM regression test.
 
 - A thread can move itself between CPUs without taking the process writer. [Placement measurements](docs/benchmarks/coordination/placement/README.md) separate handoff, polling and cache-line costs.

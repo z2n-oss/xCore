@@ -2,6 +2,7 @@
 #include "arch/x86_64/thread_bases.hpp"
 #include "ipc/state.hpp"
 #include "index/deadlines.hpp"
+#include "index/word_domain.hpp"
 #include "lock.hpp"
 #include "affinity.hpp"
 #include "wait.hpp"
@@ -9,6 +10,10 @@
 #include <xc/result.hpp>
 
 namespace kernel {
+namespace vm {
+struct Region;
+}
+
 struct alignas(64) Thread {
     // A peer needs only this first line to detach and post a waiter.
     WaitState phase;
@@ -23,7 +28,7 @@ struct alignas(64) Thread {
     u64 id;
     CpuId saved_on;
     i32 exit_status;
-    u64 word_pa;
+    vm::Region *word_region;
     u64 word_va;
     u64 queue_base;
     arch::ThreadBases bases;
@@ -34,11 +39,12 @@ struct alignas(64) Thread {
     index::Links<Thread> member_links; // Owned by the process until final departure.
     index::Links<Thread> change_links; // Ordered stop and affinity requests.
     index::Deadline timer;
-    index::Links<Thread> word_links; // Per-address-space cancellation chain.
+    WordIndex::Hook word_hook;
+    u64 word_order;
 
     void detach();
     void unblock(i64 value);
-    void block(Phase reason, u64 timeout = forever, unsigned bucket = 0);
+    void block(Phase reason, u64 timeout = forever, u8 lane = 0);
     bool install(u64 entry, u64 arg);
     bool install_rings(u64 address);
     void discard(TaskGuard &state);

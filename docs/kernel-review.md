@@ -2,7 +2,7 @@
 
 > This review describes the system before C3. The [current coordination
 > protocol](adrs/0005-smp-transitions.md#coordination) and [measurements](benchmarks/coordination/ownership/README.md)
-> cover the replacement of the shared writer queue.
+> cover the replacement of the shared writer queue. [Wait directories](adrs/0005-smp-transitions.md#word-waits) have also replaced the global hash chains.
 
 xCore already gives each CPU control over the running thread and its
 ready queue. Its main scaling risk is the **one queue shared by all
@@ -26,7 +26,7 @@ message delivery and scheduling.
 | [CPU](../kernel/sched/cpu.hpp) | Current registers, runnable FIFO, load accounting, IPC scratch and wake batching | Peers [post assignments](../kernel/index/local.hpp) to its inbox. Ordered writers edit control links. Placement can inspect all eligible CPUs. |
 | [Thread](../kernel/ipc/state.hpp) | Submission and completion rings, outstanding requests and one wait | An accepted request remains in its sender's storage. The destination links it into its mailbox. Reply, cancellation and disconnect must consume the same credit at most once. |
 | [Process](../kernel/task/process.hpp) | VM guard, handle banks, membership and one endpoint | Every receiving thread shares that endpoint claim. Thread creation, join, stop and retirement still need the ordered writer. |
-| [Deadline heap](../kernel/sched/timer.cpp) | Local insertion and expiry | Remote completion erases a timer under the destination heap lock. Address waits share [128 hash buckets](../kernel/task/word_waits.hpp) across the machine. Collisions cost a list walk. |
+| [Deadline heap](../kernel/sched/timer.cpp) | Local insertion and expiry | Remote completion erases a timer under the destination heap lock. Address waits share 128 global buckets at this revision across the machine. Collisions cost a list walk. |
 | [Frame arena](../kernel/index/frame_bands.hpp) | Allocation starts at the local arena. Returns batch by home arena. | Remote returns take the home lock. Exhaustion can search every arena. |
 
 A sender posts an assignment with compare-and-exchange. The destination

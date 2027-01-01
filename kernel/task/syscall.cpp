@@ -7,6 +7,7 @@
 #include "ipc/port.hpp"
 #include "ipc/route.hpp"
 #include "sched/scheduler.hpp"
+#include "sched/words.hpp"
 
 namespace kernel {
 using namespace xc::abi;
@@ -106,10 +107,9 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
         vm::RetiredAreas removed;
         auto status = call == Call::unmap ? p.space.unmap(a, b, false, &removed)
                                           : p.space.protect(a, b, Access(c), call == Call::seal);
-        if (status == Status::ok && (call == Call::unmap || !c) && p.links->waits.pending()) {
-            TaskGuard tasks(Owner{p});
-            p.cancel_waits(a, b);
-        }
+        if (status == Status::ok && (call == Call::unmap || !c))
+            sched::cancel_mappings(p, a, b,
+                                   call == Call::unmap ? removed.first() : p.space.lookup(a));
         return result(status);
     }
     case Call::affinity_set: {

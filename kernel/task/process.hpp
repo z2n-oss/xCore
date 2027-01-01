@@ -1,6 +1,6 @@
 #pragma once
 #include "cap/handles.hpp"
-#include "word_waits.hpp"
+#include "index/word_domain.hpp"
 #include "thread.hpp"
 #include "device/device.hpp"
 #include "ipc/endpoint.hpp"
@@ -19,11 +19,6 @@ struct Lifecycle {
     index::Links<Lifecycle> links{};
 };
 
-struct ProcessLinks {
-    WordWaits waits;
-    LocalReaders local;
-};
-
 struct Process {
     Life life{Life::constructing};
     ProcessGate *gate{};
@@ -33,7 +28,7 @@ struct Process {
     abi::TaskLimits limits;
     u32 thread_count, live_threads, child_count;
     index::List<Thread, &Thread::member_links> members;
-    vm::SharedMetadataPool<ProcessLinks>::Item links;
+    vm::SharedMetadataPool<LocalReaders>::Item readers;
     TicketLock vm_lock{contention::Group::vm};
     vm::Space space;
     // A region edit requires process control or local admission
@@ -52,6 +47,8 @@ struct Process {
     // The directory (then the parent, if any) and supervisor exit FIFO
     // each release one reference. A private draft never enters this protocol.
     u32 references{2};
+    // Directory lookup never reads the cache line of a reader count.
+    WordDirectory waits;
     // The cold exit record can share the padding after the final receive hint.
     [[no_unique_address]] Endpoint endpoint;
     abi::Event death;

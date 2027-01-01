@@ -346,7 +346,7 @@ int main(int argc, char **argv) {
         auto drivers =
             std::array{+[](const Trace &t) { return replay<Chains>("chains", t); },
                        +[](const Trace &t) { return replay<Embedded<Flat>>("flat", t); },
-                       +[](const Trace &t) { return replay<Embedded<WaitTree>>("avl", t); },
+                       +[](const Trace &t) { return replay<Embedded<WaitTree>>("red", t); },
                        +[](const Trace &t) { return replay<Pooled>("pool", t); }};
         if (reverse)
             std::ranges::reverse(drivers);

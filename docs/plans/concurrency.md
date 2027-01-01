@@ -298,9 +298,11 @@ handoffs, CPU subsets and an independent distribution of target CPUs.
 
 Follow the [placement and address wait plan](placement-and-waits.md)
 before extending endpoint ownership. The [placement comparison](../benchmarks/coordination/placement/README.md#choosing-among-many-cpus)
-keeps the per-CPU park handshake and one pressure scan. Separate address lookup
-from waiter ownership, cancellation and queueing. Keep the C3 wake
-costs and the original fixed buckets as controls.
+keeps the per-CPU park handshake and one pressure scan. The
+[address comparison](../benchmarks/coordination/waits/README.md)
+selected an owner directory with one FIFO per key and no global
+chains. Keep the old chains as a historical control. Include private
+parallel tails, shared relays and mixed service traffic in C4.
 
 ### C4 experiments on endpoint ownership
 
@@ -373,6 +375,14 @@ costs and the original fixed buckets as controls.
   run relevant lint, sanitizer and KVM checks and record residual trade-offs.
 
 ## Verification for coding agents
+
+- The [wait study](../benchmarks/coordination/waits/README.md) includes
+  192 paired timing boots of the selected layout, 12 odd-CPU runs and
+  40 post-growth controls. The volume, EFI and SMP tests used the same
+  kernel with expanded cancellation tests. Host scheduling, IPC and VM
+  ownership passed ASan, UBSan, leak checks and TSan. The point-key replay
+  passed ASan and UBSan. Standalone checks compiled 126 headers and
+  24 script tests passed. The lint pass analyzed 172 files.
 
 - Address waits. [Index replays](../benchmarks/coordination/waits/README.md)
   and the separate chain probes are complete. Host queue contracts,
@@ -511,4 +521,7 @@ covers the removal of the scheduler ticket and admission table. Keep
 per-process checkpoint and `21f3bde` as the revised diagnostic guest.
 The [ordinary and independent results](../benchmarks/coordination/ownership/README.md#ordinary-comparison)
 are now in the ledger. The [self-migration review](../benchmarks/coordination/placement/README.md#removing-process-wide-serialization-from-self-migration)
-closes the C3 ownership change. Continue [placement and address waits](placement-and-waits.md).
+closes the C3 ownership change. [Placement and address waits](placement-and-waits.md)
+are complete. Use the `Waits` and `Waits-odd` ledger results for C4.
+The wait test archive gained a mapping race after the timed runs. Pair
+all new candidates with a new control built with the same inputs.

@@ -1,5 +1,4 @@
 #pragma once
-#include "word_waits.hpp"
 #include "index/list.hpp"
 #include <xc/abi.hpp>
 
@@ -20,7 +19,8 @@ class WaitState {
   public:
     struct alignas(u32) Snapshot {
         CpuId owner{};
-        u16 bucket : 11 {};
+        u8 lane{};
+        bool shared : 1 {};
         bool armed : 1 {};
         Phase reason : 4 {};
 
@@ -30,7 +30,7 @@ class WaitState {
     };
 
   private:
-    static_assert(WordWaits::hash_bits <= 11 && u8(Phase::retiring) < 16);
+    static_assert(u8(Phase::retiring) < 16);
     static_assert(__atomic_always_lock_free(sizeof(Snapshot), nullptr));
     Snapshot state_{};
 

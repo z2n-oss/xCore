@@ -17,7 +17,7 @@ using namespace xc::abi;
 Process *supervisor;
 
 namespace {
-using Links = vm::SharedMetadataPool<ProcessLinks>;
+using Readers = vm::SharedMetadataPool<LocalReaders>;
 [[clang::no_destroy]] constinit TaskStorage<Process, ProcessGate> process_storage;
 [[clang::no_destroy]] constinit TaskStorage<Thread, ThreadCell> thread_storage;
 // Producers only post immutable records. The supervisor gate protects
@@ -93,8 +93,8 @@ class NewProcess {
             return;
         auto &p = **slot_;
         p.gate = process_storage.lookup(TaskId{p.id}.index());
-        p.links = Links::take();
-        if (!p.links) {
+        p.readers = Readers::take();
+        if (!p.readers) {
             recycle(p);
             slot_ = std::unexpected(Status::no_memory);
         }
@@ -225,7 +225,7 @@ Result<u64> prepare(Process &p, Process *parent, const Launch &spec, TaskGuard &
     p.life = Life::running;
     if (p.supervisor)
         supervisor = &p;
-    p.gate->local = &p.links->local;
+    p.gate->local = p.readers.get();
     process_storage.publish(p);
     sched::Cpu::local().processes.credit();
     // Publishing a runnable slot lets a remote CPU execute immediately.
@@ -312,7 +312,7 @@ void bootstrap(const boot::Info &info) {
     if (!clock_page)
         panic("cannot allocate clock page");
     const auto cpus = arch::cpu_count();
-    Links::initialize(cpus);
+    Readers::initialize(cpus);
     Affinity::initialize(cpus);
     initialize_handles(cpus);
     initialize_ipc(cpus);
@@ -459,7 +459,7 @@ Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
     child.parent = &parent;
     parent.children.push(child);
     ++parent.child_count;
-    child.gate->local = &child.links->local;
+    child.gate->local = child.readers.get();
     process_storage.publish(child);
     announce(child.birth, state);
     sched::Cpu::local().processes.credit();
@@ -484,15 +484,6 @@ i64 wait_process(Thread &caller, u64 pid, TaskGuard &state) {
     caller.waiting_for = child;
     caller.block(Phase::child);
     return 0;
-}
-
-void Process::cancel_waits(u64 base, u64 bytes) {
-    links->waits.each([&](Thread &t) {
-        if (t.word_va >= base && t.word_va - base < bytes) {
-            auto links = sched::lock_wait(t.phase.read());
-            t.unblock(result(Status::cancelled));
-        }
-    });
 }
 
 void Thread::retire() {
@@ -571,7 +562,7 @@ void Process::stop(TaskGuard &state, i32 code, const arch::Frame *fault, u64 add
     // if a thread is already inside the exit syscall.
     for (auto *member = members.first; member; member = member->member_links.next) {
         auto &t = *member;
-        auto links = sched::lock_wait(t.phase.read());
+        sched::WaitGuard guard(t);
         t.detach();
         if (t.assigned) {
             ++departures;
@@ -594,10 +585,11 @@ void Process::reset(TaskGuard &state, RetiredRegions &retired) {
     });
     if (!devices.idle())
         panic("retiring a device owner");
-    if (links && links->waits.pending())
+    if (waits.pending())
         panic("retiring a live word index");
     gate->local = nullptr;
-    links.reset();
+    waits.reset();
+    readers.reset();
     endpoint.reset();
 }
 

@@ -139,7 +139,7 @@ owner again. The BSP publishes the common clock.
 
 Sleep and event expiry claim the waiter's endpoint. Recheck the wait
 in case an early wake or a reply won. Word expiry also requires the
-matching bucket. Consume at most eight deadlines per admission.
+matching lane. Consume at most eight deadlines per admission.
 Changed affinity or a conflicting wait can take the ordered path.
 [The timer experiment](../benchmarks/README.md#local-deadlines) compares
 these policies under CPU load.
@@ -201,7 +201,7 @@ lock covers growth and transitions of extended groups to or from full.
 
 A CPU running a thread can use a striped reader count in the process
 payload. Its assignment pins the storage. Multiple CPUs may use the same
-stripe. A handle bank or word bucket still protects the actual edit.
+stripe. A handle bank or wait lane still protects the actual edit.
 The endpoint claim can coexist with these local readers. The gate keeps
 that claim addressable even when the payload is absent. Check writer
 intent before publishing a reader, then check again after publishing.
@@ -297,26 +297,52 @@ masked. It can leave the old root without either lock.
 
 ### Word waits
 
-A [word bucket](../../kernel/sched/words.hpp) serializes the final value check
-and insertion with wake and timeout. The full key is the process and
-virtual address for a private word, or the physical address of the word
-for a shared object. Hash collisions cannot wake unrelated threads. A
-waiter publishes its bucket with the reason and timer owner. An expiry
-claims the indicated bucket, then checks the owner again. The same bucket protects a second link in each
-waiting thread. Each process maintains its own chains and a summary of
-nonempty buckets. A range cancellation checks only that process's active
-word waits. A wake can empty its bucket independently of other buckets.
-Teardown covers the owner, then takes the bucket before editing any links.
-A hash collision can link nodes from unrelated processes even when the word
-is private. A participant tries the bucket once. Multiple writers can
-queue for the same bucket. Never wait for a process while holding it.
+Each private address space and each shared region owns a
+[wait directory](../../kernel/index/word_domain.hpp). The key within
+the owner is a private virtual address or a shared byte offset. COW
+preserves the first. Aliases agree on the second. Unrelated owners
+never share queue locks.
 
-A local shared wake covers the matching prefix before publishing a single
-wake. On overflow, control retains the caller's VM guard, drops the bucket
-and acquires the caller and one target. It rechecks the head under the
-bucket. The initial queue length bounds both the wake count and the number
-of handoffs. A remote wake can recycle a slot immediately. Read the next
-link before publishing each thread.
+An inactive directory occupies one pointer. The first matching wait
+publishes a page of independent cache-line lanes with a compare and
+exchange. The page remains stable until its owner dies. A lane has one
+ticket lock and a [tree of FIFO heads](../../kernel/index/word_queues.hpp).
+A hash selects a lock. The complete key selects the FIFO. Tree size
+follows distinct live keys. The [same balancing code](../../kernel/index/rb_links.hpp)
+maintains VM intervals with gap summaries. Wait heads need only links
+and color. Inserting a duplicate or replacing a head cannot allocate.
+
+Process admission orders a store to the user word before a wake can
+observe a missing directory. Directory publication precedes the final
+comparison under the lane lock. Thus a registration that misses the
+store has already made its lane discoverable. Allocation failure cannot
+leave a linked thread. Publish the lane, shared flag, reason and timer
+owner together. Only the issuer can install a new timer on its CPU.
+A timer claims the route and tries the recorded lane, then rechecks the
+owner. Shared wakeups require each target's route, including a target
+in the caller. The route protects a timeout's access to the shared
+owner. Pin that owner until the lane lock has been released. A process
+writer alone suffices for private queues.
+
+A [shared wake](../../kernel/sched/words.hpp) verifies ownership of
+the requested prefix before modifying any local state. On fallback
+keep the caller's VM locked. An ordered writer may dispatch a covered
+prefix. Drop the lane before blocking for the caller and a target
+gate. Recheck the head and matching process identities after acquiring
+the lane again. Keep the initial shared arrival serial as an inclusive
+cutoff. A replacement or rearm cannot prolong selection. Reject serial
+exhaustion before insertion. Unlink a prefix with one tree update.
+Read the next link and clear each waiter before handing it off.
+
+Revoke access before checking for address cancellation. A retiring
+mapping holds its shared object through cancellation. Under the process
+writer visit nonempty private lanes and use lower bounds on the virtual
+range. For shared memory intersect the affected mappings with the range,
+translate to region offsets and also check each waiter's process and
+original VA. Another alias in the same queue may still be live.
+Cancellation visits those aliases, even if they belong to another
+process. There is no per-process mirror of the index. An individual
+timeout or stop uses the thread's own links.
 
 Each CPU can remember four readable page translations. Cache only a
 positive lookup completed under the VM guard. Check the process ID,
@@ -331,7 +357,7 @@ removed shared objects alive through this check and cancellation.
 For a nonzero wait on a cached private address, an otherwise idle CPU
 can check the value up to sixteen times before taking a claim. The early
 result is always a value mismatch. Successful blocking still requires
-the final comparison under the bucket. See the
+the final comparison under the lane lock. See the
 [handoff experiments](../benchmarks/README.md#address-waits).
 
 ### Translation lifetime
@@ -363,8 +389,8 @@ The writer overlaps the wait with interval updates. It can retire up to
 64 consecutive leaves and six ancestors on the stack. Large unmaps drain residency just before the first populated leaf is
 removed. Untouched reservations have no reader translations to retire.
 Device lease changes and failed table construction also drain residency.
-An unmap pins detached shared objects through wait cancellation so physical
-addresses cannot be reused as unrelated wait keys.
+An unmap pins detached shared objects through wait cancellation so
+no outstanding waiter can refer to a recycled region.
 
 The retirement object owns a fixed frame batch. Its destructor finishes
 remote invalidation before the batch can drop a reference. Once residency

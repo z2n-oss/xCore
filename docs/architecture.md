@@ -130,7 +130,7 @@ receives the completed batch directly. A busy server drains accepted
 requests from its mailbox later.
 
 A [process gate](../kernel/task/identity.hpp) belongs to a stable directory
-cell. A CPU can use a handle bank or a word bucket while a sibling uses a
+cell. A CPU can use a handle bank or a wait lane while a sibling uses a
 different one. Delivery claims the endpoint. Stop, migration and join
 take exclusive control of the affected process. Operations on several
 processes reserve their gates together and check identities again.

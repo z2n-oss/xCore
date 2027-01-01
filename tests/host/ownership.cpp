@@ -381,6 +381,10 @@ void distant_owner() {
     auto item = Pool<Area>::take();
     require(region && Region::count() == 1 && item && Pool<Area>::owner(item.get()) == owner_cpu,
             "high CPU slab ownership");
+    const auto free = free_count();
+    auto &directory = region->waits;
+    require(!directory.lookup(0) && directory.install(0) && free_count() + 1 == free,
+            "lazy shared wait storage");
     auto &events = counters.local();
     owner_cpu = 0;
     require(&counters.local() != &events, "aliased CPU counters");
@@ -832,6 +836,14 @@ u64 allocate() {
         }
     }
     return 0;
+}
+
+u64 metadata_frame() {
+    return allocate();
+}
+
+void release_metadata(u64 pa) {
+    release(pa);
 }
 
 u64 duplicate(u64 source) {

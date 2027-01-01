@@ -142,8 +142,10 @@ bool observe(const u32 &word, u32 target) {
     }
 }
 
+enum class Race { probe_only, cancellation, expiry };
+
 template <class Change, class Check>
-bool remote_change(u64 va, u32 value, Change change, Check check, bool cancel = false) {
+bool remote_change(u64 va, u32 value, Change change, Check check, Race race = Race::probe_only) {
     struct Test {
         Change &change;
         u32 request{}, done{};
@@ -165,10 +167,11 @@ bool remote_change(u64 va, u32 value, Change change, Check check, bool cancel = 
     if (!observe(test.done, 1) || cpu() != 0 || !probe(va, value))
         return false;
     __atomic_store_n(&test.request, 1, __ATOMIC_RELEASE);
-    if (cancel) {
+    if (race != Race::probe_only) {
         // Revocation can win before insertion or cancel a registered wait.
-        const auto status = poll(va, value, watchdog_ms);
-        if (status != Status::fault && status != Status::cancelled)
+        const auto status = poll(va, value, race == Race::expiry ? 1 : watchdog_ms);
+        if (status != Status::fault && status != Status::cancelled &&
+            !(race == Race::expiry && status == Status::timeout))
             return false;
     }
     if (!observe(test.done, 2) || !check())
@@ -209,9 +212,9 @@ bool translations() {
     const auto deny = [&] { return range->protect(Access::none) == Status::ok; };
     const auto remove = [&] { return range->unmap() == Status::ok; };
     // A long unmap drains the root instead of retiring individual leaves.
-    return remote_change(va, 33, deny, revoked, true) &&
+    return remote_change(va, 33, deny, revoked, Race::cancellation) &&
            range->protect(Access::read_write) == Status::ok &&
-           remote_change(va, 33, remove, revoked, true);
+           remote_change(va, 33, remove, revoked, Race::cancellation);
 }
 
 bool remapping() {
@@ -358,6 +361,51 @@ bool cancel() {
            second->protect(Access::read_write) == Status::ok && wake(b) == 0;
 }
 
+bool mapped_ranges() {
+    auto object = create_memory(3);
+    if (!object)
+        return false;
+    auto full = Mapping::map(object->get(), true);
+    auto middle =
+        Mapping::create({.length = page_size, .offset = page_size, .memory = object->get()});
+    if (!full || !middle)
+        return false;
+    object->reset();
+    const auto base = full->address(), mid = base + page_size, alias = middle->address();
+    Waiters group;
+    if (!group.add(base, 1) || !group.add(mid, 2, Status::cancelled) || !group.add(alias, 2) ||
+        !group.add(mid, 1, Status::cancelled) || !group.add(mid + page_size, 1) || !group.parked())
+        return false;
+
+    // The child unmaps the same VA. Its inherited view must not give it
+    // ownership of any of the parent's waiters.
+    const auto pid = fork_process();
+    if (!pid)
+        return false;
+    if (!*pid)
+        exit_process(full->unmap() == Status::ok ? 0 : 1);
+    const auto child = wait_process(*pid);
+    return child && child->vector == -1 && !child->code &&
+           protect_range(mid, page_size, Access::none) == Status::ok && inaccessible(mid) &&
+           protect_range(mid, page_size, Access::read_write) == Status::ok && wake(mid) == 2 &&
+           !wake(alias) && wake(base) == 1 && wake(mid + page_size) == 1 && group.check();
+}
+
+bool last_mapping() {
+    auto object = create_memory(1);
+    if (!object)
+        return false;
+    auto view = Mapping::map(object->get(), true);
+    if (!view)
+        return false;
+    object->reset();
+    const auto va = view->address();
+    *view->data<volatile u32>() = 43;
+    return remote_change(
+        va, 43, [&] { return view->unmap() == Status::ok; }, [&] { return inaccessible(va); },
+        Race::expiry);
+}
+
 bool processes() {
     auto page = Mapping::allocate(1);
     auto object = create_memory(1);
@@ -420,6 +468,8 @@ int app_main(const abi::Startup &) {
                               {"rearm", rearm},
                               {"keys", keys},
                               {"cancel", cancel},
+                              {"ranges", mapped_ranges},
+                              {"last_mapping", last_mapping},
                               {"processes", processes},
                               {"translations", translations},
                               {"remap", remapping}};
