@@ -31,7 +31,9 @@ template <class Cell, class Backend> class Registry {
 
     UniqueResource<u64, Backend::release> first_;
     index::SegmentTail<Backend, extent> tail_;
-    index::Vacancies<Group, width> available_;
+    // Prefer the directly addressed segment. Reaching a previous peak
+    // should not force new work to traverse the deepest occupied tier.
+    index::Vacancies<Group, width> direct_, extended_;
     u32 count_{};
 
     Group &group(u32 slot) const {
@@ -57,7 +59,7 @@ template <class Cell, class Backend> class Registry {
             // Zero in the low word is never a valid identity.
             if (block.base == ~u32{} - (width - 1))
                 block.vacant.erase(width - 1);
-            available_.insert(block);
+            (n ? extended_ : direct_).insert(block);
         }
         __atomic_store_n(&count_, n + 1, __ATOMIC_RELEASE);
         return Status::ok;
@@ -71,12 +73,15 @@ template <class Cell, class Backend> class Registry {
     }
 
     [[nodiscard]] Result<Cell *> take() {
-        if (!available_.first()) {
+        // On an empty directory grow the direct segment. Once it fills,
+        // only the extension can add a new page.
+        auto &source = direct_.first() || !count_ ? direct_ : extended_;
+        if (!source.first()) {
             if (auto result = grow(); result != Status::ok)
                 return std::unexpected(result);
         }
-        auto &block = *available_.first();
-        const auto i = available_.take(block);
+        auto &block = *source.first();
+        const auto i = source.take(block);
         auto &cell = block.cells[i];
         cell.name.value = cell.name.next(block.base + i);
         return &cell;
@@ -86,7 +91,8 @@ template <class Cell, class Backend> class Registry {
     // is never linked back into the free list.
     [[nodiscard]] bool give(Cell &cell) {
         const auto index = cell.name.index();
-        return !cell.name.reusable() || available_.give(group(index), index % width);
+        return !cell.name.reusable() ||
+               (index < extent ? direct_ : extended_).give(group(index), index % width);
     }
 };
 } // namespace kernel

@@ -95,6 +95,8 @@
 
 ### Changed
 
+- Task allocation reuses free slots in the first directory segment before visiting extended storage. The [growth checks](docs/benchmarks/coordination/capacity/README.md#keeping-small-jobs-local-after-a-peak) include fixed-layout controls and independent wake traffic.
+
 - Kernel range and page indexes no longer include superseded AVL, stepped-search or split-leaf experiments. The packed range index and concurrent sparse page implementation retain their existing behavior.
 
 - The [benchmark ledger](docs/benchmarks/baselines.md#local-storage) verifies archived images without expanded experiment trees. Intermediate per-lane exports were retired after replay against retained timings.

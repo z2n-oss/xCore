@@ -79,7 +79,7 @@ Separate five decisions.
   range handoff, CPU discovery, shootdown targets and affinity beyond
   the old limits. Test small and larger machines, allocation failure
   and reclamation after peak pressure.
-- [ ] **P0.6 Review.** Compare identical logical workloads at small
+- [x] **P0.6 Review.** Compare identical logical workloads at small
   scale before and after growing the registries. Separate unavoidable
   work proportional to live objects from scans of empty capacity.
   Measure direct lookup, creation, retirement, IPC, scheduling, p99,
@@ -190,29 +190,31 @@ parent collection. Keep object checks inside the waves and compare
 the page totals outside after supervisor collection. Two complete
 runs of three waves passed on KVM.
 
+**P0.6 completed.** [Growth and matched-layout measurements](../benchmarks/coordination/capacity/README.md#keeping-small-jobs-local-after-a-peak)
+select direct segment reuse. Keep linked wake targets and the current
+frame return algorithm. Directory operations follow a key or a nonempty
+group. Fork still has to preserve generations for a parent's allocated
+handle segments. Teardown also visits those segments. Neither normal
+lookup nor reuse walks the high-water mark. A payload costs one page
+while live. Generations and stable cells survive retirement. Local
+ring depths, per-word bitmap widths and service resource budgets do
+not impose a machine-wide task count.
+
+The registry passed TSan, ASan, UBSan and leak checks. The registry
+and growth contracts, six KVM system tests covering population, SMP,
+services, requests, topology and wide affinity, and lint on 172 units
+passed. The independent wake check passed on 2, 9 and 65 CPUs. Keep
+the pressure on C3 to recover creation, IPC and mixed workload losses.
+
 ## Agent handoff
 
-Paused at the user's request after the width audit. P0.6 remains open.
-The local checkpoint at `artifacts/benchmarks/checkpoints/20261231T130920Z/`
-contains the Git bundle, archived experiments and release build, restore
-instructions and SHA256SUMS. The paths below are relative to
-`artifacts/benchmarks/concurrency/` inside that checkpoint. Use the
-[selective restore instructions](../benchmarks/baselines.md#local-storage)
-for a single candidate. Experimental patches are isolated from production.
+The earlier archive at `artifacts/benchmarks/checkpoints/20261231T130920Z/`
+holds the four original images and sealed wake inputs. The selected
+capture is `development/20270101T130602Z/p06/screen2/direct` under
+`artifacts/benchmarks/`. See [local storage](../benchmarks/baselines.md#local-storage)
+if the capture has moved into an archive. The wake inputs have now
+been used. The separate C3 validation workload remains sealed.
 
-- `cpuids` preserves the clean `e88dc78` control. The directory images
-  `dirbase`, `dirfirst`, `dirlink` and `dircombo` were built with matching
-  inputs. No KVM results for those four images were collected.
-- `work-growth-review/order.patch` gives the direct registry tier priority
-  after a peak. Under `work-growth-review/gate/`, `production.patch` and
-  `contract.patch` reuse a closure link to shrink gates from 32 to 24
-  bytes. At 65,543 slots the host trial cut metadata from 1,029 pages
-  to 516 but mixed operations took 2.5–3.9% longer. Keep the decision open.
-- `work-object-arenas/prefix.patch` and `host.patch` cover dense group
-  release. Check the local notes before replaying any candidate.
-- Keep `work-wake-holdout` sealed until a candidate is selected. The
-  manifest digest is
-  `d18b2a87c43baffa8b379723d82c7e2c1860f3d9c46a990220ba2891fb1294e8`.
 - `work-capacity-user/tmpfs/NOTES.md` describes paged tmpfs growth and
   service manifest experiments. The proposed `xc::populate(void *, usize)`
   returning `Status` in `xc/syscall.hpp` is still missing. It must be
@@ -226,4 +228,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Next work includes finishing the post-growth experiments and regression analysis in P0.6 before resuming C3. The earlier IPC, mixed workload and lifetime regressions remain open.
+Continue with [C3](concurrency.md#c3-order-of-experiments) on the growing registries.

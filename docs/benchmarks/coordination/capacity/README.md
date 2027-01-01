@@ -25,6 +25,110 @@ service decisions and the trade-offs in small and large populations.
 The [width review](widths.md) separates CPU IDs from counts and records
 which narrower layouts actually save memory.
 
+### Keeping small jobs local after a peak
+
+The [host medians](lookup.csv) cover eight rotations per case on
+CPU 10. Lookup of the original 24 live IDs costs about 1.03 ns for
+a process and 1.88 ns for a thread before and after a 65,664-slot
+peak. The permanent directories then hold 1,030 and 516 pages
+respectively, plus one payload page per live object. Directory pages
+preserve generations and published gate addresses.
+
+Replacement has a different cost. The original free list placed the
+last returned group at its head. Replacements therefore accessed the
+extended tiers even when there was space in the first segment. A second
+head for that segment costs one pointer per directory and no extra
+metadata per cell. Process replacement after growth fell from 104.09
+to 82.34 ns and thread replacement from 97.02 to 79.10 ns. In the
+dispersed 37-live case after a 65,539-slot peak, mixed operations fell
+from 22.80 to 16.27 ns for processes and 24.81 to 17.34 ns for threads.
+The larger dispersed set still pays for a larger working set.
+
+A separate candidate used the closure link itself as a closed bit.
+At 65,539 processes this cut retained pages from 1,029 to 516. The
+common direct lookup rose from 1.03 to 1.87 ns. This representation
+also relies on single-writer list ownership. Keep direct-tier reuse
+and reconsider gate layout as part of independent process ownership.
+
+### KVM growth checks
+
+[Paired medians and boot results](directory.csv) cover two screens
+on pinned 2, 4 and 8 vCPUs, using host CPUs 0, 2, 4, 6, 8, 10, 1 and 3.
+Each timing boot has nine samples after warmup. The first 120 boots
+at `e88dc78` compare the original, direct reuse, compact link and
+combined changes. They include 24 separate lock profiles. The next
+120 use the guest at `b5c06aa` with the corrected page check.
+In this series `fresh` and `after` have identical image and driver
+bytes. Only the latter runs the population test before warmup.
+`first` and `compact` apply the corresponding change independently
+after the same peak. Use `--after-growth` with the directory names
+to repeat the preparation in `scripts/compare.py`.
+
+| Change in pooled median, 2 / 4 / 8 vCPUs | After vs fresh | Direct reuse vs after | Compact gate vs after |
+| --- | --- | --- | --- |
+| Lifetime rate | −2.5 / −3.5 / −2.6% | +3.0 / +2.3 / +0.8% | −1.4 / −0.8 / −1.3% |
+| Lifetime p99 | +1.4 / −6.1 / +1.3% | −0.5 / −3.9 / −1.2% | +1.2 / +1.2 / +0.8% |
+| Cross-CPU rate | −0.7 / −0.3 / +0.7% | −1.5 / −1.8 / +0.6% | −1.1 / −1.0 / −0.2% |
+| Grant rate | −1.0 / −1.0 / +0.7% | +10.3 / +8.5 / +0.5% | +10.7 / −0.7 / +0.1% |
+| Dispatch time | +1.1 / +1.4 / +0.4% | +1.9 / 0.0 / −0.6% | +0.8 / +7.1 / +1.4% |
+| Echo and tmpfs time | +0.8 / +0.2 / −1.4% | +1.0 / −0.6 / +1.7% | +0.8 / −0.6 / −0.3% |
+
+Minimum progress in the lifetime test changed by at most 1% after
+growth. Grant timing varies across boots. The free-list comparison
+directly measures slot reuse. It cannot explain all changes in IPC.
+### Separating slot order from image layout
+
+The [current control](p06/channels.csv) is `6b6acab`. In 144 boots,
+including 18 independent lock profiles, cross-CPU throughput with direct
+reuse fell 13.8 / 7.4 / 3.8% and p99 grew 11.5 / 47.9 / 16.9%.
+The timed exchanges use no allocations from either task directory.
+The [frame return](p06/reclaim.csv) alternative changed the addresses
+of both `reschedule` and `route_batch` by another 208 bytes. Cross-CPU
+throughput then rose 20.5 / 5.7 / 4.4% against direct. Dense reclaim
+p99 changed −0.6 / +0.9 / +1.2%, with slightly longer total times.
+Keep the existing frame bands. There is no basis for selecting a
+particular alignment or changing IPC based on these results.
+
+The `layout` series in [directory.csv](directory.csv) holds the code
+constant. An experimental selector changed one byte at file offset
+159744 in the kernel and 1237504 in the volume. A first harness used
+the wrong free list on extension and failed before timing. Both corrected
+modes passed the registry test. The 120 valid boots compare one chain
+to direct priority, both fresh and after growth. In the latter test
+the lifetime rate rose 0.9 / 6.2 / 1.9%, winning all six pairs.
+Cross-CPU rate changed +3.0 / −3.0 / +0.4%. Four-CPU p99 still varied
+considerably, rising 18.7% after growth in this control. Even the two
+fresh cases with identical slot choices differed by 10.7% in rate on
+four CPUs. Code layout and run variation remain confounders. The
+small-job benefit after growth also appears in host replacement and
+does not require a hot IPC branch. Ship the two heads without a selector.
+
+[Lifetime throughput](p06/lifegroup.csv) remains 11.2 / 20.6 / 23.7%
+below the previous accepted identity stage, or 13.7 / 38.4 / 66.3%
+below the earlier per-topology best. The selected image's cross-CPU
+rates trail those historical bests by 31.0 / 32.4 / 17.6%.
+[Service time](p06/streams.csv) is 6.7 / 3.4 / 2.3% above its best.
+Keep these as C3 comparisons, including the [dispatch](p06/parallel.csv)
+and [sparse](p06/stride.csv) controls. The capacity review establishes
+a bound on work after growth. It has not recovered all these losses.
+
+### Independent wake check
+
+The selection was saved before opening manifest
+`d18b2a87c43baffa8b379723d82c7e2c1860f3d9c46a990220ba2891fb1294e8`.
+Only the host driver needed adaptation to the current boot sequence
+and field separators. The two test kernels matched the selected releases
+byte for byte. Both passed the first functionality run during lint.
+[Two further orders](wakecheck.csv) ran without a concurrent build or
+lint. Each boot ran a warmup and three unseen seeds. Seven lanes each
+sent 16 bursts and received 96 deliveries per seed. Resource balances
+returned to the warm level. The median of the six per-seed p99s on
+2 / 9 / 65 vCPUs changed from 15,511 / 38,965 / 48,450 to
+13,926 / 29,449 / 45,390 TSC ticks. The median maximum lag fraction
+increased by 0.22 / 0.46 / 0.58 percentage points. These unpinned
+samples check progress and arithmetic. The wide guest oversubscribes
+the host. Do not use them to tune scheduling.
+
 ## Free space
 
 A task needs any free slot. Allocation can consume its last free bit,
