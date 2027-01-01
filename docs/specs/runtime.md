@@ -135,15 +135,17 @@ exited. Init receives separate birth and death notifications and retains
 them for [manager recovery](services.md#replacing-the-manager). A parent
 exit releases the collection obligation.
 
-The C++ `fork_process` wrapper locks the process cleanup list and the small
-object allocator in that order. Both return paths drop their guards. This
+The C++ `fork_process` wrapper locks the process cleanup list, then each
+small-object class in ascending order. Both copies unwind in reverse. This
 keeps the child from inheriting an internal lock owned by a missing thread.
 Applications must arrange their own fork boundary for application locks,
 constructors in flight and any libraries with mutable global state.
 Sibling stacks and TLS remain in the child's address-space snapshot.
 Only the caller has a live thread there. No sibling TLS destructor runs
 in that child. Storage still referenced by the program can survive until
-process teardown, including records private to absent threads.
+process teardown, including records private to absent threads and a page
+detached from a sibling's allocation list just before the snapshot. Such
+a page has no link to a live list in the child.
 
 ### Reading execution state
 
@@ -329,8 +331,13 @@ reserved through kernel exit, so a worker can enter the exit call without
 writing FS again. A direct process exit skips these steps.
 
 The [allocator](../../user/runtime/heap.cpp) uses [page-sized slabs](../../user/runtime/slab.hpp)
-for up to 2,032 bytes at ordinary alignment. It unmaps a slab when the last
-block returns. Larger or over-aligned requests own individual mappings.
+for up to 1,008 bytes at ordinary alignment. Five independent size classes
+own the partial pages. A free bit names one available stride, leaving
+the first stride for the page header. The payload header names its class,
+so even another thread can return it without touching the shared page
+metadata before locking. The last return detaches the page and releases
+the guard before unmapping. Larger or over-aligned requests own individual
+mappings. See the [allocation study](../benchmarks/coordination/heap/README.md).
 `allocate_bytes` returns null on failure. The [C++ operators](../../user/runtime/operators.cpp)
 include sized and aligned forms. With exceptions disabled, a failed
 allocating new exits with code 125. A bad load description uses code 126.

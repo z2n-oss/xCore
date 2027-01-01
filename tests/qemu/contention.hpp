@@ -16,6 +16,16 @@ inline std::string check_population(Guest &guest) {
     return idle;
 }
 
+inline auto heap_sample(std::string_view text, uint64_t cpus) {
+    const std::array row{field(text, "samples="), field(text, "worst_lane="), field(text, "p50="),
+                         field(text, "p95="), field(text, "p99=")};
+    require(row[0] == cpus * 1024 && row[1] && row[1] <= field(text, "elapsed_tsc=") && row[2] &&
+                row[2] <= row[3] && row[3] <= row[4],
+            "incomplete allocator trace");
+
+    return row;
+}
+
 inline auto channel_sample(std::string_view text, uint64_t cpus, bool cross, bool grants = false,
                            bool fan_in = false) {
     const auto clients = fan_in ? cpus - 1 : cpus;

@@ -52,7 +52,7 @@ Result<u64> xc::fork_process() {
     // Registration allocates while holding the callback lock. Acquire in
     // the same order. Both copies drop their guards on return.
     auto callbacks = crt::lock_callbacks();
-    auto heap = crt::lock_heap();
+    crt::HeapSnapshot heap;
     const auto rc = detail::invoke(abi::Call::fork_process);
     return decode_value(rc);
 }

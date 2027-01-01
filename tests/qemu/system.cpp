@@ -218,6 +218,7 @@ void stress(Guest &guest) {
         // observed every child exit from these workloads.
         families();
         check_retirement(guest);
+        heap_sample(guest.sample("heapbench remote", "HEAP"), cpus);
         guest.sample("channels stress", "CHANNELS STRESS");
         applications(guest);
         contention_sample(guest.sample("contend", "CONTEND"), cpus);

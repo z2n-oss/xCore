@@ -197,8 +197,17 @@ application("uefi", "BOOTX64.EFI")
     add_files("boot/external.S")
 target_end()
 
+option("runtime_ubsan")
+    set_default(false)
+    set_showmenu(true)
+    set_description("Trap undefined behavior in the freestanding user runtime")
+option_end()
+
 freestanding("runtime", "x86_64-unknown-none-elf")
     set_kind("object")
+    if has_config("runtime_ubsan") then
+        add_cxxflags("-fsanitize=undefined", "-fsanitize-trap=all", {force = true})
+    end
     add_files("common/memory.cpp", "user/runtime/runtime.cpp", "user/runtime/tls.cpp",
               "user/runtime/callbacks.cpp", "user/runtime/heap.cpp", "user/runtime/operators.cpp")
     add_cxxflags("-fpie", "-ftls-model=local-exec", {force = true})
@@ -301,6 +310,7 @@ program("bench/ipc/interference", "pie")
 program("bench/ipc/holdout", "pie")
 program("bench/tls", "pie")
 program("bench/sched/lifegroup", "pie")
+program("bench/heapbench", "pie")
 program("tests/population", "pie")
 
 target("services")

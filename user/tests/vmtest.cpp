@@ -327,6 +327,28 @@ bool tables() {
 [[gnu::noinline]] bool heap_pass(bool measured) {
     using Allocation = UniqueResource<u8 *, free_bytes>;
     const auto before = statistics().free_pages;
+    // Let the allocator thread finish, join and release all of its
+    // storage before the consumer reads and frees the allocations.
+    {
+        Allocation handed[48];
+        Thread worker;
+        auto publish = [](void *out) -> i32 {
+            auto *items = static_cast<Allocation *>(out);
+            for (u32 i = 0; i < 48; ++i) {
+                const auto size = 23ul << (i % 7);
+                items[i].reset(static_cast<u8 *>(allocate_bytes(size)));
+                if (!items[i])
+                    return 1;
+                memset(items[i].get(), int(i + 1), size);
+            }
+            return 0;
+        };
+        if (worker.start_on(publish, handed, cpu_count() - 1) != Status::ok || worker.join() != 0)
+            return false;
+        for (u32 i = 0; i < 48; ++i)
+            if (handed[i].get()[(23ul << (i % 7)) - 1] != i + 1)
+                return false;
+    }
     // Cross every payload boundary and fill more than two slabs. Returning
     // alternate blocks must preserve all survivors across the next refill.
     constexpr usize header = 16;

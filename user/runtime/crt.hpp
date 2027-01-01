@@ -17,6 +17,13 @@ void finish_process_callbacks();
 
 // Fork must hold both guards in this order through the snapshot.
 [[nodiscard]] LockGuard lock_callbacks();
-[[nodiscard]] LockGuard lock_heap();
+
+class [[nodiscard]] HeapSnapshot {
+  public:
+    HeapSnapshot();
+    ~HeapSnapshot();
+    HeapSnapshot(const HeapSnapshot &) = delete;
+    HeapSnapshot &operator=(const HeapSnapshot &) = delete;
+};
 } // namespace crt
 } // namespace xc

@@ -20,6 +20,17 @@ image, driver and inputs match a verified build byte for byte, reuse that
 result. The explicit setting fails if KVM is unavailable. TCG remains a
 software fallback for hosts without hardware acceleration.
 
+For the freestanding CRT and heap, enable Clang undefined-behavior traps.
+A failed check faults the guest process. The last two commands restore
+the ordinary image.
+
+```sh
+xmake f -m release --runtime_ubsan=y
+XCORE_ACCEL=kvm xmake test -j1 system/smp system/volume system/loader system/adoption
+xmake f -m release --runtime_ubsan=n
+xmake build system
+```
+
 Before a performance-sensitive change, preserve the current image and
 driver. Follow the [paired KVM workflow](benchmarks/stabilization/README.md)
 and compare with the [historical baselines](benchmarks/baselines.md).

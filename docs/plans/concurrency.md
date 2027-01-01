@@ -355,7 +355,7 @@ parallel tails, shared relays and mixed service traffic in C4.
   The user loader constructs all ordinary processes. Init retains stable
   resources and the manager can recover in place.
 
-- [ ] **C7. User audit and heap.** Inventory process-wide locks, blocking
+- [x] **C7. [User audit and heap](heap.md).** Inventory process-wide locks, blocking
   calls, implicit ownership, scans, redundant copies and repeated ring
   entries. Compare contention under same-thread and cross-thread frees,
   affinity changes, bursts, fragmentation and idle reuse. Check fork
@@ -388,6 +388,14 @@ parallel tails, shared relays and mixed service traffic in C4.
   run relevant lint, sanitizer and KVM checks and record residual trade-offs.
 
 ## Verification for coding agents
+
+- C7. [Concurrent heap](../benchmarks/coordination/heap/README.md)
+  complete. Six KVM scenarios passed. Rebuilt the freestanding runtime
+  with undefined-behavior traps and passed SMP, volume, loader and
+  adoption. Restoring the normal flags reproduced all three measured
+  artifacts exactly. Lint covered 183 files, the standalone check covered
+  143 headers and the 25 script tests passed. The 357-boot study includes
+  the residual four-CPU remote p99 variation. Continue with C8.
 
 - L1–L3 and R1–R3. The [construction checkpoint](construction.md)
   covers delegated authority, exact generations and manager replacement

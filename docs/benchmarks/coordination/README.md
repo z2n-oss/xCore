@@ -15,6 +15,8 @@ KVM clock validation, per-CPU alarms and short waits. The
 [thread study](threads/README.md) tests the user-owned TCB and its lifetime.
 The [launch study](launch/README.md) follows a command across the loader
 migration and the split between init and the service manager.
+The [user heap study](heap/README.md) isolates size-class ownership,
+cross-thread frees and the cost of unmapping while holding a lock.
 
 The [diagnostic review](../../plans/review.md#provisional-kvm-evidence)
 records the cost of removing two test counters and an open four-CPU

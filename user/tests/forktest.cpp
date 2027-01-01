@@ -3,6 +3,7 @@
 #include "protocol/echo.hpp"
 #include "forkstress.hpp"
 #include <xc/objects.hpp>
+#include <xc/heap.hpp>
 #include <xc/thread.hpp>
 #include <new>
 #include <utility>
@@ -263,10 +264,24 @@ bool callback_cycle(u32 &count) {
 
 u32 progress, tls_result;
 
+// Touch multiple partial lists outside the callback lock. The forked
+// caller must be able to allocate from every class without its siblings.
+bool heap_cycle() {
+    UniqueResource<u8 *, free_bytes> blocks[6];
+    for (u32 i = 0; i < 6; ++i) {
+        const auto bytes = 45u << i;
+        blocks[i].reset(static_cast<u8 *>(allocate_bytes(bytes)));
+        if (!blocks[i])
+            return false;
+        blocks[i].get()[bytes - 1] = u8(i);
+    }
+    return true;
+}
+
 i32 register_callbacks(void *argument) {
     auto &stop = *static_cast<bool *>(argument);
     while (!__atomic_load_n(&stop, __ATOMIC_ACQUIRE))
-        if (!callback_cycle(progress))
+        if (!callback_cycle(progress) || !heap_cycle())
             return 1;
     return 0;
 }
@@ -329,7 +344,7 @@ int runtime_fork() {
             if (cleanup.watchdog.start(expire) != Status::ok)
                 return 6;
             u32 count{};
-            return callback_cycle(count) && callback_order() ? 0 : 6;
+            return heap_cycle() && callback_cycle(count) && callback_order() ? 0 : 6;
         }
         auto child = wait_process(*pid);
         if (!child || child->vector != -1 || child->code || *report->data<volatile u32>() != pass ||

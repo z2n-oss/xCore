@@ -26,6 +26,8 @@ inline void for_ranges(auto fn) {
 
 inline constexpr std::array tls_groups{"empty", "get", "cq", "id"};
 
+inline constexpr const char *heap_fields = "samples,worst_lane,p50,p95,p99";
+
 inline constexpr const char *wait_fields =
     "lanes,samples,wakes,retries,p50,p95,p99,p999,max_tsc,worst_lane_p99";
 
@@ -34,6 +36,11 @@ inline const Scenario &scenario_for(const std::string &workload) {
         {"threadlife", "sysbench threadlife", "THREADLIFE", threadlife_fields},
         {"thread_remote", "sysbench thread_remote", "THREADLIFE", threadlife_fields},
         {"lifegroup", "lifegroup", "LIFEGROUP", lifegroup_fields},
+        {"heap_same", "heapbench same", "HEAP", heap_fields},
+        {"heap_mixed", "heapbench mixed", "HEAP", heap_fields},
+        {"heap_remote", "heapbench remote", "HEAP", heap_fields},
+        {"heap_pages", "heapbench pages", "HEAP", heap_fields},
+        {"heap_shifted", "heapbench shifted", "HEAP", heap_fields},
         {"holdout_a", "holdout a", "HOLDOUT", holdout_fields},
         {"holdout_b", "holdout b", "HOLDOUT", holdout_fields},
         {"holdout_c", "holdout c", "HOLDOUT", holdout_fields},
@@ -100,6 +107,8 @@ inline void check_sample(std::string_view workload, std::string_view text, unsig
     if (workload == "threadlife" || workload == "thread_remote") {
         return emit(threadlife_sample(text, cpus, workload == "thread_remote"));
     }
+    if (workload.starts_with("heap_"))
+        return emit(heap_sample(text, cpus));
     if (workload == "lifegroup") {
         return emit(lifegroup_sample(text, cpus));
     }

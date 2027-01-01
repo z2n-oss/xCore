@@ -5,8 +5,7 @@
 namespace {
 using namespace xc;
 
-constinit Mutex heap_lock;
-constinit crt::SmallBlocks slabs;
+constinit crt::SmallBlocks classes[crt::class_count];
 
 void *direct(usize bytes, usize alignment) {
     alignment = max(alignment, alignof(crt::Block));
@@ -25,8 +24,14 @@ void *direct(usize bytes, usize alignment) {
 }
 } // namespace
 
-LockGuard xc::crt::lock_heap() {
-    return LockGuard{heap_lock};
+xc::crt::HeapSnapshot::HeapSnapshot() {
+    for (auto &owner : classes)
+        owner.mutex.lock();
+}
+
+xc::crt::HeapSnapshot::~HeapSnapshot() {
+    for (auto i = class_count; i; --i)
+        classes[i - 1].mutex.unlock();
 }
 
 void *xc::allocate_bytes(usize bytes, usize alignment) {
@@ -35,8 +40,9 @@ void *xc::allocate_bytes(usize bytes, usize alignment) {
     if (bytes > crt::maximum_stride - sizeof(crt::Block) || alignment > alignof(crt::Block))
         return direct(bytes, alignment);
     const auto index = crt::size_class(bytes);
-    LockGuard guard(heap_lock);
-    return slabs.take(index);
+    auto &owner = classes[index];
+    LockGuard guard(owner.mutex);
+    return owner.take(index);
 }
 
 void xc::free_bytes(void *address) {
@@ -47,6 +53,14 @@ void xc::free_bytes(void *address) {
         (void)unmap_range(block.base, block.length);
         return;
     }
-    LockGuard guard(heap_lock);
-    slabs.put(block);
+    // Follow the private header directly to the size class. Touch the
+    // shared page only with the owner lock held.
+    auto &owner = *block.owner;
+    // Detach the last page while protected. Its private Mapping unmaps
+    // on scope exit after the guard releases the partial list.
+    Mapping retired;
+    {
+        LockGuard guard(owner.mutex);
+        retired = owner.put(block);
+    }
 }
