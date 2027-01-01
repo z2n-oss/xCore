@@ -219,6 +219,8 @@
 
 ### Fixed
 
+- The user loader can place a movable image below a fixed executable or interpreter near the top of the address space.
+
 - Snapshots of resident pages now honor reduced access at construction. Exhausted startup storage and invalid program entries report distinct errors.
 
 - The population test checks exact page return after the supervisor has consumed pending exit records. A parent can finish waiting while some of those records still own pages.

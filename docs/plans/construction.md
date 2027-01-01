@@ -142,3 +142,9 @@ first page is resident and the second untouched. Reuse the same port
 after failure. KVM construction, volume and SMP passed. Host ownership
 also passed ASan, UBSan, leak checks and TSan. No kernel source imports
 the archive directory.
+
+The user ELF planner checks the low gap before moving past a fixed
+image. Host tests place the main program and interpreter at the user
+ceiling in turn. Both cases passed the runtime contract with ASan,
+UBSan and leak checks. KVM construction, loader and standalone EFI
+passed.

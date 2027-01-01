@@ -41,11 +41,16 @@ template <class T, usize Inline> class Records {
 // An empty address space has at most two initial images. Place fixed
 // ranges first and preserve the link-time residue of every load and TLS
 // segment. The kernel chooses addresses for its own reservations later.
-inline Result<u64> slide(const Image &image, u64 floor) {
+inline Result<u64> slide(const Image &image, const Image *occupied, u64 offset = 0) {
     constexpr u64 limit = 1ull << 47;
     if (!image.relocatable())
         return 0;
-    const auto bias = align_up(max(floor, image.first()) - image.first(), image.alignment());
+    // Try the lowest aligned address first. A fixed executable or
+    // interpreter may occupy the very top of the user range.
+    auto bias = image.first() ? 0 : image.alignment();
+    if (occupied && bias + image.first() < offset + occupied->limit() &&
+        bias + image.limit() > offset + occupied->first())
+        bias = align_up(offset + occupied->limit() - image.first(), image.alignment());
     if (bias > limit - image.limit())
         return std::unexpected(Status::no_memory);
     return bias;
@@ -111,7 +116,7 @@ struct Plan {
     Image image, interpreter;
     if (!image.parse_user(file))
         return std::unexpected(Status::bad_image);
-    u64 floor = page_size;
+    const Image *fixed = nullptr;
     if (const auto *name = image.interpreter()) {
         const auto bytes = resolve(name);
         if (!bytes)
@@ -119,10 +124,10 @@ struct Plan {
         if (!interpreter.parse_user(*bytes, Role::interpreter) || interpreter.tls())
             return std::unexpected(Status::bad_image);
         if (!interpreter.relocatable())
-            floor = interpreter.limit();
+            fixed = &interpreter;
     }
     planning::Plan plan;
-    const auto bias = planning::slide(image, floor);
+    const auto bias = planning::slide(image, fixed);
     if (!bias)
         return std::unexpected(bias.error());
     if (const auto rc = plan.add(image, *bias); rc != Status::ok)
@@ -136,7 +141,7 @@ struct Plan {
     spec.entry = start.entry;
     spec.stack_size = max(1 << 20, align_up(image.stack_size()));
     if (image.interpreter()) {
-        const auto base = planning::slide(interpreter, *bias + image.limit());
+        const auto base = planning::slide(interpreter, &image, *bias);
         if (!base)
             return std::unexpected(base.error());
         if (const auto rc = plan.add(interpreter, *base); rc != Status::ok)

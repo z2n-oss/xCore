@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 
 namespace {
 bool exhaust = false;
@@ -135,6 +136,27 @@ void construction() {
     check(prepare({}, {}, input.file(), {page_size, page_size}, resolve, submit) == 42 &&
               submissions == 1 && !allocations,
           "interpreted submission");
+    for (bool fixed_program : {false, true}) {
+        auto program = input;
+        auto loader = interpreter;
+        auto &fixed = fixed_program ? program : loader;
+        constexpr auto high = (1ull << 47) - 3 * page_size;
+        fixed.header().type = executable;
+        fixed.header().entry += high;
+        for (usize i = 0; i < fixed.header().phnum; ++i)
+            fixed.segments()[i].vaddr += high;
+        auto link = [&](const char *) -> Result<Bytes> { return loader.file(); };
+        auto inspect = [&](const abi::Launch &launch) -> Result<u64> {
+            const auto &start = *reinterpret_cast<const abi::Startup *>(launch.context.address);
+            check(start.load_bias == (fixed_program ? 0 : page_size) &&
+                      start.interpreter_bias == (fixed_program ? page_size : 0) &&
+                      launch.entry == loader.header().entry + start.interpreter_bias,
+                  "place the relocatable image below a fixed one");
+            return 43;
+        };
+        check(prepare({}, {}, program.file(), {page_size, page_size}, link, inspect) == 43,
+              "fixed image at the top of the user range");
+    }
     input.segments()[0].type = 0;
     input.tags()[5] = {Tag::flags, 0};
     // A packed table large enough to grow the inline relocation buffer.

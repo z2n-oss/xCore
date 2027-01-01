@@ -276,7 +276,9 @@ read-only until its next private write. A non-executable entry returns
 executable entry returns `no_memory`. An unreadable context returns `fault`.
 
 The [ELF builder](../../include/xc/elf/prepare.hpp) takes a byte view and
-an interpreter resolver. It computes load biases, emits segments and
+an interpreter resolver. It tries the lowest aligned bias for a movable
+image, skipping the space occupied by its peer. A fixed program or
+interpreter can sit at the user address ceiling. The builder emits segments and
 prepares relative relocations and seals. Its [archive adapter](../../user/loader/archive.hpp)
 selects files for the current boot package. Other constructors may submit
 their own non-ELF plans. Run `xmake test system/construction` to boot a
