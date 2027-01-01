@@ -11,11 +11,20 @@ a predictable contract. Firmware-specific logic should end at XCBP.
 
 ## Decision
 
-Share an immutable ELF64 program-header reader across the host, adapter,
-kernel and user linker. Choose a profile for each role. The kernel selects a
-free aligned range for position-independent images and maps the main program
-and its requested interpreter. It handles base-relative relocation for static
-images, including the linker itself.
+Select the root executable in the boot adapter. The kernel validates
+only a static ET_EXEC root, PT_LOAD extents, permissions and entry.
+The native user library handles ordinary ELF images from a caller's
+byte view. Select aligned virtual addresses, generate segment mappings,
+prepare startup metadata and emit concrete writes for relative fixups
+in static PIE and the interpreter. Seal completed RELRO ranges.
+
+Submit one generic construction plan under a launch capability. The
+kernel validates mappings, data sources, writes, permission reductions
+and initial execution state in a private draft. Publish the PID and
+first thread only after the entire transaction succeeds. The kernel
+never interprets application formats, arguments, module names or TLS.
+Use the same construction boundary for a future filesystem or exec
+implementation. See the [migration checks](../plans/construction.md).
 
 The native interpreter resolves the initial dependency graph in user space.
 Search the [sorted archive](../specs/boot.md#boot-archive) by name.

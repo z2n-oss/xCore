@@ -11,9 +11,10 @@ failure boundary, including while another CPU is running its clients.
 
 ## Decision
 
-Keep address spaces, scheduling, authority checks, interrupt delivery, basic
-image loading and IPC in the kernel. The initial user process owns process
-policy and service supervision. Run the serial driver, file system, shell and
+Keep address spaces, scheduling, authority checks, interrupt delivery, root
+bootstrap, process construction and IPC in the kernel. The initial user
+process holds stable resources. A [replaceable manager](0012-root-recovery.md)
+owns process policy and service supervision. Run the serial driver, file system, shell and
 applications as separate user processes.
 
 Give each process a private table of capabilities. Use bounded asynchronous

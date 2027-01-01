@@ -351,6 +351,8 @@ parallel tails, shared relays and mixed service traffic in C4.
 
 ### User space and end-to-end review
 
+- [ ] [Process construction and service recovery](construction.md) after T4. Finish the root boundary and crash recovery before changing the heap and request runtime.
+
 - [ ] **C7. User audit and heap.** Inventory process-wide locks, blocking
   calls, implicit ownership, scans, redundant copies and repeated ring
   entries. Compare contention under same-thread and cross-thread frees,

@@ -14,7 +14,7 @@ and schedule short-lived work from the serial console.
 
 Keep a [manifest](../../boot/services.conf) in the boot package. Compile it
 to versioned records with a host tool. Validate the records, graph and
-image policy both at packaging and in the first user process. Bind hardware,
+image policy at packaging and in the [replaceable service manager](0012-root-recovery.md). Bind hardware,
 privileged handles and control badges through a separate trusted
 [policy](../../user/supervisor/policy.hpp).
 
@@ -39,7 +39,7 @@ only on successful exit. Periodic work runs with a delay from completion.
 Use reverse dependency order at shutdown. Allow already running clients to
 survive a disconnected service. See the [service contract](../specs/services.md).
 
-Init borrows a validated, immutable [catalog](../../user/supervisor/catalog.hpp).
+The manager borrows a validated, immutable [catalog](../../user/supervisor/catalog.hpp).
 The [child registry](../../user/supervisor/children.hpp) compares complete
 PIDs and permits an exit event to arrive after reuse of a kernel slot.
 It stores only live entries in an AVL tree, reserving each node before

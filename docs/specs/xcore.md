@@ -2,6 +2,13 @@
 
 ## Goal
 
+The first release includes [user-mode program construction](../adrs/0008-linking.md)
+and [replaceable service management](../adrs/0012-root-recovery.md).
+The root holds stable resources. A manager fault must preserve healthy
+services, independent applications, foreground job identity and tmpfs
+data. The shell can query interrupted management operations and reattach
+to its existing foreground job without starting another process.
+
 Deliver an interactive baseline for a general-purpose operating system that can
 grow toward desktop and server workloads. Favor reliability and modularity while
 keeping common operations fast. Make C++ a first-class application language.

@@ -17,6 +17,7 @@ Use an ADR to explain a choice that affects future work, such as a public interf
 | [ADR-0009 — Delegate device ranges and interrupts with capabilities](0009-device-authority.md) | Unreleased | |
 | [ADR-0010 — Drive user services from a boot manifest and events](0010-supervision.md) | Unreleased | |
 | [ADR-0011 — Keep performance changes simple and general](0011-simplicity.md) | Unreleased | |
+| [ADR-0012 — Keep recovery resources independent of the service manager](0012-root-recovery.md) | Unreleased | |
 
 ## Recording a decision
 

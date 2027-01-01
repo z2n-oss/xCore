@@ -4,6 +4,8 @@
 
 ### Added
 
+- The [process construction and recovery contract](docs/plans/construction.md) separates the static root, application loader and service manager.
+
 - Worker threads reserve aligned private storage together with the guarded stack. Join also releases the storage after raw thread exit.
 
 - [Native thread state](docs/benchmarks/coordination/threads/README.md) provides direct user-space reads of the thread pointer and IPC ring addresses.
