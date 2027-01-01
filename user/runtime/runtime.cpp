@@ -1,4 +1,5 @@
 #include "crt.hpp"
+#include <xc/async/binding.hpp>
 #include <xc/elf/link.hpp>
 
 namespace {
@@ -49,6 +50,9 @@ const abi::Initial &xc::environment() {
 }
 
 Result<u64> xc::fork_process() {
+    // A fresh ring pair cannot inherit pending tickets or continuations.
+    if (async::detail::active)
+        return std::unexpected(Status::busy);
     // Registration allocates while holding the callback lock. Acquire in
     // the same order. Both copies drop their guards on return.
     auto callbacks = crt::lock_callbacks();

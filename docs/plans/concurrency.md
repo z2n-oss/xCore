@@ -389,6 +389,15 @@ parallel tails, shared relays and mixed service traffic in C4.
 
 ## Verification for coding agents
 
+- C8 task execution. [Comparison and rollout](../benchmarks/coordination/tasks/README.md)
+  cover 328 executor boots, 54 channel and service boots and 20 cold
+  starts. Rejected the longer ready batch after the placement check.
+  Host jobs and tasks passed ASan, UBSan and leak checks. Tasks also
+  passed TSan. Eight affected KVM tests passed. After sharing the client
+  event handler, adoption, services, SMP and volume passed again. Checked
+  148 standalone headers, 25 script tests and 185 lint inputs. The
+  [service follow-up](coroutines.md#service-follow-up) remains open.
+
 - C7. [Concurrent heap](../benchmarks/coordination/heap/README.md)
   complete. Six KVM scenarios passed. Rebuilt the freestanding runtime
   with undefined-behavior traps and passed SMP, volume, loader and

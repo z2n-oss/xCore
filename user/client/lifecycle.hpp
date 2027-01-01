@@ -2,6 +2,9 @@
 #include "discovery.hpp"
 #include "protocol/manager.hpp"
 #include <xc/events.hpp>
+#include <xc/objects.hpp>
+#include <xc/memory.hpp>
+#include <optional>
 
 namespace services {
 // The management port may be briefly unpublished. Reconnect only for
@@ -11,14 +14,21 @@ class Reconnect {
     u64 delay_{1};
 
   public:
-    [[nodiscard]] bool pause() {
+    [[nodiscard]] std::optional<Deadline> next() {
         if (!limit_.finite())
             limit_ = Deadline::after(5000);
-        const auto remaining = limit_.remaining();
-        if (!remaining)
-            return false;
-        sleep_ms(min(delay_, remaining));
+        if (!limit_.remaining_ns())
+            return {};
+        auto alarm = Deadline::after(delay_);
         delay_ *= 2;
+        return Deadline::at_ns(min(alarm.absolute_ns(), limit_.absolute_ns()));
+    }
+
+    [[nodiscard]] bool pause() {
+        auto alarm = next();
+        if (!alarm)
+            return false;
+        sleep_until(*alarm);
         return true;
     }
 };
@@ -36,4 +46,10 @@ constexpr bool stopping(const Event &e) {
     return e.kind == Kind::notification && (e.message.args[0] & stop_requested);
 }
 
+// A client with no receive endpoint accepts only the lifecycle signal.
+struct ClientEvents {
+    Status operator()(const Event &e, UniqueHandle) const {
+        return stopping(e) ? Status::cancelled : Status::invalid;
+    }
+};
 } // namespace services

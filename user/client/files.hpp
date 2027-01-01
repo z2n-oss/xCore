@@ -13,7 +13,7 @@ struct Entry {
     u64 next;
 };
 
-inline Result<Message> query(FileOp op, const char *path, u64 position, const char *data = "") {
+inline Result<Message> encode(FileOp op, const char *path, u64 position, const char *data = "") {
     if (*path != '/')
         return std::unexpected(Status::invalid);
     auto call = message(op);
@@ -29,7 +29,14 @@ inline Result<Message> query(FileOp op, const char *path, u64 position, const ch
         call.length = size;
         memcpy(call.text + path_size, data, size);
     }
-    const auto response = request(service(Slot::filesystem), call);
+    return call;
+}
+
+inline Result<Message> query(FileOp op, const char *path, u64 position, const char *data = "") {
+    auto call = encode(op, path, position, data);
+    if (!call)
+        return std::unexpected(call.error());
+    const auto response = request(service(Slot::filesystem), *call);
     if (response.status != Status::ok)
         return std::unexpected(response.status);
     return response.message;

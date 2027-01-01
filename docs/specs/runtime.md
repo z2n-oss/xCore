@@ -135,7 +135,10 @@ exited. Init receives separate birth and death notifications and retains
 them for [manager recovery](services.md#replacing-the-manager). A parent
 exit releases the collection obligation.
 
-The C++ `fork_process` wrapper locks the process cleanup list, then each
+The C++ `fork_process` wrapper returns `busy` while the caller has a
+[bound executor](#asynchronous-scopes). A child starts with a fresh
+ring pair and cannot resume pending tickets. Outside a scope the wrapper
+locks the process cleanup list, then each
 small-object class in ascending order. Both copies unwind in reverse. This
 keeps the child from inheriting an internal lock owned by a missing thread.
 Applications must arrange their own fork boundary for application locks,
@@ -341,6 +344,58 @@ mappings. See the [allocation study](../benchmarks/coordination/heap/README.md).
 `allocate_bytes` returns null on failure. The [C++ operators](../../user/runtime/operators.cpp)
 include sized and aligned forms. With exceptions disabled, a failed
 allocating new exits with code 125. A bad load description uses code 126.
+
+### Asynchronous scopes
+
+The [executor](../../include/xc/async/executor.hpp) borrows one thread's
+[EventLoop](../../include/xc/events.hpp). The caller owns both objects.
+Give the executor exclusive use of the rings for the entire call. Other
+threads can run independent executors. A CPU migration preserves the
+binding. A nested run on this thread returns `busy`.
+
+```cpp
+xc::EventLoop loop;
+xc::async::Executor exec(loop);
+auto result = exec.run<1, 512>(
+    [&] { return services::ping_async(exec, 42); },
+    services::ClientEvents{}, xc::Deadline::after(1000));
+```
+
+The factory builds a lazy, move-only `Task<Result<T>>` after the thread
+has entered the scope. Use the [client functions](../../user/client/async.hpp)
+and [lifecycle handler](../../user/client/lifecycle.hpp) from user code.
+The executor needs Clang's aligned coroutine allocation mode, enabled by
+xmake. In this example one 512-byte slot on the native stack holds the
+frame. The scope accepts 1–64 slots. Their size must be a multiple of 64
+bytes. A frame that exceeds the stride or requires alignment above 64,
+and a group that cannot acquire all its children, report `no_memory`.
+There is no fallback allocator. An inactive thread keeps no arena.
+
+Await a temporary or move a task into its single consumer. Use
+`co_await async::join(left, right)` for both results. `Finish::first`
+requests cancellation of the unfinished sibling. With `Finish::primary`
+only the left completion can stop the other child. All three forms wait
+for both terminal outcomes. The executor resumes ready tasks in FIFO
+order on this thread. Never detach a frame, let it escape `run`, or hold
+a lock or mutable service view while suspended. Use cooperative suspension
+points for long-running work.
+
+`co_await exec.exchange(port, packet, deadline)` borrows a message until
+resumption. Keep any grant handle live through the exchange. A received
+reply replaces the packet, including a fault reply with a nonzero status.
+A local timeout leaves it unchanged. The caller may also sleep until an
+absolute deadline. `stop()`, a scope deadline or an error from the event
+handler cancels the scope. Cancellation stops waiting for a business
+result. The executor can still take time to withdraw the request and
+drain its completion. A peer may have committed an operation already.
+
+Use an event handler for independent arrivals. It receives the event
+and an owning handle for any attached grant. Move the handle to retain
+it. A listener must also resolve or retain each incoming reply token.
+`ClientEvents` is for clients without listeners. Dedicated servers can
+use the [explicit service loop](../../user/services/service_loop.hpp).
+See the [KVM comparison](../benchmarks/coordination/tasks/README.md)
+for the cost of each approach.
 
 ## C++ results and error handling
 

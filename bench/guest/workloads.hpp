@@ -26,6 +26,7 @@ inline void for_ranges(auto fn) {
 
 inline constexpr std::array tls_groups{"empty", "get", "cq", "id"};
 
+inline constexpr const char *async_fields = "rpc_per_gtsc,frames,enters,p50,p95,p99";
 inline constexpr const char *heap_fields = "samples,worst_lane,p50,p95,p99";
 
 inline constexpr const char *wait_fields =
@@ -36,6 +37,17 @@ inline const Scenario &scenario_for(const std::string &workload) {
         {"threadlife", "sysbench threadlife", "THREADLIFE", threadlife_fields},
         {"thread_remote", "sysbench thread_remote", "THREADLIFE", threadlife_fields},
         {"lifegroup", "lifegroup", "LIFEGROUP", lifegroup_fields},
+        {"async_drain", "asyncbench drain", "DRAIN", "p50,p95,p99"},
+        {"async_call1", "asyncbench call1", "ASYNC", async_fields},
+        {"async_ring1", "asyncbench ring1", "ASYNC", async_fields},
+        {"async_scope1", "asyncbench scope1", "ASYNC", async_fields},
+        {"async_call2", "asyncbench call2", "ASYNC", async_fields},
+        {"async_ring2", "asyncbench ring2", "ASYNC", async_fields},
+        {"async_scope2", "asyncbench scope2", "ASYNC", async_fields},
+        {"async_ring4", "asyncbench ring4", "ASYNC", async_fields},
+        {"async_scope4", "asyncbench scope4", "ASYNC", async_fields},
+        {"async_ringmix", "asyncbench ringmix", "ASYNC", async_fields},
+        {"async_scopemix", "asyncbench scopemix", "ASYNC", async_fields},
         {"heap_same", "heapbench same", "HEAP", heap_fields},
         {"heap_mixed", "heapbench mixed", "HEAP", heap_fields},
         {"heap_remote", "heapbench remote", "HEAP", heap_fields},
@@ -107,6 +119,10 @@ inline void check_sample(std::string_view workload, std::string_view text, unsig
     if (workload == "threadlife" || workload == "thread_remote") {
         return emit(threadlife_sample(text, cpus, workload == "thread_remote"));
     }
+    if (workload == "async_drain")
+        return emit(drain_sample(text));
+    if (workload.starts_with("async_"))
+        return emit(async_sample(workload, text, cpus));
     if (workload.starts_with("heap_"))
         return emit(heap_sample(text, cpus));
     if (workload == "lifegroup") {

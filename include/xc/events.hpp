@@ -120,9 +120,14 @@ class EventLoop {
                                            monotonic::milliseconds(timeout_ms));
     }
 
+    // Enter even if a completion is already available. Callers that have
+    // drained the CQ can also avoid another inspection before submitting.
+    [[nodiscard]] Status submit_and_wait(Event &event, Deadline deadline) {
+        return wait_empty(event, abi::EnterMode::wait, deadline.absolute_ns());
+    }
+
     [[nodiscard]] Status wait_until(Event &event, Deadline deadline) {
-        return try_pop(event) ? Status::ok
-                              : wait_empty(event, abi::EnterMode::wait, deadline.absolute_ns());
+        return try_pop(event) ? Status::ok : submit_and_wait(event, deadline);
     }
 
     // An exclusive call never drains independent events. Refuse work in

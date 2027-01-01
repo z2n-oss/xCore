@@ -219,6 +219,8 @@ void stress(Guest &guest) {
         families();
         check_retirement(guest);
         heap_sample(guest.sample("heapbench remote", "HEAP"), cpus);
+        drain_sample(guest.sample("asyncbench drain", "DRAIN"));
+        async_sample("async_scopemix", guest.sample("asyncbench scopemix", "ASYNC"), cpus);
         guest.sample("channels stress", "CHANNELS STRESS");
         applications(guest);
         contention_sample(guest.sample("contend", "CONTEND"), cpus);

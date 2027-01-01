@@ -44,12 +44,15 @@ GS for CPU-local kernel entry. Keep the user ABI private.
   partial construction, exit without user teardown, join, process stop
   and fork while siblings run. Count faults, bytes, mappings and released
   pages. Require repeated create/run/join cycles to return to baseline.
-- [ ] **C7 and C8 integration.** Prefer ordinary `thread_local` bindings
+- [x] **C7 and C8 integration.** Prefer ordinary `thread_local` bindings
   for a local allocator, [executor](coroutines.md) and future `errno`.
   Allocate no extension table or reserved per-thread arenas merely for
   future consumers. Register destructors only for live objects. Clear
-  inherited worker bindings after fork. Retest cancellation, exhaustion
-  and cross-thread free before extending the TCB.
+  bindings at fork boundaries. The implemented fork wrapper refuses a
+  call from an active executor. No sibling can resume its own scope
+  in the child. [Heap checks](../benchmarks/coordination/heap/README.md)
+  and [task checks](../benchmarks/coordination/tasks/README.md) cover
+  cross-thread free, exhaustion, migration and cancellation.
 
 Use the [paired KVM method](concurrency.md#performance-acceptance).
 Apply the [deletion review](../adrs/0011-simplicity.md) before adopting

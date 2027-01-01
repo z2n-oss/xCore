@@ -47,7 +47,8 @@ and public header in isolation with its freestanding Clang search paths.
 | `contracts/boot` | XCBP records, the boot archive and adapter configuration |
 | `runtime-contracts/elf` | ELF layout, dynamic metadata, relocations and TLS |
 | `service-contracts/services` | Manifest validation, dependencies, simulated time, retries, graph checkpoint rollback, partial receipt replay, foreground reattachment and shutdown order |
-| `job-contracts/foreground` | Exit before or after ETX, late acknowledgement, serial replacement and failed recovery |
+| `task-contracts/coroutines` | Bounded frames, slot reuse, thread-local scopes, admission, full tickets, cancellation, deadline races and late CQ entries |
+| `job-contracts/foreground` | Exit before or after ETX, late acknowledgement, interrupt during manager recovery and a serial query across replacement |
 | `tmpfs-contracts/publication` | Partial writes, deletion and reuse, fresh mounts, damaged metadata, capacity and archive protection |
 | `serial-contracts/uart` | UART service queue and interrupt behavior |
 | `ipc-contracts/ipc` | Ring credits, cancellation, mixed grants, stale slots, partial delivery, concurrent transfers, capability lifetime and reply tokens |
@@ -69,7 +70,7 @@ and public header in isolation with its freestanding Clang search paths.
 | `system/adoption` | Manager death with a live foreground process and a pending control, interrupted tickets, PID continuity, Ctrl+C and a queued command |
 | `system/volume` | Two CPUs, separate files, shell and tmpfs operations, recovery, preemption, SMP stress, measurement and a second clean boot |
 | `system/efi` | Four CPUs, embedded boot resources, heap page recovery, fork during finalization, callback exit, late TLS, parallel work and reclamation |
-| `system/smp` | Eight CPUs, cross-CPU posting, translation revocation, migration and parallel stress |
+| `system/smp` | Eight CPUs, cross-CPU posting, translation revocation, migration, concurrent heaps, coroutine drain, independent executors and parallel stress |
 | `system/topology` | Nine CPUs, physical IPI delivery, affinity inheritance and concurrent migration |
 | `system/wide` | 65 CPUs and 512 MiB, word boundaries, invalid sets, fork, remote changes and last-CPU scheduling |
 | `topology-contracts/xapic` | Enabled MADT records, physical ID limits and destination masks |

@@ -84,3 +84,60 @@ allocation per message.
 
 C8 follows the kernel coordination and user heap checkpoints. Prototype the
 language and lifecycle contracts independently of production guest changes.
+
+### First implementation contract
+
+Run one bounded scope on the calling thread. A lazy root owns either one
+awaited child or a pair. A pair joins both children, can stop the sibling
+on first completion, or can stop a monitor when its principal completes.
+The third option covers a terminal watch which can send an interrupt
+and finish before the application actually exits. Children resume through
+a FIFO and drain before their parent can leave the await expression.
+Scope cancellation takes precedence over a pending status. An individual
+timeout can still be handled inside the enclosing task.
+
+Use an in-place message exchange. Its suspended frame owns the buffer
+until the exact response arrives. Submit through EventLoop without
+changing the ABI. Leave ordinary notifications and inbound requests with
+the caller's event handler, passing an owning grant. Start with a bounded
+list of outstanding operations and one bit per available arena slot.
+Compare the driver with the explicit ring API before widening adoption.
+Stop after a functional pass, a direct comparison, correction of any
+repeatable loss and an independent check. Keep benchmarks out of the
+runtime's ownership and scheduling decisions.
+
+## Integration checkpoint for coding agents
+
+The [executor and ring driver](../specs/runtime.md#asynchronous-scopes)
+are integrated. The shell now uses a primary job with a terminal
+monitor. The probe awaits independent checks. The active executor
+refuses a fork. Each thread still has a separate pair of rings.
+[Measurements](../benchmarks/coordination/tasks/README.md) support this
+limited adoption. Keep durable server state and high-rate batches explicit.
+The scripted driver checks cancellation, pressure, oversized and
+over-aligned frames, missing cancellation targets, interrupted controls
+and an exact-deadline completion. The KVM drain case also checks transferred
+grants across migration. The ABI and kernel are unchanged.
+
+### Service follow-up
+
+Review the operations before adding workers. Serial has one device,
+one edge acknowledgement path and ordered output. Its queue already
+groups writes. The manager has one publisher for its recovery journal.
+The file service publishes a single record for each edit. Splitting
+these owners would impose serialization at the same commit points.
+Check a client-side batch before adding synchronization or threads.
+
+- Return a bounded group of directory entries per reply. Resolve the
+  directory once per group. Keep the external cursor wide enough for the
+  archive. Preserve slot order, validation after reattachment and the
+  end marker. Batch the corresponding console output.
+- Compare reading the next file block concurrently with the previous
+  terminal write. Preserve binary detection, line endings and errors.
+  Never expose a borrowed store view across a suspension. Keep every
+  file mutation as one publication and retain the direct server loop.
+- Measure pinned KVM command latency and request count for a short file,
+  the whole license and a boot directory. Verify exact contents, queued
+  input and restart. Check a second path where command costs change
+  consistently. Stop after one comparison and one correction. Remove
+  an optional pipeline if the extra state has no general value.

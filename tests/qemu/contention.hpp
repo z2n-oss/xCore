@@ -16,6 +16,32 @@ inline std::string check_population(Guest &guest) {
     return idle;
 }
 
+inline auto drain_sample(std::string_view text) {
+    const std::array row{field(text, "p50="), field(text, "p95="), field(text, "p99=")};
+    require(field(text, "samples=") == 128 && row[0] && row[0] <= row[1] && row[1] <= row[2] &&
+                row[2] <= field(text, "elapsed_tsc="),
+            "incomplete cancellation drain");
+    return row;
+}
+
+inline auto async_sample(std::string_view name, std::string_view text, uint64_t cpus) {
+    const uint64_t width = name.ends_with("1") ? 1 : name.ends_with("2") ? 2 : 4;
+    const auto groups = (width == 4 ? cpus : 1) * 256;
+    const auto expected = name.ends_with("mix") ? groups * 5 / 2 : groups * width;
+    const auto elapsed = field(text, "elapsed_tsc=");
+    const std::array row{field(text, "rpc_per_gtsc="), field(text, "frames="),
+                         field(text, "enters="),       field(text, "p50="),
+                         field(text, "p95="),          field(text, "p99=")};
+    require(field(text, "completed=") == expected && elapsed &&
+                row[0] == expected * 1000000000 / elapsed &&
+                row[1] == (name.starts_with("async_scope") ? width * 2 - 1 : 0) &&
+                row[2] >= groups && row[2] <= expected &&
+                (!name.starts_with("async_call") || row[2] == expected) && row[3] &&
+                row[3] <= row[4] && row[4] <= row[5],
+            "incomplete asynchronous batch trace");
+    return row;
+}
+
 inline auto heap_sample(std::string_view text, uint64_t cpus) {
     const std::array row{field(text, "samples="), field(text, "worst_lane="), field(text, "p50="),
                          field(text, "p95="), field(text, "p99=")};

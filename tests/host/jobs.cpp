@@ -1,3 +1,4 @@
+#include "async.hpp"
 #include "shell/foreground.hpp"
 #include <initializer_list>
 #include <iostream>
@@ -22,13 +23,12 @@ struct Transport {
     const Reply *cursor, *end;
     unsigned posts{}, active{}, interrupts{}, watches{}, reconnects{}, cancellations{};
 
-    unsigned attachments{}, job_ticket{1}, watch_ticket{};
+    unsigned attachments{}, job_ticket{1};
 
-    Result<Ticket> post(Handle port, u64, const Message &m) {
+    Result<Ticket> post(Handle port, u64, const Message &m, Handle, Rights) {
         if (port == terminal) {
             check(m.op == u32(TerminalOp::watch_interrupt), "unexpected terminal operation");
             ++watches;
-            watch_ticket = posts + 1;
         } else {
             check(port == manager, "wrong endpoint");
             if (!posts) {
@@ -52,14 +52,23 @@ struct Transport {
     }
 
     Status cancel(Ticket ticket) {
-        check(ticket.sequence == watch_ticket && (active & (1u << watch_ticket)) &&
+        check(ticket.sequence != job_ticket && (active & (1u << ticket.sequence)) &&
                   ticket.origin == 1 && cursor != end,
               "cancelling wrong operation");
         ++cancellations;
         return cursor->status == Status::cancelled ? Status::ok : Status::missing;
     }
 
-    Status wait(Event &event) {
+    Status flush() { return Status::ok; }
+
+    bool try_pop(Event &) { return false; }
+
+    Status wait_until(Event &event, Deadline alarm) {
+        if (cursor != end && !cursor->sequence) {
+            ++cursor;
+            scripted::advance(alarm);
+            return Status::timeout;
+        }
         check(cursor != end && (active & (1u << cursor->sequence)), "missing ticket");
         active &= ~(1u << cursor->sequence);
         event = {};
@@ -77,8 +86,7 @@ void scenario(std::initializer_list<Reply> script, shell::Stop expected, unsigne
     Transport transport{script.begin(), script.end()};
     auto launch = message(ManagerOp::run);
     launch.args[1] = Transport::job;
-    auto result = shell::foreground(transport, Transport::manager, Transport::terminal, launch,
-                                    [] { return true; });
+    auto result = shell::foreground(transport, Transport::manager, Transport::terminal, launch);
     check(result && result->code == 19 && result->stop == expected, "wrong job outcome");
     check(transport.cursor == transport.end && !transport.active &&
               transport.interrupts == unsigned(expected != shell::Stop::none) &&
@@ -93,14 +101,20 @@ int main() try {
     scenario({{1}, {2, Status::cancelled}}, Stop::none, 1);
     scenario({{1}, {2}}, Stop::none, 1);
     scenario({{2}, {3}, {1}}, Stop::interrupt, 0);
-    scenario({{2}, {1}, {3, Status::missing}}, Stop::interrupt, 0);
+    scenario({{2}, {1}, {3, Status::missing}}, Stop::interrupt, 1);
     scenario({{2, Status::peer_closed}, {3}, {4}, {5}, {1}}, Stop::interrupt, 0, 2, 1);
-    scenario({{2, Status::peer_closed}, {1}, {3}}, Stop::none, 0, 1, 1);
+    scenario({{2, Status::peer_closed}, {1}, {3}}, Stop::none, 1, 1, 1);
     scenario({{2, Status::peer_closed}, {3, Status::timeout}, {4}, {1}}, Stop::console_lost, 0, 1,
              1);
-    scenario({{1, Status::peer_closed}, {3}, {2, Status::cancelled}}, Stop::none, 1, 1, 0, 1);
-    scenario({{1, Status::peer_closed}, {3, Status::peer_closed}, {2}, {5}, {4}}, Stop::interrupt,
-             0, 1, 0, 2);
+    scenario({{1, Status::peer_closed}, {0}, {3}, {2, Status::cancelled}}, Stop::none, 1, 1, 0, 1);
+    scenario({{1, Status::peer_closed}, {0}, {3, Status::peer_closed}, {0}, {2}, {5}, {4}},
+             Stop::interrupt, 0, 1, 0, 2);
+    // Ctrl+C remains live during attachment backoff. A disconnect during
+    // serial reattachment may retry the query without losing the job.
+    scenario({{1, Status::peer_closed}, {2}, {3}, {0}, {4}}, Stop::interrupt, 0, 1, 0, 1);
+    scenario(
+        {{2, Status::peer_closed}, {3, Status::peer_closed}, {0}, {4}, {1}, {5, Status::cancelled}},
+        Stop::none, 1, 2, 2);
     std::cout << "Foreground request ordering and terminal recovery passed\n";
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';

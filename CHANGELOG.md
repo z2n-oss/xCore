@@ -4,6 +4,8 @@
 
 ### Added
 
+- [Scoped C++26 coroutines](docs/specs/runtime.md#asynchronous-scopes) support structured joins, cancellation, deadlines and bounded frame storage. Foreground jobs keep accepting interrupts during manager recovery. The probe checks the filesystem and Echo concurrently.
+
 - [Concurrent allocation](docs/benchmarks/coordination/heap/README.md) separates small-object owners by size class. `heapbench` checks local turnover, cross-thread returns, migration and page pressure.
 
 - A [replaceable service manager](docs/specs/services.md#replacing-the-manager) recovers live instances, timers, operator intent and foreground jobs. Try `crash manager`. The root holds stable capabilities and recovery records. Other interrupted controls report an unknown outcome for inspection.

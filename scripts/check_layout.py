@@ -86,6 +86,7 @@ def compile_headers() -> None:
     # Give each header its own translation unit and its target's search paths.
     common = [
         "clang++", "--target=x86_64-unknown-none-elf", "-std=c++26", "-ffreestanding",
+        "-fcoro-aligned-allocation",
         "-fno-exceptions", "-fno-rtti", "-mno-red-zone", "-Iinclude",
         "-include", "xc/freestanding.hpp", "-Wall", "-Wextra", "-Werror",
         "-x", "c++-header", "-fsyntax-only",

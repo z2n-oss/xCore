@@ -176,11 +176,12 @@ class Shell {
         }
         m.args[1] = ++last_job_.value;
         EventLoop loop;
-        Reconnect reconnect;
-        auto job = shell::foreground(loop, service(Slot::manager), service(Slot::terminal), m,
-                                     [&] { return reconnect.pause(); });
+        auto job = shell::foreground(loop, service(Slot::manager), service(Slot::terminal), m);
         if (!job) {
-            quitting_ = true;
+            if (job.error() == Status::cancelled)
+                quitting_ = true;
+            else
+                report(manager::outcome(job.error()));
             return;
         }
         if (job->status == Status::fault) {

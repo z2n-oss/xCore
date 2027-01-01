@@ -169,6 +169,18 @@ kernel's read-only event copy to identify those events. Once consumed,
 a token or grant can pass to another worker in the receiving process.
 A stale token cannot affect a request that reused its origin slot.
 
+### User continuations
+
+One [bounded user scope](../specs/runtime.md#asynchronous-scopes) may
+borrow the ring pair. A suspended exchange owns its full ticket until
+its terminal CQ entry. Cancellation of a child propagates to its blocked
+descendants. Unrelated events go to the scope owner. A scope joins all
+children before releasing borrowed buffers, the thread binding and the
+stack arena. The kernel never receives a frame pointer or a continuation.
+Keep the direct interface for clients with an existing batch or durable
+service state. The [experiment](../benchmarks/coordination/tasks/README.md)
+measures both interfaces.
+
 ## Alternatives
 
 A generic queue of file and socket operations would require device and file

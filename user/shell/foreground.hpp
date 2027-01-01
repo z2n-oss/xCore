@@ -1,6 +1,7 @@
 #pragma once
 #include "client/lifecycle.hpp"
 #include "protocol/terminal.hpp"
+#include <xc/async/executor.hpp>
 #include <xc/text.hpp>
 
 namespace shell {
@@ -15,98 +16,80 @@ struct Outcome {
     Stop stop{};
 };
 
-// One job and at most one auxiliary request own the shell ring. A
-// manager disconnect retires a ticket, never the job identity. Only
-// attach may recover a result. A new run would duplicate side effects.
-[[nodiscard]] Result<Outcome> foreground(auto &loop, Handle manager, Handle terminal,
-                                         const Message &launch, auto retry) {
-    enum class Await { input, ready, stop };
-    auto run = loop.post(manager, 0, launch);
-    if (!run)
-        return std::unexpected(run.error());
-    Ticket active = *run, pending{};
-    Await next = Await::input;
-    Outcome result;
-    while (active || pending) {
-        if (!pending && result.stop == Stop::none) {
-            auto watch = loop.post(terminal, 0, message(TerminalOp::watch_interrupt));
-            if (!watch)
-                return std::unexpected(watch.error());
-            pending = *watch;
-            next = Await::input;
-        }
-        Event event;
-        if (const auto rc = loop.wait(event); rc != Status::ok)
-            return std::unexpected(rc);
-        if (stopping(event))
-            return std::unexpected(Status::cancelled);
-        const auto ticket = event.ticket();
-        if (!ticket)
-            return std::unexpected(Status::invalid);
-        if (ticket == active) {
-            if (event.status == Status::peer_closed && retry()) {
-                auto attach = message(ManagerOp::attach);
-                attach.args[1] = launch.args[1];
-                auto next_job = loop.post(manager, 0, attach);
-                if (!next_job)
-                    return std::unexpected(next_job.error());
-                active = *next_job;
-                continue;
+using async::Task;
+
+// A reconnect may only attach to the same job, query readiness, or
+// repeat an interrupt for that exact identity. Never replay a launch.
+struct Foreground {
+    Handle manager, terminal;
+    JobId id;
+
+    Task<Result<>> manage(auto &exec, Message &packet, ManagerOp op) const {
+        Reconnect reconnect;
+        for (;;) {
+            if (op == ManagerOp::run)
+                op = ManagerOp::attach; // the caller supplied the initial launch
+            else {
+                packet = message(op);
+                if (op == ManagerOp::wait_ready)
+                    copy_string(packet.text, sizeof(packet.text), "serial");
+                else
+                    packet.args[1] = id.value;
             }
-            active = {};
-            if (event.status == Status::peer_closed)
-                event.status = Status::interrupted;
-            const auto &exit = event.message;
-            result = {event.status, exit.op, exit.args[0], exit.args[1], exit.args[2], result.stop};
-            if (pending && next == Await::input) {
-                const auto status = loop.cancel(pending);
-                if (status != Status::ok && status != Status::missing)
-                    return std::unexpected(status);
-            }
-            continue;
+            auto rc = co_await exec.exchange(manager, packet);
+            if (rc == Status::ok)
+                co_return Result<>{};
+            if (rc != Status::peer_closed)
+                co_return std::unexpected(rc);
+            auto retry = reconnect.next();
+            if (!retry)
+                co_return std::unexpected(Status::interrupted);
+            if (auto status = co_await exec.sleep_until(*retry); status != Status::ok)
+                co_return std::unexpected(status);
         }
-        if (ticket != pending)
-            return std::unexpected(Status::invalid);
-        pending = {};
-        if (next == Await::stop) {
-            if (event.status == Status::peer_closed && active && retry()) {
-                auto stop = message(ManagerOp::interrupt);
-                stop.args[1] = launch.args[1];
-                auto sent = loop.post(manager, 0, stop);
-                if (!sent)
-                    return std::unexpected(sent.error());
-                pending = *sent;
-                continue;
-            }
-            if (!active)
-                continue;
-            if (event.status != Status::ok && event.status != Status::missing)
-                return std::unexpected(event.status);
-            continue;
-        }
-        if (!active || (next == Await::ready && event.status == Status::ok))
-            continue;
-        if (next == Await::input && event.status == Status::peer_closed) {
-            // A replacement can accept input only after its ready handshake.
-            // The manager bounds this wait even when serial keeps failing.
-            auto query = message(ManagerOp::wait_ready);
-            copy_string(query.text, sizeof(query.text), "serial");
-            auto ready = loop.post(manager, 0, query);
-            if (!ready)
-                return std::unexpected(ready.error());
-            pending = *ready;
-            next = Await::ready;
-            continue;
-        }
-        result.stop = event.status == Status::ok ? Stop::interrupt : Stop::console_lost;
-        auto stop = message(ManagerOp::interrupt);
-        stop.args[1] = launch.args[1];
-        auto sent = loop.post(manager, 0, stop);
-        if (!sent)
-            return std::unexpected(sent.error());
-        pending = *sent;
-        next = Await::stop;
     }
-    return result;
+
+    Task<Result<Stop>> watch(auto &exec) const {
+        auto action = Stop::interrupt;
+        Message packet;
+        for (;;) {
+            packet = message(TerminalOp::watch_interrupt);
+            auto status = co_await exec.exchange(terminal, packet);
+            if (status == Status::ok)
+                break;
+            if (status == Status::peer_closed) {
+                auto ready = co_await manage(exec, packet, ManagerOp::wait_ready);
+                if (ready)
+                    continue;
+                status = ready.error();
+            }
+            if (status == Status::cancelled)
+                co_return Stop::none;
+            action = Stop::console_lost;
+            break;
+        }
+        auto stopped = co_await manage(exec, packet, ManagerOp::interrupt);
+        if (!stopped && stopped.error() != Status::missing && stopped.error() != Status::cancelled)
+            exec.stop(stopped.error());
+        co_return action;
+    }
+
+    Task<Result<Outcome>> control(auto &exec, Message &job) const {
+        // Interrupt acknowledgement does not resolve an exit ticket.
+        auto [exit, stop] = co_await async::join(manage(exec, job, ManagerOp::run), watch(exec),
+                                                 async::Finish::primary);
+        if (!stop && stop.error() != Status::cancelled)
+            co_return std::unexpected(stop.error());
+        co_return Outcome{
+            exit ? Status::ok : exit.error(), job.op, job.args[0], job.args[1], job.args[2],
+            stop ? *stop : Stop::none};
+    }
+};
+
+[[nodiscard]] Result<Outcome> foreground(auto &loop, Handle manager, Handle terminal,
+                                         Message &job) {
+    async::Executor exec(loop);
+    const Foreground command{manager, terminal, JobId{job.args[1]}};
+    return exec.template run<4, 768>([&] { return command.control(exec, job); }, ClientEvents{});
 }
 } // namespace shell
