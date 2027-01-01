@@ -65,15 +65,17 @@ class Ledger(unittest.TestCase):
             with path.open("w") as stream:
                 writer = csv.writer(stream)
                 writer.writerow(["variant", "workload", "accelerator", "cpus", "boot",
-                                 "iteration", "elapsed_tsc"])
+                                 "iteration", "elapsed_tsc", "p99_ns"])
                 for i in range(1, 9):
-                    writer.writerow(["picked", "streams", "kvm", 2, "a", i, i])
+                    writer.writerow(["picked", "deadlines", "kvm", 2, "a", i, i, i * 100])
             with self.assertRaisesRegex(ValueError, "partial"):
                 observations(path.parent, "picked")
             for attempt in range(2):
                 with path.open("a") as stream:
-                    stream.write("picked,streams,kvm,2,a,9,9\n")
+                    stream.write("picked,deadlines,kvm,2,a,9,9,900\n")
                 if attempt == 0:
-                    self.assertEqual(len(observations(path.parent, "picked")), 1)
+                    sample = observations(path.parent, "picked")
+                    self.assertEqual(len(sample), 2)
+                    self.assertEqual(sample["deadlines", 2, "p99_ns"]["a"][-1], 900)
             with self.assertRaisesRegex(ValueError, "duplicate"):
                 observations(path.parent, "picked")

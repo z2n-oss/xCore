@@ -9,7 +9,9 @@ isolates key lookup, FIFO operations and contention. The
 [endpoint study](endpoints/README.md) tests one or many receiving
 threads, grant delivery, partial batches and the idle poll. The
 [retirement study](retirement/README.md) compares unmap strategies,
-remote acknowledgements and return to the physical allocator.
+remote acknowledgements and return to the physical allocator. The
+[IRQ and clock study](time/README.md) covers interrupted services,
+KVM clock validation, per-CPU alarms and short waits.
 
 The [diagnostic review](../../plans/review.md#provisional-kvm-evidence)
 records the cost of removing two test counters and an open four-CPU

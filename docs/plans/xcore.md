@@ -21,7 +21,7 @@ caller. Do not add a generic manager or a second implementation per user.
 | Checkpoint | Completion criterion |
 | --- | --- |
 | CPU ownership | P0.6, C3, placement and [owner-scoped waits](../benchmarks/coordination/waits/README.md) complete. |
-| C4–C6 | Review IPC, VM, reclamation, interrupts and time. Eliminate avoidable shared gates and waits, preserve publication and hardware ordering. Verify competing clients and device replacement. |
+| C4–C6 | [Endpoint delivery](../benchmarks/coordination/endpoints/README.md), [retirement](../benchmarks/coordination/retirement/README.md), [interrupts and clocks](../benchmarks/coordination/time/README.md) complete. Carry the measured service regressions forward. |
 | T3–T4 and C7 | Measure native TCB access and thread setup, concurrent allocation, cross-thread release and fork cleanup. |
 | C8 | Exercise bounded stackless tasks, real IPC tickets, cancellation and service failure. Keep direct batch paths available. |
 | C9 and library review | Rehearse the boot and recovery guide, run mixed and failure workloads, check both deliverables and audit public documentation and ADRs. |

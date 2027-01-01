@@ -14,7 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 REPORTS = ROOT / "docs/benchmarks"
 LEDGER = REPORTS / "history/stages.csv"
 HIGHER_IS_BETTER = ("_per_gtsc", "min_progress", "early_ppm", "fairness_ppm")
-METRICS = ("_tsc", "p50", "p95", "p99", "p999", "p50_ms", "p95_ms", "p99_ms", *HIGHER_IS_BETTER)
+METRICS = ("_tsc", "p50", "p95", "p99", "p999", "p50_ms", "p95_ms", "p99_ms",
+           "p50_ns", "p95_ns", "p99_ns", "p999_ns", *HIGHER_IS_BETTER)
 
 
 def records(path):

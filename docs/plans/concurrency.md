@@ -340,7 +340,7 @@ parallel tails, shared relays and mixed service traffic in C4.
   waiting time, memory footprint and idle cost. Test return to the
   baseline after peak pressure, failed allocation, concurrent unmap and
   address-space destruction.
-- [ ] **C6. [IRQ and clock](../benchmarks/coordination/time/README.md).** Separate interrupt acknowledgement and
+- [x] **C6. [IRQ and clock](../benchmarks/coordination/time/README.md).** Separate interrupt acknowledgement and
   delivery from unrelated scheduling work. Test revocation and masked
   pending events during driver restart. Separate monotonic time reading,
   deadline precision and preemption policy. Compare periodic timing with
@@ -375,6 +375,15 @@ parallel tails, shared relays and mixed service traffic in C4.
   run relevant lint, sanitizer and KVM checks and record residual trade-offs.
 
 ## Verification for coding agents
+
+- C6 [timing](../benchmarks/coordination/time/README.md) passed
+  162 selection boots, 24 precision and fallback boots and 36 independent
+  boots. The volume, standalone EFI, service, request, SMP and population
+  checks used the same kernel and archive. Local scheduling, IPC and
+  service control passed ASan, UBSan, leak checks and TSan. The
+  millisecond control budget stays wrap-safe. The 25 analysis tests,
+  129 standalone headers and 172 lint entries passed. Track the residual mixed
+  service and shared receiver costs in the runtime comparisons.
 
 - C6 interrupt acknowledgement passed the IPC contract under ASan,
   UBSan, leak checks and TSan. [Live lease replacement](../benchmarks/coordination/time/README.md)
@@ -547,3 +556,5 @@ closes the C3 ownership change. [Placement and address waits](placement-and-wait
 are complete. Use the `Waits` and `Waits-odd` ledger results for C4.
 The wait test archive gained a mapping race after the timed runs. Pair
 all new candidates with a new control built with the same inputs.
+C4–C6 have since landed. Use `Endpoints`, `Walk`, `Clock`, `Alarm`
+and `ClockMix` to track service costs during T3–T4 and C7–C9.
