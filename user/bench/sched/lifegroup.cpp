@@ -44,6 +44,7 @@ struct Worker {
 struct alignas(64) Lane {
     u64 elapsed{};
     u32 completed{}, progress{};
+    bool late_start{};
 };
 
 bool await(u32 &word, u32 target) {
@@ -91,7 +92,9 @@ struct Group {
     [[gnu::noinline]] bool churn(Worker &worker, u32 count) {
         const auto core = worker.core;
         auto &lane = lanes[core];
-        lane = {};
+        // A descheduled vCPU may miss the whole overlap window. Keep the
+        // rejection and distinguish a late start from a delayed first join.
+        lane = {.late_start = __atomic_load_n(&finished, __ATOMIC_ACQUIRE) != 0};
         const auto begin = benchmark::timestamp();
         for (u32 i = 0; i < count; ++i) {
             Thread child;
@@ -216,11 +219,25 @@ bool exercise() {
     u32 completed{}, least = rounds;
     for (u32 i = 0; i < cpus; ++i) {
         const auto &lane = group.lanes[i];
+        if (!lane.progress) {
+            Text<152> reason;
+            reason.append("lifegroup no overlap cpu=")
+                .decimal(i)
+                .append(" late_start=")
+                .decimal(lane.late_start)
+                .append(" first_join_tsc=")
+                .decimal(group.samples[i * rounds])
+                .append(" lane_tsc=")
+                .decimal(lane.elapsed)
+                .append('\n');
+            (void)print(reason.c_str());
+            return false;
+        }
         completed += lane.completed;
         least = min(least, lane.progress);
         slowest = max(slowest, lane.elapsed);
     }
-    if (completed != cpus * rounds || !least || slowest > elapsed)
+    if (completed != cpus * rounds || slowest > elapsed)
         return false;
     const auto rank = benchmark::percentiles(group.samples.data(), completed);
     const auto longest = group.samples[completed - 1];
