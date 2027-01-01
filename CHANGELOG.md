@@ -95,6 +95,8 @@
 
 ### Changed
 
+- Each CPU protects its own list of pending stop and affinity changes. Different producers can post control requests concurrently.
+
 - System statistics sample CPU-local counts without stopping unrelated processes. [Reading execution state](docs/specs/runtime.md#reading-execution-state) describes the guarantees for concurrent samples.
 
 - Task allocation reuses free slots in the first directory segment before visiting extended storage. The [growth checks](docs/benchmarks/coordination/capacity/README.md#keeping-small-jobs-local-after-a-peak) include fixed-layout controls and independent wake traffic.

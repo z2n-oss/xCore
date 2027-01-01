@@ -92,8 +92,9 @@ int main(int argc, char **argv) try {
         return 0;
     }
 
-    constexpr const char *names[] = {"scheduler", "vm",    "region", "pool", "frames",
-                                     "handles",   "route", "word",   "timer"};
+    constexpr const char *names[] = {"scheduler", "vm",      "region", "pool",
+                                     "frames",    "handles", "route",  "word",
+                                     "timer",     "control", "device", "directory"};
     static_assert(std::size(names) == groups);
     std::cout
         << "accelerator,cpus,group,acquired,queued,try_busy,wait_tsc,held_tsc,max_wait,max_hold";

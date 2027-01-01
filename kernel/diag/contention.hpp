@@ -14,6 +14,9 @@ enum class Group : unsigned {
     route,
     word,
     timer,
+    control,
+    device,
+    directory,
     count
 };
 inline constexpr unsigned groups = unsigned(Group::count);

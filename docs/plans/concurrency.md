@@ -379,6 +379,12 @@ the ordinary final drain on every idle path.
 
 ## Verification for coding agents
 
+- C3 control links. A per-CPU leaf lock protects only the coalesced
+  change list. The owner drops it before processing an assignment.
+  Host checks removed their outer control mutex and now repost links
+  during reuse. They passed, as did KVM SMP, 9 and 65 CPU affinity
+  and a lifetime profile with distinct control counters.
+
 - C3 observations. The aggregate statistics call and shutdown no longer
   close all processes. Live balances count additions and removals at
   the issuing CPU. A host stress check samples between 50,000 additions

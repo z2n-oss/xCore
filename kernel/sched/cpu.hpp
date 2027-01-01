@@ -11,7 +11,7 @@
 
 namespace kernel::sched {
 // Each CPU owns its registers, FIFO and counters. A remote
-// post transfers a unique assignment. The ordered writer can separately
+// post transfers a unique assignment. The process owner can separately
 // request a control check. The receiving CPU pins both thread and process
 // until it withdraws any change and gives up the assignment.
 struct alignas(64) Cpu {

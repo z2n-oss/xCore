@@ -1,5 +1,6 @@
 #pragma once
 #include "list.hpp"
+#include "../sync.hpp"
 #include <xc/base.hpp>
 
 namespace kernel::index {
@@ -108,12 +109,19 @@ template <class T> class alignas(64) Inbox {
     }
 };
 
-// An ordered control request may refer to a pending post, the runnable
-// FIFO or the current thread. Only the scheduler writer touches links.
-// Other paths can observe pending work without inspecting its contents.
+// The target CPU owns assignment changes. A producer holding the process
+// gate can post while the target drains another process. The leaf lock
+// protects links only. A popped item stays pinned by its CPU assignment.
 template <class T, auto Hook> class alignas(64) Changes {
+    BlockingLock lock_{contention::Group::control};
     List<T, Hook> list_;
     bool pending_{};
+
+    void unlink(T &item) {
+        list_.erase(item);
+        if (!list_.first)
+            __atomic_store_n(&pending_, false, __ATOMIC_RELEASE);
+    }
 
   public:
     Changes() = default;
@@ -123,6 +131,7 @@ template <class T, auto Hook> class alignas(64) Changes {
     bool pending() const { return __atomic_load_n(&pending_, __ATOMIC_ACQUIRE); }
 
     bool post(T &item) {
+        BlockingGuard guard(lock_);
         if (list_.contains(item))
             return false;
         list_.push(item);
@@ -130,19 +139,22 @@ template <class T, auto Hook> class alignas(64) Changes {
         return true;
     }
 
+    // The process gate excludes a new post for this assignment.
     bool erase(T &item) {
-        if (!list_.first || !list_.contains(item))
+        if (!pending())
             return false;
-        list_.erase(item);
-        if (!list_.first)
-            __atomic_store_n(&pending_, false, __ATOMIC_RELEASE);
+        BlockingGuard guard(lock_);
+        if (!list_.contains(item))
+            return false;
+        unlink(item);
         return true;
     }
 
     T *take() {
+        BlockingGuard guard(lock_);
         auto *item = list_.first;
         if (item)
-            erase(*item);
+            unlink(*item);
         return item;
     }
 };

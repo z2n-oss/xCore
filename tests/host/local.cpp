@@ -19,7 +19,6 @@
 #include <deque>
 #include <latch>
 #include <memory>
-#include <mutex>
 #include <random>
 #include <set>
 #include <thread>
@@ -754,7 +753,6 @@ void publication() {
     Node nodes[queue_items];
     Inbox<Node> posted;
     Controls changes;
-    std::mutex writer;
     LocalQueue<Node> ready;
     Payload messages[queue_items];
     std::barrier boundary(producers + 1);
@@ -772,12 +770,8 @@ void publication() {
                         messages[slot] = payload(round, id, slot);
                         require(posted.post(nodes[slot]), "node reused before consumption");
                     }
-                    {
-                        // Writers serialize all control changes in the kernel.
-                        std::lock_guard guard(writer);
-                        fresh[id] += changes.post(nodes[63]);
-                        fresh[id] += changes.post(nodes[64]);
-                    }
+                    fresh[id] += changes.post(nodes[63]);
+                    fresh[id] += changes.post(nodes[64]);
                     finished.fetch_add(1, std::memory_order_relaxed);
                     boundary.arrive_and_wait();
                 }
@@ -839,6 +833,7 @@ void reuse() {
     std::atomic<unsigned> returned[producers]{};
     Payload messages[producers];
     Inbox<Node> posted;
+    Controls changes;
     LocalQueue<Node> ready;
     std::array<std::jthread, producers> senders;
     for (unsigned id = 0; id < producers; ++id)
@@ -848,23 +843,25 @@ void reuse() {
                     std::this_thread::yield();
                 nodes[id] = {};
                 messages[id] = payload(round, id, id);
-                require(posted.post(nodes[id]), "premature reuse");
+                require(posted.post(nodes[id]) && changes.post(nodes[id]), "premature reuse");
             }
         });
     for (unsigned left = producers * rounds; left;) {
-        if (!posted.drain(ready)) {
+        auto *node = changes.take();
+        if (!node) {
             std::this_thread::yield();
             continue;
         }
-        while (auto *node = ready.take()) {
-            const auto id = unsigned(node - nodes);
-            require(id < producers && messages[id] == payload(received[id], id, id),
-                    "recycled alias or stale generation");
-            returned[id].store(++received[id], std::memory_order_release);
-            --left;
-        }
+        posted.drain(ready);
+        const auto id = unsigned(node - nodes);
+        require(id < producers && ready.erase(*node) &&
+                    messages[id] == payload(received[id], id, id),
+                "recycled alias or stale generation");
+        returned[id].store(++received[id], std::memory_order_release);
+        --left;
     }
-    require(!posted.pending() && !posted.count_hint(), "lost reclaimed assignment");
+    require(!posted.pending() && !posted.count_hint() && !changes.pending() && !ready.count(),
+            "lost reclaimed assignment");
 }
 } // namespace
 
