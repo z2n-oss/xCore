@@ -98,20 +98,30 @@ void adoption() {
         next.adopt(18);
         next.reconcile([](u64) { check(false, "killed an adopted job"); });
         const abi::ReplyToken token{3, 4};
-        next.attach(shell, job, token, [](Status, const abi::Message &) {
+        next.attach(shell, job, token, [](abi::ReplyToken, Status, const abi::Message &) {
             check(false, "active foreground returned early");
         });
+        bool replaced{};
+        const abi::ReplyToken replacement{7, 8};
+        next.attach(shell, job, replacement,
+                    [&](abi::ReplyToken old, Status rc, const abi::Message &) {
+                        replaced = old == token && rc == Status::cancelled;
+                    });
+        check(replaced, "old job subscription was not withdrawn");
         abi::Message fault{};
         fault.args[2] = 44;
         fault.op = 14;
-        check(next.exited(18, Status::fault, fault) == token, "reply belongs to dead receiver");
+        check(next.exited(18, Status::fault, fault) == replacement,
+              "reply belongs to dead receiver");
     }
     Journal jobs(head, &row);
     Foreground last(&jobs);
     bool recovered{};
-    last.attach(shell, job, {5, 6}, [&](Status status, const abi::Message &m) {
-        recovered = status == Status::fault && m.op == 14 && m.args[2] == 44;
-    });
+    last.attach(shell, job, {5, 6},
+                [&](abi::ReplyToken token, Status status, const abi::Message &m) {
+                    recovered = token == abi::ReplyToken{5, 6} && status == Status::fault &&
+                                m.op == 14 && m.args[2] == 44;
+                });
     check(recovered &&
               last.run(shell, job, {7, 8}, []() -> Result<u64> { return 99; }) == Status::conflict,
           "lost terminal result or replayed a completed job");

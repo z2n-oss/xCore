@@ -76,7 +76,7 @@ struct Foreground {
 
     Task<Result<Outcome>> control(auto &exec, Message &job) const {
         // Interrupt acknowledgement does not resolve an exit ticket.
-        auto [exit, stop] = co_await async::join(manage(exec, job, ManagerOp::run), watch(exec),
+        auto [exit, stop] = co_await async::join(manage(exec, job, ManagerOp(job.op)), watch(exec),
                                                  async::Finish::primary);
         if (!stop && stop.error() != Status::cancelled)
             co_return std::unexpected(stop.error());

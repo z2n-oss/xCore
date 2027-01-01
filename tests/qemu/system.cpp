@@ -365,6 +365,7 @@ void services(Guest &guest) {
 }
 
 void foreground(Guest &guest) {
+    guest.expect("fg", "no interrupted job");
     // First use can populate another demand-backed shell stack page.
     contains(guest.interrupt("spin", "hello queued"), "Hello, queued!");
     guest.expect("ps", "shell  system");

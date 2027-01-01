@@ -88,17 +88,18 @@ class Foreground {
 
     void attach(u64 shell, JobId id, abi::ReplyToken token, auto complete) {
         if (!shell || shell != job_.shell || !id.value || id.value != job_.id.value)
-            return complete(Status::cancelled, {});
-        if (waiter_)
-            return complete(Status::busy, {});
+            return complete(token, Status::cancelled, {});
         if (job_.pid) {
-            waiter_ = token;
+            // An interrupted client scope can leave its old, revoked
+            // token here. Only the same shell and job may replace it.
+            if (auto previous = std::exchange(waiter_, token))
+                complete(previous, Status::cancelled, {});
             return;
         }
         abi::Message result{};
         result.op = job_.vector;
         memcpy(result.args, job_.args, sizeof(result.args));
-        complete(job_.status, result);
+        complete(token, job_.status, result);
     }
 
     [[nodiscard]] Status interrupt(u64 shell, JobId id, auto stop) {

@@ -249,8 +249,8 @@ class Supervisor {
 
         case ManagerOp::attach:
             foreground_.attach(event.source, JobId{m.args[1]}, event.token(),
-                               [&](Status status, const Message &result) {
-                                   loop_.respond(event.token(), status, result);
+                               [&](abi::ReplyToken target, Status status, const Message &result) {
+                                   loop_.respond(target, status, result);
                                });
             return;
         case ManagerOp::interrupt:

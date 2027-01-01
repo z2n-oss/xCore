@@ -31,8 +31,8 @@ struct Transport {
             ++watches;
         } else {
             check(port == manager, "wrong endpoint");
-            if (!posts) {
-                check(m.op == u32(ManagerOp::run) && m.args[1] == job, "missing launch");
+            if (m.op == u32(ManagerOp::run)) {
+                check(!posts && m.args[1] == job, "duplicate launch");
             } else if (m.op == u32(ManagerOp::attach)) {
                 check(!m.args[0] && m.args[1] == job, "reattached a different job");
                 ++attachments;
@@ -65,8 +65,10 @@ struct Transport {
 
     Status wait_until(Event &event, Deadline alarm) {
         if (cursor != end && !cursor->sequence) {
-            ++cursor;
+            const bool outage = cursor++->status == Status::timeout;
             scripted::advance(alarm);
+            if (outage)
+                scripted::clock_page.uptime_ms += 6000;
             return Status::timeout;
         }
         check(cursor != end && (active & (1u << cursor->sequence)), "missing ticket");
@@ -80,6 +82,29 @@ struct Transport {
         return Status::ok;
     }
 };
+
+void prolonged_outage() {
+    const Reply lost[]{{1, Status::peer_closed},
+                       {0, Status::timeout},
+                       {3, Status::peer_closed},
+                       {2, Status::cancelled}};
+    Transport first{std::begin(lost), std::end(lost)};
+    auto job = message(ManagerOp::run);
+    job.args[1] = Transport::job;
+    auto result = shell::foreground(first, Transport::manager, Transport::terminal, job);
+    check(result && result->status == Status::interrupted && first.attachments == 1 &&
+              !first.active && first.cursor == first.end,
+          "outage did not drain the watch");
+
+    const Reply resumed[]{{1}, {2, Status::cancelled}};
+    Transport next{std::begin(resumed), std::end(resumed)};
+    auto attach = message(ManagerOp::attach);
+    attach.args[1] = Transport::job;
+    result = shell::foreground(next, Transport::manager, Transport::terminal, attach);
+    check(result && result->status == Status::ok && result->code == 19 && next.attachments == 1 &&
+              !next.active && next.cursor == next.end,
+          "explicit reattachment replayed a launch");
+}
 
 void scenario(std::initializer_list<Reply> script, shell::Stop expected, unsigned cancellations,
               unsigned watches = 1, unsigned reconnects = 0, unsigned attachments = 0) {
@@ -98,6 +123,7 @@ void scenario(std::initializer_list<Reply> script, shell::Stop expected, unsigne
 
 int main() try {
     using shell::Stop;
+    prolonged_outage();
     scenario({{1}, {2, Status::cancelled}}, Stop::none, 1);
     scenario({{1}, {2}}, Stop::none, 1);
     scenario({{2}, {3}, {1}}, Stop::interrupt, 0);

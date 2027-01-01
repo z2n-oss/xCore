@@ -246,6 +246,14 @@ recovers the job or its terminal result. The same shell posts a fresh
 started a job completes with cancellation. No reattachment starts a
 process.
 
+After five seconds without a management connection the shell returns
+to the prompt and keeps the unresolved JobId. Use `fg` to attach to
+that exact job, including its saved exit result if it finished during
+the outage. A new foreground command is refused until this succeeds or
+the manager confirms there is no matching job. File commands and the
+background launch path remain independent. Only the same shell and job
+can replace a previous reply subscription.
+
 The shell waits for both exit and Ctrl+C on one event loop. A normal exit
 withdraws the input watch. An interrupt asks the manager to stop that exact job.
 The run reply reports the exit, including a fault if one occurred first.

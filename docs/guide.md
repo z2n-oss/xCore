@@ -111,6 +111,7 @@ commands at spaces. It has no pipelines, quoting or redirection.
 | `ps` | Process IDs, roles and service restart counts |
 | `hello Alice` or `run hello Alice` | A standalone executable prints a greeting, process ID and CPU |
 | `spin` followed by Ctrl+C | Stop that foreground process and return to the prompt. Input typed while it ran stays queued. |
+| `fg` | Reattach to a foreground job after an extended manager outage. The shell remembers the job and never replays its launch. |
 | `bg spin` | A CPU-bound background process prints its assigned PID through the shell |
 | `kill 12` | Stops application PID 12. Use the PID from your own session. |
 | `fault page` | A test process touches the null page. The shell reports vector 14 and stays usable. |

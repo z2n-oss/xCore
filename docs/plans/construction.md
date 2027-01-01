@@ -167,3 +167,12 @@ in its PID ledger still needs memory. If that budget is exhausted too,
 the root cannot safely acknowledge new births. Its failure remains
 fatal. A policy for earlier admission backpressure belongs with
 resource accounting.
+
+The foreground reattachment test now covers exhaustion of the automatic
+reconnect window. Keep the unresolved JobId at the prompt and allow
+`fg` to resubscribe without a second launch. A one-off KVM build delayed
+manager replacement by seven seconds. The shell blocked a duplicate
+launch, read NOTICE, reattached to the original spinner, delivered Ctrl+C
+and ran a queued greeting. Removed the delay. Normal adoption, requests,
+services, mixed and volume passed. Jobs and services also passed ASan,
+UBSan and leak checks.

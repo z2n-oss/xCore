@@ -4,6 +4,8 @@
 
 ### Added
 
+- `fg` reattaches to the same JobId after a prolonged manager outage. The prompt stays available for recovery commands.
+
 - [Scoped C++26 coroutines](docs/specs/runtime.md#asynchronous-scopes) support structured joins, cancellation, deadlines and bounded frame storage. Foreground jobs keep accepting interrupts during manager recovery. The probe checks the filesystem and Echo concurrently.
 
 - [Concurrent allocation](docs/benchmarks/coordination/heap/README.md) separates small-object owners by size class. `heapbench` checks local turnover, cross-thread returns, migration and page pressure.

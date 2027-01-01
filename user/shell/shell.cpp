@@ -16,6 +16,7 @@ class Shell {
     bool previous_cr_{};
     bool overflow_{};
     bool quitting_{};
+    bool detached_{};
     JobId last_job_{};
 
     bool absolute(const char *path, char *out) const {
@@ -162,8 +163,8 @@ class Shell {
             return;
         }
         m.length = length(command);
-        Text<140> text;
         if (background) {
+            Text<64> text;
             m.args[0] = 1;
             const auto response = request(service(Slot::manager), m);
             if (response.status == Status::ok)
@@ -172,18 +173,31 @@ class Shell {
                 report(manager::outcome(response.status));
             return;
         }
-        if (last_job_.value == ~u64{}) {
-            report(Status::limit);
-            return;
-        }
-        m.args[1] = ++last_job_.value;
+        if (detached_)
+            return line("use fg to recover the previous job");
+        if (last_job_.value == ~u64{})
+            return report(Status::limit);
+        ++last_job_.value;
+        observe(m);
+    }
+
+    void observe(Message &m) {
+        m.args[1] = last_job_.value;
         EventLoop loop;
         auto job = shell::foreground(loop, service(Slot::manager), service(Slot::terminal), m);
-        if (!job) {
-            if (job.error() == Status::cancelled)
-                quitting_ = true;
-            else
+        if (!job && job.error() == Status::cancelled) {
+            quitting_ = true;
+            return;
+        }
+        Text<140> text;
+        detached_ = !job || job->status == Status::interrupted;
+        if (detached_) {
+            if (!job)
                 report(manager::outcome(job.error()));
+            line(text.append("job ")
+                     .decimal(last_job_.value)
+                     .append(" interrupted, use fg to reattach")
+                     .c_str());
             return;
         }
         if (job->status == Status::fault) {
@@ -418,7 +432,7 @@ class Shell {
             return;
         if (equal(cmd, "help")) {
             print("Files    pwd  cd  ls  mkdir  touch  write  append  cat  rm  rmdir\n"
-                  "Tasks    ps  run NAME [ARGS]  bg NAME [ARGS]  kill PID  Ctrl+C to stop "
+                  "Tasks    ps  run NAME [ARGS]  fg  bg NAME [ARGS]  kill PID  Ctrl+C to stop "
                   "foreground\n"
                   "Services svc [list|status [NAME]|start NAME|stop NAME|restart NAME]\n"
                   "System   stats  crash manager|tmpfs|serial [revoke]|echo|shell  shutdown\n"
@@ -454,7 +468,14 @@ class Shell {
             crash(args);
         else if (equal(cmd, "run") || equal(cmd, "bg"))
             run(args, equal(cmd, "bg"));
-        else if (equal(cmd, "kill")) {
+        else if (equal(cmd, "fg")) {
+            if (*args)
+                return line("usage: fg");
+            if (!detached_)
+                return line("no interrupted job");
+            auto attach = message(ManagerOp::attach);
+            observe(attach);
+        } else if (equal(cmd, "kill")) {
             u64 pid;
             if (!number(args, pid) || pid >> 63) {
                 report(Status::invalid);
