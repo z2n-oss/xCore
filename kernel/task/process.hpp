@@ -24,7 +24,11 @@ struct Process {
     Life life{Life::constructing};
     ProcessGate *gate{};
     u64 id;
-    bool supervisor;
+    enum class Authority : u8 { none, initial, delegated } authority_kind{};
+
+    bool initial() const { return authority_kind == Authority::initial; }
+
+    bool forked{};
     DeviceState devices;
     abi::TaskLimits limits;
     u32 thread_count, live_threads, child_count;
@@ -45,7 +49,7 @@ struct Process {
     Lifecycle birth{this}, exit{this};
     u64 label;
     u32 departures; // Counted once on entry to Life::stopping.
-    // The directory (then the parent, if any) and supervisor exit FIFO
+    // The directory (then the parent, if any) and initial task exit FIFO
     // each release one reference. A private draft never enters this protocol.
     u32 references{2};
     // Directory lookup never reads the cache line of a reader count.
@@ -59,7 +63,7 @@ struct Process {
     }
 
     bool authorized(Handle handle, Rights rights);
-    [[nodiscard]] Result<Handle> authority();
+    [[nodiscard]] Result<Handle> authority(Rights subset = Rights::none);
     [[nodiscard]] Result<Handle> grant(Device &device);
     [[nodiscard]] Result<Handle> claim(const abi::Resource &resource);
     Status use_device(Handle handle, Object kind, TaskGuard &state);
@@ -87,8 +91,6 @@ struct Process {
 };
 
 inline Owner::Owner(const Process &process) : gate(process.gate) {}
-
-extern Process *supervisor;
 
 void bootstrap(const boot::Info &info);
 Process *find_process(Process &caller, u64 pid, TaskGuard &state);

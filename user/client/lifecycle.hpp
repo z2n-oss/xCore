@@ -4,8 +4,32 @@
 #include <xc/events.hpp>
 
 namespace services {
+// The management port may be briefly unpublished. Reconnect only for
+// identity-bound handshakes that are safe across a replacement.
+class Reconnect {
+    Deadline limit_;
+    u64 delay_{1};
+
+  public:
+    [[nodiscard]] bool pause() {
+        if (!limit_.finite())
+            limit_ = Deadline::after(5000);
+        const auto remaining = limit_.remaining();
+        if (!remaining)
+            return false;
+        sleep_ms(min(delay_, remaining));
+        delay_ *= 2;
+        return true;
+    }
+};
+
 inline bool announce_ready() {
-    return request(service(Slot::manager), message(ManagerOp::ready)).status == Status::ok;
+    Reconnect reconnect;
+    for (;;) {
+        const auto result = request(service(Slot::manager), message(ManagerOp::ready));
+        if (result.status != Status::peer_closed || !reconnect.pause())
+            return result.status == Status::ok;
+    }
 }
 
 constexpr bool stopping(const Event &e) {

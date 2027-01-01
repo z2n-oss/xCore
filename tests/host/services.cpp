@@ -11,6 +11,8 @@
 #include <map>
 #include <random>
 
+void check_recovery(const supervision::Catalog &config);
+
 namespace {
 bool fail_storage;
 xc::usize budget = ~xc::usize{};
@@ -676,9 +678,11 @@ void foreground() {
                   Status::missing &&
               jobs.exited(103) == caller(6),
           "child exited before stop but its exit event was still pending");
-    check(jobs.run(shell, {forever}, caller(7), launch) == Status::ok &&
-              jobs.detach(successor) == 0 && jobs.detach(shell) == 104,
-          "shell loss failed to detach its foreground application");
+    check(jobs.run(shell, {forever}, caller(7), launch) == Status::ok, "final launch");
+    jobs.detach(successor, stop);
+    check(stopped == 102, "stale shell detached job");
+    jobs.detach(shell, stop);
+    check(stopped == 104, "shell loss failed to detach its foreground application");
     s.manager.exited(s.shell, shell, true, 6, s.now);
     check(!can_control(s.manager, shell, control), "old shell controls recovery");
     s.now += 25;
@@ -878,6 +882,7 @@ int main() try {
     independent_units();
     large_graph();
     check(!allocations, "service storage leak");
+    check_recovery(fixture());
     foreground();
     controls();
     timing();

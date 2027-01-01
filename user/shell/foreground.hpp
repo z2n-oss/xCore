@@ -15,11 +15,11 @@ struct Outcome {
     Stop stop{};
 };
 
-// One launch and at most one auxiliary request own the shell ring. Only
-// the launch can report an exit. On a transport failure the session ends,
-// allowing init to detach the job and the kernel to retire its tickets.
+// One job and at most one auxiliary request own the shell ring. A
+// manager disconnect retires a ticket, never the job identity. Only
+// attach may recover a result. A new run would duplicate side effects.
 [[nodiscard]] Result<Outcome> foreground(auto &loop, Handle manager, Handle terminal,
-                                         const Message &launch) {
+                                         const Message &launch, auto retry) {
     enum class Await { input, ready, stop };
     auto run = loop.post(manager, 0, launch);
     if (!run)
@@ -44,7 +44,18 @@ struct Outcome {
         if (!ticket)
             return std::unexpected(Status::invalid);
         if (ticket == active) {
+            if (event.status == Status::peer_closed && retry()) {
+                auto attach = message(ManagerOp::attach);
+                attach.args[1] = launch.args[1];
+                auto next_job = loop.post(manager, 0, attach);
+                if (!next_job)
+                    return std::unexpected(next_job.error());
+                active = *next_job;
+                continue;
+            }
             active = {};
+            if (event.status == Status::peer_closed)
+                event.status = Status::interrupted;
             const auto &exit = event.message;
             result = {event.status, exit.op, exit.args[0], exit.args[1], exit.args[2], result.stop};
             if (pending && next == Await::input) {
@@ -58,6 +69,17 @@ struct Outcome {
             return std::unexpected(Status::invalid);
         pending = {};
         if (next == Await::stop) {
+            if (event.status == Status::peer_closed && active && retry()) {
+                auto stop = message(ManagerOp::interrupt);
+                stop.args[1] = launch.args[1];
+                auto sent = loop.post(manager, 0, stop);
+                if (!sent)
+                    return std::unexpected(sent.error());
+                pending = *sent;
+                continue;
+            }
+            if (!active)
+                continue;
             if (event.status != Status::ok && event.status != Status::missing)
                 return std::unexpected(event.status);
             continue;

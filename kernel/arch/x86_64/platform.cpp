@@ -324,8 +324,12 @@ void halt_others() {
         send(0, (3 << 18) | (4 << 8)); // NMI to other processors
 }
 
-void shutdown() {
+[[noreturn]] void shutdown() {
+    // The machine can keep executing after the power request exits
+    // to QEMU. Nothing may return to an already stopped service tree.
+    halt_others();
     out16(0x604, 0x2000);
+    halt();
 }
 
 void initialize(const boot::Info &info, u64 root) {

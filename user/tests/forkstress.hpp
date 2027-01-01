@@ -287,7 +287,9 @@ bool restored(const abi::Statistics &baseline, bool check_pages) {
         return now.processes == baseline.processes && now.threads == baseline.threads &&
                now.memory_objects == baseline.memory_objects && now.handles == baseline.handles &&
                now.in_flight == baseline.in_flight &&
-               (!check_pages || now.free_pages == baseline.free_pages);
+               // init may still own exit receipts from the warm-up wave.
+               // The guest driver compares exact pages after job completion.
+               (!check_pages || now.free_pages >= baseline.free_pages);
     });
 }
 
@@ -395,6 +397,10 @@ int run() {
                      .append(stage)
                      .append(" pass=")
                      .decimal(pass)
+                     .append(" free=")
+                     .decimal(baseline.free_pages)
+                     .append("->")
+                     .decimal(statistics().free_pages)
                      .c_str());
             return 1;
         }

@@ -24,7 +24,7 @@ Services can take an event, update their state and return to their event loop.
 
 Handle invalid syscall arguments, denied capabilities, full queues and memory
 pressure as errors. A fatal user exception ends the affected process. Stop its
-threads, release its resources, notify the supervisor and complete outstanding
+threads, release its resources, notify init and complete outstanding
 client requests with a peer failure. Leave restart and data recovery decisions
 to user space. A fatal kernel exception requires a diagnostic and a stop.
 

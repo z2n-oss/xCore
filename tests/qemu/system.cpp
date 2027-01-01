@@ -47,6 +47,19 @@ void files(Guest &guest, const Config &config) {
     guest.quiet("cd /");
 }
 
+uint64_t manager_id(const std::string &tasks) {
+    const auto entry = tasks.find("  manager  system ");
+    require(entry != tasks.npos, "missing manager in task list\n" + tasks);
+    const auto start = tasks.rfind('\n', entry);
+    return field(std::string_view(tasks).substr(start + 1), "");
+}
+
+void replace_manager(Guest &guest) {
+    const auto before = manager_id(guest.command("ps"));
+    guest.expect("crash manager", "manager disconnected, replacement ready");
+    require(manager_id(guest.command("ps")) != before, "stale manager generation");
+}
+
 void recovery(Guest &guest) {
     guest.expect("crash echo", "echo disconnected, replacement ready");
     guest.expect("crash serial", "serial disconnected, replacement ready");
@@ -56,7 +69,23 @@ void recovery(Guest &guest) {
     for (const auto *service : {"serial", "echo", "shell"})
         contains(tasks, std::string(service) + "  system  1");
     guest.expect("cat /tmp/reboot", "temporary");
+    const auto spin = field(guest.command("bg spin"), "started pid=");
+    const auto serial = guest.command("svc status serial");
+    const auto tmpfs = guest.command("svc status tmpfs");
+    const auto shell = guest.command("svc status shell");
+    guest.expect("svc stop echo", "inactive  last=stopped");
+    replace_manager(guest);
+    require(serial == guest.command("svc status serial") &&
+                tmpfs == guest.command("svc status tmpfs") &&
+                shell == guest.command("svc status shell"),
+            "healthy service changed during takeover");
+    guest.expect("svc status echo", "inactive  last=stopped");
+    guest.expect("cat /tmp/reboot", "temporary");
+    guest.expect("ps", std::to_string(spin) + "  spin  app");
+    guest.quiet("kill " + std::to_string(spin));
+    guest.expect("svc start echo", "service  running");
     guest.expect("run init", "error: permission denied");
+    guest.expect("run /boot/manager", "error: permission denied");
     guest.expect("run welcome.txt", "error: invalid executable");
     guest.expect("run missing", "error: not found");
     guest.expect("fault io", "fault vector=13");
@@ -116,10 +145,13 @@ void stress(Guest &guest) {
     guest.expect("crash serial revoke", "serial lease probe, replacement ready");
     guest.expect("svc status serial", "running  last=fault vector=13");
     guest.expect("forktest limits", "LIMITS PASS threads=138 waves=3 children=1");
-    const auto forked = guest.sample("forktest stress", "FORK STRESS");
-    require(field(forked, "rounds=") == 4 && field(forked, "slots=") == std::max(67ul, cpus),
-            "direct child quota");
-    check_retirement(guest);
+    auto families = [&] {
+        const auto forked = guest.sample("forktest stress", "FORK STRESS");
+        require(field(forked, "rounds=") == 4 && field(forked, "slots=") == std::max(67ul, cpus),
+                "direct child quota");
+    };
+    families(); // Warm process storage past the old capacity.
+
     relay_sample(guest.sample("relays", "RELAYS"), cpus);
     deadline_sample(guest.sample("deadlines", "DEADLINES"), cpus);
     fine_sample(guest.sample("deadlines fine", "FINE"), cpus);
@@ -146,7 +178,6 @@ void stress(Guest &guest) {
                 targets == delta("tlb_acks=") + delta("tlb_departures=") && delta("tlb_full="),
             "translation invalidation accounting\n" + initial + completed);
     guest.expect("channels cancel", "CHANNELS CANCEL PASS replied=1 cancelled=15");
-    guest.sample("channels stress", "CHANNELS STRESS");
     handle_sample(guest.sample("parallel handles", "HANDLES"), cpus);
     handle_sample(guest.sample("parallel siblings", "SIBLINGS"), cpus);
     const auto previous = field(guest.command("stats"), "ipc_grants=");
@@ -183,6 +214,11 @@ void stress(Guest &guest) {
     auto before = guest.command("stats");
     require(field(before, "cpus=") == cpus, "incorrect CPU count in stats");
     for (unsigned round = 0; round < 2; ++round) {
+        // Compare at the same foreground boundary after the manager has
+        // observed every child exit from these workloads.
+        families();
+        check_retirement(guest);
+        guest.sample("channels stress", "CHANNELS STRESS");
         applications(guest);
         contention_sample(guest.sample("contend", "CONTEND"), cpus);
         parallel_sample(guest.sample("parallel", "PARALLEL"), cpus);
@@ -204,7 +240,7 @@ void stress(Guest &guest) {
         before = std::move(after);
     }
     const auto state = resources(before);
-    require(state[0] == 5 && state[1] == 5 && state[3] == 1 && state[5] == 0,
+    require(state[0] == 6 && state[1] == 6 && state[3] == 2 && state[5] == 0,
             "unexpected idle resources\n" + before);
 }
 
@@ -253,8 +289,8 @@ void services(Guest &guest) {
     contains(list, "sample  periodic  inactive");
     contains(list, "manual96  oneshot  inactive");
     const auto cold = guest.command("stats");
-    require(field(cold, "processes=") == 3 && field(cold, "regions=") == 0,
-            "unexpected service or backing store on cold boot\n" + cold);
+    require(field(cold, "processes=") == 4 && field(cold, "regions=") == 2,
+            "unexpected cold processes, checkpoint or sparse backing\n" + cold);
     guest.expect("cat /boot/welcome.txt", "error: service disconnected");
     guest.expect("run /boot/tmpfs", "error: permission denied");
     guest.expect("svc start tmpfs", "tmpfs  service  running");
@@ -273,14 +309,14 @@ void services(Guest &guest) {
     const auto before = guest.command("svc status tmpfs");
     const auto stopped = guest.expect("svc stop tmpfs", "inactive  last=stopped");
     contains(stopped, "kills=0");
-    guest.expect("stats", "regions=1 ");
+    guest.expect("stats", "regions=2 ");
     guest.expect("cat /tmp/note", "error: service disconnected");
     guest.expect("hello independent", "Hello, independent!");
     auto resumed = guest.expect("svc start tmpfs", "tmpfs  service  running");
     require(field(resumed, "pid=") != field(before, "pid="), "same instance after stop and start");
     guest.expect("cat /tmp/note", "durable-for-one-boot");
     guest.expect("svc restart tmpfs", "restarts=2 failures=0 kills=0");
-    const auto warm = guest.expect("stats", "regions=1 ");
+    const auto warm = guest.expect("stats", "regions=2 ");
     require(field(warm, "handles=") == handles, "tmpfs replacement leaked handles");
     guest.expect("svc restart serial", "running  last=stopped");
     for (unsigned i = 0; i < 3; ++i) {
@@ -293,6 +329,7 @@ void services(Guest &guest) {
     }
     guest.expect("svc restart boot-check", "complete  last=success");
     guest.expect("svc start sample", "scheduled  last=success");
+    replace_manager(guest);
     const auto until = Clock::now() + 5s;
     while (field(guest.command("svc status sample"), "runs=") < 3) {
         require(Clock::now() < until, "periodic service did not run");
@@ -306,6 +343,8 @@ void services(Guest &guest) {
     contains(task, "runs=1 restarts=0 failures=1 kills=1");
     auto failure = guest.expect("svc start storm", "failed  last=fault vector=6");
     contains(failure, "runs=3 restarts=2 failures=3");
+    replace_manager(guest);
+    guest.expect("svc status storm", "runs=3 restarts=2 failures=3");
     const auto blocked = guest.expect("svc start dependent", "waiting_for=storm");
     contains(blocked, "pid=0 runs=0");
     guest.expect("svc stop dependent", "oneshot  inactive");
@@ -316,9 +355,9 @@ void services(Guest &guest) {
     guest.expect("cat /tmp/note", "durable-for-one-boot");
     guest.expect("selftest", "SELFTEST PASS");
     const auto idle = guest.command("stats");
-    require(field(idle, "processes=") == 5 && field(idle, "threads=") == 5 &&
+    require(field(idle, "processes=") == 6 && field(idle, "threads=") == 6 &&
                 field(idle, "in_flight=") == 0,
-            "live process or IPC after service failure");
+            "unexpected process or IPC after service failure");
     guest.expect("bg spin", "started pid=");
 }
 
@@ -389,7 +428,7 @@ void run(const Config &config) {
         contains(std::string(std::istreambuf_iterator<char>(log), {}), "xCore: shutdown");
         return;
     }
-    if (config.mode == "loader" || config.mode == "services")
+    if (config.mode == "loader" || config.mode == "services" || config.mode == "adoption")
         Fixtures{}.build(config);
     Guest guest(config);
     if (config.mode == "services")
@@ -400,6 +439,10 @@ void run(const Config &config) {
         high_memory(guest, config);
     } else if (config.mode == "loader") {
         invalid_images(guest);
+    } else if (config.mode == "adoption") {
+        contains(guest.interrupt("spin ready", "hello attached", "ADOPTION recovered"),
+                 "Hello, attached!");
+        require(!guest.command("ps").contains("spin  app"), "foreground process survived ETX");
     } else if (config.mode == "services") {
         services(guest);
     } else if (config.mode == "topology" || config.mode == "wide") {

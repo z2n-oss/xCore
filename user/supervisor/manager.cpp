@@ -1,6 +1,7 @@
 #include "children.hpp"
+#include "protocol/fault.hpp"
 #include "controls.hpp"
-#include "foreground.hpp"
+#include "recovery.hpp"
 #include "policy.hpp"
 #include "services/service_loop.hpp"
 
@@ -9,42 +10,98 @@ using namespace supervision;
 
 class Supervisor {
     const boot::Archive &archive_;
-    Policy policy_;
+    Recovery &recovery_;
     ServiceLoop<> loop_;
     Lifecycle &services_;
     Children children_;
     Foreground foreground_;
     Controls &controls_;
 
-    Result<u64> start(u32 image, const char *args, u32 unit = Child::application) {
+    // Only this program interprets the launch label. A fork is always
+    // an application even when its parent was a managed instance.
+    enum class Origin : u32 { application, foreground, unit };
+
+    Result<u64> start(u32 image, const char *args, u32 unit = Child::application,
+                      bool foreground = false) {
         const auto *definition = unit == Child::application ? nullptr : &services_.unit(unit);
-        return children_.launch(image, unit,
-                                [&] { return policy_.start(archive_, image, args, definition); });
+        const auto origin = definition   ? Origin::unit
+                            : foreground ? Origin::foreground
+                                         : Origin::application;
+        const auto label = (u64(origin) << 32) | (definition ? unit : image);
+        return children_.launch(
+            image, unit, [&] { return Policy::start(archive_, image, args, definition, label); });
     }
 
-    void forked(const Event &event) {
-        const auto status = children_.forked(event.source, u32(event.message.args[0]));
-        if (status == Status::no_memory || status == Status::limit || services_.shutting_down())
-            Policy::stop(event.source, true);
+    u32 image_of(u64 label) const {
+        return Origin(label >> 32) == Origin::unit ? services_.catalog.image(u32(label))
+                                                   : u32(label);
     }
 
-    void exited(const Event &event) {
-        const auto child = children_.remove(event.source);
+    bool adopt(const custody::Identity &identity) {
+        const auto pid = identity.pid;
+        const auto origin =
+            identity.origin == Kind::forked ? Origin::application : Origin(identity.label >> 32);
+        const auto i = origin == Origin::unit ? u32(identity.label) : Child::application;
+        if (!children_.adopt({pid, image_of(identity.label), i}))
+            return false;
+        if (origin == Origin::foreground)
+            foreground_.adopt(pid);
+        else if (origin == Origin::unit) {
+            const auto &s = services_.instance(i);
+            if (s.state == State::starting && !s.pid)
+                services_.launched(i, pid, clock_ms());
+        }
+        return true;
+    }
+
+    void changed(const custody::Change &change) {
+        if (change.kind == Kind::forked) {
+            const auto status = children_.forked(change.pid, image_of(change.label));
+            if (status == Status::no_memory || status == Status::limit || services_.shutting_down())
+                Policy::stop(change.pid, true);
+            return;
+        }
+        const auto child = children_.remove(change.pid);
         if (!child.pid)
             return;
         if (child.ordinary()) {
-            if (const auto waiter = foreground_.exited(child.pid))
-                loop_.respond(waiter, event.status, event.message);
+            Message result{};
+            result.op = change.vector;
+            memcpy(result.args, change.args, sizeof(result.args));
+            if (const auto waiter = foreground_.exited(child.pid, change.status, result))
+                loop_.respond(waiter, change.status, result);
             return;
         }
         if (child.unit == services_.catalog.shell()) {
             controls_.clear([](abi::ReplyToken) {});
-            if (const auto pid = foreground_.detach(child.pid))
-                Policy::stop(pid, true);
+            foreground_.detach(child.pid, [](u64 pid) { Policy::stop(pid, true); });
         }
-        const bool fault = event.status == Status::fault;
-        services_.exited(child.unit, child.pid, fault,
-                         fault ? event.message.op : i32(event.message.args[0]), clock_ms());
+        const bool fault = change.status == Status::fault;
+        services_.exited(child.unit, child.pid, fault, fault ? change.vector : i32(change.args[0]),
+                         clock_ms());
+    }
+
+    void stop_applications() {
+        u64 cursor = 0;
+        while (const auto *child = children_.next(cursor))
+            if (child->ordinary())
+                Policy::stop(child->pid, true);
+    }
+
+    bool restore() {
+        if (recovery_.shutting_down())
+            services_.shutdown();
+        if (!recovery_.census([&](const auto &entry) { return adopt(entry); }) ||
+            !recovery_.drain([&](const auto &event) { changed(event); }))
+            return false;
+        auto kill = [](u64 pid) { return Policy::stop(pid, true); };
+        for (u32 i = 0; i < services_.catalog.count(); ++i)
+            services_.reconcile(
+                i, [&](u64 pid) { return Policy::publish(services_.unit(i), pid, true); }, kill);
+        foreground_.reconcile(kill);
+        if (services_.shutting_down())
+            stop_applications();
+        return Policy::open() == Status::ok;
     }
 
     void drive() {
@@ -60,7 +117,7 @@ class Supervisor {
             }
             case Action::notify: {
                 const auto pid = services_.instance(i).pid;
-                const auto status = policy_.publish(services_.unit(i), pid, false);
+                const auto status = Policy::publish(services_.unit(i), pid, false);
                 Policy::stop(pid, status != Status::ok);
                 break;
             }
@@ -69,7 +126,7 @@ class Supervisor {
                 break;
             case Action::power:
                 if (children_.empty())
-                    Policy::power_off();
+                    (void)loop_.post(Recovery::port(), message(custody::Op::power));
                 return;
             }
         }
@@ -82,10 +139,14 @@ class Supervisor {
             (void)reply(event.token(), Status::denied);
             return;
         }
+        if (services_.instance(child->unit).state == State::running) {
+            (void)reply(event.token());
+            return;
+        }
         services_.ready(
             child->unit, child->pid, clock_ms(),
             [&](Status rc) { return reply(event.token(), rc); },
-            [&] { return policy_.publish(services_.unit(child->unit), child->pid, true); });
+            [&] { return Policy::publish(services_.unit(child->unit), child->pid, true); });
     }
 
     void control_unit(const Event &event) {
@@ -106,10 +167,10 @@ class Supervisor {
             return;
         }
         if (*index == services_.catalog.shell() && op == ManagerOp::unit_restart) {
-            // The current shell is running. Acknowledge its request before
-            // the next drive can deliver a stop notification to the caller.
-            if (reply(event.token()) == Status::ok)
-                services_.command(*index, Command::restart, now);
+            // Commit intent first. Send the reply before the next drive
+            // can deliver a stop notification to the caller.
+            const auto status = services_.command(*index, Command::restart, now);
+            (void)reply(event.token(), status);
             return;
         }
         const auto status = controls_.submit(*index, event, now);
@@ -119,16 +180,16 @@ class Supervisor {
 
     Message task(u64 cursor) const {
         Message response{};
-        const char *name = "init";
-        if (!cursor) {
-            response.args[0] = 1;
-            response.args[1] = environment().pid;
+        const char *name = cursor ? "manager" : "init";
+        if (cursor < 2) {
+            response.args[0] = cursor + 1;
+            response.args[1] = cursor ? environment().pid : recovery_.root();
         } else {
-            --cursor;
+            cursor -= 2;
             const auto *child = children_.next(cursor);
             if (!child)
                 return {};
-            response.args[0] = cursor + 1;
+            response.args[0] = cursor + 2;
             response.args[1] = child->pid;
             response.args[2] = child->ordinary() ? 0 : services_.instance(child->unit).restarts;
             response.args[3] = child->ordinary();
@@ -148,7 +209,7 @@ class Supervisor {
             const auto image = Policy::application(archive_, word(cursor));
             if (!image)
                 return std::unexpected(image.error());
-            return start(*image, cursor);
+            return start(*image, cursor, Child::application, !args[0]);
         };
         if (!args[0]) {
             const auto rc = foreground_.run(event.source, JobId{args[1]}, event.token(), launch);
@@ -177,9 +238,18 @@ class Supervisor {
             loop_.respond(event.token(), Status::denied);
             return;
         }
+        if (FaultOp(m.op) == FaultOp::crash)
+            __builtin_trap();
         switch (ManagerOp(m.op)) {
         case ManagerOp::run:
             run_application(event);
+            return;
+
+        case ManagerOp::attach:
+            foreground_.attach(event.source, JobId{m.args[1]}, event.token(),
+                               [&](Status status, const Message &result) {
+                                   loop_.respond(event.token(), status, result);
+                               });
             return;
         case ManagerOp::interrupt:
             loop_.respond(event.token(),
@@ -205,15 +275,12 @@ class Supervisor {
             control_unit(event);
             return;
         case ManagerOp::shutdown: {
-            if (reply(event.token()) != Status::ok)
-                return;
+            recovery_.shutdown();
             services_.shutdown();
+            (void)reply(event.token());
             controls_.clear(
                 [&](abi::ReplyToken token) { loop_.respond(token, Status::cancelled); });
-            u64 cursor = 0;
-            while (const auto *child = children_.next(cursor))
-                if (child->ordinary())
-                    Policy::stop(child->pid, true);
+            stop_applications();
             return;
         }
         default:
@@ -222,12 +289,14 @@ class Supervisor {
     }
 
   public:
-    Supervisor(const boot::Archive &archive, Lifecycle &services, Controls &controls)
-        : archive_(archive), services_(services), children_(services.catalog.application_limit()),
-          controls_(controls) {}
+    Supervisor(const boot::Archive &archive, Lifecycle &services, Controls &controls,
+               Recovery &recovery, Journal<Job> &jobs)
+        : archive_(archive), recovery_(recovery), services_(services),
+          children_(services.catalog.application_limit()), foreground_(&jobs), controls_(controls) {
+    }
 
     int run() {
-        if (!policy_.initialize())
+        if (!restore())
             return 1;
         for (;;) {
             drive();
@@ -244,11 +313,10 @@ class Supervisor {
                 continue;
             if (status != Status::ok)
                 return 2;
-            if (event.kind == Kind::exited)
-                exited(event);
-            else if (event.kind == Kind::forked)
-                forked(event);
-            else if (event.kind == Kind::request)
+            if (event.kind == Kind::notification && (event.message.args[0] & custody::advanced)) {
+                if (!recovery_.receive([&](const auto &change) { changed(change); }))
+                    return 3;
+            } else if (event.kind == Kind::request)
                 handle(event);
         }
     }
@@ -264,11 +332,16 @@ int app_main(const xc::abi::Startup &) {
     const auto catalog = supervision::Catalog::decode(archive.file(index), archive);
     if (!catalog)
         return 1;
-    auto services = supervision::Lifecycle::create(*catalog);
+    supervision::Recovery recovery;
+    if (!recovery.open(catalog->count()))
+        return 1;
+    auto units = recovery.units();
+    auto jobs = recovery.jobs();
+    auto services = supervision::Lifecycle::create(*catalog, &units);
     if (!services)
         return 1;
     auto controls = supervision::Controls::create(*services);
     if (!controls)
         return 1;
-    return Supervisor(archive, *services, *controls).run();
+    return Supervisor(archive, *services, *controls, recovery, jobs).run();
 }

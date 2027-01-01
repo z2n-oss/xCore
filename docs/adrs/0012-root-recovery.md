@@ -40,6 +40,25 @@ The shell can reattach to its foreground invocation with the same
 shell identity and job number. Preserve the exit result across a gap in
 observation. Reattachment cannot launch a second copy of the command.
 
+## Recovery protocol
+
+Construct the manager with a non-transitive subset of system rights.
+Keep the stable management port closed until reconciliation finishes.
+The root records ordered kernel receipts in a [PID index](../../user/init/ledger.hpp).
+A census identifies existing processes. A bounded delivery window
+transports changes. Only an acknowledged prefix releases storage.
+Coalescing a wakeup cannot overwrite a receipt. Ordinary lifecycle
+events need no standing RPC.
+
+The manager deposits the capability for a same-boot checkpoint.
+Only the first page is mapped into init. Service rows, the foreground
+result and the shutdown decision remain private to manager code.
+[Revisioned copies](../../user/supervisor/history.hpp) protect a graph
+transition across a restart. Rebuild derived state after identifying
+committed processes. Repeat an incomplete publication or stop only
+for the matching generation. The manager owns all application image
+lookups. Init loads only the manager.
+
 ## Alternatives
 
 Putting a launch broker or a second policy engine in the root adds a

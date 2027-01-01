@@ -11,8 +11,10 @@ replacing that process during the same boot.
 
 ## Decision
 
-On first launch, the user supervisor allocates the RAM backing store and
-retains its capability until reboot. Each new instance gets a mapping
+The [initial task](0012-root-recovery.md) allocates a sparse memory object
+before starting the manager and retains its capability until reboot.
+Allocation failure must leave the recovery console available. The
+manager gives each new file service instance a mapping
 capability. Only the file service interprets directory and file records.
 The boot archive provides read-only files. The backing image holds a
 metadata page and two payload pages for each of the 64 slots. The initial

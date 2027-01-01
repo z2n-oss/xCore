@@ -14,13 +14,13 @@
 
 namespace kernel {
 using namespace xc::abi;
-Process *supervisor;
 
 namespace {
+Process *root_task;
 using Readers = vm::SharedMetadataPool<LocalReaders>;
 [[clang::no_destroy]] constinit TaskStorage<Process, ProcessGate> process_storage;
 [[clang::no_destroy]] constinit TaskStorage<Thread, ThreadCell> thread_storage;
-// Producers only post immutable records. The supervisor gate protects
+// Producers only post immutable records. The initial task gate protects
 // the detached FIFO and the act of filling a waiting receive queue.
 constinit index::Inbox<Lifecycle> pending;
 constinit index::LocalQueue<Lifecycle> lifecycle;
@@ -66,7 +66,7 @@ void release(Process &p) {
 }
 
 // The binding belongs to the live process, then to a waiting parent.
-// Unpublish before dropping it. Supervisor delivery needs no child gate.
+// Unpublish before dropping it. Lifecycle delivery needs no child gate.
 void withdraw(Process &p) {
     process_storage.withdraw(p);
     release(p);
@@ -76,8 +76,8 @@ void announce(Lifecycle &record, TaskGuard &state) {
     if (!pending.post(record))
         panic("duplicate process event");
     // The consumer can now recycle the subject. Never wait for it.
-    if (state.contains(Owner{*supervisor}))
-        pump(*supervisor, state);
+    if (state.contains(Owner{*root_task}))
+        pump(*root_task, state);
     else
         retry_lifecycle();
 }
@@ -174,12 +174,14 @@ Result<NewThread> build_thread(Process &p, u64 entry, u64 arg, TaskGuard &state,
 
 // All fallible work is complete. Once posted, the first thread can
 // start on another CPU before the creator returns to user space.
-u64 commit(NewProcess &draft, NewThread &thread) {
+u64 commit(NewProcess &draft, NewThread &thread, TaskGuard &state) {
     auto &p = *draft;
     thread->affinity.allow_all(arch::cpu_count());
     p.life = Life::running;
     p.gate->local = p.readers.get();
     process_storage.publish(p);
+    if (!p.initial())
+        announce(p.birth, state);
     sched::Cpu::local().processes.credit();
     const auto id = p.id;
     draft.commit();
@@ -233,9 +235,9 @@ Thread *find_thread(Thread &self, u64 id) {
 void retry_lifecycle() {
     auto &local = sched::Cpu::local();
     TaskGuard receiver;
-    local.retry_events = !receiver.try_acquire(Owner{*supervisor});
+    local.retry_events = !receiver.try_acquire(Owner{*root_task});
     if (receiver)
-        pump(*supervisor, receiver);
+        pump(*root_task, receiver);
 }
 
 bool take_lifecycle(Event &event) {
@@ -245,11 +247,11 @@ bool take_lifecycle(Event &event) {
     if (!record)
         return false;
     // FIFO delivery preserves fork before exit, even if both records
-    // arrived before the supervisor could run.
+    // arrived before the initial task could run.
     auto &p = *record->subject;
     if (record == &p.birth) {
         event = {};
-        event.kind = Kind::forked;
+        event.kind = p.forked ? Kind::forked : Kind::started;
         event.source = p.id;
         event.message.args[0] = p.label;
     } else {
@@ -274,7 +276,7 @@ void bootstrap(const boot::Info &info) {
     if (!draft)
         panic("root process allocation");
     auto &p = *draft;
-    p.supervisor = true;
+    p.authority_kind = Process::Authority::initial;
     p.stack_size = 1 << 20;
     if (p.handles.prepare({~u32{}}) != Status::ok || !p.space.create(true))
         panic("root address space");
@@ -295,8 +297,8 @@ void bootstrap(const boot::Info &info) {
     auto thread = build_thread(p, *entry, p.startup, state);
     if (!thread)
         panic("root entry");
-    supervisor = &p;
-    commit(draft, *thread);
+    root_task = &p;
+    commit(draft, *thread, state);
     log("xCore: initial task ready\n");
 }
 
@@ -321,6 +323,15 @@ Result<u64> launch(Process &creator, Handle authority, const Launch &spec, TaskG
         return std::unexpected(rc);
     Initial initial{};
     initial.context_bytes = u32(spec.context.count);
+    if (spec.delegate != Rights::none) {
+        if (!creator.initial() || !creator.authorized(authority, spec.delegate))
+            return std::unexpected(Status::denied);
+        auto grant = p.authority(spec.delegate);
+        if (!grant)
+            return std::unexpected(grant.error());
+        initial.authority = *grant;
+        p.authority_kind = Process::Authority::delegated;
+    }
     for (usize i = 0; i < grant_count; ++i) {
         if (!spec.grants[i].handle)
             continue;
@@ -358,7 +369,7 @@ Result<u64> launch(Process &creator, Handle authority, const Launch &spec, TaskG
             return std::unexpected(Status::busy);
         p.endpoint.listener = cap->port;
     }
-    return commit(draft, *thread);
+    return commit(draft, *thread, state);
 }
 
 bool Thread::install_rings(u64 address) {
@@ -427,7 +438,8 @@ Result<u64> new_thread(Thread &caller, u64 entry, u64 arg, u64 mask, u64 word,
 
 Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &state) {
     auto &parent = *caller.process;
-    if (parent.supervisor || (parent.endpoint.listener && !parent.endpoint.listener->anonymous) ||
+    if (parent.authority_kind != Process::Authority::none ||
+        (parent.endpoint.listener && !parent.endpoint.listener->anonymous) ||
         parent.devices.handles)
         return std::unexpected(Status::denied);
     if (parent.child_count >= parent.limits.children)
@@ -447,6 +459,7 @@ Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
     child.limits = parent.limits;
     child.endpoint.mailbox.limit = parent.endpoint.mailbox.limit;
     child.label = parent.label;
+    child.forked = true;
     child.startup = parent.startup;
     child.stack_size = parent.stack_size;
     const bool cloned = state.unlocked(Owner{parent}, [&] {
@@ -554,9 +567,9 @@ void Process::stop(TaskGuard &state, i32 code, const arch::Frame *fault, u64 add
     state.acquire(Owner{*this});
     if (life != Life::running)
         return;
-    if (supervisor) {
+    if (initial()) {
         if (fault) {
-            log("supervisor exception vector=");
+            log("initial task exception vector=");
             hex(fault->vector);
             log(" ip=");
             hex(fault->rip);

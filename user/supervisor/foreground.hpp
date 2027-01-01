@@ -1,4 +1,5 @@
 #pragma once
+#include "history.hpp"
 #include "protocol/manager.hpp"
 #include <xc/memory.hpp>
 #include <xc/result.hpp>
@@ -6,70 +7,135 @@
 
 namespace supervision {
 using namespace xc;
-
 using services::JobId;
 
-// An interrupt names one foreground invocation. The original run token
-// stays bound to the exact PID until exit or abandonment by its shell.
-class Foreground {
-    struct Job {
-        JobId id{};
-        abi::ReplyToken waiter{};
-        u64 pid{};
-        bool interrupted{};
-    } job_;
+struct Job {
+    u64 shell{}, highest{}, pid{};
+    JobId id{};
+    bool starting{}, interrupted{};
+    Status status{};
+    u32 vector{};
+    u64 args[4]{};
+};
 
-    u64 owner_{};
-    u64 highest_{};
+// Only the current manager can exercise a token. A replacement restores
+// the job (or its terminal result), then attaches a new ticket.
+class Foreground {
+    Job job_;
+    abi::ReplyToken waiter_{};
+    Journal<Job> *journal_{};
+
+    void save() {
+        if (journal_) {
+            journal_->stage(0, job_);
+            journal_->commit();
+        }
+    }
 
   public:
-    Foreground() = default;
+    explicit Foreground(Journal<Job> *journal = nullptr) : journal_(journal) {
+        if (journal && journal->populated())
+            job_ = journal->restore(0);
+    }
+
     Foreground(const Foreground &) = delete;
     Foreground &operator=(const Foreground &) = delete;
 
-    template <class Start>
-    [[nodiscard]] Status run(u64 shell, JobId id, abi::ReplyToken token, Start start) {
+    [[nodiscard]] Status run(u64 shell, JobId id, abi::ReplyToken token, auto start) {
         if (!shell || !id.value || !token)
             return Status::invalid;
-        if (owner_ && owner_ != shell)
+        if (job_.shell && job_.shell != shell)
             return Status::denied;
-        if (id.value <= highest_)
+        if (id.value <= job_.highest)
             return Status::conflict;
-        // Consume the number even on launch failure. No retry can make an
-        // earlier interrupt select a future invocation.
-        owner_ = shell;
-        highest_ = id.value;
-        if (job_.pid)
+        if (job_.pid) {
+            job_.highest = id.value;
+            save();
             return Status::busy;
-        auto pid = start();
-        if (!pid)
+        }
+        job_ = {.shell = shell, .highest = id.value, .id = id, .starting = true};
+        save();
+        const auto pid = start();
+        job_.starting = false;
+        if (!pid) {
+            job_.status = pid.error();
+            save();
             return pid.error();
-        job_ = {id, token, *pid};
+        }
+        job_.pid = *pid;
+        waiter_ = token;
+        save();
         return Status::ok;
     }
 
-    template <class Stop> [[nodiscard]] Status interrupt(u64 shell, JobId id, Stop stop) {
-        if (!shell || (owner_ && shell != owner_))
+    void adopt(u64 pid) {
+        if (job_.starting) {
+            job_.starting = false;
+            job_.pid = pid;
+            if (!pid)
+                job_.status = Status::cancelled;
+            save();
+        }
+    }
+
+    void reconcile(auto stop) {
+        adopt(0);
+        if (job_.interrupted && job_.pid)
+            stop(job_.pid);
+    }
+
+    void attach(u64 shell, JobId id, abi::ReplyToken token, auto complete) {
+        if (!shell || shell != job_.shell || !id.value || id.value != job_.id.value)
+            return complete(Status::cancelled, {});
+        if (waiter_)
+            return complete(Status::busy, {});
+        if (job_.pid) {
+            waiter_ = token;
+            return;
+        }
+        abi::Message result{};
+        result.op = job_.vector;
+        memcpy(result.args, job_.args, sizeof(result.args));
+        complete(job_.status, result);
+    }
+
+    [[nodiscard]] Status interrupt(u64 shell, JobId id, auto stop) {
+        if (!shell || (job_.shell && shell != job_.shell))
             return Status::denied;
         if (!job_.pid || job_.id.value != id.value || job_.interrupted)
             return Status::missing;
+        job_.interrupted = true;
+        save();
         const auto rc = stop(job_.pid);
-        job_.interrupted = rc == Status::ok || rc == Status::missing;
+        if (rc != Status::ok && rc != Status::missing) {
+            job_.interrupted = false;
+            save();
+        }
         return rc;
     }
 
-    [[nodiscard]] abi::ReplyToken exited(u64 pid) {
+    [[nodiscard]] abi::ReplyToken exited(u64 pid, Status status = Status::ok,
+                                         const abi::Message &result = {}) {
         if (!pid || pid != job_.pid)
             return {};
-        return std::exchange(job_, {}).waiter;
+        job_.pid = 0;
+        job_.status = status;
+        job_.vector = result.op;
+        memcpy(job_.args, result.args, sizeof(job_.args));
+        save();
+        return std::exchange(waiter_, {});
     }
 
-    [[nodiscard]] u64 detach(u64 shell) {
-        if (shell != owner_)
-            return 0;
-        owner_ = 0;
-        highest_ = 0;
-        return std::exchange(job_, {}).pid;
+    void detach(u64 shell, auto stop) {
+        if (shell != job_.shell)
+            return;
+        // A replacement can receive the same shell exit until it commits
+        // the cursor. Keep the target recoverable through the stop call.
+        if (job_.pid)
+            stop(job_.pid);
+        waiter_ = {};
+        job_ = {};
+        save();
     }
 };
 } // namespace supervision

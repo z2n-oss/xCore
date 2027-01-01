@@ -49,6 +49,15 @@ template <class Transport = NativeEvents> class ServiceLoop {
             error_ = rc == Status::busy ? retry(token, status, message) : rc;
     }
 
+    [[nodiscard]] Result<abi::Ticket> post(Handle port, const Message &message) {
+        if (error_ != Status::ok)
+            return std::unexpected(error_);
+        auto result = events_.post(port, 0, message);
+        if (!result && result.error() == Status::busy && events_.flush() == Status::ok)
+            result = events_.post(port, 0, message);
+        return result;
+    }
+
     [[nodiscard]] Status flush() { return error_ == Status::ok ? events_.flush() : error_; }
 
     [[nodiscard]] Status wait(Event &event, u64 timeout = forever) {

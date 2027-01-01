@@ -167,7 +167,7 @@ class Shell {
             if (response.status == Status::ok)
                 line(text.append("started pid=").decimal(response.message.args[0]).c_str());
             else
-                report(response.status);
+                report(manager::outcome(response.status));
             return;
         }
         if (last_job_.value == ~u64{}) {
@@ -176,7 +176,9 @@ class Shell {
         }
         m.args[1] = ++last_job_.value;
         EventLoop loop;
-        auto job = shell::foreground(loop, service(Slot::manager), service(Slot::terminal), m);
+        Reconnect reconnect;
+        auto job = shell::foreground(loop, service(Slot::manager), service(Slot::terminal), m,
+                                     [&] { return reconnect.pause(); });
         if (!job) {
             quitting_ = true;
             return;
@@ -251,6 +253,22 @@ class Shell {
     static void crash(const char *name) {
         if (equal(name, "shell"))
             __builtin_trap();
+        if (equal(name, "manager")) {
+            const auto event = request(service(Slot::manager), message(FaultOp::crash));
+            if (event.status != Status::peer_closed) {
+                report(event.status);
+                return;
+            }
+            Reconnect reconnect;
+            do {
+                if (manager::task(0)) {
+                    line("manager disconnected, replacement ready");
+                    return;
+                }
+            } while (reconnect.pause());
+            report(Status::interrupted);
+            return;
+        }
         const bool revoke = equal(name, "serial revoke");
         if (revoke)
             name = "serial";
@@ -258,7 +276,7 @@ class Shell {
             name = "tmpfs";
         const auto *entry = binding(units::profile(name));
         if (!entry) {
-            line("usage: crash tmpfs|serial [revoke]|echo|shell");
+            line("usage: crash manager|tmpfs|serial [revoke]|echo|shell");
             return;
         }
         auto old = manager::unit(ManagerOp::unit_status, name);
@@ -400,7 +418,7 @@ class Shell {
                   "Tasks    ps  run NAME [ARGS]  bg NAME [ARGS]  kill PID  Ctrl+C to stop "
                   "foreground\n"
                   "Services svc [list|status [NAME]|start NAME|stop NAME|restart NAME]\n"
-                  "System   stats  crash tmpfs|serial [revoke]|echo|shell  shutdown\n"
+                  "System   stats  crash manager|tmpfs|serial [revoke]|echo|shell  shutdown\n"
                   "Checks   selftest  vmtest  forktest  dynamic  smp [stress]  bench\n"
                   "Try      hello xCore  |  ls /boot  |  run fault page\n");
         } else if (equal(cmd, "pwd"))
@@ -454,7 +472,7 @@ class Shell {
         }
     }
 
-    void consume(char c) {
+    void control(char c) {
         if (c == '\n' && previous_cr_) {
             previous_cr_ = false;
             return;
@@ -481,13 +499,27 @@ class Shell {
                 --used_;
                 print("\b \b");
             }
-        } else if (c >= ' ' && c <= '~') {
-            if (used_ + 1 >= sizeof(input_)) {
-                overflow_ = true;
-                return;
+        }
+    }
+
+    void consume(const Message &input) {
+        // Echo the accepted part of each printable run in one request.
+        // Finish it before editing the line or dispatching a command.
+        u32 i = 0;
+        while (i < input.length && !quitting_) {
+            const auto start = i;
+            while (i < input.length && input.text[i] >= ' ' && input.text[i] <= '~')
+                ++i;
+            if (i > start) {
+                previous_cr_ = false;
+                const auto accepted = min(i - start, sizeof(input_) - 1 - used_);
+                memcpy(input_ + used_, input.text + start, accepted);
+                used_ += accepted;
+                overflow_ |= accepted < i - start;
+                print_bytes(input.text + start, accepted);
             }
-            input_[used_++] = c;
-            print_bytes(&c, 1);
+            if (i < input.length)
+                control(input.text[i++]);
         }
     }
 
@@ -519,8 +551,7 @@ class Shell {
             }
             if (event.status != Status::ok)
                 return;
-            for (u32 i = 0; i < event.message.length && !quitting_; ++i)
-                consume(event.message.text[i]);
+            consume(event.message);
         }
     }
 };

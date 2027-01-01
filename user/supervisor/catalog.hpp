@@ -7,7 +7,7 @@ namespace supervision {
 using namespace xc;
 using namespace xc::units;
 
-// The init process keeps the validated manifest in its read-only archive.
+// The manager keeps the validated manifest in its read-only archive.
 // Only the image resolutions and the reverse dependency index need storage.
 class Catalog {
     struct Binding {

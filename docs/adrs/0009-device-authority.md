@@ -12,14 +12,15 @@ fixed I/O port range and sent one interrupt line to a designated driver.
 ## Decision
 
 Give the initial process a non-transferable system handle. Its rights cover
-process creation and management, power control, port creation, boot file
-access and hardware allocation. Require a matching handle at each privileged
+process creation and management, power control, port creation and hardware
+allocation. Require a matching handle at each privileged
 operation. Distinguish the right to send to a port from the authority to bind
 it or issue new badged handles. Keep explicit memory grant attenuation.
 
 Identify an I/O port range or interrupt input with an independent capability.
-The initial process reserves these objects and grants a driver only the right
-to use them. The driver inspects the range, enables access on its own task
+The initial process reserves these objects. The [manager](0012-root-recovery.md)
+receives a transfer-only grant that lets it issue a use lease to a
+driver. The driver inspects the range, enables access on its own task
 and acknowledges an interrupt by handle. Each delivery carries the handle
 and line number. The kernel masks the route until acknowledgement. It
 rejects overlapping reservations, including aliases after ACPI routing.

@@ -1,5 +1,6 @@
 #pragma once
 #include "catalog.hpp"
+#include "history.hpp"
 
 namespace supervision {
 using namespace xc;
@@ -53,17 +54,22 @@ constexpr const char *label(Type type) {
     return names[u32(type)];
 }
 
-struct Instance {
+struct UnitState {
     State state{State::inactive};
     Cause last{}, stopping{};
-    bool notify{}, restart{}, forced{};
+    bool restart{}, forced{}, publishing{};
     i32 code{};
     u32 retries{};
     u64 pid{};
     u32 runs{}, restarts{}, failures{}, kills{};
     u64 deadline{forever};
     u64 recent[max_burst]{};
+};
+
+struct Instance : UnitState {
+    // Rebuilt from the graph, committed state and outstanding stop work.
     u32 missing{}, next{};
+    bool notify{};
 };
 
 // A single event loop owns the state machine. The host tests use a simulated
@@ -75,6 +81,18 @@ class Lifecycle {
     usize leaves_{1};
     u32 remaining_{};
     bool shutdown_{};
+
+    Journal<UnitState> *journal_{};
+
+    void stage(u32 i) {
+        if (journal_)
+            journal_->stage(i, instance(i));
+    }
+
+    void commit() {
+        if (journal_)
+            journal_->commit();
+    }
 
     explicit Lifecycle(const Catalog &config) : catalog(config) {}
 
@@ -117,6 +135,7 @@ class Lifecycle {
         auto &s = instances_.get()[i];
         s.state = state;
         s.deadline = deadline;
+        stage(i);
         schedule(i);
         if (before == satisfied(i))
             return;
@@ -217,7 +236,8 @@ class Lifecycle {
   public:
     const Catalog &catalog;
 
-    [[nodiscard]] static Result<Lifecycle> create(const Catalog &config) {
+    [[nodiscard]] static Result<Lifecycle> create(const Catalog &config,
+                                                  Journal<UnitState> *journal = nullptr) {
         Lifecycle manager(config);
         const auto count = config.count();
         while (manager.leaves_ < count)
@@ -228,15 +248,34 @@ class Lifecycle {
             return std::unexpected(Status::no_memory);
         for (usize i = 0; i < 2 * manager.leaves_; ++i)
             manager.due_.get()[i] = forever;
-        for (u32 i = 0; i < count; ++i)
-            manager.instances_.get()[i].missing = config.after(i).size();
-        for (u32 i = 0; i < count; ++i)
-            if (config.unit(i).autostart && manager.instance(i).state == State::inactive)
-                manager.activate(i);
+        manager.journal_ = journal;
+        if (journal && journal->populated()) {
+            for (u32 i = 0; i < count; ++i) {
+                auto &s = manager.instances_.get()[i];
+                static_cast<UnitState &>(s) = journal->restore(i);
+                s.notify = s.state == State::stopping && !s.forced;
+            }
+            for (u32 i = 0; i < count; ++i) {
+                auto &s = manager.instances_.get()[i];
+                for (auto prior : config.after(i))
+                    s.missing += !manager.satisfied(prior);
+                manager.schedule(i);
+            }
+        } else {
+            for (u32 i = 0; i < count; ++i)
+                manager.instances_.get()[i].missing = config.after(i).size();
+            for (u32 i = 0; i < count; ++i)
+                if (config.unit(i).autostart && manager.instance(i).state == State::inactive)
+                    manager.activate(i);
+            if (journal)
+                for (u32 i = 0; i < count; ++i)
+                    manager.stage(i);
+            manager.commit();
+        }
         return manager;
     }
 
-    static Result<Lifecycle> create(Catalog &&) = delete;
+    static Result<Lifecycle> create(Catalog &&, Journal<UnitState> * = nullptr) = delete;
     Lifecycle(Lifecycle &&) = default;
     Lifecycle(const Lifecycle &) = delete;
     Lifecycle &operator=(const Lifecycle &) = delete;
@@ -261,6 +300,7 @@ class Lifecycle {
     bool blocked(u32 i) const { return instance(i).missing != 0; }
 
     Status command(u32 i, Command cmd, u64 now) {
+        ScopeExit persist{[&] { commit(); }};
         auto &s = instances_.get()[i];
         if (shutdown_ || s.state == State::stopping)
             return Status::conflict;
@@ -277,6 +317,7 @@ class Lifecycle {
     // During shutdown the cursor advances once through the reverse
     // dependency order. Wait for each exact PID before moving on.
     Work next(u64 now) {
+        ScopeExit persist{[&] { commit(); }};
         for (;;) {
             u32 i;
             if (shutdown_) {
@@ -330,6 +371,7 @@ class Lifecycle {
     }
 
     void launched(u32 i, Result<u64> pid, u64 now) {
+        ScopeExit persist{[&] { commit(); }};
         auto &s = instances_.get()[i];
         if (!pid) {
             finish(i, Cause::launch, i32(pid.error()), now);
@@ -341,6 +383,8 @@ class Lifecycle {
         s.pid = *pid;
         if (unit(i).type != Type::daemon)
             transition(i, State::running, s.deadline);
+        else
+            stage(i);
     }
 
     // No event dispatch between validation and commit. Clients can enter a
@@ -351,20 +395,50 @@ class Lifecycle {
         auto &s = instances_.get()[i];
         const bool valid = pid && s.pid == pid && s.state == State::starting &&
                            unit(i).type == Type::daemon && now < s.deadline && !shutdown_;
-        if (const auto rc = acknowledge(valid ? Status::ok : Status::conflict); rc != Status::ok)
-            return rc;
-        if (!valid)
-            return Status::conflict;
-        if (const auto rc = publish(); rc != Status::ok)
-            return rc;
-        transition(i, State::running);
-        return Status::ok;
+        if (!valid) {
+            const auto rc = acknowledge(Status::conflict);
+            return rc == Status::ok ? Status::conflict : rc;
+        }
+        // After this commit, a replacement may complete idempotent
+        // publication even if the old acknowledgement was lost.
+        s.publishing = true;
+        stage(i);
+        commit();
+        auto rc = acknowledge(Status::ok);
+        if (rc == Status::ok)
+            rc = publish();
+        s.publishing = false;
+        if (rc == Status::ok)
+            transition(i, State::running);
+        else
+            stage(i);
+        commit();
+        return rc;
+    }
+
+    void reconcile(u32 i, auto publish, auto kill) {
+        auto &s = instances_.get()[i];
+        // Census and exit replay have finished. No published PID exists
+        // for an interrupted launch left in this state.
+        if (s.state == State::starting && !s.pid)
+            transition(i, State::waiting);
+        else if (s.publishing) {
+            s.publishing = false;
+            if (publish(s.pid) == Status::ok)
+                transition(i, State::running);
+            else
+                stage(i);
+        } else if (s.state == State::stopping && s.forced)
+            kill(s.pid);
+        commit();
     }
 
     void exited(u32 i, u64 pid, bool fault, i32 code, u64 now) {
+        ScopeExit persist{[&] { commit(); }};
         auto &s = instances_.get()[i];
         if (!pid || s.pid != pid)
             return;
+        s.publishing = false;
         auto cause = fault                                ? Cause::fault
                      : code || s.state == State::starting ? Cause::exit
                                                           : Cause::success;

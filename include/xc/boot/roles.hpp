@@ -19,7 +19,8 @@ constexpr Profile profile(const char *name) {
 }
 
 constexpr bool reserved(const char *image) {
-    return profile(image) != Profile::regular || equal(image, "init") || equal(image, "ld-xcore");
+    return profile(image) != Profile::regular || equal(image, "init") || equal(image, "manager") ||
+           equal(image, "ld-xcore");
 }
 
 constexpr bool console_role(Profile role) {

@@ -8,14 +8,16 @@ path crosses most of the system.
 2. The shell posts two requests. It asks the supervisor to launch a
    foreground application and the serial driver to watch for Ctrl+C.
    Its control capabilities authorize both operations.
-3. The supervisor finds `hello` in the boot archive, selects the new
-   process's capabilities and asks the kernel to start the image.
+3. The manager finds `hello` in the boot archive, selects its grants
+   and uses the [ELF library](../include/xc/elf/prepare.hpp) to describe
+   an address space.
 4. The kernel creates an address space, establishes the initial stack and
    message rings and schedules a user thread. The C++ runtime installs TLS,
    runs constructors and calls `app_main`.
 5. The program sends its greeting to the serial service. When it exits, the
-   kernel reclaims the process and emits an exit event. The supervisor
-   completes the original launch request. The shell retires the watch
+   kernel reclaims the process and delivers the exit to init. The
+   manager consumes the exit from a [shared page](../user/protocol/custody.hpp)
+   and completes the original launch request. The shell retires the watch
    and prints a new prompt.
 
 If Ctrl+C arrives first, the [foreground loop](../user/shell/foreground.hpp)
@@ -37,7 +39,8 @@ and trade-offs behind those decisions.
 | --- | --- | --- |
 | Firmware adapter | Read separate files or embedded sections, establish CPU state and hand off XCBP | [UEFI](../boot/uefi/main.cpp) |
 | Microkernel | Address spaces, threads, preemption, interrupts, capabilities, IPC and initial ELF mappings | [Kernel](../kernel/) |
-| Supervisor | Launch policy, capability grants, service replacement and tmpfs backing memory | [init](../user/supervisor/init.cpp) |
+| Initial process | Root grants, stable ports, tmpfs backing, process records and manager recovery | [init](../user/init/init.cpp) |
+| Service manager | Application loading, service policy, delegated grants and foreground jobs | [manager](../user/supervisor/manager.cpp) |
 | Serial service | COM1 register access, interrupt acknowledgement and terminal I/O | [serial](../user/services/serial/serial.cpp) |
 | File service | Directory lookup, file operations, read-only archive and RAM tree | [tmpfs](../user/services/tmpfs/filesystem.hpp) |
 | Shell | Command parsing and current working directory | [shell](../user/shell/shell.cpp) |
@@ -46,7 +49,8 @@ and trade-offs behind those decisions.
 The [wire definitions](../user/protocol/) describe messages and startup
 slots. The [clients](../user/client/) turn those into typed operations.
 For example, a file client borrows a capability from its startup record.
-Only the supervisor can attach a replacement server to that port.
+The manager can attach a replacement server to that port. Init keeps the
+port alive through [manager replacement](specs/services.md#replacing-the-manager).
 
 ### Inside a process
 
@@ -69,8 +73,8 @@ is reused.
 
 Run `crash tmpfs`. The file service receives a control request and takes an
 invalid-instruction fault. The kernel stops the process, detaches its endpoint
-and completes pending calls with a peer-disconnected status. It informs the
-supervisor. The supervisor binds the original port to a new process
+and completes pending calls with a peer-disconnected status. Init records
+the exit. The manager binds the original port to a new process
 endpoint and grants the replacement a handle to the original memory
 object. The client can then submit a
 fresh request. The [service lifecycle](specs/services.md) defines readiness,
@@ -150,8 +154,8 @@ gives the current lock order and the cost of conflicts.
 A stop or affinity change posts a control request to the CPU holding
 the assignment. That CPU coalesces duplicate requests and handles a
 bounded batch. The last departing CPU releases the address space.
-The supervisor learns about births and exits from embedded records.
-A busy supervisor can delay notification without delaying retirement
+Init learns about births and exits from embedded records.
+A busy receiver can delay notification without delaying retirement
 of the address space.
 
 Statistics sample CPU-owned counters. The sampler reads all removals
@@ -221,7 +225,7 @@ after submission leaves accepted grants alive. If a batch cannot be
 accepted together, each entry gets its usual result. The `ipc_grants`
 counter in `stats` counts handles delivered or queued through the local
 batch path. Each service has a [wire contract](../user/protocol/).
-The [client library](../user/client/) reads the grants assigned by init.
+The [client library](../user/client/) reads the grants assigned by the manager.
 File and management clients check reply lengths and advancing cursors
 before returning directory entries, tasks or service state.
 The shell uses the same file messages as other clients and has no view
@@ -237,7 +241,9 @@ a worker hand off one request and exit with unread requests.
 ## Limits of this baseline
 
 The initial system targets QEMU q35, x86-64 and UEFI. It uses 4 KiB
-pages and a 5 ms timer quantum. [XCBP](specs/boot.md) places the startup
+pages and a 5 ms scheduling quantum. On the default KVM platform
+[one-shot alarms](specs/runtime.md#reading-execution-state) also honor
+shorter deadlines. [XCBP](specs/boot.md) places the startup
 objects below 4 GiB and describes usable RAM across a 126.5 TiB direct
 window. Process, thread, handle and device storage grows on demand.
 A [launch budget](specs/runtime.md#resource-policy) can limit the
@@ -247,7 +253,8 @@ generations even after payloads are released.
 The RAM tree contains 64 slots including the root, boot and tmp
 directories. A writable file holds up to 4096 bytes.
 
-The supervisor is the root of the service tree. Losing it or taking a fatal
-kernel exception stops the system. Tolerating a corrupt supervisor, restoring
+The manager can crash without stopping healthy services. Losing init or
+taking a fatal kernel exception stops the system. Tolerating arbitrary
+checkpoint corruption, restoring
 files across power loss, and running existing POSIX binaries are outside the
 current [scope](specs/xcore.md).

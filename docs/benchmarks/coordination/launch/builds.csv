@@ -1,0 +1,4 @@
+study,variant,revision,patch,kernel,boot,driver,profile
+mixed,echo,ffbe9afe11,cdaf05abcfc4,40e78d9b8cc8,b0c3efa536f7,953b9af11dad,4039a9fc7527
+mixed,elf,88e30b0b15,7ec9900ef1cd,1dd29dd2b525,87d62c53d970,953b9af11dad,bf10391282c3
+mixed,prior,95615ed0a4,a21fae37fe5a,093367556527,7424ff1a1b74,953b9af11dad,fc20d0d5d5b2

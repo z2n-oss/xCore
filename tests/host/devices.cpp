@@ -136,6 +136,30 @@ void rollback(unsigned &budget, const std::atomic<unsigned> &pages) {
         drop(owner, handle, state);
 }
 
+void delegation() {
+    FixtureProcess root{}, manager{}, driver{};
+    root.life = manager.life = driver.life = Life::running;
+    root.authority_kind = Process::Authority::initial;
+    manager.authority_kind = Process::Authority::delegated;
+    TaskGuard state;
+    state.acquire(Owner{root}, Owner{manager});
+    const auto raw = issued(root.claim({Object::interrupt, 4, 1}));
+    Handle capability, lease;
+    check(manager.inherit(root, {raw, Rights::transfer, 0}, capability) == Status::ok &&
+              manager.use_device(capability, Object::interrupt, state) == Status::denied,
+          "construction grant enabled device use");
+    state.acquire(Owner{manager}, Owner{driver});
+    check(driver.inherit(manager, {capability, Rights::transfer, 0}, lease) == Status::denied &&
+              driver.inherit(manager, {capability, Rights::use, 0}, lease) == Status::ok,
+          "transitive construction grant");
+    drop(manager, capability, state);
+    check(driver.use_device(lease, Object::interrupt, state) == Status::ok && routed == (1u << 4),
+          "manager exit revoked a live driver lease");
+    drop(driver, lease, state);
+    state.acquire(Owner{root});
+    drop(root, raw, state);
+}
+
 void leases() {
     FixtureProcess owner{}, peer{};
     owner.life = peer.life = Life::running;
@@ -323,6 +347,7 @@ void check_devices(unsigned &budget, const std::atomic<unsigned> &pages) {
     const auto handles = count_handles();
     growth(pages);
     rollback(budget, pages);
+    delegation();
     leases();
     delayed_irq();
     contenders();

@@ -16,6 +16,18 @@ constexpr u64 fresh = initialized + 2 * page_size;
 int child() {
     if (detail::invoke(Call::start, 0, 0) != i64(Status::denied))
         return 1;
+    if (const auto authority = environment().authority) {
+        // The second child can construct processes, but cannot delegate
+        // its construction rights, issue device grants or power off.
+        const Launch escape{.delegate = Rights::launch, .stack_size = page_size};
+        if (detail::invoke(Call::start, detail::address(&escape), authority.value) !=
+                i64(Status::denied) ||
+            detail::invoke(Call::shutdown, authority.value) != i64(Status::denied) ||
+            claim({Object::interrupt, 4, 1}) != std::unexpected(Status::denied) ||
+            create_port() != std::unexpected(Status::denied) ||
+            fork_process() != std::unexpected(Status::denied))
+            return 4;
+    }
     auto &value = *reinterpret_cast<volatile u64 *>(snapshot);
     if (value != 11 || *reinterpret_cast<u64 *>(fresh) != 23 ||
         protect_range(fresh, page_size, Access::read_write) != Status::denied ||
@@ -80,6 +92,9 @@ Result<u64> exercise(Launch spec) {
     if (submit(spec) != std::unexpected(Status::fault))
         return std::unexpected(Status::conflict);
     spec.context = {};
+    spec.delegate = Rights::power | Rights::hardware;
+    if (submit(spec) != std::unexpected(Status::denied))
+        return std::unexpected(Status::conflict);
     auto after = statistics();
     if (before.processes != after.processes || before.threads != after.threads ||
         before.handles != after.handles || before.memory_objects != after.memory_objects)
@@ -88,14 +103,17 @@ Result<u64> exercise(Launch spec) {
     // All failed starts used the same endpoint and the same source pages.
     EventLoop loop;
     for (unsigned i = 0; i < 2; ++i) {
+        spec.delegate = i == 0 ? Rights::none : Rights::launch | Rights::manage;
+        spec.label = (1ull << 50) + i;
         const auto pid = submit(spec);
         if (!pid)
             return pid;
         Event event{};
-        do {
-            if (loop.wait(event, 2000) != Status::ok || event.source != *pid)
-                return std::unexpected(Status::timeout);
-        } while (event.kind != Kind::exited);
+        if (loop.wait(event, 2000) != Status::ok || event.source != *pid ||
+            event.kind != Kind::started || event.message.args[0] != spec.label ||
+            loop.wait(event, 2000) != Status::ok || event.source != *pid ||
+            event.kind != Kind::exited)
+            return std::unexpected(Status::conflict);
         if (event.status != Status::ok || event.message.args[0] || *source->data<u64>() != 11)
             return std::unexpected(Status::fault);
     }
@@ -105,7 +123,7 @@ Result<u64> exercise(Launch spec) {
 
 int app_main(const xc::abi::Startup &) {
     const auto &env = xc::environment();
-    if (!env.authority)
+    if (!env.view)
         return child();
     const auto archive = xc::boot::Archive::view(env.view, env.view_bytes);
     const auto file = archive.find("construction");

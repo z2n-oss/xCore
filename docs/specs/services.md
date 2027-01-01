@@ -1,7 +1,9 @@
 # Service lifecycle
 
-The first user process, `init`, supervises the serial driver, file system,
-echo server and shell. It also runs finite jobs. Try these commands at the
+The first user process, [init](../../user/init/init.cpp), holds root
+authority and starts a [service manager](../../user/supervisor/manager.cpp).
+The manager supervises the serial driver, file system, echo server and
+shell. It also runs finite jobs. Try these commands at the
 [serial prompt](../guide.md).
 
 ```text
@@ -42,7 +44,7 @@ subset of INI. Each section names one unit. Blank lines and whole-line
 comments beginning with `#` are ignored. Values are literal text. A unit
 name can use up to 23 bytes.
 
-To limit the number of ordinary applications tracked by init, put
+To limit the number of ordinary applications tracked by the manager, put
 `max_applications = 128` (or another unsigned 32-bit value) before the
 first section. Zero, the default, leaves admission to available resources.
 The quota includes foreground jobs, background processes and forked
@@ -96,12 +98,12 @@ entries. The compiler writes XCSU version 2 in little-endian order.
 
 The [decoder](../../include/xc/units.hpp) checks the exact length, strings,
 IDs, both permutations and the role policy. Every dependency must point to
-an earlier rank. Init borrows the validated archive for its lifetime and
+an earlier rank. The manager borrows the validated archive for its lifetime and
 allocates state, reverse edges and a deadline index for the actual graph.
 If it cannot allocate this state, startup stops before any service launches.
 A later process launch reserves one tracking record before asking the
 kernel to start the child. If a fork notification arrives without quota
-or memory for the new record, init asks the kernel to stop that child.
+or memory for the new record, the manager asks the kernel to stop that child.
 
 ## How an instance runs
 
@@ -124,17 +126,17 @@ when to submit fresh work. Only a new activation rechecks the dependencies.
 An unmet condition is visible as `waiting_for`. A periodic job never overlaps
 an earlier instance. Long jobs do not accumulate missed runs.
 
-The [supervisor](../../user/supervisor/init.cpp) owns all policy transitions in one
+The manager owns all policy transitions in one
 event loop. It blocks until an event or the earliest pending deadline.
 Independent services can start in parallel. Each change to a readiness
 condition updates only direct dependents. A tree of minimum deadlines
-lets init check for pending work in constant time and select the first
+lets the manager check for pending work in constant time and select the first
 eligible unit in topological order in logarithmic time. During shutdown,
 a single cursor walks the same order backwards.
 
 A service calls
 `announce_ready()` after initialization and handles `stopping(event)` in
-its event loop. Init checks the source PID, badge and startup deadline.
+its event loop. The manager checks the source PID, badge and startup deadline.
 It acknowledges the service before opening the port. Only successful
 publication can release waiting dependents. A failed handshake retains
 the original startup deadline. The [serial service](../../user/services/serial/serial.cpp) shows how to
@@ -160,8 +162,45 @@ readiness event after a crash. It does not poll the failed service.
 
 On `shutdown`, the manager closes application work, requests service stops
 in reverse topological order and waits for process exit events before asking
-the kernel to power down. The initial process is still a single point of
-failure. Invalid boot records or loss of that process stop the system.
+init to power down. Invalid boot records or loss of init stop the system.
+
+## Replacing the manager
+
+Run `ps`, then `crash manager`, then `ps` again. Only the manager's
+PID changes. Clients still hold the same ports. Serial keeps its device
+leases and tmpfs keeps its mapping. No business request passes through
+init. A replacement manager loads the same manifest before publishing
+the control port.
+
+Recovery uses two kinds of records.
+
+- The kernel posts an ordered birth and exit to init for every child.
+  The [ledger](../../user/init/ledger.hpp) holds identities and unacknowledged
+  changes. A construction label belongs to the manager. Init treats it as
+  opaque. A replacement enumerates existing PIDs, then drains pending
+  forks and deaths. A child that died during downtime remains discoverable
+  until the exit takes effect.
+- Only the manager interprets the [checkpoint](../../user/supervisor/recovery.hpp).
+  It deposits a shared memory capability with init. A single writer
+  stages changed service rows and commits them together with a release
+  store. Each row has two copies. A replacement discards incomplete
+  revisions and rebuilds timers, process indexes and dependency counts.
+  It matches launches to committed PIDs, finishes interrupted publication
+  and honors stop intent, retry windows and shutdown.
+
+During normal operation init fills one page with ordered changes and
+signals the manager. The manager advances a cursor after each effect and
+signals init when done. Notifications can coalesce. A partial page can
+be delivered again from the acknowledged prefix. Replaying an exit
+checks the exact PID. The page bounds a transfer, not the ledger.
+
+Reply tokens expire with the receiver. An unanswered administrative
+operation reports `management interrupted, query status`. Inspect `ps` or
+`svc status NAME` before deciding what to do. A start, stop or kill may
+already have taken effect. The shell never repeats such a command on its
+own. The foreground job has a separate [reattachment rule](#foreground-applications).
+Recovery assumes a trusted manager that may stop at any instruction.
+It does not repair arbitrary corruption of the shared checkpoint.
 
 ## Terminal input
 
@@ -179,18 +218,22 @@ or an interrupt.
 
 ## Foreground applications
 
-Each shell numbers its foreground launches from one. Init binds the number
+Each shell numbers its foreground launches from one. The manager binds the number
 to the active shell PID, the application PID and the original run token.
 Only that shell's management grant can interrupt the current number.
 Background launches and forked descendants have independent lifetimes.
-A replacement shell starts a new sequence. Init detaches the old binding
-and asks the old foreground process to stop.
+A replacement shell starts a new sequence. The manager stops the old
+foreground process before clearing the binding. A replacement manager
+recovers the job or its terminal result. The same shell posts a fresh
+`attach` request with the original JobId. A lost request that never
+started a job completes with cancellation. No reattachment starts a
+process.
 
 The shell waits for both exit and Ctrl+C on one event loop. A normal exit
-withdraws the input watch. An interrupt asks init to stop that exact job.
+withdraws the input watch. An interrupt asks the manager to stop that exact job.
 The run reply reports the exit, including a fault if one occurred first.
 The shell drains both tickets before printing another prompt. If serial
-disconnects, the shell waits for readiness through init and reinstalls
+disconnects, the shell waits for readiness through the manager and reinstalls
 the watch. A failed recovery requests a stop for the foreground job.
 
 ## Authority
@@ -198,13 +241,20 @@ the watch. A failed recovery requests a stop for the foreground job.
 Only the active shell has a management badge. An ordinary service can report
 its own readiness. Applications cannot request management operations.
 The [trusted user policy](../../user/supervisor/policy.hpp) grants access
-to device ranges, interrupts and endpoints. It allocates tmpfs backing on
-the first launch and retains it for the rest of the boot. Allocation errors
-follow the unit's launch failure policy. Each bootstrap role is bound to its
+to device ranges, interrupts and endpoints. Init retains a sparse
+tmpfs backing object across manager and file service restarts. If it
+cannot create the object, the console can still start. A new manager
+launch retries acquisition. File service launches without a backing
+object follow the unit's launch failure policy. Each bootstrap role is bound to its
 matching image. General services can use the standard client endpoints.
 The [listener table](../../user/protocol/startup.hpp) binds each public
 service role to one port. Both launch policy and recovery commands consult
 it. Replacing the server preserves those client handles. Adding a new
 hardware role requires changing the trusted policy.
-See [device authority](../adrs/0009-device-authority.md)
-and [the supervision decision](../adrs/0010-supervision.md).
+The manager has construction, reserve and management rights and can bind
+existing ports. It cannot delegate system authority, allocate hardware
+or power off the machine directly. A transfer-only device grant allows
+issuing a use lease to a driver. It does not enable device access.
+See [device authority](../adrs/0009-device-authority.md),
+[supervision](../adrs/0010-supervision.md) and
+[root recovery](../adrs/0012-root-recovery.md).

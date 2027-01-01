@@ -22,14 +22,21 @@ struct Transport {
     const Reply *cursor, *end;
     unsigned posts{}, active{}, interrupts{}, watches{}, reconnects{}, cancellations{};
 
+    unsigned attachments{}, job_ticket{1}, watch_ticket{};
+
     Result<Ticket> post(Handle port, u64, const Message &m) {
         if (port == terminal) {
             check(m.op == u32(TerminalOp::watch_interrupt), "unexpected terminal operation");
             ++watches;
+            watch_ticket = posts + 1;
         } else {
             check(port == manager, "wrong endpoint");
             if (!posts) {
                 check(m.op == u32(ManagerOp::run) && m.args[1] == job, "missing launch");
+            } else if (m.op == u32(ManagerOp::attach)) {
+                check(!m.args[0] && m.args[1] == job, "reattached a different job");
+                ++attachments;
+                job_ticket = posts + 1;
             } else if (m.op == u32(ManagerOp::wait_ready)) {
                 check(equal(m.text, "serial") && !m.args[0], "wrong recovery query");
                 ++reconnects;
@@ -45,7 +52,8 @@ struct Transport {
     }
 
     Status cancel(Ticket ticket) {
-        check(ticket.sequence == posts && ticket.origin == 1 && cursor != end,
+        check(ticket.sequence == watch_ticket && (active & (1u << watch_ticket)) &&
+                  ticket.origin == 1 && cursor != end,
               "cancelling wrong operation");
         ++cancellations;
         return cursor->status == Status::cancelled ? Status::ok : Status::missing;
@@ -59,22 +67,23 @@ struct Transport {
         event.correlation = cursor->sequence;
         event.origin = 1;
         event.status = cursor++->status;
-        event.message.args[0] = event.correlation == 1 ? 19 : 0;
+        event.message.args[0] = event.correlation == job_ticket ? 19 : 0;
         return Status::ok;
     }
 };
 
 void scenario(std::initializer_list<Reply> script, shell::Stop expected, unsigned cancellations,
-              unsigned watches = 1, unsigned reconnects = 0) {
+              unsigned watches = 1, unsigned reconnects = 0, unsigned attachments = 0) {
     Transport transport{script.begin(), script.end()};
     auto launch = message(ManagerOp::run);
     launch.args[1] = Transport::job;
-    auto result = shell::foreground(transport, Transport::manager, Transport::terminal, launch);
+    auto result = shell::foreground(transport, Transport::manager, Transport::terminal, launch,
+                                    [] { return true; });
     check(result && result->code == 19 && result->stop == expected, "wrong job outcome");
     check(transport.cursor == transport.end && !transport.active &&
               transport.interrupts == unsigned(expected != shell::Stop::none) &&
               transport.cancellations == cancellations && transport.watches == watches &&
-              transport.reconnects == reconnects,
+              transport.reconnects == reconnects && transport.attachments == attachments,
           "outstanding request or stale interrupt");
 }
 } // namespace
@@ -89,6 +98,9 @@ int main() try {
     scenario({{2, Status::peer_closed}, {1}, {3}}, Stop::none, 0, 1, 1);
     scenario({{2, Status::peer_closed}, {3, Status::timeout}, {4}, {1}}, Stop::console_lost, 0, 1,
              1);
+    scenario({{1, Status::peer_closed}, {3}, {2, Status::cancelled}}, Stop::none, 1, 1, 0, 1);
+    scenario({{1, Status::peer_closed}, {3, Status::peer_closed}, {2}, {5}, {4}}, Stop::interrupt,
+             0, 1, 0, 2);
     std::cout << "Foreground request ordering and terminal recovery passed\n";
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';

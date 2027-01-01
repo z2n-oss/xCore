@@ -4,6 +4,8 @@
 
 ### Added
 
+- A [replaceable service manager](docs/specs/services.md#replacing-the-manager) recovers live instances, timers, operator intent and foreground jobs. Try `crash manager`. The root holds stable capabilities and recovery records. Other interrupted controls report an unknown outcome for inspection.
+
 - XCBP v3 selects a static root. A [user-space ELF builder](include/xc/elf/prepare.hpp) now creates ordinary programs through one [process construction transaction](docs/specs/runtime.md#constructing-a-process). A private draft supports demand-zero storage, initialized ranges, attenuated shared mappings, snapshots, writes and seals.
 
 - Worker threads reserve aligned private storage together with the guarded stack. Join also releases the storage after raw thread exit.

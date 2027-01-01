@@ -37,10 +37,14 @@ struct Unit {
     u32 kills() const { return row.args[3]; }
 };
 
+inline Status outcome(Status rc) {
+    return rc == Status::peer_closed ? Status::interrupted : rc;
+}
+
 inline Result<Message> row(const Message &query) {
     auto response = request(service(Slot::manager), query);
     if (response.status != Status::ok)
-        return std::unexpected(response.status);
+        return std::unexpected(outcome(response.status));
     const auto &value = response.message;
     if (value.length >= sizeof(value.text) || value.text[value.length])
         return std::unexpected(Status::invalid);
@@ -74,10 +78,10 @@ inline Result<Unit> unit(ManagerOp op, const char *name, u64 argument = 0) {
 inline Status kill(u64 pid) {
     auto call = message(ManagerOp::kill);
     call.args[0] = pid;
-    return request(service(Slot::manager), call).status;
+    return outcome(request(service(Slot::manager), call).status);
 }
 
 inline Status shutdown() {
-    return request(service(Slot::manager), message(ManagerOp::shutdown)).status;
+    return outcome(request(service(Slot::manager), message(ManagerOp::shutdown)).status);
 }
 } // namespace services::manager

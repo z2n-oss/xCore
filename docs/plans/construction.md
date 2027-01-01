@@ -29,20 +29,20 @@ Read [executable loading](../adrs/0008-linking.md) and
   in the target process. Verify ordinary static executables, static and
   interpreted PIE, invalid images, missing modules, symbols and TLS
   destructors. Delete the former kernel application loader.
-- [ ] **R1. Split authority.** A static init holds stable ports, the
+- [x] **R1. Split authority.** A static init holds stable ports, the
   boot payload, device grants, tmpfs backing and recovery resources.
   Delegate limited launch, binding and management rights to the separate
   manager. Bind a replacement to the same management port. Neither
   ordinary IPC nor application launch goes through init. Restrict both
   privileged program names and reject attempts to broaden delegated rights.
-- [ ] **R2. Reconcile.** Retain launch and exit facts through acknowledgement.
+- [x] **R2. Reconcile.** Retain launch and exit facts through acknowledgement.
   Restore committed per-unit intent, deadlines, rate history and active
   process identities. Rebuild dependent counts, timers and process indexes
   before dispatch. Reconcile publication races, exits during downtime and
   a restart during shutdown. Keep a single foreground result per shell
   identity and job number. Reattach with a new ticket. Report other lost
   replies without replaying mutations.
-- [ ] **R3. Integration.** Inject manager failures with live services, a
+- [x] **R3. Integration.** Inject manager failures with live services, a
   background process, an interrupted foreground request, disabled units
   and a pending timer. Compare PIDs, data, single execution, readiness,
   exit status, resource counts and application progress before and after
@@ -93,3 +93,40 @@ diagnostic. Only `ld-xcore` changed in the archive. The runtime host
 contract, its targeted clang-tidy run and KVM loader and single-file
 EFI tests passed. Use the resulting `elf` capture for the paired series.
 Run the full lint command again after the manager split.
+
+### R1–R3 checkpoint
+
+Init launches only the manager, retains ports, device and memory
+grants and records opaque process identities. The manager holds
+non-transitive authority, describes application address spaces and
+sends direct grants. A rejected long-poll arrangement disturbed
+live request counts. The accepted delivery page uses an acknowledged
+sequence and coalesced notifications. A stopped manager leaves its
+clients and children alive. See the [recovery contract](../specs/services.md#replacing-the-manager)
+and [launch evidence](../benchmarks/coordination/launch/README.md).
+
+The alternate construction root checked non-transitive delegation,
+failed hardware and power requests and ordered label and exit delivery.
+The separate adoption volume interrupted two pending controls while
+a foreground process ran. Its PID survived and the shell interrupted
+that job after recovery. Volume and services retained healthy PIDs,
+files, disabled units, restart limits, background work and timers.
+No test-only capabilities or processes are present in the normal shell.
+
+All ten affected KVM cases passed on the echo build. After the
+analyzer prompted a defensive sequence check, the service host test
+and KVM adoption, services, SMP and volume passed again. Host
+ASan, UBSan and leak checks passed on the service, foreground and
+IPC contracts. IPC also passed TSan. The service microbenchmark
+matched all 50 seed-one checksums. The layout check covered 142
+headers and all 25 script tests passed.
+
+The cleanup review removed the old combined supervisor entry point,
+shared the PID index and ELF build rules, and checked the control
+boundary. Retain the small per-record duplication for crash recovery.
+No cross-boot persistence or arbitrary checkpoint repair is assumed.
+
+The final `xmake lint` pass checked 182 translation units. The
+supervisor query trace returns its known index after validating the
+lookup, avoiding a redundant dereference. All 50 seeded checksums
+still match the recorded `tuned` trace.

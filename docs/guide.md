@@ -95,7 +95,7 @@ xcore> cd ..
 xcore> rmdir demo
 ```
 
-The file service owns a directory tree in RAM. The supervisor keeps a handle
+The file service owns a directory tree in RAM. Init keeps a handle
 to that memory across service failures. Rebooting starts a fresh tree.
 Files under `/boot` are read-only. Use `touch` to create an empty file and
 `pwd` to show the current directory. The shell accepts plain ASCII and splits
@@ -115,6 +115,7 @@ commands at spaces. It has no pipelines, quoting or redirection.
 | `kill 12` | Stops application PID 12. Use the PID from your own session. |
 | `fault page` | A test process touches the null page. The shell reports vector 14 and stays usable. |
 | `crash serial revoke` | The driver closes its I/O lease while a peer on another CPU reads the UART. `svc status serial` should show a replacement with `last=fault vector=13`. |
+| `crash manager` | Init replaces the manager. Check `ps` before and after to see the same shell, drivers and applications. Use `svc status NAME` to inspect an interrupted operation. |
 | `crash serial`, `crash echo` or `crash shell` | The supervisor replaces one service. A new shell starts in the root directory. |
 | `stats` | CPU timer counts, scheduling, memory, capabilities, IPC and COW counters |
 | `selftest`, `vmtest`, `forktest` | IPC and access checks, memory checks, process duplication and collection |

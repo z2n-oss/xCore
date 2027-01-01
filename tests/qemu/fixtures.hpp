@@ -175,11 +175,16 @@ stop_ms=30
             files_.try_emplace(item.name, item.bytes.data, item.bytes.data + item.bytes.size);
         }
         auto firmware = config.firmware_config;
-        if (config.mode == "construction") {
-            std::ifstream program(config.dir / "construction.elf", std::ios::binary);
+        auto alternate = [&]() {
+            std::ifstream program(config.dir / (config.mode + ".elf"), std::ios::binary);
             Buffer bytes(std::istreambuf_iterator<char>(program), {});
-            require(!bytes.empty(), "missing alternate root");
-            files_.emplace("construction", std::move(bytes));
+            require(!bytes.empty(), "missing alternate program");
+            return bytes;
+        };
+        if (config.mode == "adoption")
+            files_.at("shell") = alternate();
+        else if (config.mode == "construction") {
+            files_.emplace("construction", alternate());
             firmware = config.path(".cfg");
             std::ofstream output(firmware);
             output << "kernel=\\KERNEL.ELF\narchive=\\BOOT.XAR\ninit=construction\n";

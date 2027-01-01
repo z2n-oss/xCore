@@ -60,7 +60,7 @@ u32 irq_pin(unsigned line);
 void route_interrupt(unsigned line, bool enable);
 void select_io(IoRange range);
 void halt_others();
-void shutdown();
+[[noreturn]] void shutdown();
 
 extern "C" [[noreturn]] void resume_user(Frame *frame);
 extern "C" [[noreturn]] void resume_call(Frame *frame);

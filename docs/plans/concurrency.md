@@ -351,7 +351,9 @@ parallel tails, shared relays and mixed service traffic in C4.
 
 ### User space and end-to-end review
 
-- [ ] [Process construction and service recovery](construction.md) after T4. Finish the root boundary and crash recovery before changing the heap and request runtime.
+- [x] [Process construction and service recovery](construction.md) after T4.
+  The user loader constructs all ordinary processes. Init retains stable
+  resources and the manager can recover in place.
 
 - [ ] **C7. User audit and heap.** Inventory process-wide locks, blocking
   calls, implicit ownership, scans, redundant copies and repeated ring
@@ -386,6 +388,13 @@ parallel tails, shared relays and mixed service traffic in C4.
   run relevant lint, sanitizer and KVM checks and record residual trade-offs.
 
 ## Verification for coding agents
+
+- L1–L3 and R1–R3. The [construction checkpoint](construction.md)
+  covers delegated authority, exact generations and manager replacement
+  during an active job. The [launch study](../benchmarks/coordination/launch/README.md)
+  records the terminal shutdown fix, serial echo batching, paired
+  startup costs and independent mixed service measurements. No
+  compatibility path remains. Continue with the C7 heap.
 
 - T4. Combined worker storage and interval retirement passed memory
   ownership, SMP, volume, population and loader checks. The [paired study](../benchmarks/coordination/threads/README.md#worker-storage-and-reclamation)

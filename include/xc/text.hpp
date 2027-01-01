@@ -149,6 +149,8 @@ constexpr const char *describe(Status status) {
         return "directory not empty";
     case Status::too_large:
         return "too large";
+    case Status::interrupted:
+        return "management interrupted, query status";
     case Status::unsupported:
         return "unsupported operation";
     }

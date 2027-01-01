@@ -29,8 +29,9 @@ command and needs no allocation on the event loop.
 
 Reserve a recovery path in the validated graph. Start serial independently
 and allow the shell to depend only on serial. Keep the file service and echo
-probe outside that path. Allocate the [tmpfs backing store](0003-tmpfs-lifetime.md)
-on the first tmpfs launch so an allocation failure leaves init in control.
+probe outside that path. Init keeps the sparse [tmpfs backing store](0003-tmpfs-lifetime.md)
+alive independently of manager and file service lifetimes. The console
+does not require a successful allocation.
 
 One event loop drives a [state machine](../../user/supervisor/lifecycle.hpp)
 using the next deadline, IPC and process exit events. Require explicit
@@ -49,7 +50,8 @@ child. An optional application quota leaves service launches independent.
 [Control waits](../../user/supervisor/controls.hpp) own one pending token
 per unit. Inspect only active waits. An exit of the shell discards its
 tokens. A separate [foreground binding](../../user/supervisor/foreground.hpp)
-names the shell, job, application and run token.
+names the shell, job and application. Keep the current reply token
+private. A surviving shell can attach a fresh one to a recovered job.
 
 Validate readiness for the exact starting instance. Reply directly, check
 port publication and then commit the running state without another dispatch

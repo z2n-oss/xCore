@@ -186,14 +186,14 @@ policy reduction across temporary writer releases.
 
 The parent links only direct children. Its gate protects both ends of a
 child-wait link. The child also needs its own gate to change its parent
-or publish a zombie. The supervisor consumes a FIFO of embedded birth
+or publish a zombie. Init consumes a FIFO of embedded birth
 and exit records. Producers post immutable records to its inbox. They
 try to notify the consumer without waiting. On conflict the posting CPU
 retries at a tick. A directory reference and an exit record reference
-keep the process alive until the last observer lets go. The supervisor
+keep the process alive until the last observer lets go. Init
 can see a short-lived fork after its parent has already collected it. A zombie has no user
 mappings or thread payloads. It keeps its own record until the parent
-waits or departs and the supervisor has received the exit. Either
+waits or departs and init has received the exit. Either
 consumer can go first. Neither exit nor delivery allocates a queue node.
 
 Keep the assignment bit on the thread. Once admission closes for a stop,

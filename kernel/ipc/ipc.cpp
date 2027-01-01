@@ -264,7 +264,7 @@ Status reply(Process &server, ReplyToken token, Status status, const Message &me
 }
 
 // Exit events remain in the zombie's process slot until dequeued. They
-// cannot be lost to a full service inbox or a slow supervisor.
+// cannot be lost to a full service inbox or a slow initial task.
 bool take(Process &process, Event &event) {
     if (process.endpoint.notifications) {
         event = {};
@@ -275,7 +275,7 @@ bool take(Process &process, Event &event) {
     }
     if (take_interrupt(process, event))
         return true;
-    if (process.supervisor && take_lifecycle(event))
+    if (process.initial() && take_lifecycle(event))
         return true;
     auto &box = process.endpoint.mailbox;
     auto *message = box.unread;
@@ -673,7 +673,7 @@ Result<Exchange> PendingBatch::try_route(Participation &claims) {
     auto &p = *caller_.process;
     // Device and lifecycle delivery need process control. Other mailboxes
     // can accept and drain queued requests under their process claims.
-    if (p.life != Life::running || p.supervisor || p.devices.handles || p.devices.interrupts ||
+    if (p.life != Life::running || p.initial() || p.devices.handles || p.devices.interrupts ||
         p.endpoint.notifications)
         return std::unexpected(Status::unsupported);
     if (count_ && kind_ == BatchKind::individual)

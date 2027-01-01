@@ -40,6 +40,8 @@ struct Launch {
     u32 handle_slots{~u32{}};
     u32 inbox{default_inbox};
     Budget budget{};
+    // Only the initial task can issue a non-transitive subset of its authority.
+    Rights delegate{};
     Handle listen{};
     Grant grants[grant_count]{};
     u64 label{};

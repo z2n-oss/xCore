@@ -125,11 +125,15 @@ Result<Handle> Process::grant(Device &device) {
         {.kind = device.range.kind, .rights = Rights::use | Rights::transfer, .device = &device});
 }
 
-Result<Handle> Process::authority() {
+Result<Handle> Process::authority(Rights subset) {
     Capability system{};
     system.kind = Object::system;
-    system.rights = Rights::launch | Rights::manage | Rights::power | Rights::allocate_port |
-                    Rights::hardware | Rights::reserve;
+    constexpr auto delegable = Rights::launch | Rights::manage | Rights::reserve;
+    if (!has(delegable, subset))
+        return std::unexpected(Status::denied);
+    system.rights = subset == Rights::none
+                        ? delegable | Rights::power | Rights::allocate_port | Rights::hardware
+                        : subset;
     return install(*this, system);
 }
 
@@ -285,7 +289,7 @@ Status Process::close(Handle handle, RetiredRegions &retired, TaskGuard &state) 
 
 Status Process::inherit(Process &from, const Grant &source, Handle &out) {
     auto *cap = from.lookup(source.handle);
-    if (!cap || !has(cap->rights, Rights::transfer | source.rights))
+    if (!cap || !has(cap->rights, Rights::transfer))
         return Status::denied;
     const auto accept = [&](Result<Handle> result) {
         if (!result)
@@ -295,16 +299,22 @@ Status Process::inherit(Process &from, const Grant &source, Handle &out) {
     };
     switch (cap->kind) {
     case Object::region:
-        if (!has(source.rights, Rights::read) || source.badge)
+        if (!has(source.rights, Rights::read) || !has(cap->rights, source.rights) || source.badge)
             return Status::denied;
         return accept(grant(*cap->region, source.rights));
     case Object::port:
-        if (source.rights != Rights::send || !has(cap->rights, Rights::bind))
+        if (!has(cap->rights, Rights::bind | source.rights) ||
+            (source.rights != Rights::send &&
+             (!from.initial() || source.badge ||
+              source.rights != (Rights::send | Rights::transfer | Rights::bind))))
             return Status::denied;
         return accept(grant(*cap->port, source.badge, source.rights));
     case Object::io_ports:
     case Object::interrupt:
-        if (source.rights != Rights::use || source.badge)
+        // A transfer-only lease lets a constructor issue a use handle
+        // without granting it access to the device itself.
+        if (source.badge || (source.rights != Rights::use &&
+                             (!from.initial() || source.rights != Rights::transfer)))
             return Status::denied;
         return accept(
             install(*this, {.kind = cap->kind, .rights = source.rights, .device = cap->device}));

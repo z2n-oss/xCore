@@ -11,7 +11,9 @@ enum class Slot : xc::u32 {
     echo = 3,
     storage = 4,
     io_ports = 5,
-    irq = 6
+    irq = 6,
+    custody = 7,
+    recovery = 8
 };
 
 constexpr xc::u32 index(Slot slot) {
@@ -20,15 +22,15 @@ constexpr xc::u32 index(Slot slot) {
 
 inline constexpr auto port_count = index(Slot::echo) + 1;
 inline constexpr xc::usize tmpfs_backing_pages = 129;
-static_assert(index(Slot::irq) < xc::abi::grant_count);
+static_assert(index(Slot::recovery) < xc::abi::grant_count);
 
 struct Binding {
     xc::units::Profile profile;
     Slot port;
 };
 
-// These are the only public service listeners. The supervisor port is
-// private to init and the shell receives a management badge for it.
+// The manager binds the control port. Only the shell receives a
+// management badge. init retains all stable port identities.
 inline constexpr Binding listeners[] = {
     {xc::units::Profile::terminal, Slot::terminal},
     {xc::units::Profile::filesystem, Slot::filesystem},

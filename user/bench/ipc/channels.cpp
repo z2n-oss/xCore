@@ -739,6 +739,8 @@ bool session(Team &team, UniqueHandle &listener, u32 cpus, bool abandon) {
 }
 
 bool stress_server(Team &team, u32 cpus) {
+    // A prior exit record can still be released after wait_process.
+    // Check for a deficit here and exact idle counts at the shell.
     auto before = statistics();
     for (u32 pass = 0; pass < 2; ++pass) {
         memset(team.flags, 0, sizeof(team.flags));
@@ -753,7 +755,7 @@ bool stress_server(Team &team, u32 cpus) {
             if (after.processes == before.processes && after.threads == before.threads &&
                 after.handles == before.handles && after.in_flight == before.in_flight &&
                 after.memory_objects == before.memory_objects &&
-                (!pass || after.free_pages == before.free_pages)) {
+                (!pass || after.free_pages >= before.free_pages)) {
                 before = after; // Include lazy code and stack pages after warmup.
                 break;
             }

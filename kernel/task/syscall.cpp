@@ -190,7 +190,7 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
         if (!p.authorized(Handle{c}, Rights::manage))
             return result(Status::denied);
         if (auto *other = find_process(p, a, state);
-            other && other->life == Life::running && !other->supervisor) {
+            other && other->life == Life::running && (call == Call::notify || !other->initial())) {
             if (p.life != Life::running)
                 return result(Status::cancelled);
             if (!p.authorized(Handle{c}, Rights::manage))
@@ -216,7 +216,6 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
         contention::dump();
         trace::dump();
         arch::shutdown();
-        return result(Status::unsupported);
     case Call::thread_create:
         return encode(new_thread(t, a, b, c, frame.r10, {frame.r8, frame.r9}, state));
     case Call::thread_exit:

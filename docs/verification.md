@@ -35,7 +35,7 @@ and public header in isolation with its freestanding Clang search paths.
 | --- | --- |
 | `contracts/boot` | XCBP records, the boot archive and adapter configuration |
 | `runtime-contracts/elf` | ELF layout, dynamic metadata, relocations and TLS |
-| `service-contracts/services` | Manifest validation, dependencies, simulated time, retries, stale events and shutdown order |
+| `service-contracts/services` | Manifest validation, dependencies, simulated time, retries, graph checkpoint rollback, partial receipt replay, foreground reattachment and shutdown order |
 | `job-contracts/foreground` | Exit before or after ETX, late acknowledgement, serial replacement and failed recovery |
 | `tmpfs-contracts/publication` | Partial writes, deletion and reuse, fresh mounts, damaged metadata, capacity and archive protection |
 | `serial-contracts/uart` | UART service queue and interrupt behavior |
@@ -54,6 +54,8 @@ and public header in isolation with its freestanding Clang search paths.
 | `system/population` | Two complete runs of three waves with 137 children and 274 clients, stale handles, grant transfer and page return after supervisor collection |
 | `system/requests` | Four CPUs, ring pressure, local and admitted cancellation, grant ownership, foreground ETX, surviving background process and resource return |
 | `system/services` | Cold boot with tmpfs and echo inactive, failed probe, recovery from the same shell, storage retention, jobs, deadlines and repeated failures |
+| `system/construction` | Alternate root, mapping and grant rollback, denied delegation, shared pages, snapshots and seals |
+| `system/adoption` | Manager death with a live foreground process and a pending control, interrupted tickets, PID continuity, Ctrl+C and a queued command |
 | `system/volume` | Two CPUs, separate files, shell and tmpfs operations, recovery, preemption, SMP stress, measurement and a second clean boot |
 | `system/efi` | Four CPUs, embedded boot resources, heap page recovery, fork during finalization, callback exit, late TLS, parallel work and reclamation |
 | `system/smp` | Eight CPUs, cross-CPU posting, translation revocation, migration and parallel stress |
@@ -106,6 +108,10 @@ fill it, require immediate refusal and admit a replacement after collection.
 A stale child ID must fail. Stress covers at least 67 simultaneous child
 slots and four combinations of parent exit, fault and orphan collection.
 Only asynchronous progress and reclamation use bounded waits.
+A parent can collect a process before init retires the last exit
+receipt. Check deficits in the workload and exact page and object
+counts after the shell observes foreground completion. The warm-up
+crosses the same allocation high-water mark as the measured runs.
 
 ### Variable-width IPC
 

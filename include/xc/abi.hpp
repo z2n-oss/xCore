@@ -22,6 +22,7 @@ enum class Status : i32 {
     not_empty = -16,
     too_large = -17,
     unsupported = -18,
+    interrupted = -19,
 };
 
 struct Handle {
@@ -126,7 +127,8 @@ enum class Call : u64 {
     cpu_stats,
 };
 
-inline constexpr usize grant_count = 8;
+// Inline grants describe a single launch. They do not limit a handle table.
+inline constexpr usize grant_count = 9;
 inline constexpr usize depth = 16;
 inline constexpr usize max_text = 152;
 inline constexpr usize max_args = 160;
@@ -241,6 +243,7 @@ enum class Kind : u32 {
     request,
     response,
     interrupt,
+    started,
     forked,
     exited,
     notification,

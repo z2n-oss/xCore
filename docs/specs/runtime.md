@@ -127,12 +127,13 @@ unjoined storage. C++ destructors require normal runtime exit.
 Snapshot accepts private anonymous ranges. Fork copies the caller's context
 and capabilities. The child sees empty queues and a new thread ID at the
 same virtual addresses. Drain the caller's submissions, completions and reply credits
-before forking. The supervisor, device holders and managed servers cannot
+before forking. The root, manager, device holders and managed servers cannot
 fork. An application can own one anonymous listener. After fork the same
 handle in the child has only send rights and no badge. A parent can collect
 its own child once, including after the child has
-exited. The supervisor receives separate birth and death notifications. A
-parent exit releases the collection obligation.
+exited. Init receives separate birth and death notifications and retains
+them for [manager recovery](services.md#replacing-the-manager). A parent
+exit releases the collection obligation.
 
 The C++ `fork_process` wrapper locks the process cleanup list and the small
 object allocator in that order. Both return paths drop their guards. This

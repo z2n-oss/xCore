@@ -26,7 +26,8 @@ Build both the [FAT32 firmware volume and the single-file EFI application](boot.
 Graphics, networking, hardware deployment and persistent storage are deferred.
 
 Keep address spaces, threads, scheduling, authority checks, IPC, interrupt
-delivery and basic image loading in the microkernel. Run process management
+delivery, initial static ELF loading and atomic process construction in
+the microkernel. Run application loading, process management
 policy, the serial driver, the file system and the shell in user space.
 
 Use process-local capability handles to authorize communication. Prioritize
@@ -65,8 +66,9 @@ writable directory tree in RAM. A file service restart in the same boot
 retains acknowledged writes. Starting the OS again creates a fresh tree.
 No writable disk or on-disk format is required.
 
-Run supervision in the initial user process. Restart the serial service, file
-service and shell on failure. Complete calls interrupted by server death with
+Keep root authority, stable ports, backing objects and recovery records
+in the initial user process. A replaceable manager supervises the serial
+driver, file service and shell and restarts them on failure. Complete calls interrupted by server death with
 an explicit error. Let clients submit new work to the replacement.
 
 Use a validated boot manifest to describe long-running services, one-shot jobs

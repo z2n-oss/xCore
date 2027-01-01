@@ -99,7 +99,7 @@ void registry(u32 n, unsigned bits, u32 seed) {
         const auto index = pick();
         const auto *found = children.find(live[index]);
         require(found && found->image == index && !children.find(live[index] + stride));
-        return found->image;
+        return index;
     });
     measure("list", n, bits, 1, [&] {
         u64 cursor = 0, sum = 0;

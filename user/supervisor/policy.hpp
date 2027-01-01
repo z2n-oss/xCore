@@ -1,5 +1,5 @@
 #pragma once
-#include "protocol/startup.hpp"
+#include "client/discovery.hpp"
 #include "loader/archive.hpp"
 #include "protocol/manager.hpp"
 #include <xc/memory.hpp>
@@ -13,51 +13,26 @@ using namespace xc::units;
 using namespace xc::abi;
 
 class Policy {
-    UniqueHandle ports_[port_count]{};
-    UniqueHandle storage_, io_, irq_;
-
     static u64 authority() { return environment().authority.value; }
 
-    void grant_port(Launch &spec, Slot slot, u32 badge) const {
+    static void grant_port(Launch &spec, Slot slot, u32 badge) {
         const auto i = index(slot);
-        spec.grants[i] = {ports_[i].get(), Rights::send, badge};
+        spec.grants[i] = {service(slot), Rights::send, badge};
     }
 
-    void clients(Launch &spec, bool privileged) const {
+    static void clients(Launch &spec, bool privileged) {
         for (const auto &entry : listeners)
             grant_port(spec, entry.port, privileged ? u32(Badge::control) : 0u);
     }
 
-    Handle listener(Profile profile) const {
+    static Handle listener(Profile profile) {
         const auto *entry = binding(profile);
-        return entry ? ports_[index(entry->port)].get() : Handle{};
+        return entry ? service(entry->port) : Handle{};
     }
 
   public:
     static constexpr Badge manager_badge(Profile role) {
         return role == Profile::shell ? Badge::control : Badge::lifecycle;
-    }
-
-    bool initialize() {
-        // Board assignments are part of this trusted user-space policy.
-        auto io = claim({Object::io_ports, 0x3f8, 8});
-        auto line = claim({Object::interrupt, 4, 1});
-        if (!io || !line)
-            return false;
-        // Build a complete policy before committing any ownership. The bound
-        // manager port is acquired last, once every other operation succeeded.
-        UniqueHandle created[port_count];
-        for (u32 i = port_count; i-- > 0;) {
-            auto result = create_port(i == index(Slot::manager));
-            if (!result)
-                return false;
-            created[i] = std::move(*result);
-        }
-        io_ = std::move(*io);
-        irq_ = std::move(*line);
-        for (u32 i = 0; i < port_count; ++i)
-            ports_[i] = std::move(created[i]);
-        return true;
     }
 
     [[nodiscard]] static Result<u32> application(const boot::Archive &archive, const char *name) {
@@ -71,10 +46,10 @@ class Policy {
         return u32(image);
     }
 
-    [[nodiscard]] Result<u64> start(const boot::Archive &archive, u32 image, const char *args,
-                                    const Unit *unit) {
+    [[nodiscard]] static Result<u64> start(const boot::Archive &archive, u32 image,
+                                           const char *args, const Unit *unit, u64 label) {
         Launch spec{};
-        spec.label = image;
+        spec.label = label;
         if (unit)
             spec.budget = Budget::reserve;
         const auto role = unit ? profile(unit->name) : Profile::regular;
@@ -83,20 +58,15 @@ class Policy {
             grant_port(spec, Slot::manager, u32(manager_badge(role)));
         switch (role) {
         case Profile::terminal:
-            spec.grants[index(Slot::io_ports)] = {io_.get(), Rights::use, 0};
-            spec.grants[index(Slot::irq)] = {irq_.get(), Rights::use, 0};
+            spec.grants[index(Slot::io_ports)] = {service(Slot::io_ports), Rights::use, 0};
+            spec.grants[index(Slot::irq)] = {service(Slot::irq), Rights::use, 0};
             break;
         case Profile::filesystem:
-            // Allocation failure belongs to this launch. Once allocated,
-            // init keeps the backing even when an instance exits.
-            if (!storage_) {
-                auto store = create_memory(tmpfs_backing_pages);
-                if (!store)
-                    return std::unexpected(store.error());
-                storage_ = std::move(*store);
-            }
+            if (!service(Slot::storage))
+                return std::unexpected(Status::no_memory);
             spec.view = loader::payload();
-            spec.grants[index(Slot::storage)] = {storage_.get(), Rights::read | Rights::write, 0};
+            spec.grants[index(Slot::storage)] = {service(Slot::storage),
+                                                 Rights::read | Rights::write, 0};
             break;
         case Profile::echo:
             break;
@@ -108,7 +78,7 @@ class Policy {
         return loader::start(archive, image, args, spec);
     }
 
-    [[nodiscard]] Status publish(const Unit &unit, u64 pid, bool enabled) const {
+    [[nodiscard]] static Status publish(const Unit &unit, u64 pid, bool enabled) {
         const auto port = listener(profile(unit.name));
         if (!port)
             return Status::ok;
@@ -120,6 +90,9 @@ class Policy {
                                         force ? forced_exit : stop_requested, authority()));
     }
 
-    static void power_off() { detail::invoke(Call::shutdown, authority()); }
+    [[nodiscard]] static Status open() {
+        return as_status(detail::invoke(Call::publish_port, service(Slot::manager).value,
+                                        environment().pid, true));
+    }
 };
 } // namespace supervision

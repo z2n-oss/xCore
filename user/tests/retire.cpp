@@ -222,6 +222,8 @@ const char *run(UniqueHandle &listener, u32 cpus, u32 &round) {
             result->vector != (session.fault() ? 6 : -1) ||
             wait_process(*pid) != std::unexpected(Status::missing))
             return "stop";
+        // wait_process precedes asynchronous observer reclamation.
+        // The host compares exact idle counts after the program exits.
         if (round == 1)
             baseline = statistics();
     }
@@ -230,7 +232,7 @@ const char *run(UniqueHandle &listener, u32 cpus, u32 &round) {
         const auto now = statistics();
         if (now.processes == baseline.processes && now.threads == baseline.threads &&
             now.handles == baseline.handles && now.memory_objects == baseline.memory_objects &&
-            now.in_flight == baseline.in_flight && now.free_pages == baseline.free_pages)
+            now.in_flight == baseline.in_flight && now.free_pages >= baseline.free_pages)
             return nullptr;
         sleep_ms(1);
     } while (clock_ms() < deadline);
