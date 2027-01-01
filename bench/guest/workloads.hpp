@@ -26,6 +26,9 @@ inline void for_ranges(auto fn) {
 
 inline constexpr std::array tls_groups{"empty", "get", "cq", "id"};
 
+inline constexpr const char *wait_fields =
+    "lanes,samples,wakes,retries,p50,p95,p99,p999,max_tsc,worst_lane_p99";
+
 inline const Scenario &scenario_for(const std::string &workload) {
     static constexpr Scenario scenarios[] = {
         {"threadlife", "sysbench threadlife", "THREADLIFE", threadlife_fields},
@@ -59,6 +62,15 @@ inline const Scenario &scenario_for(const std::string &workload) {
          "busy,ipc_tsc,yield_tsc,wake_tsc,ipc_p50,ipc_p95,ipc_p99,"
          "yield16_p50,yield16_p95,yield16_p99,wake_p50,wake_p95,wake_p99"},
         {"relays", "relays", "RELAYS", "retries,p50,p95,p99"},
+        {"wait_small", "waitset small", "WAITSET", wait_fields},
+        {"wait_dense", "waitset dense", "WAITSET", wait_fields},
+        {"wait_collide", "waitset collide", "WAITSET", wait_fields},
+        {"wait_cluster", "waitset cluster", "WAITSET", wait_fields},
+        {"wait_hot", "waitset hot", "WAITSET", wait_fields},
+        {"wait_parallel", "waitset parallel", "WAITSET", wait_fields},
+        {"wait_isolated", "waitset isolated", "WAITSET", wait_fields},
+        {"wait_alias", "waitset alias", "WAITSET", wait_fields},
+        {"wait_stagger", "waitset stagger", "WAITSET", wait_fields},
         {"unchanged", "vmparallel unchanged", "UNCHANGED",
          "protect_p50,protect_p95,protect_p99,protect_batches,protect_drains,"
          "snapshot_p50,snapshot_p95,snapshot_p99,snapshot_batches,snapshot_drains,"
@@ -126,6 +138,27 @@ inline void check_sample(std::string_view workload, std::string_view text, unsig
                     row[0] <= row[1] && row[1] <= row[2] && row[3] && row[3] <= row[4] &&
                     row[4] <= row[5] && row[6],
                 "invalid thread base measurements");
+        return emit(row);
+    }
+    if (workload.starts_with("wait_")) {
+        const bool distributed = workload == "wait_parallel" || workload == "wait_isolated" ||
+                                 workload == "wait_alias" || workload == "wait_stagger";
+        const auto lanes = distributed ? cpus : 1ul;
+        const auto samples = workload == "wait_small"     ? 2048ul
+                             : workload == "wait_hot"     ? 1152ul
+                             : workload == "wait_stagger" ? lanes * 1216
+                             : distributed                ? lanes * 1024
+                                                          : 1536ul;
+        std::array row{field(text, "lanes="),   field(text, "samples="),
+                       field(text, "wakes="),   field(text, "retries="),
+                       field(text, "p50="),     field(text, "p95="),
+                       field(text, "p99="),     field(text, "p999="),
+                       field(text, "max_tsc="), field(text, "worst_lane_p99=")};
+        require(field(text, "cpus=") == cpus && row[0] == lanes && row[1] == samples &&
+                    row[2] == samples * (workload == "wait_hot" ? 8 : 1) && row[4] &&
+                    std::is_sorted(row.begin() + 4, row.begin() + 9) && row[9] >= row[6] &&
+                    row[9] <= row[8],
+                "incomplete wait population or invalid wake latency");
         return emit(row);
     }
     if (workload == "relays") {

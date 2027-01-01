@@ -4,6 +4,8 @@
 
 ### Added
 
+- [Address wait experiments](docs/benchmarks/coordination/waits/README.md) compare queue indexes on the host and measure wake batches and independent address spaces under KVM.
+
 - The population check holds 137 child processes and 274 client threads. The KVM [comparison driver](scripts/compare.py) can repeat the same measurements after growing both task directories.
 
 - A [kernel review](docs/kernel-review.md) documents CPU ownership, global writer contention and remaining IPC trade-offs.

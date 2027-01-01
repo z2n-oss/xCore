@@ -170,3 +170,46 @@ from a system-wide limit. A useful bound on one IPC submission, a
 cache line or one allocation segment does not justify capping the
 system at that size. Choose types, RAII and compile-time layout checks
 that remove work and encode lifetimes without extra dispatch.
+
+### Wait comparison boundaries
+
+Use `1b30619` for the chain code. Freeze input traces before linking
+either alternative into the scheduler. First isolate the index on one
+owner. Then use separate guest controls for a hot key, unrelated private
+keys in one process, separate processes and shared mappings. Keep an
+uneven staggered workload on odd CPU counts out of selection. Use the
+same guest archive and host runner for competing kernels. Keep counters
+out of timing images. Preserve the mixed messaging and grant checks
+even if wait throughput improves.
+
+Compare a dynamically growing linear-probe table with backward-shift
+deletion and direct references to slots against an intrusive AVL with
+parent links and early termination on unchanged height. Use identical
+FIFO membership and direct cancellation. A second AVL uses independent
+queue records to measure the cost of replacing the queue head against
+another pointer and an allocation on first use. Keep a direct replay
+of the original multiplicative hash, cancellation chains and walk. Test
+uniform, skewed, sparse and clustered inputs and deliberately collide
+each hash separately. A miss must check the complete key. No timing
+threshold is a correctness test.
+
+The VM red-black index maintains non-overlap, page gaps and neighboring
+ranges. Word keys need none of those fields. The supervisor's AVL owns
+its nodes and erases by search. Neither can transplant a live FIFO
+head directly. A packed leaf adds a fixed per-owner reservation.
+Page-sized B+ or radix nodes would have to amortize their slack over
+many distinct live keys per owner, while address locality varies from
+one shared offset to scattered virtual pages. Start with the two
+smaller representations. Revisit segmentation if rehash dominates a
+clear table win, or fanout if pointer reads dominate tree latency.
+
+A private address space owns its private keys. An explicitly shared
+region owns its offsets. One lock protects each such index and its
+queues initially. Measure same-owner contention separately from
+cross-owner interference. Participating operations can only try the
+lock. A process writer may queue for it. Drop it before acquiring a
+process, retain the original mapping across ordered handoffs and never
+use a saved raw thread after unlocking. Keep the cancellation path
+small for an idle process. Reuse active hooks instead of allocating a
+per-process array. Record the final protocol in the SMP decision after
+the comparison.

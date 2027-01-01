@@ -3,6 +3,10 @@
 The [ownership study](ownership/README.md) covers the removal of the common
 writer and the effect of contention, placement and progress on KVM.
 
+The [placement comparison](placement/README.md) measures how often
+a scheduler scans remote state. The [address wait study](waits/README.md)
+isolates key lookup, FIFO operations and contention.
+
 The [diagnostic review](../../plans/review.md#provisional-kvm-evidence)
 records the cost of removing two test counters and an open four-CPU
 snapshot regression.

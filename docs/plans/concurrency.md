@@ -374,6 +374,12 @@ costs and the original fixed buckets as controls.
 
 ## Verification for coding agents
 
+- Address waits. [Index replays](../benchmarks/coordination/waits/README.md)
+  and the separate chain probes are complete. Host queue contracts,
+  the wait benchmark, ASan, UBSan, leak checks and 24 script checks passed.
+  Verified 12 initial workload boots, 14 chain profiles and eight
+  shuffled profiles. Keep the latter guest for the ownership comparison.
+
 - Placement. [One load pass](../benchmarks/coordination/placement/README.md#choosing-among-many-cpus)
   follows the multi-word singleton and event checks. Retain the idle
   handshake and wake sets. The host shootdown contracts and KVM SMP,

@@ -10,6 +10,7 @@
 #include "index/deadlines.hpp"
 #include "index/local.hpp"
 #include "index/parking.hpp"
+#include "index/word_queues.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -22,6 +23,7 @@
 #include <random>
 #include <set>
 #include <thread>
+#include <vector>
 
 namespace kernel {
 constinit Thread threads[3]{};
@@ -525,6 +527,72 @@ void parking() {
     }
 }
 
+// Check both topology and queue ownership after promotion, arbitrary
+// cancellation and reuse. A recycled waiter can immediately use its links.
+void key_queues() {
+    struct Node {
+        Links<Node> links;
+        WaitTree<Node>::Hook word_hook;
+    };
+
+    constexpr unsigned count = 4097;
+    WordQueues<Node> queues;
+    std::vector<std::array<Node, 3>> groups(count);
+    std::set<unsigned> active;
+    auto inspect = [&](auto &&self, Node *item, Node *parent, xc::u64 low,
+                       xc::u64 high) -> unsigned {
+        if (!item)
+            return 0;
+        auto &hook = item->word_hook;
+        require(hook.parent == parent && low <= hook.key && hook.key < high, "wrong tree link");
+        const auto a = self(self, hook.child[0], item, low, hook.key);
+        const auto b = self(self, hook.child[1], item, hook.key + 1, high);
+        require(a <= b + 1 && b <= a + 1 && hook.height == 1 + std::max(a, b),
+                "unbalanced word tree");
+        return hook.height;
+    };
+    auto validate = [&] {
+        auto *top = queues.lower(0);
+        require(queues.pending() == !active.empty() && bool(top) == queues.pending(), "wrong root");
+        while (top && top->word_hook.parent)
+            top = top->word_hook.parent;
+        inspect(inspect, top, nullptr, 0, ~xc::u64{});
+    };
+    for (unsigned i = 0; i < count; ++i) {
+        for (auto &node : groups[i])
+            require(queues.push(4ull * i, node), "register key");
+        active.insert(i);
+    }
+    validate();
+    std::mt19937 random(0x58434f52);
+    std::vector<unsigned> order(active.begin(), active.end());
+    std::ranges::shuffle(order, random);
+    for (auto i : order) {
+        auto &g = groups[i];
+        const auto key = 4ull * i;
+        require(queues.find(key) == &g[0] && g[0].links.previous == &g[2], "wrong FIFO");
+        queues.erase(g[1]);
+        require(queues.push(key, g[1]), "requeue");
+        unsigned n{};
+        queues.consume(g[0], g[2], [&](Node &item) {
+            require(!item.links.previous && !item.links.next && !item.word_hook.linked() &&
+                        &item == &g[2 * n++],
+                    "bad prefix");
+            item.links.next = &item;
+        });
+        require(n == 2 && queues.find(key) == &g[1] && g[1].links.next == &g[1],
+                "head replacement");
+        queues.erase(g[1]);
+        active.erase(i);
+        auto next = active.lower_bound(i);
+        auto *head = queues.lower(key);
+        require(!queues.find(key) && (next == active.end() ? !head : head == &groups[*next][0]),
+                "range removal");
+        if (!(active.size() % 32))
+            validate();
+    }
+}
+
 void cancellation_index() {
     struct Wait {
         Links<Wait> word_links;
@@ -945,6 +1013,7 @@ int main() {
     controls();
     deadlines();
     remote_timers();
+    key_queues();
     cancellation_index();
     word_waiters();
     bounded_admission();
