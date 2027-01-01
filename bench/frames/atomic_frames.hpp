@@ -2,7 +2,7 @@
 #include <xc/base.hpp>
 #include <xc/ownership.hpp>
 
-namespace kernel::index {
+namespace bench {
 using namespace xc;
 
 enum class FrameStep { credited, published, claimed, retired, scanning };
@@ -188,4 +188,4 @@ class AtomicFrameMap {
         return arenas_[preferred].size() <= reserve && size() <= reserve;
     }
 };
-} // namespace kernel::index
+} // namespace bench

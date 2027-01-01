@@ -1,6 +1,6 @@
-#include "tournament.hpp"
+#include "sched/tournament.hpp"
 #include "index/deadlines.hpp"
-#include "../kernel/index/ready.hpp"
+#include "sched/ready.hpp"
 #include "../kernel/diag/trace.hpp"
 
 #include <algorithm>

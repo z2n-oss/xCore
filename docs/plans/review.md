@@ -24,6 +24,20 @@ or wake candidate or close any historical performance regression.
    analysis and lint, then check temporary storage again. Keep evidence
    local and record any remaining risks and follow-up work.
 
+## Host model boundaries
+
+The current ownership test exercised both the old fixed frame map and
+the active sparse bands. The repeated fixed-map loop and its unused
+batch interface were removed. `frames-bench/frames` retains its reference
+model, atomic interleavings, cache handoff and cross-arena checks.
+`ownership/rollback` now checks empty and single-arena returns against
+the active implementation alongside concurrent sparse and mixed returns.
+Fixed-capacity frame and ready models moved from the kernel into
+`bench/frames` and `bench/sched`. The guest dependency check now examines
+kernel source files as well as headers and rejects runtime dependencies
+on guest test programs. All three affected host checks passed, including
+`scheduler-bench/scheduler`.
+
 ## Agent handoff
 
 The local recovery supplement is

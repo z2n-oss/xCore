@@ -1,6 +1,6 @@
-#include "../kernel/index/atomic_frames.hpp"
-#include "../kernel/index/cached_frames.hpp"
-#include "../kernel/index/frames.hpp"
+#include "frames/atomic_frames.hpp"
+#include "frames/cached_frames.hpp"
+#include "frames/frames.hpp"
 #include <xc/detail/bytes.hpp>
 #include <algorithm>
 #include <array>
@@ -28,7 +28,7 @@
 
 namespace {
 using namespace xc;
-using namespace kernel::index;
+using namespace bench;
 using Random = std::mt19937_64;
 constexpr unsigned frames = 1 << 20;
 constexpr unsigned cpus = 8;
@@ -338,7 +338,7 @@ void verify_all() {
     verify<Cache64>();
 }
 
-// Match user/parallel.cpp's batch shape. Only the allocator, the named
+// Match user/bench/vm/parallel.cpp's batch shape. Only the allocator, the named
 // page operations and synchronization are measured, never thread startup,
 // map population or the rest of the fault path.
 constexpr unsigned rounds = 16;

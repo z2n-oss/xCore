@@ -106,9 +106,12 @@ against 25.75 to 27.66 for a slot scan. A single FIFO was close for small
 sets, but took 180.30 ns with 96 ineligible threads against 2.07 for the
 old shared queue. The latter costs 2,664 bytes across all eight CPUs.
 
-Each CPU now uses a 912-byte tournament tree to index deadlines directly by thread slot. Each
-change visits at most seven levels. A tick checks the minimum first. The
-synthetic tests include expirations, cancellations and reinsertion.
+The [tournament control](../../bench/sched/tournament.hpp) used 912 bytes
+per CPU to index deadlines by thread slot. Each change visited at most
+seven levels. The synthetic tests include expirations, cancellations and
+reinsertion. The current [intrusive heap](../../kernel/index/deadlines.hpp)
+stores one node per live timed wait. See the [active timer comparison](coordination/capacity/README.md#active-timers)
+for operation costs and storage.
 
 | Pattern | Scan per tick | Binary heap | Tournament |
 | --- | ---: | ---: | ---: |
@@ -147,8 +150,10 @@ The shared scheduler is the control at `81eb8cf`.
 | 8 | 16,384 | 12,371,280 | 1,642,258 | 1,657,478 | 13,124 | 1,606 |
 
 The CPU-local queue trades global arrival ordering for FIFO order within
-each CPU. Remote posts that arrive in the same bitmap drain are admitted
-in slot order. A timer can move work to an eligible idle CPU. The separate
+each CPU. The original remote bitmap admitted a batch in slot order.
+The current [inbox](../../kernel/index/local.hpp) detaches the published
+list and restores FIFO order before appending it to the local queue.
+A timer can move work to an eligible idle CPU. The separate
 `dispatch move` test starts all workers on one CPU, widens their affinity
 and requires progress on every CPU. It also moves active threads between
 timer trees and then runs them with unrestricted affinity.
@@ -270,20 +275,21 @@ also records the peak number of overlapping snapshot walks.
 | One global lock, repeated | 12,199,030 | 16,814,694 | 31,119,530 |
 | 64, repeated | 9,620,914 | 10,345,176 | 13,654,108 |
 
-The [allocator](../../kernel/vm/frames.cpp) distributes consecutive bands
-over eight independently locked bitmaps. A CPU prefers its own arena and
-can draw from every other arena. The third `FrameMap` argument sets the
-band size in pages. A 64-page band maps one full bitmap word to adjacent
+The [historical control](../../bench/frames/frames.hpp) distributed
+consecutive bands over eight independently locked bitmaps. A CPU preferred
+its own arena and could draw from every other arena. The third `FrameMap`
+argument sets the band size in pages. A 64-page band maps one full bitmap word to adjacent
 physical frames. It gave the lowest medians on two and four CPUs. At
 eight CPUs, 128 pages was about 3% faster. The repeat interleaved the
 global and 64-page builds with the other experiments.
 
-Counts are exact at rest. A statistics call during allocation samples
-eight counters independently. The pressure check first checks whether
-the local count alone exceeds the system reserve. The
-[host test](../../tests/host/ownership.cpp) exhausts a sparse map and races
-eight threads through local allocation, a shared preferred arena and
-cross-thread releases.
+The [current allocator](../../kernel/index/frame_bands.hpp) assigns bands
+of usable memory to a discovered set of arenas. Statistics sample each
+arena independently and are exact at rest. Pressure checks consult the
+local count first. The [ownership test](../../tests/host/ownership.cpp)
+checks holes in the physical map, remote returns under contention, and
+single-owner and mixed batches across 257 arenas. The [band comparison](coordination/capacity/README.md#physical-frame-bands)
+includes the remaining dense return cost.
 
 ## Two independent service streams
 
@@ -442,8 +448,8 @@ or paging policy.
 
 ## Frame ownership and typed pools
 
-The [frame runner](../../bench/frames.cpp) exercises the production
-striped bitmap, two atomic bitmaps and two caches. All use 64-frame
+The [frame runner](../../bench/frames.cpp) exercises five historical
+models, the striped bitmap, two atomic bitmaps and two caches. All use 64-frame
 bands and eight arenas. The caches give each CPU one hot bitmap word of
 32 or 64 frames and share the backing lists. Remote steals synchronize
 with rotations. The atomic variants use leaf updates to transfer ownership
@@ -490,9 +496,9 @@ client. `aliases` uses separate address spaces to access the same objects.
 
 The shared-arena synthetic workload favors atomic leaves. In the guest
 the existing arena selection usually prevents that contention. The
-cache-32 four-CPU result includes a slow first boot. Keep the current
-striped ticket locks. No challenger consistently improves the guest
-workloads, and the caches complicate pressure accounting and remote reuse.
+cache-32 four-CPU result includes a slow first boot. The experiment kept
+the striped ticket locks. No challenger consistently improved the guest
+workloads, and the caches complicated pressure accounting and remote reuse.
 
 Typed pools showed much more contention. They now choose one non-full
 slab list per CPU. A cross-CPU release follows the owner stored in the

@@ -1,8 +1,10 @@
 #pragma once
-#include "slots.hpp"
-#include "../sync.hpp"
+#include "index/slots.hpp"
+#include "sync.hpp"
 
-namespace kernel::index {
+namespace bench {
+using namespace xc;
+
 // Exactly one execution context owns each CPU's cache at a time. The
 // calling CPU and preferred arena can differ. Only an owner can rotate its
 // hot word. Remote releases and steals hold that arena's lock, so they
@@ -18,7 +20,7 @@ class CachedFrameMap {
     static constexpr Word bit(unsigned i) { return Word(1) << (i % Batch); }
 
     struct alignas(64) Arena {
-        BlockingLock lock{contention::Group::frames};
+        kernel::BlockingLock lock{kernel::contention::Group::frames};
         unsigned current{};
         Word hot{};
         // Low 32 bits count the cold slots. An odd generation means a
@@ -26,7 +28,7 @@ class CachedFrameMap {
         // taking a pressure sample needs a global counter or lock.
         static constexpr u64 moving = 1ull << 32;
         u64 state{};
-        Slots<words, false> nonempty;
+        kernel::Slots<words, false> nonempty;
         Word cold[words]{};
 
         u64 read_state() const { return __atomic_load_n(&state, __ATOMIC_ACQUIRE); }
@@ -41,7 +43,7 @@ class CachedFrameMap {
                 const auto bits = cached();
                 if (!(before & moving) && before == read_state())
                     return unsigned(before) + __builtin_popcountll(bits);
-                arch::relax();
+                kernel::arch::relax();
             }
         }
 
@@ -73,7 +75,7 @@ class CachedFrameMap {
             const auto mask = bit(index);
             if (owner && word == current)
                 return insert(mask);
-            BlockingGuard guard(lock);
+            kernel::BlockingGuard guard(lock);
             if (word == current)
                 return insert(mask);
             if (cold[word] & mask)
@@ -110,7 +112,7 @@ class CachedFrameMap {
             } else if (!size()) {
                 return capacity;
             }
-            BlockingGuard guard(lock);
+            kernel::BlockingGuard guard(lock);
             // A remote return could have refilled the owner's hot word
             // while it was waiting for the lock. A visitor consumes cold
             // bits first, then borrows even the last cached frame.
@@ -166,4 +168,4 @@ class CachedFrameMap {
         return arenas_[cpu].size() <= reserve && size() <= reserve;
     }
 };
-} // namespace kernel::index
+} // namespace bench

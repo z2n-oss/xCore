@@ -1,8 +1,8 @@
 #pragma once
 #include <xc/base.hpp>
 
-namespace kernel::index {
-// The scheduler owns synchronization and passes stable slot numbers. A
+namespace bench {
+// Replay model of the former fixed-capacity shared ready queue. A
 // restricted thread is linked into each eligible CPU's FIFO. A thread
 // eligible everywhere needs one link in a shared FIFO. Comparing the two
 // heads by age preserves oldest-eligible dispatch.
@@ -200,4 +200,4 @@ template <unsigned N, unsigned Cpus> class Ready {
         return match ? extract(match) : N;
     }
 };
-} // namespace kernel::index
+} // namespace bench

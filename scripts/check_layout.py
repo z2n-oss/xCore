@@ -33,7 +33,8 @@ def dependencies(source: Path, errors: list[str]) -> set[Path]:
 def check_headers(errors: list[str]) -> int:
     headers = sorted(p.relative_to(ROOT) for tree in ("kernel", "include", "user")
                      for p in (ROOT / tree).rglob("*.hpp"))
-    clients = [p.relative_to(ROOT) for p in (ROOT / "user").rglob("*.cpp")]
+    clients = [p.relative_to(ROOT) for tree in ("kernel", "user")
+               for p in (ROOT / tree).rglob("*.cpp")]
     graph = {path: dependencies(path, errors) for path in headers + clients}
     try:
         order = list(TopologicalSorter(graph).static_order())
@@ -51,9 +52,12 @@ def check_headers(errors: list[str]) -> int:
             origin, dest = source.parts[:2], dependency.parts[:2]
             if tree != target and target != "include":
                 errors.append(f"{source} depends on private {dependency}")
-            if (tree == "kernel" and source.parts[1] in ("cap", "device", "ipc")
-                    and dependency in owners):
+            if (tree == "kernel" and source.suffix == ".hpp"
+                    and source.parts[1] in ("cap", "device", "ipc") and dependency in owners):
                 errors.append(f"{source} needs a complete task owner via {dependency}")
+            if (tree == "user" and source.parts[1] not in ("bench", "tests")
+                    and dest in (("user", "bench"), ("user", "tests"))):
+                errors.append(f"{source} depends on test code {dependency}")
             if origin in (("user", "client"), ("user", "protocol")):
                 if dest in (("user", "services"), ("user", "supervisor"), ("user", "shell")):
                     errors.append(f"{source} depends on implementation {dependency}")

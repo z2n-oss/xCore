@@ -1,5 +1,4 @@
 #include "../../kernel/vm/vm.hpp"
-#include "../../kernel/index/frames.hpp"
 #include "../../kernel/index/frame_bands.hpp"
 #include <barrier>
 #include <bit>
@@ -172,62 +171,21 @@ void many_arenas() {
     require(map.size() == width * fixture_cpus, "mixed arena count");
     for (unsigned i = 0; i < fixture_cpus; ++i)
         require(map.take(i * 64 % fixture_cpus) == held[i], "frame returned to wrong arena");
-}
 
-void frame_map() {
-    constexpr unsigned cpus = 8, band = 64, frames = 4096;
-    kernel::index::FrameMap<frames, cpus, band> map;
-    require(!map.give(frames) && map.take(0) == frames, "frame set bounds");
-    for (unsigned i = 0; i < frames; i += 7)
-        require(map.give(i) && !map.give(i), "duplicate free frame");
-    const auto sparse = (frames + 6) / 7;
-    require(map.size() == sparse && map.under_pressure(0, sparse) &&
-                !map.under_pressure(1, sparse - 1),
-            "sparse watermark");
-    bool seen[frames]{};
-    for (unsigned i = 0; i < sparse; ++i) {
-        const auto frame = map.take(3);
-        require(frame < frames && frame % 7 == 0 && !seen[frame], "sparse frame fallback");
-        seen[frame] = true;
+    // A single owner takes the direct path, including an empty batch.
+    map.give_many(nullptr, 0);
+    u64 band[width]{held[0]};
+    for (unsigned i = 1; i < width; ++i)
+        band[i] = map.take(0);
+    map.give_many(band, width);
+    u64 seen{};
+    for (unsigned i = 0; i < width; ++i) {
+        const auto frame = map.take(0);
+        require(frame / width == fixture_cpus, "frame outside the returned band");
+        seen |= u64{1} << (frame % width);
     }
-    require(!map.size() && map.take(3) == frames, "exhaust sparse frame set");
-    u64 invalid[] = {frames};
-    require(map.give_many(nullptr, 0) && !map.give_many(invalid, 1), "batch bounds");
-    u64 dense[frames];
-    for (unsigned i = 0; i < frames; ++i)
-        dense[i] = i * 127 % frames;
-    require(map.give_many(dense, frames) && map.size() == frames, "shuffled batch");
-    require(!map.give_many(dense, frames) && map.size() == frames, "batch duplicate");
-
-    // A different CPU returns each batch. The next allocation round must
-    // see the full set again, including when everybody prefers one arena.
-    u64 held[cpus][frames / cpus]{};
-    std::barrier phase(cpus);
-    std::jthread workers[cpus];
-    for (unsigned cpu = 0; cpu < cpus; ++cpu) {
-        workers[cpu] = std::jthread([&, cpu] {
-            for (unsigned round = 0; round < 12; ++round) {
-                for (auto &frame : held[cpu]) {
-                    frame = map.take(round % 2 ? 0 : cpu);
-                    require(frame < frames, "concurrent allocation");
-                    if (!(round % 2))
-                        require(frame / band % cpus == cpu, "arena locality");
-                }
-                phase.arrive_and_wait();
-                require(!map.size() && map.take(cpu) == frames, "all frames in use");
-                phase.arrive_and_wait();
-                auto &remote = held[(cpu + 1) % cpus];
-                if (round % 3)
-                    require(map.give_many(remote, frames / cpus), "cross-CPU batch return");
-                else
-                    for (auto frame : remote)
-                        require(map.give(unsigned(frame)), "cross-CPU frame return");
-                phase.arrive_and_wait();
-                require(map.size() == frames, "restored free count");
-                phase.arrive_and_wait();
-            }
-        });
-    }
+    require(seen == ~u64{} && map.size() == (fixture_cpus - 1) * (width - 1),
+            "lost frame in single-owner batch");
 }
 
 void empty() {
@@ -912,7 +870,6 @@ int main() {
     empty();
     residency_storage();
     reference_drops();
-    frame_map();
     frame_bands();
     many_arenas();
     owners();
