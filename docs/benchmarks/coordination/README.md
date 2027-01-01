@@ -1,5 +1,9 @@
 # Scheduling coordination
 
+The [diagnostic review](../../plans/review.md#provisional-kvm-evidence)
+records the cost of removing two test counters and an open four-CPU
+snapshot regression.
+
 The [capacity study](capacity/README.md) compares vacancy indexes and
 tracks small-system costs as fixed task and handle limits are removed.
 

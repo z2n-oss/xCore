@@ -1,26 +1,21 @@
 #include "context.hpp"
 #include "arch/x86_64/instructions.hpp"
-#include "diag/stats.hpp"
 
 namespace kernel {
 namespace sched {
-namespace {
-u32 user_peak;
-} // namespace
-
 void deactivate(Cpu &local) {
-    auto *active = __atomic_load_n(&local.active, __ATOMIC_RELAXED);
+    auto *active = local.active;
     if (!active)
         return;
     arch::switch_root(vm::kernel_root());
-    __atomic_store_n(&local.active, nullptr, __ATOMIC_RELAXED);
+    local.active = nullptr;
     active->leave(local.id());
 }
 
 // The destination VM lock protects re-entry. A direct handoff retains
 // the outgoing residency bit until CR3 no longer uses its translations.
 void select_root(Process &p, Cpu &local) {
-    auto *old = __atomic_load_n(&local.active, __ATOMIC_RELAXED);
+    auto *old = local.active;
     auto &residents = p.space.residents();
     if (old == &residents)
         return;
@@ -28,10 +23,7 @@ void select_root(Process &p, Cpu &local) {
     if (old)
         old->leave(local.id());
     residents.enter(local.id());
-    __atomic_store_n(&local.active, &residents, __ATOMIC_RELEASE);
-    if (peak_users() < arch::cpu_count()) {
-        __atomic_fetch_max(&user_peak, Cpu::active_count(), __ATOMIC_RELAXED);
-    }
+    local.active = &residents;
 }
 
 void restore_thread(Thread &thread) {
@@ -78,10 +70,6 @@ void cooperate(Cpu &local) {
 void task_wait() {
     // The caller may be waiting with interrupts masked and a live root.
     sched::cooperate(sched::Cpu::local());
-}
-
-u32 peak_users() {
-    return __atomic_load_n(&sched::user_peak, __ATOMIC_RELAXED);
 }
 
 void vm::Residency::revoke() {

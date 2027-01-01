@@ -17,8 +17,6 @@ struct Counters {
 
     arch::PerCpu<Events> per_cpu;
     Events &local();
-
-    u32 active_snapshots, snapshot_peak;
 };
 
 extern Counters counters;

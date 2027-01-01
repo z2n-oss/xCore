@@ -17,6 +17,7 @@ struct alignas(64) Local {
 constinit arch::PerCpu<Local> cpus;
 constinit arch::PerCpu<Drain> rows;
 bool enabled;
+unsigned active_snapshots, snapshot_peak;
 
 u64 read(const u64 &field) {
     return __atomic_load_n(&field, __ATOMIC_RELAXED);
@@ -36,6 +37,18 @@ void begin() {
     cpus.initialize(arch::cpu_count());
     rows.initialize(arch::cpu_count());
     enabled = true;
+}
+
+SnapshotProbe::SnapshotProbe(bool snapshot) : snapshot_(snapshot) {
+    if (snapshot_) {
+        const auto active = __atomic_add_fetch(&active_snapshots, 1, __ATOMIC_RELAXED);
+        __atomic_fetch_max(&snapshot_peak, active, __ATOMIC_RELAXED);
+    }
+}
+
+SnapshotProbe::~SnapshotProbe() {
+    if (snapshot_)
+        __atomic_fetch_sub(&active_snapshots, 1, __ATOMIC_RELAXED);
 }
 
 u64 Probe::timestamp() {
@@ -126,6 +139,9 @@ void dump() {
             for (unsigned j = 0; j < groups; ++j)
                 out.under[j] += read(src.under[j]);
         }
+    log("xCore: snapshot peak=");
+    hex(__atomic_load_n(&snapshot_peak, __ATOMIC_RELAXED));
+    log("\n");
     emit(&header, sizeof(header));
     emit(rows.begin(), header.cpu_count * sizeof(Drain));
     emit(&report, sizeof(report));

@@ -173,11 +173,11 @@ bool worker(Team &team, u32 id, u32 cpus, u64 &elapsed) {
     return true;
 }
 
-void report(const abi::Statistics &stats, u64 elapsed) {
-    const auto completed = rounds * stats.cpus;
+void report_snapshots(Team &, u32 cpus, u64 elapsed) {
+    const auto completed = rounds * cpus;
     Text<240> output;
     output.append("PARALLEL PASS cpus=")
-        .decimal(stats.cpus)
+        .decimal(cpus)
         .append(" rounds=")
         .decimal(rounds)
         .append(" pages=")
@@ -189,9 +189,7 @@ void report(const abi::Statistics &stats, u64 elapsed) {
         .append(" echoes=")
         .decimal(completed)
         .append(" elapsed_tsc=")
-        .decimal(elapsed)
-        .append(" kernel_parallel_peak=")
-        .decimal(stats.kernel_parallel_peak);
+        .decimal(elapsed);
     line(output.c_str());
 }
 
@@ -533,5 +531,5 @@ int app_main(const abi::Startup &startup) {
         line("usage: parallel [reclaim|handles|siblings]");
         return 1;
     }
-    return run<Team>(worker, [](Team &, u32, u64 elapsed) { report(statistics(), elapsed); });
+    return run<Team>(worker, report_snapshots);
 }

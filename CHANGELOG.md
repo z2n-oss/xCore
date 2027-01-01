@@ -91,6 +91,8 @@
 
 ### Changed
 
+- Ordinary kernels no longer scan other CPUs or count overlapping snapshot walks for `stats`. Pinned workers check user progress. `xmake test locks/overlap` checks snapshot concurrency with the diagnostic kernel on KVM.
+
 - Historical ready queues and fixed-size frame allocator models now live under `bench/`. VM ownership checks exercise the active sparse allocator, including single-owner and mixed batch returns.
 
 - VM areas carry byte-sized permission sets, raising density from 33 to 36 areas per slab. The kernel checks the full protection argument before conversion. Supervisor startup avoids redundant initialization of its edge and deadline arrays.

@@ -13,14 +13,6 @@ void configure_scheduler(abi::Clock &clock) {
     Cpu::initialize();
 }
 
-unsigned Cpu::active_count() {
-    unsigned count = 0;
-    for (unsigned i = 0; i < arch::cpu_count(); ++i)
-        if (__atomic_load_n(&owners_[i].active, __ATOMIC_ACQUIRE))
-            ++count;
-    return count;
-}
-
 void Cpu::sample(abi::Statistics &out) {
     out.cpus = arch::cpu_count();
     out.uptime_ms = now();

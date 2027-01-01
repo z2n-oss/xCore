@@ -17,7 +17,8 @@ local function accelerator()
 end
 
 function main(target, opt)
-    local testing = target:name() == "system"
+    local system = target:name() == "system"
+    local testing = system or (target:name() == "locks" and opt and opt.runargs and opt.runargs[1] == "overlap")
     local profiling = target:name() == "profile" or target:name() == "locks"
     local benchmark = profiling or target:name() == "scaling"
     local mode = testing and opt.runargs[1] or target:name()
@@ -35,7 +36,7 @@ function main(target, opt)
     if profiling then
         drive = path.join(logs, tag .. ".img")
         os.vrunv(target:dep("mkimage"):targetfile(), {"volume", drive, target:dep("uefi"):targetfile(),
-            target:dep(mode .. "-kernel"):targetfile(), target:dep("archive"):targetfile(), "boot/xcore.cfg"})
+            target:dep(target:name() .. "-kernel"):targetfile(), target:dep("archive"):targetfile(), "boot/xcore.cfg"})
     elseif mode == "efi" then
         -- Present just the standalone application to firmware. Keep the
         -- transport volume out of the two distributable artifact paths.
@@ -52,10 +53,14 @@ function main(target, opt)
         "-nic", "none", "-display", "none", "-monitor", "none", "-serial", "stdio",
         "-bios", path.absolute(firmware), "-drive", "if=virtio,format=raw,readonly=on,file=" .. drive,
         "-debugcon", "file:" .. path.join(logs, tag .. ".log"), "-no-reboot"}
-    if benchmark then
-        os.execv(target:targetfile(), table.join({mode, cpus, accel, dir}, args))
-    elseif testing then
-        opt.runargs = table.join({mode, cpus, accel, dir, path.absolute("boot/xcore.cfg")}, args)
+    local runargs = {mode, cpus, accel, dir}
+    if system then
+        table.insert(runargs, path.absolute("boot/xcore.cfg"))
+    end
+    if testing then
+        opt.runargs = table.join(runargs, args)
+    elseif benchmark then
+        os.execv(target:targetfile(), table.join(runargs, args))
     else
         print("xCore | q35 | " .. accel .. " | " .. cpus .. " CPUs | serial stdio")
         os.execv("qemu-system-x86_64", args)

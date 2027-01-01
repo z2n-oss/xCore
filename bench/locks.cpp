@@ -62,7 +62,8 @@ int main(int argc, char **argv) try {
     Guest guest(config);
     guest.boot(config.cpus);
     const auto *selected = std::getenv("XCORE_WORKLOAD");
-    const std::string workload = selected ? selected : "mixed";
+    const bool overlap = config.mode == "overlap";
+    const std::string workload = overlap ? "parallel" : selected ? selected : "mixed";
     const bool acceptance = workload.starts_with("holdout_");
     std::string before;
     if (acceptance) {
@@ -194,7 +195,16 @@ int main(int argc, char **argv) try {
     guest.shutdown();
     std::ifstream source(config.path(".log"), std::ios::binary);
     std::string bytes(std::istreambuf_iterator<char>{source}, {});
-    const auto report = read_report(bytes, std::stoul(config.cpus));
+    const auto cpus = std::stoul(config.cpus);
+    const auto report = read_report(bytes, cpus);
+    if (overlap) {
+        const auto peak = logged_hex(bytes, "xCore: snapshot peak=0x");
+        require(peak && peak <= cpus, "invalid snapshot peak");
+        if (config.accelerator == "kvm")
+            require(peak >= 2, "no overlapping kernel snapshot walks");
+        std::cout << "Peak concurrent snapshot walks " << peak << '\n';
+        return 0;
+    }
 
     constexpr const char *names[] = {"scheduler", "vm",    "region", "pool", "frames",
                                      "handles",   "route", "word",   "timer"};

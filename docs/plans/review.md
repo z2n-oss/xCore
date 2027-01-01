@@ -38,7 +38,75 @@ kernel source files as well as headers and rejects runtime dependencies
 on guest test programs. All three affected host checks passed, including
 `scheduler-bench/scheduler`.
 
+## Production and diagnostic boundaries
+
+The scheduler owns its current address-space pointer. Other CPUs observe
+the residency protocol for revocation and shootdown. Remove the boot-wide
+user high-water scan and check pinned workers, preemption, TLS and
+per-CPU progress instead. Keep overlapping snapshot walks observable in
+the lock diagnostic build only. Reject missing or impossible counts.
+Require overlap on KVM. Compare the two changes separately, together
+with the old statistics layout, then in a fully rebuilt release.
+
+The ordinary kernel lost 144 bytes of text. The eight-CPU KVM test
+completed both 65,536-increment passes with 264 TLS destructors per
+pass. In a separate four-CPU guest the diagnostic probe observed four
+overlapping snapshot walks. It excludes copies into another root during
+fork. The shared counter can affect profile costs. Only the ordinary
+images supply timing samples.
+
+### Provisional KVM evidence
+
+These observations remain outside the accepted performance ledger.
+Each pair used the same host driver, CPU pinning and firmware. Each
+boot contributed nine observations after warmup. The isolation series
+kept the old user archive and statistics layout across all four
+combinations of the two observers. A second series compared the
+complete releases at this step, before further test cleanup.
+
+| Workload | vCPUs | Remove both, same ABI | Rebuild both sides of the ABI |
+| --- | --- | ---: | ---: |
+| Cross-CPU IPC rate | 2 / 4 / 8 | −1.4 / −0.7 / +0.7% | −3.0 / +1.0 / +1.7% |
+| Cross-CPU IPC p99 | 2 / 4 / 8 | +1.3 / +11.8 / −2.2% | +4.5 / −23.3 / −1.4% |
+| Echo + tmpfs elapsed | 2 / 4 / 8 | −0.8 / −5.7 / −6.1% | −1.0 / −6.2 / −5.6% |
+| Parallel snapshot elapsed | 2 / 4 / 8 | −0.5 / +1.2 / −0.1% | +0.3 / +25.7 / +0.2% |
+
+Percentages compare pooled medians over six isolation pairs and four
+release pairs. Smaller elapsed times and tails are better. On four
+CPUs the release snapshot median grew from 6,884,849 to 8,656,908
+guest TSC ticks. All four boot pairs worsened. Counter removal alone
+has a much smaller effect. The release also changes user binaries and
+layout. The cause remains open. Cross-CPU p99 changed direction.
+The mixed thread workload lost 11.0% throughput on four CPUs (two of
+four pairs). Five-CPU variable-width IPC lost 4.4% (three of four).
+Echo + tmpfs improved in every four- and eight-CPU pair, still 3.3%
+and 2.7% slower than the corresponding earlier ledger best. Preserve
+these observations for the next performance review. No tuning or
+baseline promotion follows from this pass.
+
+## Test cleanup criteria
+
+- Keep the active registry publication check meaningful even if readers
+  lose the first scheduling race. Cover newly published pages and the
+  original stable address without reading mutable task identities.
+- Keep cold initialization and repeated reclamation as distinct checks.
+  Measure progress since the previous round. Retain explicit quota,
+  reuse, fault and racing fork scenarios.
+- Use the same validation for the same workload across system tests and
+  both measurement drivers. Match exact fields within the intended row.
+  Check negative examples and replay archived output independently of KVM.
+- Keep latency collection outside correctness decisions. Preserve archived
+  formats in offline readers and verify that new samples remain comparable.
+
 ## Agent handoff
+
+Local evidence lives under `artifacts/benchmarks/review/20270101/diagnostics/`.
+`analysis/combined.txt` covers 240 isolation boots, including two
+orders for the single-process table check. `analysis/shipping.report`
+covers 144 verified boots. `analysis/pending.csv` compares them with
+previous and historical results. `offgrid/` preserves 24 extra profile B
+boots outside the designated 3/5/7 CPU grid. They are excluded. See
+`plan.md` for the inputs, controls and capture paths.
 
 The local recovery supplement is
 `artifacts/benchmarks/checkpoints/20270101T120323Z/tmp-recovery/`.

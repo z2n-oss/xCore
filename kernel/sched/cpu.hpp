@@ -16,6 +16,7 @@ namespace kernel::sched {
 // until it withdraws any change and gives up the assignment.
 struct alignas(64) Cpu {
     Thread *current{};
+    // Private to this CPU. Peers use the address space's residency set.
     vm::Residency *active{};
     LocalCount switches{}, ticks{}, preemptions{};
     LocalCount local_wakes{}, remote_wakes{}, polls{}, hits{}, root_reuses{};
@@ -45,7 +46,6 @@ struct alignas(64) Cpu {
 
     CpuId id() const { return index_; }
 
-    static unsigned active_count();
     static void sample(abi::Statistics &out);
 
     [[nodiscard]] static Result<abi::CpuStatistics> sample_one(u64 index) {

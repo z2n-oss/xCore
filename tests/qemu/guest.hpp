@@ -55,6 +55,18 @@ inline uint64_t field(std::string_view text, std::string_view name) {
     return number;
 }
 
+inline uint64_t logged_hex(std::string_view log, std::string_view marker) {
+    const auto offset = log.find(marker);
+    require(offset != log.npos, "missing kernel log entry " + std::string(marker));
+    log.remove_prefix(offset + marker.size());
+    const auto line = log.substr(0, log.find('\n'));
+    uint64_t value{};
+    const auto *end = line.data() + line.size();
+    const auto [next, error] = std::from_chars(line.data(), end, value, 16);
+    require(error == std::errc{} && next == end, "invalid log entry " + std::string(marker));
+    return value;
+}
+
 struct Config {
     std::string mode, cpus, accelerator;
     fs::path dir, firmware_config;

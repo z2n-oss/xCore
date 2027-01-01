@@ -1,6 +1,7 @@
 #include "tables.hpp"
 #include "arch/x86_64/platform.hpp"
 #include "log.hpp"
+#include "diag/contention.hpp"
 #include <xc/memory.hpp>
 
 namespace kernel::vm {
@@ -271,19 +272,10 @@ PageTable::Sharing::~Sharing() {
 }
 
 bool PageTable::Sharing::copy(u64 base, u64 end, PageTable &child, u64 destination) {
-    // Count actual overlapping page-table walks, after synchronization.
-    // A same-space share is a snapshot. A different destination is a fork.
-    const bool snapshot =
-        &source_ == &child &&
-        __atomic_load_n(&counters.snapshot_peak, __ATOMIC_RELAXED) < arch::cpu_count();
-    if (snapshot) {
-        const auto active = __atomic_add_fetch(&counters.active_snapshots, 1, __ATOMIC_RELAXED);
-        __atomic_fetch_max(&counters.snapshot_peak, active, __ATOMIC_RELAXED);
-    }
-    ScopeExit done{[&] {
-        if (snapshot)
-            __atomic_fetch_sub(&counters.active_snapshots, 1, __ATOMIC_RELAXED);
-    }};
+#ifdef XCORE_LOCK_PROFILE
+    // Observe the walk after taking the VM lock. Fork copies to another root.
+    contention::SnapshotProbe probe(&source_ == &child);
+#endif
     // Consecutive source leaves often populate the same target table.
     // Keep its path until crossing a 2 MiB boundary, even across holes.
     u64 destination_base{};

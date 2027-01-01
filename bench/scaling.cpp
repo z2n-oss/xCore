@@ -88,7 +88,7 @@ int main(int argc, char **argv) try {
         {"aliases", "aliases", "ALIASES", alias_fields.c_str()},
         {"sweep", "vmparallel sweep", "SWEEP", sweep_fields.c_str()},
         {"reclaim", "parallel reclaim", "RECLAIM", reclaim_fields.c_str()},
-        {"parallel", "parallel", "PARALLEL", "snapshots,writes,echoes,kernel_peak"},
+        {"parallel", "parallel", "PARALLEL", "snapshots,writes,echoes"},
         {"streams", "streams", "STREAMS", "echo,tmpfs"},
         {"tables", "vmtest tables", "TABLES", "dense_add,dense_drop,sparse_add,sparse_drop,share"},
         {"contend", "contend", "CONTEND",
@@ -266,11 +266,7 @@ int main(int argc, char **argv) try {
         const auto echoes = field(text, "echoes=");
         require(snapshots == cpus * 16 && writes == cpus * 4096 && echoes == cpus * 16,
                 "workload mismatch");
-        std::cout << snapshots << ',' << writes << ',' << echoes << ',';
-        // Permit comparisons with images from before kernel overlap counters.
-        if (text.contains(" kernel_parallel_peak="))
-            std::cout << field(text, " kernel_parallel_peak=");
-        std::cout << '\n';
+        emit(std::array{snapshots, writes, echoes});
     }
     const auto after = guest.command("stats");
     for (const auto *name :

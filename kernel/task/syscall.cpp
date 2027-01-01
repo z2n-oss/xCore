@@ -211,9 +211,6 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
         auto snapshot = collect_stats();
         state.reset();
         read_cpu_stats(snapshot);
-        snapshot.parallel_peak = peak_users();
-        snapshot.kernel_parallel_peak =
-            __atomic_load_n(&vm::counters.snapshot_peak, __ATOMIC_RELAXED);
         snapshot.free_pages = vm::free_count();
         snapshot.memory_objects = Region::count();
         return p.space.store(a, snapshot) ? 0 : result(Status::fault);

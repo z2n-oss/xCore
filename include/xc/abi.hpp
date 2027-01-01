@@ -330,7 +330,6 @@ struct Statistics {
     u64 tlb_batches, tlb_targets, tlb_acknowledged, tlb_departures, tlb_ipis, tlb_full;
     u64 tlb_drains, tlb_drain_targets;
     u32 cpus;
-    u32 parallel_peak, kernel_parallel_peak;
     u64 ipc_grants;
 };
 

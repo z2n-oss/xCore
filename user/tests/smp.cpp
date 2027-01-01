@@ -151,6 +151,8 @@ bool run_group(unsigned cpus) {
             success = false;
         }
         const auto &lane = group.lanes[i];
+        if (__atomic_load_n(&lane.progress, __ATOMIC_ACQUIRE) != iterations)
+            success = false;
         for (unsigned j = 0; j < i; ++j)
             if (group.lanes[j].tp == lane.tp || group.lanes[j].ring == lane.ring)
                 success = false;
@@ -202,8 +204,8 @@ bool preemption() {
             ok = false;
     const auto end0 = cpu_statistics(0), end1 = cpu_statistics(1);
     const auto after = statistics();
-    return ok && after.preemptions > before.preemptions && after.parallel_peak >= 2 && end0 &&
-           end1 && end0->timer_irqs > start0->timer_irqs && end1->timer_irqs > start1->timer_irqs;
+    return ok && after.preemptions > before.preemptions && end0 && end1 &&
+           end0->timer_irqs > start0->timer_irqs && end1->timer_irqs > start1->timer_irqs;
 }
 } // namespace
 

@@ -48,6 +48,17 @@ static_assert(sizeof(Drain) == 7 * sizeof(u64) && sizeof(DrainHeader) == 16);
 #ifdef XCORE_LOCK_PROFILE
 inline constexpr bool profiling = true;
 
+// Lives only in the diagnostic kernel. Each copy holds its own VM lock.
+class SnapshotProbe {
+    bool snapshot_;
+
+  public:
+    explicit SnapshotProbe(bool snapshot);
+    SnapshotProbe(const SnapshotProbe &) = delete;
+    SnapshotProbe &operator=(const SnapshotProbe &) = delete;
+    ~SnapshotProbe();
+};
+
 class Probe {
     Group group_;
     u64 start_{};

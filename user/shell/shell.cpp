@@ -351,11 +351,7 @@ class Shell {
             .append(" cow_copies=")
             .decimal(s.cow_copies)
             .append(" forks=")
-            .decimal(s.forks)
-            .append(" parallel_peak=")
-            .decimal(s.parallel_peak)
-            .append(" kernel_parallel_peak=")
-            .decimal(s.kernel_parallel_peak);
+            .decimal(s.forks);
         line(text.c_str());
         text.clear();
         text.append("tlb_batches=")

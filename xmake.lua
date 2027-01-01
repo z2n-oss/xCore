@@ -395,6 +395,10 @@ target_end()
 for _, name in ipairs({"profile", "locks"}) do
     host_tool(name, "bench/" .. name .. ".cpp")
         add_deps(name .. "-kernel", "mkimage", "uefi", "archive", {inherit = false})
+        if name == "locks" then
+            add_tests("overlap", {runargs = {"overlap", "4"}})
+            before_test("tools.run")
+        end
         on_run("tools.run")
     target_end()
 end

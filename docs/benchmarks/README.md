@@ -237,8 +237,10 @@ One worker per CPU takes 16 snapshots of 256 resident pages. In each round
 it sends a request, writes to one view, checks both views and collects the
 reply. The parent measures the synchronized workload in guest TSC ticks.
 The runner warms the guest, collects nine samples and checks resource
-counts. The peak counts overlapping kernel page-table walks after revocation.
-It is a high-water mark over the boot.
+counts. Historical `kernel_peak` samples count the most overlapping kernel
+page-table walks after revocation during one boot. Current releases omit
+the probe. Run `XCORE_ACCEL=kvm xmake test locks/overlap` to check it in
+a separate diagnostic guest. Keep those instrumented timings separate.
 
 | Kernel | 2 workers | 4 workers | 8 workers |
 | --- | ---: | ---: | ---: |
