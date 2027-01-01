@@ -26,32 +26,39 @@ constinit index::Inbox<Lifecycle> pending;
 constinit index::LocalQueue<Lifecycle> lifecycle;
 [[clang::no_destroy]] constinit vm::OwnedFrame clock_page;
 
-bool publish(Process &process, Initial &start, vm::Space *source = nullptr, u64 context = 0) {
+// Prepare the private startup page. Binding and publication happen later.
+Status prepare_startup(Process &process, Initial &start, vm::Space *source = nullptr,
+                       u64 context = 0) {
     start.pid = process.id;
     start.fsgsbase = arch::fsgsbase;
     auto &space = process.space;
     if (!start.clock_address) {
         auto address = space.expose({clock_page.get(), page_size});
         if (!address)
-            return false;
+            return address.error();
         start.clock_address = *address;
     }
     // The fork path inherits the mapping at its original virtual address.
     if (space.physical(start.clock_address) != clock_page.get())
-        return false;
+        return Status::no_memory;
     if (!process.startup)
         process.startup = space.find(page_size);
-    auto base = process.startup;
-    if (!base || space.insert({base, base + page_size, Access::read, Access::read,
-                               vm::Use::startup}) != Status::ok)
-        return false;
-    auto pa = space.physical(base);
+    const auto base = process.startup;
+    if (!base)
+        return Status::no_memory;
+    if (auto rc =
+            space.insert({base, base + page_size, Access::read, Access::read, vm::Use::startup});
+        rc != Status::ok)
+        return rc;
+    const auto pa = space.physical(base);
     if (!pa)
-        return false;
+        return Status::no_memory;
     auto *page = vm::direct(pa);
     memcpy(page, &start, sizeof(start));
-    return !start.context_bytes ||
-           (source && source->copy_from(page + sizeof(start), context, start.context_bytes));
+    if (start.context_bytes &&
+        (!source || !source->copy_from(page + sizeof(start), context, start.context_bytes)))
+        return Status::fault;
+    return Status::ok;
 }
 
 void recycle(Process &p) {
@@ -161,8 +168,13 @@ Result<NewThread> build_thread(Process &p, u64 entry, u64 arg, TaskGuard &state,
     // A null directory owner hides this thread. Other threads can still
     // stop this process while we construct the stack and queue pair.
     const auto status = state.unlocked(Owner{p}, [&] {
-        if (!p.space.physical(entry, Access::execute))
-            return Status::invalid;
+        if (!p.space.physical(entry, Access::execute)) {
+            // Diagnose only failed resolutions. A valid executable area
+            // can still lack a frame or page-table storage under pressure.
+            const auto *area = p.space.lookup(entry);
+            return area && allows(area->access, Access::execute) ? Status::no_memory
+                                                                 : Status::invalid;
+        }
         return thread->install(entry, arg, storage) ? Status::ok : Status::no_memory;
     });
     if (status != Status::ok)
@@ -292,7 +304,7 @@ void bootstrap(const boot::Info &info) {
     initial.view = *payload;
     initial.view_bytes = info.payload.size;
     initial.authority = *authority;
-    if (!publish(p, initial))
+    if (prepare_startup(p, initial) != Status::ok)
         panic("root startup record");
     auto thread = build_thread(p, *entry, p.startup, state);
     if (!thread)
@@ -348,8 +360,7 @@ Result<u64> launch(Process &creator, Handle authority, const Launch &spec, TaskG
         auto status = construct(creator, p.space, spec, initial);
         if (status != Status::ok)
             return status;
-        return publish(p, initial, &creator.space, spec.context.address) ? Status::ok
-                                                                         : Status::fault;
+        return prepare_startup(p, initial, &creator.space, spec.context.address);
     });
     if (rc != Status::ok)
         return std::unexpected(rc);
@@ -472,7 +483,8 @@ Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
             return false;
         trace::record(trace::Op::open, child.space.root(), child.label);
         return parent.space.clone_into(child.space) &&
-               publish(child, start, &parent.space, parent.startup + sizeof(Initial)) &&
+               prepare_startup(child, start, &parent.space, parent.startup + sizeof(Initial)) ==
+                   Status::ok &&
                t->install_rings(caller.queue_base);
     });
     if (!cloned)

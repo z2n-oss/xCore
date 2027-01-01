@@ -137,7 +137,8 @@ class PageTable {
         Sharing &operator=(const Sharing &) = delete;
         ~Sharing();
 
-        [[nodiscard]] bool copy(u64 base, u64 end, PageTable &child, u64 destination);
+        [[nodiscard]] bool copy(u64 base, u64 end, PageTable &child, u64 destination,
+                                Access access);
     };
 };
 } // namespace kernel::vm

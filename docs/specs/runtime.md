@@ -260,6 +260,9 @@ the initialized bytes directly into private frames. A shared mapping
 requires transfer rights and sufficient object access. A private
 snapshot can only attenuate the source's current permissions. The
 destination's maximum access is the requested access in both cases.
+A resident snapshot leaf uses the same access as a first fault into
+the destination. Even a private page the parent can read may be
+inaccessible in the child.
 
 After placement, writes can patch writable private words. They cannot
 modify a shared object. A seal permanently lowers maximum permissions.
@@ -268,7 +271,9 @@ view. The kernel chooses addresses for that view, the clock, entry page,
 guarded stack and event rings. Binding and publication follow successful
 entry validation and preparation of the first thread. Failure leaves
 no new PID, handle, mapping or port binding. COW may leave a source PTE
-read-only until its next private write.
+read-only until its next private write. A non-executable entry returns
+`invalid`. Failure to allocate the initial records or materialize an
+executable entry returns `no_memory`. An unreadable context returns `fault`.
 
 The [ELF builder](../../include/xc/elf/prepare.hpp) takes a byte view and
 an interpreter resolver. It computes load biases, emits segments and

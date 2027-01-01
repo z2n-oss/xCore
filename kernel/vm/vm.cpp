@@ -252,7 +252,7 @@ bool Space::clone_into(Space &child) {
         if (child.insert(*area) != Status::ok)
             return false;
         if (!area->object && !area->borrowed() &&
-            !sharing.copy(area->begin, area->end, child.pages_, area->begin))
+            !sharing.copy(area->begin, area->end, child.pages_, area->begin, area->access))
             return false;
     }
     return true;
@@ -286,9 +286,10 @@ Result<u64> Space::snapshot_into(Space &target, u64 base, u64 length, u64 dest, 
         const auto *source = lookup(cursor);
         const auto limit = min(source->end, end);
         const auto start = pending.cursor();
-        if (!pending.append(limit - cursor, external ? access : source->access,
-                            external ? access : source->maximum, Use::anonymous) ||
-            !sharing.copy(cursor, limit, target.pages_, start))
+        const auto granted = external ? access : source->access;
+        if (!pending.append(limit - cursor, granted, external ? access : source->maximum,
+                            Use::anonymous) ||
+            !sharing.copy(cursor, limit, target.pages_, start, granted))
             return std::unexpected(Status::no_memory);
         cursor = limit;
     }

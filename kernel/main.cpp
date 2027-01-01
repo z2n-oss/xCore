@@ -2,7 +2,6 @@
 #include "vm/vm.hpp"
 #include "arch/x86_64/platform.hpp"
 #include <xc/boot/protocol.hpp>
-#include <xc/boot/archive.hpp>
 #include "log.hpp"
 #include "arch/x86_64/instructions.hpp"
 

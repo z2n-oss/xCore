@@ -19,11 +19,14 @@ constexpr u64 present = 1, writable = 2, user = 4, private_page = 512;
 constexpr u64 accessed = 1u << 5, dirty = 1u << 6;
 constexpr u64 nx = 1ull << 63, address_bits = 0x000ffffffffff000ull;
 
+constexpr u64 attributes(Access access, bool owned, bool write) {
+    return user | (owned ? private_page : 0) | (access != Access::none ? present | accessed : 0) |
+           (write ? writable | dirty : 0) | (allows(access, Access::execute) ? 0 : nx);
+}
+
 u64 leaf(u64 pa, Access access, bool owned) {
     const auto write = allows(access, Access::write) && (!owned || unique(pa));
-    return pa | user | (owned ? private_page : 0) |
-           (access != Access::none ? present | accessed : 0) | (write ? writable | dirty : 0) |
-           (allows(access, Access::execute) ? 0 : nx);
+    return pa | attributes(access, owned, write);
 }
 
 void free_tree(u64 pa, unsigned level, FrameBatch &frames) {
@@ -266,11 +269,14 @@ PageTable::Sharing::~Sharing() {
         source_.residents.invalidate(first_, (limit_ - first_) / page_size);
 }
 
-bool PageTable::Sharing::copy(u64 base, u64 end, PageTable &child, u64 destination) {
+bool PageTable::Sharing::copy(u64 base, u64 end, PageTable &child, u64 destination, Access access) {
 #ifdef XCORE_LOCK_PROFILE
     // Observe the walk after taking the VM lock. Fork copies to another root.
     contention::SnapshotProbe probe(&source_ == &child);
 #endif
+    // The destination can have fewer permissions than the source.
+    // All shared leaves begin write-protected, including writable VMAs.
+    const auto flags = attributes(access, true, false);
     // Consecutive source leaves often populate the same target table.
     // Keep its path until crossing a 2 MiB boundary, even across holes.
     u64 destination_base{};
@@ -299,7 +305,7 @@ bool PageTable::Sharing::copy(u64 base, u64 end, PageTable &child, u64 destinati
             first_ = min(first_, va);
             limit_ = max(limit_, va + page_size);
         }
-        *target = entry;
+        *target = pa | flags;
         path.added();
         return true;
     });

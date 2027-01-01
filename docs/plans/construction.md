@@ -130,3 +130,15 @@ The final `xmake lint` pass checked 182 translation units. The
 supervisor query trace returns its known index after validating the
 lookup, avoiding a redundant dereference. All 50 seeded checksums
 still match the recorded `tuned` trace.
+
+### First-release construction review
+
+Generate resident COW leaves from the destination VMA's permissions.
+Permissions on an existing frame must match what a demand fault would
+install. An alternate root now adds a sparse full-address-space
+reservation, checks `no_memory` for startup allocation and verifies
+faults at both addresses of an inaccessible two-page snapshot. The
+first page is resident and the second untouched. Reuse the same port
+after failure. KVM construction, volume and SMP passed. Host ownership
+also passed ASan, UBSan, leak checks and TSan. No kernel source imports
+the archive directory.

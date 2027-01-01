@@ -219,6 +219,8 @@
 
 ### Fixed
 
+- Snapshots of resident pages now honor reduced access at construction. Exhausted startup storage and invalid program entries report distinct errors.
+
 - The population test checks exact page return after the supervisor has consumed pending exit records. A parent can finish waiting while some of those records still own pages.
 
 - Affinity queries return the status and CPU mask separately. A full 64-bit word can no longer be confused with a stale thread error.

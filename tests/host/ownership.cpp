@@ -701,8 +701,8 @@ void partial_downgrade() {
     const auto before = batches;
     {
         PageTable::Sharing sharing(parent);
-        require(!sharing.copy(base, base + 2 * page_size, child, target) && !pending &&
-                    refs(first) == 2 && refs(second) == 1,
+        require(!sharing.copy(base, base + 2 * page_size, child, target, Access::read_write) &&
+                    !pending && refs(first) == 2 && refs(second) == 1,
                 "partial share failed at the wrong point");
     }
     require(!pending && batches == before + 1 && published_base == base && published_count == 1,
@@ -710,7 +710,7 @@ void partial_downgrade() {
     budget = -1;
     {
         PageTable::Sharing sharing(parent);
-        require(sharing.copy(base, base + page_size, child, target - page_size),
+        require(sharing.copy(base, base + page_size, child, target - page_size, Access::read),
                 "share an already read-only leaf");
     }
     require(batches == before + 1 && !pending, "repeated COW issued another batch");
@@ -776,11 +776,15 @@ void table_occupancy() {
     }
     {
         PageTable::Sharing sharing(tree);
-        require(sharing.copy(base, base + length, tree, target) &&
+        require(sharing.copy(base, base + length, tree, target, Access::none) &&
                     refs(frame.get()) == 1 + 2 * mapped,
                 "COW across non-aligned table boundaries");
     }
     change(base, base + length, Access::none, true);
+    for (unsigned i = 0; i < count; ++i)
+        require(tree.acquire(target + i * page_size, false, false) ==
+                    std::unexpected(Status::missing),
+                "resident snapshot ignored access downgrade");
     change(target, target + length, Access::read, false);
     for (unsigned i = 0; i < count; ++i) {
         const auto expected = i % 7 == 3 ? 0 : frame.get();

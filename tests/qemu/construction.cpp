@@ -12,6 +12,7 @@ constexpr u64 shared_address = 1ull << 40;
 constexpr u64 snapshot = shared_address + page_size;
 constexpr u64 initialized = snapshot + page_size;
 constexpr u64 fresh = initialized + 2 * page_size;
+constexpr u64 hidden = fresh + page_size;
 
 int child() {
     if (detail::invoke(Call::start, 0, 0) != i64(Status::denied))
@@ -28,8 +29,14 @@ int child() {
             fork_process() != std::unexpected(Status::denied))
             return 4;
     }
+    const auto value_at_start = *reinterpret_cast<const u64 *>(fresh);
+    if (value_at_start == hidden || value_at_start == hidden + page_size) {
+        // Both a resident frame and an untouched page must fault on read.
+        (void)*reinterpret_cast<volatile const u8 *>(value_at_start);
+        return 5;
+    }
     auto &value = *reinterpret_cast<volatile u64 *>(snapshot);
-    if (value != 11 || *reinterpret_cast<u64 *>(fresh) != 23 ||
+    if (value != 11 || value_at_start != 23 ||
         protect_range(fresh, page_size, Access::read_write) != Status::denied ||
         protect_range(shared_address, page_size, Access::read_write) != Status::denied)
         return 2;
@@ -51,7 +58,7 @@ Result<u64> submit(const Launch &request) {
 Result<u64> exercise(Launch spec) {
     auto port = create_port();
     auto memory = create_memory(1);
-    auto source = Mapping::allocate(1);
+    auto source = Mapping::allocate(2);
     if (!port || !memory || !source)
         return std::unexpected(Status::no_memory);
     auto shared = Mapping::map(memory->get(), true);
@@ -61,7 +68,7 @@ Result<u64> exercise(Launch spec) {
     *source->data<u64>() = 11;
     spec.listen = port->get();
     spec.grants[0] = {memory->get(), Rights::read, 0};
-    Placement ranges[12];
+    Placement ranges[13];
     auto n = spec.placements.count;
     memcpy(ranges, reinterpret_cast<const void *>(spec.placements.address), n * sizeof(Placement));
     const u64 bytes = 0x1122334455667788;
@@ -71,6 +78,7 @@ Result<u64> exercise(Launch spec) {
                    Source::bytes, detail::address(&bytes), page_size - 3,
                    sizeof(bytes)};
     ranges[n++] = {fresh, page_size, Access::read_write, Source::zero};
+    ranges[n++] = {hidden, 2 * page_size, Access::none, Source::snapshot, source->address()};
     spec.placements = Input<Placement>::from(ranges, n);
     Write patch{shared_address, 0};
     spec.writes = Input<Write>::from(&patch, 1);
@@ -95,15 +103,26 @@ Result<u64> exercise(Launch spec) {
     spec.delegate = Rights::power | Rights::hardware;
     if (submit(spec) != std::unexpected(Status::denied))
         return std::unexpected(Status::conflict);
+    // A sparse reservation can consume the whole user range without
+    // allocating its leaves. The clock and startup page still need a gap.
+    const Placement full{page_size, (1ull << 47) - page_size, Access::read_execute, Source::zero};
+    Launch crowded{.listen = spec.listen,
+                   .entry = page_size,
+                   .stack_size = page_size,
+                   .placements = Input<Placement>::from(&full, 1)};
+    if (submit(crowded) != std::unexpected(Status::no_memory))
+        return std::unexpected(Status::conflict);
     auto after = statistics();
     if (before.processes != after.processes || before.threads != after.threads ||
         before.handles != after.handles || before.memory_objects != after.memory_objects)
         return std::unexpected(Status::limit);
 
-    // All failed starts used the same endpoint and the same source pages.
+    // All failed starts used the same endpoint. Reuse it for every successful launch.
     EventLoop loop;
-    for (unsigned i = 0; i < 2; ++i) {
-        spec.delegate = i == 0 ? Rights::none : Rights::launch | Rights::manage;
+    for (unsigned i = 0; i < 4; ++i) {
+        if (i >= 2)
+            patch.value = hidden + (i - 2) * page_size;
+        spec.delegate = i == 1 ? Rights::launch | Rights::manage : Rights::none;
         spec.label = (1ull << 50) + i;
         const auto pid = submit(spec);
         if (!pid)
@@ -114,7 +133,12 @@ Result<u64> exercise(Launch spec) {
             loop.wait(event, 2000) != Status::ok || event.source != *pid ||
             event.kind != Kind::exited)
             return std::unexpected(Status::conflict);
-        if (event.status != Status::ok || event.message.args[0] || *source->data<u64>() != 11)
+        if (i >= 2) {
+            if (event.status != Status::fault || event.message.op != 14 ||
+                event.message.args[2] != patch.value)
+                return std::unexpected(Status::fault);
+        } else if (event.status != Status::ok || event.message.args[0] ||
+                   *source->data<u64>() != 11)
             return std::unexpected(Status::fault);
     }
     return 0;
