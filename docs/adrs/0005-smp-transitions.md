@@ -111,6 +111,11 @@ and direct local replacement leave the count unchanged. For placement
 only, estimate another CPU's load by adding its published count and
 pending posts in a widened sum. A concurrent admission
 may be counted twice or missed. No lifetime decision uses this hint.
+Check for a singleton across all affinity words. After the local event
+peer check, stop at the first zero pressure or take the lowest observed
+pressure. Timer donation checks parking separately. Only publication,
+the local park handshake and the wake set can discharge a wake obligation.
+See the [placement comparison](../benchmarks/coordination/placement/README.md#choosing-among-many-cpus).
 
 A running thread can change its own affinity word under a local
 process pin. The pin excludes foreign mask changes and stop. If a

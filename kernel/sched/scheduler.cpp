@@ -23,8 +23,7 @@ unsigned choose(const Thread &thread, Cpu &local) {
     if (thread.phase == Phase::event && eligible.contains(local.id()) &&
         Cpu::load_hint(local.id()) <= 1)
         return local.id();
-    if (const auto idle = idle_target(eligible); idle != Affinity::none)
-        return idle;
+    // Pressure already includes pending posts. A zero is sufficient.
     auto best = Affinity::none;
     u64 load = ~u64{};
     eligible.first_if([&](unsigned cpu) {

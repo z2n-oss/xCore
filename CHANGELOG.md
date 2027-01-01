@@ -95,6 +95,8 @@
 
 ### Changed
 
+- [CPU placement](docs/benchmarks/coordination/placement/README.md#choosing-among-many-cpus) recognizes a single CPU in any affinity word and checks load once per candidate. Concurrent mask changes now have a KVM regression test.
+
 - A thread can move itself between CPUs without taking the process writer. [Placement measurements](docs/benchmarks/coordination/placement/README.md) separate handoff, polling and cache-line costs.
 - A newly runnable local peer gets a FIFO turn on syscall return. Local rotation and a blocking handoff share a direct address-space switch. Dense directory pages hold 63 stable process gates in the ordinary kernel, reducing memory retained after a high population.
 - A queued process writer now stops late claim attempts before they can delay its progress. An invalid lifetime measurement reports which CPU missed the overlap window and whether it started late.

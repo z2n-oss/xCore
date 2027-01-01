@@ -52,10 +52,13 @@ void full_domain() {
     static_assert(!Affinity::valid(65, 1ull << 32, 1));
     static_assert(!Affinity::valid(65, 1, 2));
 
-    for (const auto cpus : {1u, 64u, 65u, 256u, 257u, 512u, 513u, 65535u, cpu_id_count}) {
+    for (const auto cpus : {1u, 64u, 65u, 256u, 257u, 384u, 512u, 513u, 65535u, cpu_id_count}) {
         Affinity a, b;
         require(a.prepare(cpus) && b.prepare(cpus), "affinity storage");
+        require(a.only() == Affinity::none, "empty affinity selected a CPU");
         a.allow_all(cpus);
+        require(a.only() == (cpus == 1 ? 0 : Affinity::none),
+                "multi-bit affinity treated as singleton");
         unsigned checked = 0;
         require(a.first_if([&](unsigned cpu) {
             require(cpu == checked++ && a.contains(cpu), "affinity scan");
@@ -68,6 +71,18 @@ void full_domain() {
         b.inherit(a);
         a.select(0, 1);
         require(b.first() == high && b.contains(high) && a.first() == 0, "mask alias");
+        require(b.only() == high && a.only() == 0, "lost a singleton outside the first word");
+        if (cpus > 64) {
+            Affinity wide;
+            const auto status = wide.stage(cpus, Affinity::count(cpus), [&](unsigned i, u64 &word) {
+                word = a.word(i) | b.word(i);
+                return true;
+            });
+            require(status == Status::ok && wide.only() == Affinity::none,
+                    "a later nonempty word must disqualify the first bit");
+            wide.inherit(b);
+            require(wide.only() == high, "replacing a wide mask retained an old bit");
+        }
     }
 
     for (unsigned available = 0; available < 3; ++available) {

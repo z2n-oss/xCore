@@ -1,0 +1,17 @@
+workload,cpus,lookups,stale,misses,updates
+contend,4,26,9,1,7887
+contend,8,26,12,1,18663
+cross,4,102,28,31,303
+cross,8,171,78,10,851
+place_full,4,10267,181,10223,295
+place_full,8,20506,673,20177,1077
+place_narrow,4,10268,43,10226,293
+place_narrow,8,20506,172,20454,517
+place_over,4,20511,39,20454,277
+place_over,8,40991,1776,40848,793
+place_part,4,5148,156,4891,579
+place_part,8,10266,5564,7372,4757
+place_single,4,2586,105,92,5047
+place_single,8,2586,11,1,5257
+streams,4,56,5,1,203
+streams,8,56,7,1,221

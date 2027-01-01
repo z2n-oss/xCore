@@ -2,9 +2,10 @@
 
 ## Order and decision rule
 
-Finish the [C3 comparison](concurrency.md#review-and-acceptance) first.
-Keep its guest, driver, source, rejected candidates and per-client tails.
-The next two checkpoints precede C4. A change to a different subsystem
+The [C3 comparison](../benchmarks/coordination/ownership/README.md) and
+[placement study](../benchmarks/coordination/placement/README.md) are complete.
+Keep their guests, drivers, source, rejected candidates and per-client tails.
+Finish the address wait comparison before C4. A change to a different subsystem
 must have its own control. Keep polling, timer frequency, IPC admission
 and the VM policy fixed while comparing indexes.
 
@@ -23,12 +24,12 @@ and the VM policy fixed while comparing indexes.
 
 ### Placement
 
-[Current selection](../../kernel/sched/scheduler.cpp) checks a singleton
-and a locally eligible event peer. It can then inspect parking flags and
-scan load hints again over the same eligible CPUs. The timer can also
-look for an idle target. [Affinity](../../kernel/task/affinity.hpp) only
-recognizes a singleton in a one-word set. This misses a narrow binding
-on a larger machine. It does not violate affinity.
+At `fced1da` ordinary placement could read the same CPU's parking flag
+and pressure in two passes. [Selection](../../kernel/sched/scheduler.cpp)
+now checks the entire affinity for a singleton and tries a locally
+eligible event peer. Remaining calls take a single pressure pass. Only
+timer donation looks for a parked peer. [Measurements](../benchmarks/coordination/placement/README.md#choosing-among-many-cpus)
+include the advisory mask, owner transition costs and high-ID tests.
 
 - [x] In a [separate diagnostic kernel](../benchmarks/coordination/placement/README.md) count calls by reason, mask words
   and eligible CPUs examined, remote parking and pressure reads, early
@@ -37,16 +38,16 @@ on a larger machine. It does not violate affinity.
   of remote reads against local reads on a pinned host. Separate actual
   counters from estimates of cache traffic. Only report inter-node
   measurements on a host with independent NUMA nodes.
-- [ ] Check an exact singleton anywhere in the mask, including the
+- [x] Check an exact singleton anywhere in the mask, including the
   highest bit, padding, a second bit in a later word, inheritance and
   replacement. Prefer existing integer bit primitives when the installed
   freestanding library cannot supply `std::countr_zero`. Skip zero words.
-- [ ] Compare the existing two scans with a single scan and early exit.
+- [x] Compare the existing two scans with a single scan and early exit.
   Measure whether searching for a global minimum improves completion,
   balance or migrations enough to justify the reads. The assignment
   still needs a valid target under process ownership. A sampled load
   is only a hint.
-- [ ] Isolate a compact idle hint. Intersect `affinity[word] & idle[word]`
+- [x] Isolate a compact idle hint. Intersect `affinity[word] & idle[word]`
   before choosing a set bit. Keep the local parking flag, ordered post,
   final drain and wake obligation authoritative. A stale or missed hint
   can cost a placement opportunity. It must never suppress a required
@@ -54,7 +55,7 @@ on a larger machine. It does not violate affinity.
   Have the owner update only on actual transitions. Measure extra RMWs,
   cache-line sharing, true contention, stale choices and cross-node
   traffic where observable. No write on every remote post.
-- [ ] Test idle, partly loaded, saturated and mixed runs, including
+- [x] Test idle, partly loaded, saturated and mixed runs, including
   sparse, dense and single-CPU affinity, high CPU IDs, different levels
   of sharing and simultaneous control changes. Preserve the [compact
   parking regression](../benchmarks/coordination/README.md#idle-notifications-and-cpu-ownership).

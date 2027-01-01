@@ -89,10 +89,17 @@ class Affinity {
     }
 
     unsigned only() const {
-        const auto low = word(0);
-        if (low && !(low & (low - 1)) && words_.size() == 1)
-            return __builtin_ctzll(low);
-        return none;
+        unsigned single = none;
+        const auto n = words_.size();
+        for (unsigned i = 0; i < n; ++i) {
+            const auto bits = word(i);
+            if (!bits)
+                continue;
+            if (single != none || (bits & (bits - 1)))
+                return none;
+            single = i * 64 + __builtin_ctzll(bits);
+        }
+        return single;
     }
 
     unsigned first() const {

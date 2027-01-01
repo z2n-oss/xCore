@@ -30,7 +30,18 @@ bool await(u32 &event) {
 struct Peer {
     const benchmark::Affinity &inherited;
     u32 low, high;
-    u32 destination{}, entered{}, resume{};
+    u32 destination{}, entered{}, resume{}, racing{}, complete{};
+
+    // Both writers may win. The final assignment and both views of the
+    // mask must agree once the peer has processed its pending changes.
+    bool alternate(u64 tid = 0) const {
+        for (unsigned i = 0; i < 64; ++i) {
+            const auto target = bool(i % 2) == bool(tid) ? high : low;
+            if (pin_cpu(target, tid) != Status::ok)
+                return false;
+        }
+        return true;
+    }
 
     static i32 run(void *arg) {
         auto &peer = *static_cast<Peer *>(arg);
@@ -41,7 +52,13 @@ struct Peer {
         if (!post(peer.entered) || !await(peer.resume))
             return 1;
         yield();
-        return valid && pinned(peer.destination) ? 0 : 2;
+        if (!valid || !pinned(peer.destination))
+            return 2;
+        if (!post(peer.racing) || !peer.alternate() || !await(peer.complete))
+            return 3;
+        yield();
+        const auto actual = detail::invoke(abi::Call::core);
+        return (actual == peer.low || actual == peer.high) && pinned(u32(actual)) ? 0 : 4;
     }
 };
 
@@ -58,7 +75,9 @@ bool migrate(Peer &peer, const u64 *words, u32 count, u64 stale) {
     valid = valid && affinity(stale) == std::unexpected(Status::invalid) &&
             pin_cpu(peer.destination, tid) == Status::ok &&
             pin_cpu(peer.low, stale) == Status::invalid;
-    if (!post(peer.resume))
+    if (!post(peer.resume) || !valid || !await(peer.racing) || !peer.alternate(tid))
+        valid = false;
+    if (!post(peer.complete))
         valid = false;
     const auto status = worker.join();
     return valid && status && !*status && affinity(tid) == std::unexpected(Status::invalid) &&

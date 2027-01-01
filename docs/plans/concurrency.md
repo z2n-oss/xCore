@@ -297,9 +297,8 @@ handoffs, CPU subsets and an independent distribution of target CPUs.
 ### Placement and wait indexes after C3
 
 Follow the [placement and address wait plan](placement-and-waits.md)
-before extending endpoint ownership. First measure actual placement
-traffic and resolve singleton masks. Compare owner-maintained idle hints
-separately from the parking protocol. Then separate address lookup
+before extending endpoint ownership. The [placement comparison](../benchmarks/coordination/placement/README.md#choosing-among-many-cpus)
+keeps the per-CPU park handshake and one pressure scan. Separate address lookup
 from waiter ownership, cancellation and queueing. Keep the C3 wake
 costs and the original fixed buckets as controls.
 
@@ -374,6 +373,12 @@ costs and the original fixed buckets as controls.
   run relevant lint, sanitizer and KVM checks and record residual trade-offs.
 
 ## Verification for coding agents
+
+- Placement. [One load pass](../benchmarks/coordination/placement/README.md#choosing-among-many-cpus)
+  follows the multi-word singleton and event checks. Retain the idle
+  handshake and wake sets. The host shootdown contracts and KVM SMP,
+  nine- and 65-CPU concurrent rebind checks passed. Lint checked 170
+  entries. Preserve the eight-CPU grant cost. Next compare wait indexes.
 
 - C3 migration. [Local ownership and polling](../benchmarks/coordination/placement/README.md)
   removed per-move writer contention. The 180 ordinary and diagnostic
