@@ -207,6 +207,38 @@ over the selected TCB in C7 and C8.
    mappings, handles or resident CPUs and compare against the C2 build
    before changing the CRT in T3 and T4.
 
+#### Writer retirement criteria
+
+The [kernel review](../kernel-review.md) identifies two different costs
+in the current kernel. A ticket serializes writers globally. Closing
+a gate then scans CPU rows and waits only for affected participants.
+A replacement must let independent writers progress even when one
+participant or writer is delayed.
+
+- Start with observations. Keep ordinary statistics off the all-owner
+  path. Define per-field sampling guarantees. Preserve exact cross-CPU
+  balances at a quiescent diagnostic checkpoint. Unsynchronized loads
+  of the current plain counters would race. Sampling independent totals
+  can also underflow when acceptance and completion occur on different CPUs.
+- Only the CPU running a thread can hand off its live registers.
+  Compare CPU-owned publication with short per-process critical sections
+  for membership and join. Isolate registry growth from ordinary slot reuse.
+  Stop new references, drain existing obligations, release the last CPU
+  assignment and reclaim after the final reference. Preserve generation
+  checks on every new binding.
+- Replace each dependency on the single writer before removing the ticket.
+  This includes control-list links, the closure list, the single blocking
+  waiter assumption in [word buckets](../../kernel/sched/words.hpp), device
+  leases and lifecycle records. Track residual uses through C4 and C6.
+  No cross-owner operation may block while holding a partial set of claims.
+  Keep final shutdown coordination explicit.
+- Delay one owner while unrelated processes create, join, deliver and
+  retire. Check independent progress and bound retry work. Compare
+  cache-line writes, remote atomic operations, scans, IPIs, spin time,
+  memory use and worst-client tails. Measure same-core handoff, cores
+  sharing a cache and more distant cores where available. Derive placement
+  from discovered hardware. Keep test topology out of production policy.
+
 #### Publication and reclamation trials
 
 The [first screen](../benchmarks/coordination/lifetime.md) isolates
@@ -219,7 +251,7 @@ write the header. The assigned CPU pins the owner even across stop.
 Unmap without a task ticket. Only then publish the result, detach
 membership and recycle.
 
-Compare the existing slot bitmap under ordered control with atomic
+Compare ordered slot reservation in the growing registry with atomic
 reservation before publication. A private slot has no published owner
 and a retiring assignment must finish before another CPU can initialize
 its storage. A directory lookup that gains a binding after the first

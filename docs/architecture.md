@@ -125,13 +125,18 @@ involved mailbox once. Both local and ordered delivery use the same
 frozen data and recheck authority before committing. A waiting peer
 receives the completed batch directly. A busy server drains accepted
 requests from its mailbox later.
-A stop, device lease change or persistent conflict takes a writer
-ticket. The writer closes gates for the affected processes and drains
-CPUs working on those processes. Other clients can continue exchanging
-messages. Exact system statistics and final shutdown still need all
-CPUs to leave admission. Each address space has its own VM lock. Faults
-and snapshots in different processes can overlap. Submitting requests
-from an existing thread's rings needs no VM lock.
+
+A stop, device lease change or persistent conflict takes the same
+global writer ticket, even for unrelated processes. The writer closes
+gates for the affected processes, scans every CPU and waits only for
+participating operations on those processes. Other clients can continue
+exchanging messages. Collecting IPC and handle totals and final shutdown
+close all gates. See the [kernel review](kernel-review.md) for the scope
+and cost of these operations.
+
+Each address space has its own VM lock. Faults and snapshots in different
+processes can overlap. Submitting requests from an existing thread's
+rings needs no VM lock.
 
 The process's [handle table](../kernel/cap/handles.hpp) starts with one
 page of banks. A CPU starts in its preferred bank and can use another.

@@ -14,6 +14,7 @@
 - [Boot protocol](specs/boot.md) covers the XCBP record, machine state and image formats.
 - [User services](specs/services.md) covers the manifest, supervisor, lifecycle and job scheduling.
 - [Native runtime](specs/runtime.md) covers address spaces, process creation, ELF, TLS and linking.
+- [Kernel review](kernel-review.md) maps CPU-local paths, remaining global coordination and IPC trade-offs.
 - [Kernel benchmarks](benchmarks/README.md) compare candidate indexes and explain trace replay.
 - [Performance baselines](benchmarks/baselines.md) track the strongest measurements across stages and how to investigate regressions.
 - [Architecture decisions](adrs/README.md) explain the design choices and trade-offs.

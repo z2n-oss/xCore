@@ -4,6 +4,8 @@
 
 ### Added
 
+- A [kernel review](docs/kernel-review.md) documents CPU ownership, global writer contention and remaining IPC trade-offs.
+
 - `supervisor-bench` measures child tracking and service scheduling at several populations. The [results](docs/benchmarks/coordination/capacity/services.md) include early height termination, dependency fan-out and list costs.
 
 - A launch can set separate budgets for threads, direct children, handles and queued messages. Applications can lower their own [task limits](docs/specs/runtime.md#resource-policy) and inspect the inherited policy.

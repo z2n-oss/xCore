@@ -161,9 +161,19 @@ The full history query produced identical bytes before and after the
 removals, including a run that read image and driver bytes directly
 from the local checkpoint.
 
+## Architecture findings
+
+The [review at `f85044d`](../kernel-review.md) separates writer
+serialization from participant drain. It identifies the shared endpoint,
+device delivery and deadline clock as remaining coupling points.
+The [retirement criteria](concurrency.md#writer-retirement-criteria)
+apply after P0.6. No further timing runs or changes to dispatch policy
+were made during this audit.
+
 ## Agent handoff
 
-Local evidence lives under `artifacts/benchmarks/review/20270101/diagnostics/`.
+Local evidence lives under `diagnostics/` in
+`artifacts/benchmarks/checkpoints/20270101T120323Z/review.tar.zst`.
 `analysis/combined.txt` covers 240 isolation boots, including two
 orders for the single-process table check. `analysis/shipping.report`
 covers 144 verified boots. `analysis/pending.csv` compares them with
@@ -173,8 +183,9 @@ boots outside the designated 3/5/7 CPU grid. They are excluded. See
 
 The local recovery supplement is
 `artifacts/benchmarks/checkpoints/20270101T120323Z/tmp-recovery/`.
-The archive and 5,008 source files compared equal. The manifest covers
-1,835 CSVs. A content comparison found no second copy of 15 CSVs, one
+All 5,008 temporary files matched the archive and their hashes before
+removal. The manifest covers 1,835 CSVs. A content comparison found
+no second copy of 15 CSVs, one
 trace and one stats file among working sources, docs, release products
 and unsealed experiment directories. See the local README and
 `matches.tsv` for the search boundaries. The data includes historical
