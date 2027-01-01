@@ -18,6 +18,11 @@ inline constexpr unsigned cpu_id_count = 1u << (sizeof(CpuId) * 8);
 
 inline constexpr usize page_size = 4096;
 
+// A full word and an empty suffix are both valid bitmap boundaries.
+constexpr u64 low_bits(usize count) {
+    return count >= 64 ? ~u64{} : (u64{1} << count) - 1;
+}
+
 constexpr usize align_down(usize n, usize a = page_size) {
     return n & ~(a - 1);
 }

@@ -20,9 +20,9 @@ template <class Cell, class Backend> class Registry {
 
     // A partial last group must exclude every unrepresentable name.
     // Zero in the low word is never a valid identity.
-    static constexpr u64 vacancies(u32 base) { return ~u64{} >> (64 - min(width, ~u32{} - base)); }
+    static constexpr u64 vacancies(u32 base) { return low_bits(min(width, ~u32{} - base)); }
 
-    static_assert(vacancies(~u32{} - 1) == 1);
+    static_assert(vacancies(~u32{} - 1) == 1 && vacancies(~u32{}) == 0);
 
     struct Group {
         u64 vacant{};

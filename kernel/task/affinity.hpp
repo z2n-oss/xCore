@@ -13,7 +13,8 @@ class Affinity {
     Words words_;
 
     static constexpr u64 online(unsigned cpus, unsigned index) {
-        return ~u64{} >> (64 - min(64, cpus - index * 64));
+        const auto first = usize{index} * 64;
+        return first < cpus ? low_bits(cpus - first) : 0;
     }
 
     static u64 read(const u64 &word) { return __atomic_load_n(&word, __ATOMIC_ACQUIRE); }

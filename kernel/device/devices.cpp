@@ -39,7 +39,7 @@ template <class F> bool visit_ports(const Resource &range, F fn) {
     const auto end = range.first + range.count;
     for (u32 i = range.first; i < end;) {
         const auto n = min(end - i, 64 - i % 64);
-        const auto mask = (~u64{} >> (64 - n)) << (i % 64);
+        const auto mask = low_bits(n) << (i % 64);
         if (!fn(ports[i / 64], mask))
             return false;
         i += n;

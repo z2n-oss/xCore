@@ -19,7 +19,7 @@ unsigned notify(const Topology &topology, unsigned self, u64 targets, unsigned b
                 unsigned vector, Emit emit) {
     if (base % 64 || base >= topology.count || self >= topology.count)
         panic("invalid CPU word");
-    const auto valid = ~u64{} >> (64 - min(64, topology.count - base));
+    const auto valid = low_bits(topology.count - base);
     if (targets & ~valid)
         panic("invalid IPI target");
     const auto local = self >= base && self - base < 64 ? u64{1} << (self - base) : 0;
