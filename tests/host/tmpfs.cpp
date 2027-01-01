@@ -68,6 +68,16 @@ void paths() {
     auto store = std::make_unique<fs::Store>();
     auto tree = mount(*store);
     Client client(tree);
+    auto info = client.send(FileOp::stat, "/tmp");
+    const auto entry = fs::decode_entry(info);
+    check(entry && entry->directory && equal(entry->name, "tmp"), "directory stat");
+    check(!fs::decode_entry({}), "empty stat");
+    info.text[info.length] = 'x';
+    check(!fs::decode_entry(info), "unterminated stat");
+    info.length = abi::max_text;
+    check(!fs::decode_entry(info), "oversized stat");
+    const auto end = fs::decode_listing({}, 3);
+    check(end && !end->count && !end->next, "end of directory");
     check(client.read("/boot/notice") == "boot", "archive read");
     check(client.read("/boot/z1063") == "v" && client.read("/boot/z1256") == "v",
           "archive entry collided with a RAM slot or the missing sentinel");
