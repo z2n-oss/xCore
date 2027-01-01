@@ -108,6 +108,28 @@ void boundary() {
     require(directory.take() == std::unexpected(Status::no_memory));
 }
 
+// A cache-aligned gate leaves exactly one cache line for the group
+// header. Exercise the production layout at the first tail allocation.
+void gate_page() {
+    Registry<ProcessGate, Frames> directory;
+    constexpr auto slots = page_size / sizeof(ProcessGate) - 1;
+    Frames::budget = 1;
+    for (u32 i = 0; i < slots; ++i) {
+        auto cell = directory.take();
+        require(cell && (*cell)->name.index() == i && directory.lookup(i) == *cell);
+    }
+    require(!Frames::budget && !directory.lookup(slots));
+    require(directory.take() == std::unexpected(Status::no_memory));
+    Frames::budget = -1;
+    auto next = directory.take();
+    require(next && (*next)->name.index() == slots);
+    require(directory.lookup(slots) == *next);
+    auto *last = directory.lookup(slots - 1);
+    const auto id = last->name;
+    require(directory.give(*last));
+    require(directory.take() == last && last->name.value == id.next(slots - 1));
+}
+
 void concurrent() {
     Directory directory;
     Frames::budget = -1;
@@ -195,6 +217,8 @@ void writers() {
 
 int main() {
     boundary();
+    require(!Frames::outstanding);
+    gate_page();
     require(!Frames::outstanding);
     concurrent();
     require(!Frames::outstanding);

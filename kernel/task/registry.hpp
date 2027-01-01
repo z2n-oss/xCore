@@ -11,17 +11,21 @@ namespace kernel {
 // exclusive ownership of the name between writers. Readers need the cell's
 // separate publication protocol to borrow its replaceable payload.
 template <class Cell, class Backend> class Registry {
-    // A group and its link must fit one metadata page. Use the largest
-    // power-of-two prefix of a vacancy word that leaves room for both.
+    // A vacancy word covers as many cells as fit alongside the header.
     static constexpr usize header =
         align_up(sizeof(u64) + sizeof(void *) + sizeof(u32), alignof(Cell));
-    static constexpr unsigned slots = min(64, (page_size - header) / sizeof(Cell));
-    static constexpr unsigned width = 1u << (31 - __builtin_clz(slots));
+    static constexpr unsigned width = min(64, (page_size - header) / sizeof(Cell));
 
     static_assert(width >= 2);
 
+    // A partial last group must exclude every unrepresentable name.
+    // Zero in the low word is never a valid identity.
+    static constexpr u64 vacancies(u32 base) { return ~u64{} >> (64 - min(width, ~u32{} - base)); }
+
+    static_assert(vacancies(~u32{} - 1) == 1);
+
     struct Group {
-        u64 vacant{~u64{} >> (64 - width)};
+        u64 vacant{};
         Group *next{};
         u32 base{};
         Cell cells[width];
@@ -47,7 +51,7 @@ template <class Cell, class Backend> class Registry {
     static_assert(sizeof(Group) <= page_size && std::is_trivially_destructible_v<Cell>);
     static constexpr unsigned groups = 1u << (31 - __builtin_clz(page_size / sizeof(Group)));
     static constexpr unsigned extent = width * groups;
-    static_assert((extent & (extent - 1)) == 0);
+    static_assert(groups == 1 || width == 64);
 
     struct Segment {
         Group blocks[groups];
@@ -95,9 +99,7 @@ template <class Cell, class Backend> class Registry {
         for (unsigned i = groups; i--;) {
             auto &block = segment->blocks[i];
             block.base = u32(base) + i * width;
-            // Zero in the low word is never a valid identity.
-            if (block.base == ~u32{} - (width - 1))
-                block.vacant >>= 1;
+            block.vacant = vacancies(block.base);
             block.next = first;
             first = &block;
         }
