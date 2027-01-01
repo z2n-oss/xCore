@@ -99,6 +99,7 @@ enum class Call : u64 {
     core,
     yield,
     wait_word,
+    wait_word_for,
     wake_word,
     sleep,
     clock,
@@ -192,11 +193,12 @@ struct TlsImage {
     u64 address, initialized, size, alignment;
 };
 
-// Shared read-only by every process. Uptime advances at native wait
-// granularity. The online set is fixed before the first user entry.
+// Shared read-only. A nonzero scale selects a calibrated counter.
+// Only the periodic fallback writes uptime_ms after startup.
 struct Clock {
     u64 uptime_ms;
-    u32 cpus;
+    u32 cpus, uncertainty_ns;
+    u64 origin, scale;
 };
 
 struct Startup {
@@ -223,7 +225,7 @@ struct Message {
 };
 
 enum class SubmissionKind : u32 { request, reply, withdrawn };
-enum class EnterMode : u64 { flush, wait, call };
+enum class EnterMode : u64 { flush, wait, wait_for, call };
 
 // A server returns both words unmodified. Only the issuing queue knows
 // the credit and sequence encoded in value.

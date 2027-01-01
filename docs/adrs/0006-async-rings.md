@@ -32,7 +32,12 @@ a fresh generation.
 
 The user C++ event loop publishes an ordered batch and consumes events with
 acquire/release operations. A single entry into the kernel submits work,
-collects available events and optionally waits with a timeout.
+collects available events and optionally waits until an absolute
+[monotonic deadline](../specs/runtime.md#reading-execution-state).
+The duration form samples time at kernel entry when waiting is necessary.
+Both forms use the same deadline queue. An expired deadline still permits
+an available completion. Only the
+origin can cancel a ticket. Timing out a wait leaves the request intact.
 
 The one-based submission position and original thread ID form a ticket.
 The position never wraps. An exhausted ring rejects further submissions.
@@ -46,7 +51,7 @@ backpressure even if an older completion is ready.
 
 [Freeze the prefix](../../kernel/ipc/route.hpp) and its wait policy as
 one operation. Reject an invalid producer distance, call shape or call
-timeout before entering admission. Classification covers the immutable
+deadline before entering admission. Classification covers the immutable
 entries in per-CPU scratch. Reuse it across retries. Individual malformed
 entries still produce their own ordered errors. A failed attempt may
 lose a port binding, handle generation, request, receiver or credit.
@@ -152,8 +157,8 @@ handle usable before publishing the completion cursor. Withdrawal releases
 a still-reserved slot without exposing it. See the
 [grant trials](../benchmarks/README.md#grant-transfer).
 
-An ordinary process can create one private receive endpoint. The kernel
-allocates its slot from a separate pool. Only fork passes a send-only
+An ordinary process can bind one private port to its receive endpoint.
+Anonymous and managed ports share a page-backed pool. Only fork passes a send-only
 handle to a child. The listener cannot mint a badge or rebind a service.
 Closing the listener completes pending calls and disconnects all current
 senders. They pin the old slot until their last handle closes.

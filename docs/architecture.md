@@ -53,24 +53,26 @@ Only the supervisor can attach a replacement server to that port.
 A [process slot](../kernel/task/process.hpp) owns an address space, handle
 table, [endpoint](../kernel/ipc/endpoint.hpp) and [device state](../kernel/device/device.hpp).
 A [thread slot](../kernel/task/thread.hpp) holds the saved machine state,
-one wait and one pair of message rings. A process records membership by
-slot number. It cannot release a slot while a CPU still owns its registers
-or a pending transfer.
+one wait and one pair of message rings. A process links its live threads
+through their embedded membership nodes. CPU ownership of registers or a
+pending transfer pins the corresponding thread.
 
-The endpoint keeps a list of accepted requests and a queue of those still
-awaiting delivery. An accepted [request](../kernel/ipc/state.hpp) lives in
-its sender's ring state. Its links into the destination are borrowed.
-Teardown first detaches waiters, disconnects callers and releases handles.
-It can then drain retired regions outside the scheduler lock. The endpoint
-and hardware state must be empty before the process slot is reused.
+The endpoint borrows links from [request credits](../kernel/ipc/state.hpp)
+owned by senders. A single ordered list holds accepted requests. Its
+unread suffix awaits delivery. The process gate protects changes to the
+endpoint. Teardown detaches waiters, disconnects callers and releases
+handles. Retired memory is drained after releasing the relevant claims.
+The endpoint and hardware state must be empty before the process slot
+is reused.
 
 ## When a service disappears
 
 Run `crash tmpfs`. The file service receives a control request and takes an
 invalid-instruction fault. The kernel stops the process, detaches its endpoint
 and completes pending calls with a peer-disconnected status. It informs the
-supervisor. The supervisor restarts the service with the original endpoint
-and a handle to the original memory object. The client can then submit a
+supervisor. The supervisor binds the original port to a new process
+endpoint and grants the replacement a handle to the original memory
+object. The client can then submit a
 fresh request. The [service lifecycle](specs/services.md) defines readiness,
 retry limits, manual control and job scheduling. The [device capabilities](adrs/0009-device-authority.md)
 assign the driver its I/O range and interrupt without naming the UART in the kernel.
@@ -119,6 +121,11 @@ other CPU. A busy CPU can share work with an idle peer when affinity
 permits. A timed wait puts a node into the local heap. A reply from
 another CPU removes the node before waking the thread. Expiry checks
 the TID and timer owner again before acting.
+
+The [clock](specs/runtime.md#reading-execution-state) measures time in
+nanoseconds. The 5 ms slice bounds a CPU-bound thread's turn. A shorter
+deadline can interrupt that turn. With a stable KVM clock, an idle CPU
+can stop its timer until the next local deadline or incoming work.
 
 [IPC entry](adrs/0006-async-rings.md) freezes the submitted prefix and
 wait policy once. Requests extend admission to the current port owner.
@@ -182,7 +189,8 @@ blocking convenience function when it has no other work in flight.
 `request` waits only for that reply. It returns `busy` if an earlier
 request, submission or unread completion is still outstanding. Other
 arrivals stay in the inbox. For multiple operations, create one
-`Deadline::after(milliseconds)` and pass it to `wait_until` on each
+`Deadline::after(milliseconds)` or `Deadline::after_ns(nanoseconds)` and
+pass it to `wait_until` on each
 iteration. An expired deadline still permits a ready event.
 
 Use `cancel(ticket)` on the originating thread. Once cancellation succeeds,

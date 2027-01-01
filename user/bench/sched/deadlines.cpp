@@ -74,7 +74,8 @@ struct alignas(64) Worker {
     u32 id{}, sleeps{}, timeouts{}, migrations{};
 
     bool move(u32 target) {
-        if (pin_cpu(target) != Status::ok || !benchmark::pinned(target))
+        const auto before = clock_ns();
+        if (pin_cpu(target) != Status::ok || !benchmark::pinned(target) || clock_ns() < before)
             return team->fail("migration");
         ++migrations;
         return true;
@@ -120,19 +121,19 @@ bool exercise(Worker &worker) {
         const bool ipc = (i + id + i / 4) % 2;
         const auto delay = delays[i % 4];
         auto result = Status::ok;
-        const auto before = clock_ms();
+        const auto before = clock_ns();
         if (ipc)
             result = loop.wait(event, delay);
         else
             sleep_ms(delay);
-        const auto after = clock_ms();
+        const auto after = clock_ns();
         if (ipc && result != Status::timeout)
             return team.fail("IPC result");
-        if (after < before || after - before < delay)
+        if (after < before || after - before < delay * monotonic::ms)
             return team.fail(ipc ? "early IPC" : "early sleep");
         if (cpu() != (i < rounds / 2 ? core : next))
             return team.fail("wrong owner");
-        samples[i] = after - before - delay;
+        samples[i] = after - before - delay * monotonic::ms;
         worker.timeouts += ipc;
         worker.sleeps += !ipc;
     }
@@ -144,9 +145,127 @@ bool exercise(Worker &worker) {
 i32 run(void *argument) {
     return exercise(*static_cast<Worker *>(argument)) ? 0 : 1;
 }
+
+// Compare all three blocking interfaces to the same absolute clock.
+bool fine() {
+    u32 word{};
+    EventLoop loop;
+    Event event{};
+    const auto past = Deadline::at_ns(clock_ns());
+    if (loop.wait_until(event, past) != Status::timeout ||
+        wait_word_until(word, 0, past) != Status::timeout ||
+        wait_word_until(word, 1, past) != Status::conflict)
+        return false;
+    sleep_until(past);
+
+    constexpr u64 delays[]{25'000, 100'000, 250'000, 750'000};
+    constexpr unsigned samples = 96;
+    u64 late[samples]{};
+    const benchmark::Affinity original;
+    if (!original)
+        return false;
+    ScopeExit restore{[&] { (void)original.apply(); }};
+    const auto start = benchmark::timestamp();
+    u64 previous = clock_ns();
+    for (unsigned i = 0; i < samples; ++i) {
+        if (!(i % 12) && pin_cpu((i / 12) % cpu_count()) != Status::ok)
+            return false;
+        const auto delay = delays[i % 4];
+        const auto limit = Deadline::after_ns(delay);
+        if (limit.absolute_ns() < previous + delay)
+            return false;
+        switch (i % 3) {
+        case 0:
+            sleep_until(limit);
+            break;
+        case 1:
+            if (loop.wait_until(event, limit) != Status::timeout)
+                return false;
+            break;
+        default:
+            if (wait_word_until(word, 0, limit) != Status::timeout)
+                return false;
+        }
+        previous = clock_ns();
+        if (previous < limit.absolute_ns())
+            return false;
+        late[i] = previous - limit.absolute_ns();
+    }
+    const auto elapsed = benchmark::timestamp() - start;
+    const auto rank = benchmark::percentiles(late, samples);
+    Text<192> out;
+    out.append("FINE PASS cpus=")
+        .decimal(cpu_count())
+        .append(" samples=")
+        .decimal(samples)
+        .append(" p50_ns=")
+        .decimal(rank.p50)
+        .append(" p95_ns=")
+        .decimal(rank.p95)
+        .append(" p99_ns=")
+        .decimal(rank.p99)
+        .append(" elapsed_tsc=")
+        .decimal(elapsed)
+        .append('\n');
+    return !out.truncated() && print(out.c_str()) == Status::ok;
+}
+
+// Keep the observer asleep for the whole interval. Other CPUs may
+// still run services or handle interrupts while the console is idle.
+Result<u64> timer_count() {
+    u64 total = 0;
+    for (u32 cpu = 0; cpu < cpu_count(); ++cpu) {
+        const auto stats = cpu_statistics(cpu);
+        if (!stats)
+            return std::unexpected(stats.error());
+        total += stats->timer_irqs;
+    }
+    return total;
+}
+
+bool idle() {
+    constexpr u64 delay = 150;
+    const auto first = timer_count();
+    const auto begin = clock_ns();
+    const auto start = benchmark::timestamp();
+    sleep_ms(delay);
+    const auto stop = benchmark::timestamp();
+    const auto end = clock_ns();
+    const auto last = timer_count();
+    if (!first || !last || *last <= *first || end < begin || end - begin < delay * monotonic::ms ||
+        stop <= start)
+        return false;
+    Text<192> out;
+    out.append("TIMERS PASS cpus=")
+        .decimal(cpu_count())
+        .append(" delay_ms=")
+        .decimal(delay)
+        .append(" stable=")
+        .decimal(detail::clock_page().scale != 0)
+        .append(" elapsed_ns=")
+        .decimal(end - begin)
+        .append(" irqs=")
+        .decimal(*last - *first)
+        .append(" elapsed_tsc=")
+        .decimal(stop - start)
+        .append('\n');
+    return !out.truncated() && print(out.c_str()) == Status::ok;
+}
 } // namespace
 
-int app_main(const abi::Startup &) {
+int app_main(const abi::Startup &startup) {
+    if (equal(startup.args, "fine")) {
+        if (fine())
+            return 0;
+        line("FINE FAIL");
+        return 1;
+    }
+    if (equal(startup.args, "idle")) {
+        if (idle())
+            return 0;
+        line("TIMERS FAIL");
+        return 1;
+    }
     const auto cpus = cpu_count();
     const benchmark::Affinity original;
     if (!original || cpus < 2 || set_affinity(1) != Status::ok) {
@@ -190,7 +309,7 @@ int app_main(const abi::Startup &) {
         return 1;
     }
     const auto rank = benchmark::percentiles(team.lateness.data(), sleeps + timeouts);
-    Text<240> out;
+    Text<320> out;
     out.append("DEADLINES PASS cpus=")
         .decimal(cpus)
         .append(" rounds=")
@@ -202,10 +321,16 @@ int app_main(const abi::Startup &) {
         .append(" migrations=")
         .decimal(migrations)
         .append(" p50_ms=")
-        .decimal(rank.p50)
+        .decimal(rank.p50 / monotonic::ms)
         .append(" p95_ms=")
-        .decimal(rank.p95)
+        .decimal(rank.p95 / monotonic::ms)
         .append(" p99_ms=")
+        .decimal(rank.p99 / monotonic::ms)
+        .append(" p50_ns=")
+        .decimal(rank.p50)
+        .append(" p95_ns=")
+        .decimal(rank.p95)
+        .append(" p99_ns=")
         .decimal(rank.p99)
         .append(" elapsed_tsc=")
         .decimal(team.elapsed)

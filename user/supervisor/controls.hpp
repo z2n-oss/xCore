@@ -2,7 +2,6 @@
 #include "lifecycle.hpp"
 #include "protocol/manager.hpp"
 #include "protocol/startup.hpp"
-#include <xc/deadline.hpp>
 #include <xc/memory.hpp>
 #include <utility>
 
@@ -62,7 +61,7 @@ inline abi::Message unit_row(const Lifecycle &services, u64 cursor, u64 now) {
 class Controls {
     struct Pending {
         abi::ReplyToken token{};
-        Deadline deadline{};
+        u64 started_ms{};
         u64 previous{};
         bool require_ready{};
         u32 next{};
@@ -127,8 +126,7 @@ class Controls {
             if (const auto rc = services_.command(i, command, now); rc != Status::ok)
                 return rc;
         }
-        pending_.get()[i] = {event.token(), Deadline::after(now, timeout), previous,
-                             op == ManagerOp::wait_ready, active_};
+        pending_.get()[i] = {event.token(), now, previous, op == ManagerOp::wait_ready, active_};
         active_ = i;
         return Status::ok;
     }
@@ -147,7 +145,8 @@ class Controls {
                 s.state == State::starting ||
                 (s.state == State::running &&
                  (s.pid == pending.previous || services_.unit(i).type != Type::daemon));
-            const auto remaining = pending.deadline.remaining(now);
+            const auto elapsed = now - pending.started_ms;
+            const auto remaining = elapsed < timeout ? timeout - elapsed : 0;
             if (waiting && remaining) {
                 delay = min(delay, remaining);
                 link = &pending.next;

@@ -251,7 +251,7 @@ bool sharing() {
         return false;
     const auto address = detail::address(&word);
     mapping->reset();
-    return detail::invoke(abi::Call::wait_word, address, 0, 10) == i32(Status::fault);
+    return detail::invoke(abi::Call::wait_word, address, 0, forever) == i32(Status::fault);
 }
 
 bool resources() {

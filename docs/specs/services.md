@@ -74,9 +74,10 @@ restart = on-failure
 | `burst` | 3 | Allowed retries per rolling window, between 1 and 8 |
 | `window_ms` | 5000 | Length of the rolling retry window |
 
-Time is monotonic. All durations are unsigned 32-bit milliseconds. Use at
-least 5 ms for the timeout, grace interval, period and initial delay. The
-window must be positive. The host [compiler](../../tools/manifest.hpp)
+Time is monotonic. All durations are unsigned 32-bit milliseconds. The timeout,
+grace interval, periodic interval, initial delay and retry window must
+be positive. Values below one scheduling quantum are valid. The host
+[compiler](../../tools/manifest.hpp)
 checks names, policy fields, missing dependencies and cycles.
 
 ## Compiled service graph

@@ -567,7 +567,7 @@ void EventWait::block(Thread &caller) const {
     // credits reserved, ordinary waits also have no space for the inbox.
     if (!exclusive() && caller.queue.room())
         caller.wait_queue = &caller.process->endpoint.receivers;
-    caller.block(Phase::event, timeout);
+    caller.block(Phase::event, deadline);
 }
 
 PendingBatch::PendingBatch(Thread &caller, const Submission *items, u64 head, u32 count,
@@ -585,7 +585,7 @@ Result<PendingBatch> PendingBatch::freeze(Thread &caller, EventWait wait) {
     const auto head = q.cq->submitted;
     const auto tail = __atomic_load_n(&q.sq->tail, __ATOMIC_ACQUIRE);
     if (tail < head || tail - head > depth ||
-        (wait.exclusive() && (tail - head != 1 || wait.timeout != forever)))
+        (wait.exclusive() && (tail - head != 1 || wait.deadline != forever)))
         return std::unexpected(Status::invalid);
     const auto count = u32(tail - head);
     auto &batch = local();

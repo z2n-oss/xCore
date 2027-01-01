@@ -71,9 +71,8 @@ class Manifest {
                 s.args[sizeof(s.args) - 1] || !identifier(s.name) || !identifier(s.image))
                 return false;
             if (s.type > Type::periodic || s.restart > Restart::always || s.autostart > 1 ||
-                !s.burst || s.burst > max_burst || !s.window_ms || s.backoff_ms < 5 ||
-                s.timeout_ms < 5 || s.stop_ms < 5 ||
-                (s.type == Type::periodic ? s.period_ms < 5 : s.period_ms != 0) ||
+                !s.burst || s.burst > max_burst || !s.window_ms || !s.backoff_ms || !s.timeout_ms ||
+                !s.stop_ms || (s.type == Type::periodic ? !s.period_ms : s.period_ms != 0) ||
                 (s.type != Type::daemon && s.restart == Restart::always))
                 return false;
             if (s.end < start || s.end > header.edges || s.rank >= header.count ||

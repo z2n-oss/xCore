@@ -7,7 +7,7 @@ using namespace xc;
 inline constexpr unsigned timer_vector = 48, tlb_vector = 49, wake_vector = 50;
 inline constexpr unsigned irq_base = 64, irq_count = 16;
 inline constexpr unsigned syscall_vector = 256;
-inline constexpr unsigned tick_ms = 5;
+inline constexpr unsigned period_ms = 5;
 
 struct Frame {
     u64 r15, r14, r13, r12, r11, r10, r9, r8, rdi, rsi, rbp, rbx, rdx, rcx, rax;
@@ -47,6 +47,8 @@ unsigned cpu();
 unsigned cpu_count();
 // Bit zero addresses CPU base. Return the number of ICR writes.
 unsigned notify_peers(u64 targets, unsigned vector, unsigned base = 0);
+u64 counter_scale();
+void arm_timer(u64 origin, u64 deadline_ns);
 void end_interrupt();
 
 struct IoRange {

@@ -135,7 +135,25 @@ word. A remote wake removes the node before publishing a new assignment.
 The heap lock is a leaf under the endpoint or word claim. Expiry copies
 the complete TID and releases the heap before looking up any owner.
 Acquire admission and the wait claim, then check the binding and timer
-owner again. The BSP publishes the common clock.
+owner again.
+
+Separate the monotonic timeline from CPU-local event delivery. On q35
+the [KVM clock probe](../../kernel/arch/x86_64/kvm_clock.hpp) temporarily
+borrows the tail of the startup page, one CPU at a time. Unregister the
+page before publishing that CPU online. Check the actual stability flag,
+version, rate and common epoch on every CPU. Only then publish one
+immutable Q32 conversion in the read-only user clock page. A running VM
+must retain this TSC domain. Live host migration is outside the platform
+contract. With no validated source, CPU 0 publishes periodic time.
+
+Sleep, event and word waits carry absolute nanosecond deadlines. Only
+the timer owner programs its local APIC. Choose the earlier of the heap
+minimum and the end of a 5 ms scheduling slice. Use TSC deadline mode
+when supported, otherwise count down a calibrated interval. Recheck
+time at delivery, including for a stale alarm after remote cancellation.
+An idle CPU without work, retries or a deadline needs no recurring
+interrupt on the stable clock. The [clock comparison](../benchmarks/coordination/time/README.md)
+separates time reading, alarm programming and preemption.
 
 Sleep and event expiry claim the waiter's endpoint. Recheck the wait
 in case an early wake or a reply won. Word expiry also requires the

@@ -180,7 +180,7 @@ bool run() {
     const auto va = detail::address(&word);
     if (!series.measure("wake", [va] { return invoke(Call::wake_word, va, 1); }) ||
         !series.measure(
-            "wait_mismatch", [va] { return invoke(Call::wait_word, va, 1, 1); },
+            "wait_mismatch", [va] { return invoke(Call::wait_word, va, 1, forever); },
             [](i64 v) { return v == i32(Status::conflict); }))
         return false;
 

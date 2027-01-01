@@ -131,8 +131,29 @@ process teardown, including records private to absent threads.
 ### Reading execution state
 
 The clock address in `Startup` maps a single read-only physical page into
-every process. CPU 0 publishes elapsed milliseconds at each timer tick. The
-clock is monotonic across migrations and fork. Its resolution is 5 ms.
+every process. `clock_ns()` reads elapsed monotonic time without entering
+the kernel. A validated shared TSC uses the same origin and unsigned Q32
+nanoseconds-per-tick scale on every CPU. The fallback reads a counter
+published by CPU 0 every 5 ms. `clock_ms()` and the raw `clock` call
+return the whole milliseconds of this same timeline. The clock survives
+thread migration and fork. Scheduling and interrupt latency affect the actual wakeup time.
+
+The native `sleep`, `wait_word` and `enter(wait)` calls take absolute
+nanosecond deadlines. For single operations, `wait_word_for` and
+`enter(wait_for)` take nanosecond durations. The kernel converts those
+once before admission. Every queue stores an absolute deadline.
+Zero yields for sleep and polls for the other two kinds of wait.
+All ones means no deadline. An already expired nonzero deadline permits
+a ready event or a word mismatch to win without queueing a new wait.
+Expiry of an event wait does not withdraw its requests.
+
+Use `Deadline::after_ns(duration)` or `Deadline::at_ns(timestamp)` with
+`sleep_until`, `wait_word_until` and `EventLoop::wait_until`. Carry one
+deadline through retries. Positive durations on the coarse clock include
+one interval of uncertainty, added only at construction. Overflow saturates
+to infinity. `sleep_ns` takes a duration. `sleep_ms`, `wait_word`,
+`EventLoop::wait` and `Deadline::after` retain millisecond durations.
+
 Read the fixed online processor count through `cpu_count()` on the same
 page. `cpu_statistics(i)` returns that CPU's switch and timer counters
 through registers. These independent observations can advance between

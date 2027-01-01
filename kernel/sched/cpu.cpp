@@ -9,6 +9,9 @@ constinit arch::PerCpu<Cpu> Cpu::owners_;
 
 void configure_scheduler(abi::Clock &clock) {
     clock.cpus = arch::cpu_count();
+    clock.scale = arch::counter_scale();
+    clock.uncertainty_ns = clock.scale ? 0 : arch::period_ms * monotonic::ms;
+    clock.origin = monotonic::counter();
     sched::clock_page = &clock;
     Cpu::initialize();
 }

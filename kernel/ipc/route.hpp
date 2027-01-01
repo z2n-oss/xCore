@@ -19,7 +19,7 @@ enum class EventAction : u8 { complete, block, busy, timeout };
 
 struct EventWait {
     abi::EnterMode mode;
-    u64 timeout;
+    u64 deadline;
 
     constexpr bool exclusive() const { return mode == abi::EnterMode::call; }
 
@@ -32,7 +32,7 @@ struct EventWait {
             return EventAction::busy;
         if (mode == abi::EnterMode::flush)
             return EventAction::complete;
-        return timeout ? EventAction::block : EventAction::timeout;
+        return deadline ? EventAction::block : EventAction::timeout;
     }
 };
 

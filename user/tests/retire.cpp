@@ -69,8 +69,9 @@ struct Session {
                 if (target != home && !pin(target))
                     return false;
                 const auto start = clock_ms();
-                if (detail::invoke(abi::Call::sleep, 6) || clock_ms() - start < 6 ||
-                    cpu() != target || thread_id() != tid || (target != home && !pin(home)))
+                if (detail::invoke(abi::Call::sleep, Deadline::after(6).absolute_ns()) ||
+                    clock_ms() - start < 6 || cpu() != target || thread_id() != tid ||
+                    (target != home && !pin(home)))
                     return false;
             }
         }

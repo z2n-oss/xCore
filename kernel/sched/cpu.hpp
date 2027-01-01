@@ -20,6 +20,9 @@ struct alignas(64) Cpu {
     vm::Residency *active{};
     LocalCount switches{}, ticks{}, preemptions{}, forks{};
     LocalBalance processes, threads;
+    // Local APIC programming belongs only to this CPU. A remote
+    // cancellation may leave an early interrupt, never a late alarm.
+    u64 alarm{forever}, quantum{forever};
     u32 retry_irqs{};
     bool retry_events{};
     LocalCount local_wakes{}, remote_wakes{}, polls{}, hits{}, root_reuses{};

@@ -20,8 +20,8 @@ struct SwitchLocks {
 [[nodiscard]] Resume finish_call(Cpu &local, arch::Frame &frame, Process &process,
                                  SwitchLocks &locks);
 
-enum class SliceEnd : u8 { timer, yield };
-[[nodiscard]] Resume end_slice(Cpu &local, arch::Frame &frame, SliceEnd cause);
+enum class SliceEnd : u8 { timer, deadline, yield };
+[[nodiscard]] Resume end_slice(Cpu &local, arch::Frame &frame, SliceEnd cause, u64 time = 0);
 [[nodiscard]] Result<Resume> try_affinity(Cpu &local, arch::Frame &frame);
 [[nodiscard]] Result<Resume> try_posted(Cpu &local, arch::Frame &frame);
 [[nodiscard]] Resume finish_interrupt(Cpu &local, arch::Frame &frame, SwitchLocks &locks);

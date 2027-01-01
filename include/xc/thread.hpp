@@ -3,8 +3,14 @@
 #include <xc/ownership.hpp>
 
 namespace xc {
+inline Status wait_word_until(u32 &word, u32 expected, Deadline deadline) {
+    return Status(detail::invoke(abi::Call::wait_word, detail::address(&word), expected,
+                                 deadline.absolute_ns()));
+}
+
 inline Status wait_word(u32 &word, u32 expected, u64 timeout = forever) {
-    return Status(detail::invoke(abi::Call::wait_word, detail::address(&word), expected, timeout));
+    return Status(detail::invoke(abi::Call::wait_word_for, detail::address(&word), expected,
+                                 monotonic::milliseconds(timeout)));
 }
 
 inline i64 wake_word(u32 &word, usize count = 1) {

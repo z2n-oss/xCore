@@ -183,7 +183,8 @@ class Loader {
     }
 };
 
-void report(Handle terminal, Rings rings, LoadError error) {
+void report(const abi::Startup &startup, Rings rings, LoadError error) {
+    const auto terminal = startup.handles[services::index(services::Slot::terminal)];
     if (!terminal)
         return;
     Text<abi::max_text> text;
@@ -194,11 +195,15 @@ void report(Handle terminal, Rings rings, LoadError error) {
     message.length = text.size() + 1;
     memcpy(message.text, text.c_str(), text.size());
     message.text[text.size()] = '\n';
-    // TLS belongs to the target CRT. Use only the explicit rings here.
+    // TLS belongs to the target CRT. Take both rings and clock explicitly.
     EventLoop loop(rings);
     Event event{};
-    if (loop.post(terminal, 1, message))
-        (void)loop.wait(event, 1000);
+    if (loop.post(terminal, 1, message)) {
+        const auto &clock = detail::clock_page(startup);
+        const auto end = monotonic::after(monotonic::read(clock), monotonic::milliseconds(1000),
+                                          clock.uncertainty_ns);
+        (void)loop.wait_until(event, Deadline::at_ns(end));
+    }
 }
 } // namespace
 } // namespace linker
@@ -210,8 +215,7 @@ extern "C" [[noreturn]] void _start(const xc::abi::Startup *info, xc::abi::Submi
     const auto archive = xc::boot::Archive::view(info->archive, info->archive_bytes);
     auto context = linker::Loader(*info, archive).load();
     if (!context) {
-        linker::report(info->handles[services::index(services::Slot::terminal)], {sq, cq},
-                       context.error());
+        linker::report(*info, {sq, cq}, context.error());
         xc::exit_process(126);
     }
     using Entry = void (*)(const xc::abi::Startup *, xc::abi::Submissions *,

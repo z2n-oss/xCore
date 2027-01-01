@@ -96,6 +96,11 @@ class alignas(64) DeadlineQueue {
 
     // Never escape the lock with a node address. The caller protects
     // the owner and revalidates the ID and wait before acting on it.
+    [[nodiscard]] u64 first_time() {
+        BlockingGuard guard(lock_);
+        return root_ ? root_->time_ : ~u64{};
+    }
+
     [[nodiscard]] u64 expired(u64 now) {
         BlockingGuard guard(lock_);
         return root_ && root_->time_ <= now ? root_->id_ : 0;

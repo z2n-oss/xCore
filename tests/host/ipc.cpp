@@ -449,18 +449,22 @@ void service_pressure() {
             return respond(*rx.thread.process, token, status, message);
         }
 
-        u64 now() const { return time; }
+        Deadline deadline(u64 delay) const {
+            return Deadline::at_ns(monotonic::after(time, monotonic::milliseconds(delay)));
+        }
 
-        Status wait(Event &event, u64 delay) {
-            remaining = delay;
+        bool expired(Deadline limit) const { return !limit.remaining_ns(time); }
+
+        Status wait_until(Event &event, Deadline limit) {
+            remaining = monotonic::ceil_ms(limit.remaining_ns(time));
             if (!rx.loop.try_pop(event))
                 return Status::timeout;
-            ++time;
+            time += monotonic::ms;
             return Status::ok;
         }
     };
 
-    u64 time = forever - 1, remaining = 0;
+    u64 time = 42, remaining = 0;
     unsigned direct = 0;
     services::ServiceLoop loop{Simulated{rx, time, remaining, direct}};
     ReplyToken tokens[depth]{};
@@ -502,7 +506,7 @@ void service_pressure() {
     rx.empty();
     require(!collect_stats().in_flight, "leaked service credits");
 
-    // Rejected completions consume time, even across clock wrap.
+    // Rejected completions consume the same deadline.
     for (unsigned i = 0; i < 3; ++i)
         loop.respond(tokens[i]);
     require(loop.flush() == Status::ok, "late reply flush");
@@ -1443,9 +1447,12 @@ void route(ThreadRings &endpoint, bool block, Thread *wake) {
     require(false, "route never made progress");
 }
 
-static_assert(Deadline{}.remaining(234) == forever);
-static_assert(Deadline::after(forever - 1, 6).remaining(1) == 3);
-static_assert(Deadline::after(forever - 1, 6).remaining(4) == 0);
+static_assert(Deadline{}.remaining_ns(234) == forever);
+static_assert(monotonic::ceil_ms(1) == 1);
+static_assert(monotonic::ceil_ms(monotonic::ms) == 1);
+static_assert(monotonic::ceil_ms(forever) == forever);
+static_assert(Deadline::at_ns(81).remaining_ns(80) == 1);
+static_assert(Deadline::at_ns(81).remaining_ns(82) == 0);
 
 // A binding may change while the batch is frozen. A failed
 // attempt leaves the same bytes for ordered validation and publication.

@@ -24,10 +24,7 @@ struct Gate {
             const auto observed = __atomic_load_n(&count, __ATOMIC_ACQUIRE);
             if (observed >= target)
                 return true;
-            const auto budget = deadline.remaining();
-            if (!budget)
-                return false;
-            const auto rc = wait_word(count, observed, budget);
+            const auto rc = wait_word_until(count, observed, deadline);
             if (rc != Status::ok && rc != Status::conflict)
                 return false;
         }

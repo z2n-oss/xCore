@@ -75,11 +75,8 @@ struct Trial {
             const auto seen = load(word);
             if (seen >= target)
                 return seen == target;
-            const auto left = deadline.remaining();
-            if (!left)
-                return false;
-            const auto rc = wait_word(word, seen, left);
-            if (rc != Status::ok && rc != Status::conflict && rc != Status::timeout)
+            const auto rc = wait_word_until(word, seen, deadline);
+            if (rc != Status::ok && rc != Status::conflict)
                 return false;
         }
     }

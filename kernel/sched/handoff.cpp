@@ -1,5 +1,6 @@
 #include "handoff.hpp"
 #include "admission.hpp"
+#include "clock.hpp"
 #include "dispatch.hpp"
 #include "ipc/route.hpp"
 #include "task/syscall.hpp"
@@ -72,11 +73,12 @@ Resume enter_ipc(arch::Frame &frame, Cpu &local) {
         frame.rax = result(Status::invalid);
         return Resume::ready(frame);
     }
-    const EventWait wait{abi::EnterMode(frame.rdi), frame.rsi};
+    EventWait wait{abi::EnterMode(frame.rdi), frame.rsi};
     if (!wait.exclusive() && immediate(frame, caller, wait))
         return Resume::ready(frame);
     // Freeze user input once. A failed preflight releases every claim
     // before handing the very same prefix to ordered delivery.
+    wait.deadline = wait_limit(wait.deadline, wait.mode == abi::EnterMode::wait_for);
     auto batch = PendingBatch::freeze(caller, wait);
     if (!batch) {
         frame.rax = result(batch.error());

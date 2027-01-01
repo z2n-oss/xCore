@@ -1,7 +1,7 @@
-#include "clock.hpp"
 #include "cpu.hpp"
 #include "scheduler.hpp"
 #include "words.hpp"
+#include "timer.hpp"
 #include "task/syscall.hpp"
 
 namespace kernel {
@@ -44,10 +44,9 @@ void Thread::unblock(i64 value) {
     }
 }
 
-void Thread::block(Phase reason, u64 timeout, u8 lane) {
+void Thread::block(Phase reason, u64 deadline, u8 lane) {
     if (wait_queue)
         wait_queue->push(*this);
-    const auto deadline = timeout == forever ? forever : expires_at(now(), timeout);
     WaitState::Snapshot wait{
         .lane = lane, .shared = reason == Phase::word && word_region, .reason = reason};
     if (deadline != forever) {
@@ -55,6 +54,7 @@ void Thread::block(Phase reason, u64 timeout, u8 lane) {
         wait.armed = true;
         wait.owner = local.id();
         local.timers.arm(timer, id, deadline);
+        arm_earlier(local, deadline);
     }
     phase.publish(wait);
 }

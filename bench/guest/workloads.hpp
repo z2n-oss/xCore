@@ -78,7 +78,9 @@ inline const Scenario &scenario_for(const std::string &workload) {
          "protect_p50,protect_p95,protect_p99,protect_batches,protect_drains,"
          "snapshot_p50,snapshot_p95,snapshot_p99,snapshot_batches,snapshot_drains,"
          "unmap_p50,unmap_p95,unmap_p99,unmap_batches,unmap_drains"},
-        {"deadlines", "deadlines", "DEADLINES", "p50_ms,p95_ms,p99_ms"},
+        {"fine", "deadlines fine", "FINE", "p50_ns,p95_ns,p99_ns"},
+        {"timers", "deadlines idle", "TIMERS", "elapsed_ns,irqs,stable"},
+        {"deadlines", "deadlines", "DEADLINES", "p50_ms,p95_ms,p99_ms,p50_ns,p95_ns,p99_ns"},
         {"tls", "tls", "TLS"},
         {"base", "sysbench base", "BASE",
          "same_p50,same_p95,same_p99,changed_p50,changed_p95,changed_p99,same_tsc"},
@@ -182,6 +184,10 @@ inline void check_sample(std::string_view workload, std::string_view text, unsig
     if (workload == "unchanged") {
         return emit(unchanged_sample(text));
     }
+    if (workload == "fine")
+        return emit(fine_sample(text, cpus));
+    if (workload == "timers")
+        return emit(timer_sample(text));
     if (workload == "deadlines") {
         return emit(deadline_sample(text, cpus));
     }

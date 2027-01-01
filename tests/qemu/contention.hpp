@@ -1,5 +1,6 @@
 #pragma once
 #include "guest.hpp"
+#include <algorithm>
 #include <array>
 #include <vector>
 
@@ -214,8 +215,29 @@ inline auto deadline_sample(std::string_view text, uint64_t cpus) {
                 field(text, "elapsed_tsc="),
             "incomplete deadline workload");
     std::array delays{field(text, "p50_ms="), field(text, "p95_ms="), field(text, "p99_ms=")};
-    require(delays[0] <= delays[1] && delays[1] <= delays[2], "unordered deadline lateness");
-    return delays;
+    std::array precise{field(text, "p50_ns="), field(text, "p95_ns="), field(text, "p99_ns=")};
+    require(std::ranges::is_sorted(precise), "unordered deadline lateness");
+    for (size_t i = 0; i != precise.size(); ++i)
+        require(precise[i] / 1'000'000 == delays[i], "deadline units disagree");
+    return std::array{delays[0], delays[1], delays[2], precise[0], precise[1], precise[2]};
+}
+
+inline auto fine_sample(std::string_view text, uint64_t cpus) {
+    std::array precise{field(text, "p50_ns="), field(text, "p95_ns="), field(text, "p99_ns=")};
+    require(field(text, "cpus=") == cpus && field(text, "samples=") == 96 &&
+                std::ranges::is_sorted(precise) && field(text, "elapsed_tsc="),
+            "invalid sub-millisecond deadline sample");
+    return precise;
+}
+
+inline auto timer_sample(std::string_view text) {
+    const auto ns = field(text, "elapsed_ns=");
+    const auto requested = field(text, "delay_ms=") * 1'000'000;
+    const auto irqs = field(text, "irqs=");
+    const auto stable = field(text, "stable=");
+    require(requested && ns >= requested && irqs && stable <= 1 && field(text, "elapsed_tsc="),
+            "invalid idle timer sample");
+    return std::array{ns, irqs, stable};
 }
 
 inline auto transfer_sample(std::string_view text, uint64_t cpus) {

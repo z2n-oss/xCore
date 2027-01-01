@@ -1,5 +1,6 @@
 #include "words.hpp"
 #include "admission.hpp"
+#include "clock.hpp"
 #include "dispatch.hpp"
 #include "task/syscall.hpp"
 
@@ -8,16 +9,16 @@ namespace {
 // Comparison and registration share one domain critical section.
 struct Operation {
     abi::Call kind;
-    u64 address, argument, timeout;
+    u64 address, argument, deadline;
 
-    bool waiting() const { return kind == abi::Call::wait_word; }
+    bool waiting() const { return kind != abi::Call::wake_word; }
 
     bool valid() const { return address % sizeof(u32) == 0 && (waiting() || argument); }
 
     Status check(const Word &word) const {
         if (!word.matches(u32(argument)))
             return Status::conflict;
-        return timeout ? Status::ok : Status::timeout;
+        return deadline ? Status::ok : Status::timeout;
     }
 
     // Admission orders a preceding user store before observing an
@@ -53,14 +54,14 @@ struct Operation {
         caller.word_region = word.region;
         if (word.region)
             caller.word_order = ++domain.issued;
-        caller.block(Phase::word, timeout, word.lane());
+        caller.block(Phase::word, deadline, word.lane());
         return 0;
     }
 
     // With interrupts masked the resident translation stays valid until
     // the next cooperation point. A conflict is a complete operation.
     bool changed_early(Cpu &local, Process &process) const {
-        if (!waiting() || !timeout || local.ready.count() ||
+        if (!waiting() || !deadline || local.ready.count() ||
             local.active != &process.space.residents())
             return false;
         const auto word = local.word_cache.lookup(process, address);
@@ -137,7 +138,7 @@ Result<Resume> try_word(const Operation &op, arch::Frame &frame, Cpu &local, Gua
 Resume handle_word(arch::Frame &frame, Cpu &local) {
     auto &caller = *local.current;
     auto &process = *caller.process;
-    const Operation op{abi::Call(frame.rax), frame.rdi, frame.rsi, frame.rdx};
+    Operation op{abi::Call(frame.rax), frame.rdi, frame.rsi, frame.rdx};
     if (!op.valid()) {
         frame.rax = result(Status::invalid);
         return Resume::ready(frame);
@@ -146,6 +147,8 @@ Resume handle_word(arch::Frame &frame, Cpu &local) {
         frame.rax = result(Status::conflict);
         return Resume::ready(frame);
     }
+    if (op.waiting())
+        op.deadline = wait_limit(op.deadline, op.kind == abi::Call::wait_word_for);
     SwitchLocks locks;
     if (auto done = try_word(op, frame, local, locks.memory))
         return *done;

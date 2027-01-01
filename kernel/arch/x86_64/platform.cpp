@@ -2,11 +2,14 @@
 #include "acpi.hpp"
 #include "destination.hpp"
 #include "instructions.hpp"
+#include "kvm_clock.hpp"
+#include "alarm.hpp"
 #include "log.hpp"
 #include "thread_bases.hpp"
 #include "arch/per_cpu.hpp"
 #include <cpuid.h>
 #include <xc/memory.hpp>
+#include <xc/clock.hpp>
 
 namespace kernel::arch {
 namespace {
@@ -37,7 +40,9 @@ struct alignas(64) Local {
     u64 user_stack;
     CpuId id;
     bool online;
-    bool supports_bases;
+    bool supports_bases, supports_deadline;
+    kvm::Counter counter;
+    u64 stamp;
     u64 gdt[7];
     TaskState tss;
     IoRange io;
@@ -50,8 +55,10 @@ static_assert(offsetof(Local, user_stack) == 8 && offsetof(Local, id) == 16);
 alignas(16) Gate idt[256];
 constinit PerCpu<Local> locals;
 Topology topology;
-u64 kernel_table;
+u64 kernel_table, clock_probe;
 u32 timer_count;
+u64 scale;
+bool use_deadline;
 bool ready;
 bool apic_live;
 constexpr u32 mask = 1 << 16;
@@ -122,6 +129,7 @@ void configure(unsigned index) {
     auto &state = locals[index];
     state.id = index;
     u32 a, b, c, d;
+    state.supports_deadline = __get_cpuid(1, &a, &b, &c, &d) && (c & bit_TSCDeadline);
     state.supports_bases = __get_cpuid_count(7, 0, &a, &b, &c, &d) && (b & bit_FSGSBASE);
     state.stack_top = reinterpret_cast<u64>(state.stack + sizeof(state.stack));
     auto &tss = state.tss;
@@ -163,6 +171,8 @@ void configure(unsigned index) {
     lapic(0x370) = mask;
     lapic(0x320) = mask | timer_vector;
     lapic(0x3e0) = 3; // bus clock divided by 16
+    state.counter = kvm::probe(clock_probe);
+    state.stamp = monotonic::counter();
     __atomic_store_n(&state.online, true, __ATOMIC_RELEASE);
 }
 
@@ -172,8 +182,11 @@ void configure(unsigned index) {
         asm volatile("mov %%cr4, %0" : "=r"(cr4));
         asm volatile("mov %0, %%cr4" ::"r"(cr4 | (1ull << 16)) : "memory");
     }
-    lapic(0x320) = (1 << 17) | timer_vector;
-    lapic(0x380) = timer_count;
+    lapic(0x320) = timer_vector | (use_deadline ? (2u << 17) : scale ? 0 : (1u << 17));
+    if (use_deadline)
+        asm volatile("mfence" ::: "memory");
+    else
+        lapic(0x380) = scale ? 0 : timer_count;
     enter_scheduler();
 }
 
@@ -201,7 +214,7 @@ void bring_up(const boot::Info &info, unsigned index) {
                   sizeof(Params) == 48);
 
     const auto size = reinterpret_cast<usize>(ap_end) - reinterpret_cast<usize>(ap_start);
-    if (size > page_size)
+    if (size > page_size - sizeof(kvm::TimeInfo))
         panic("oversized AP trampoline");
     auto *page = reinterpret_cast<u8 *>(boot::direct_base + info.trampoline);
     memcpy(page, ap_start, size);
@@ -223,13 +236,18 @@ void bring_up(const boot::Info &info, unsigned index) {
     delay(11932);
     send(id, 0x8500); // INIT, deassert
     const auto sipi = 0x600 | u32(info.trampoline >> 12);
+    const auto before = monotonic::counter();
     send(id, sipi);
     delay(240);
     if (!__atomic_load_n(&local.online, __ATOMIC_ACQUIRE))
         send(id, sipi);
     for (int t = 0; t < 1000; ++t) {
-        if (__atomic_load_n(&local.online, __ATOMIC_ACQUIRE))
+        if (__atomic_load_n(&local.online, __ATOMIC_ACQUIRE)) {
+            const auto after = monotonic::counter();
+            if (local.stamp < before || local.stamp > after)
+                local.counter = {};
             return;
+        }
         delay(1193);
     }
     panic("AP failed to start");
@@ -283,6 +301,20 @@ unsigned notify_peers(u64 targets, unsigned vector, unsigned base) {
     return xapic::notify(topology, cpu(), targets, base, vector, send);
 }
 
+u64 counter_scale() {
+    return scale;
+}
+
+void arm_timer(u64 origin, u64 deadline_ns) {
+    if (use_deadline) {
+        write_msr(0x6e0, alarm::counter_target(origin, deadline_ns, scale));
+        return;
+    }
+    const auto current = monotonic::convert(monotonic::counter() - origin, scale);
+    const auto ns = deadline_ns > current ? deadline_ns - current : 1;
+    lapic(0x380) = alarm::countdown(ns, timer_count, period_ms * monotonic::ms);
+}
+
 void end_interrupt() {
     lapic(0xb0) = 0;
 }
@@ -303,6 +335,8 @@ void initialize(const boot::Info &info, u64 root) {
     locals.initialize(found.count);
     topology = found;
     kernel_table = root;
+    // Only the processor currently starting can use the last 32 bytes.
+    clock_probe = info.trampoline + page_size - sizeof(kvm::TimeInfo);
     enable_apic();
     u32 bsp = lapic(0x20) >> 24;
     for (unsigned i = 0; i < topology.count; ++i)
@@ -326,16 +360,36 @@ void initialize(const boot::Info &info, u64 root) {
         io_write(0x10 + 2 * pin, mask);
         io_write(0x11 + 2 * pin, bsp << 24);
     }
-    lapic(0x380) = ~0u;
-    delay(11932); // approximately ten milliseconds
-    timer_count = (~0u - lapic(0x390)) / (10 / tick_ms);
-    if (!timer_count)
-        panic("APIC timer calibration");
     for (unsigned i = 1; i < topology.count; ++i)
         bring_up(info, i);
+    scale = locals[0].counter.scale;
+    use_deadline = true;
     fsgsbase = true;
-    for (unsigned i = 0; i < topology.count; ++i)
+    for (unsigned i = 0; i < topology.count; ++i) {
+        use_deadline &= locals[i].supports_deadline;
         fsgsbase &= locals[i].supports_bases;
+        if (!locals[0].counter.agrees(locals[i].counter))
+            scale = 0;
+    }
+    use_deadline &= scale != 0;
+    if (use_deadline) {
+        log("xCore: stable TSC, TSC deadline\n");
+    } else {
+        // Account for host scheduling and PIT accesses when we have an
+        // independent timeline for the calibration interval.
+        lapic(0x380) = ~0u;
+        const auto begin = monotonic::counter();
+        delay(11932);
+        const auto ticks = ~0u - lapic(0x390);
+        const auto elapsed =
+            scale ? monotonic::convert(monotonic::counter() - begin, scale) : 10 * monotonic::ms;
+        if (!elapsed)
+            panic("clock calibration");
+        timer_count = (ticks * monotonic::ms * period_ms + elapsed / 2) / elapsed;
+        if (!timer_count)
+            panic("APIC timer calibration");
+        log(scale ? "xCore: stable TSC, LAPIC countdown\n" : "xCore: periodic clock\n");
+    }
     log("xCore: CPUs online=");
     hex(topology.count);
     log("\n");

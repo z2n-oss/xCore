@@ -15,10 +15,7 @@ bool post(u32 &event) {
 bool await(u32 &event) {
     const auto limit = Deadline::after(5000);
     while (!__atomic_load_n(&event, __ATOMIC_ACQUIRE)) {
-        const auto remaining = limit.remaining();
-        if (!remaining)
-            return false;
-        const auto rc = wait_word(event, 0, remaining);
+        const auto rc = wait_word_until(event, 0, limit);
         if (rc != Status::ok && rc != Status::conflict)
             return false;
     }

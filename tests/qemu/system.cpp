@@ -122,6 +122,13 @@ void stress(Guest &guest) {
     check_retirement(guest);
     relay_sample(guest.sample("relays", "RELAYS"), cpus);
     deadline_sample(guest.sample("deadlines", "DEADLINES"), cpus);
+    fine_sample(guest.sample("deadlines fine", "FINE"), cpus);
+    const auto started = Clock::now();
+    const auto sample = guest.sample("deadlines idle", "TIMERS");
+    const auto wall = Clock::now() - started;
+    timer_sample(sample);
+    require(wall >= std::chrono::milliseconds(field(sample, "delay_ms=")),
+            "sleep ended early on the host clock");
     dispatch_sample(guest.sample("dispatch", "DISPATCH"), cpus, false);
     migration(guest);
     const auto initial = guest.command("stats");

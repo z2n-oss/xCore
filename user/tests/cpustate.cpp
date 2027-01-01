@@ -221,7 +221,10 @@ struct Exchange {
                 return false;
             for (unsigned i = 0; i < waits_per_cpu; ++i) {
                 if ((!id && !send()) ||
-                    !state.observe(Call::wait_word, detail::address(&word), 0, 2000).matches(0) ||
+                    !state
+                         .observe(Call::wait_word, detail::address(&word), 0,
+                                  Deadline::after(2000).absolute_ns())
+                         .matches(0) ||
                     cpu() != target || !state.current() || (id && !send()))
                     return false;
             }

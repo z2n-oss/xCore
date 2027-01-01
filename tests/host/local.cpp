@@ -5,6 +5,8 @@
 #include "task/wait.hpp"
 #include "sched/admission.hpp"
 #include "sched/clock.hpp"
+#include "arch/x86_64/kvm_clock.hpp"
+#include "arch/x86_64/alarm.hpp"
 #include "sched/cpu.hpp"
 #include "sched/words.hpp"
 #include "index/deadlines.hpp"
@@ -270,12 +272,43 @@ void controls() {
 }
 
 void deadlines() {
-    using kernel::sched::expires_at;
-    static_assert(expires_at(9, 0) == 9 && expires_at(9, 1) == 10);
-    static_assert(expires_at(1, xc::forever) == xc::forever);
-    static_assert(expires_at(xc::forever - 8, 7) == xc::forever - 1);
-    static_assert(expires_at(xc::forever - 8, 8) == xc::forever);
-    static_assert(expires_at(xc::forever - 8, 9) == xc::forever);
+    constexpr kernel::arch::kvm::Counter ref{1ull << 31, 1000, 2000};
+    static_assert(ref.agrees({ref.scale, 1200, 2100}));
+    static_assert(ref.agrees({ref.scale, 800, 1899}));
+    static_assert(!ref.agrees({ref.scale, 800, 1902}));
+    static_assert(!ref.agrees({ref.scale, 1001, 1999}));
+    static_assert(!ref.agrees({ref.scale + 1, 1000, 2000}));
+    static_assert(!kernel::arch::kvm::Counter{}.agrees({}));
+    using kernel::arch::alarm::countdown;
+    using kernel::arch::alarm::counter_target;
+    using Wide = unsigned __int128;
+    for (xc::u64 scale : {1ULL, 0x620a0a0aULL, 1ULL << 32, 5ULL << 32}) {
+        for (xc::u64 time : {1ULL, 7ULL, 1ULL << 32, 1ULL << 53, ~0ULL}) {
+            const auto exact = ((Wide{time} << 32) + scale - 1) / scale + 37;
+            require(counter_target(37, time, scale) == (exact > xc::forever ? xc::forever : exact),
+                    "absolute counter conversion");
+        }
+    }
+    static_assert(countdown(0, 3, 5) == 1 && countdown(2, 3, 5) == 2 &&
+                  countdown(xc::forever, 3, 5) == ~0u);
+    using xc::monotonic::after;
+    using xc::monotonic::milliseconds;
+    constexpr auto ms = xc::monotonic::ms;
+    static_assert(after(9, 0) == 9 && after(9, ms) == 9 + ms);
+    static_assert(after(1, milliseconds(xc::forever)) == xc::forever);
+    static_assert(after(xc::forever - ms - 1, ms) == xc::forever - 1);
+    static_assert(after(xc::forever - ms, ms) == xc::forever);
+    static_assert(after(xc::forever - ms + 1, ms) == xc::forever);
+    static_assert(after(0, 0, 5 * ms) == 0);
+    static_assert(after(ms, 5 * ms, 5 * ms) == 11 * ms);
+    static_assert(after(ms, 5 * ms, 0) == 6 * ms);
+    static_assert(after(xc::forever - ms, ms - 1, 5 * ms) == xc::forever);
+    constexpr xc::abi::Clock wrap{.uptime_ms = 0,
+                                  .cpus = 1,
+                                  .uncertainty_ns = 0,
+                                  .origin = xc::forever - 7,
+                                  .scale = 1ull << 31};
+    static_assert(xc::monotonic::from_counter(wrap, 12) == 10);
     using kernel::TaskId;
     using xc::u64;
     constexpr unsigned count = 4097;
@@ -286,13 +319,15 @@ void deadlines() {
     std::set<std::pair<u64, unsigned>> model;
     const auto check = [&] {
         if (model.empty()) {
-            require(!queue.expired(xc::forever), "empty timer queue");
+            require(queue.first_time() == xc::forever && !queue.expired(xc::forever),
+                    "empty timer queue");
             return;
         }
         const auto [time, index] = *model.begin();
         if (time)
             require(!queue.expired(time - 1), "early expiration");
-        require(queue.expired(time) == ids[index], "wrong earliest live timer");
+        require(queue.first_time() == time && queue.expired(time) == ids[index],
+                "wrong earliest live timer");
     };
     const auto change = [&](unsigned index, u64 time) {
         if (times[index] != xc::forever) {

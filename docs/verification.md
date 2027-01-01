@@ -40,10 +40,11 @@ and public header in isolation with its freestanding Clang search paths.
 | `tmpfs-contracts/publication` | Partial writes, deletion and reuse, fresh mounts, damaged metadata, capacity and archive protection |
 | `serial-contracts/uart` | UART service queue and interrupt behavior |
 | `ipc-contracts/ipc` | Ring credits, cancellation, mixed grants, stale slots, partial delivery, concurrent transfers, capability lifetime and reply tokens |
-| `local-contracts/local` | CPU-owned FIFO and concurrent remote posts |
+| `local-contracts/local` | CPU-owned FIFO, concurrent remote posts, deadline ordering, conversion and saturation |
 | `quiescence-contracts/quiescence` | Disjoint process progress, queued writers, overlapping local readers, opposing transactions, binding changes and bounded extension |
 | `shootdown-contracts/shootdown` | Translation invalidation, acknowledgment and departure |
 | `registry-contracts/registry` | Concurrent directory publication, identity reuse, generation exhaustion and allocation rollback |
+| `waits-bench/waits` | Address queue identity, FIFO operations, collision and growth traces |
 | `vacancies-bench/vacancies` | Vacancy selection and reuse in sparse and dense sets |
 | `growth-bench/growth` | Task directory growth, rollback and page return |
 | `ownership/rollback` | VM rollback, reclamation and shared page publication |
@@ -139,7 +140,15 @@ warm-up calls, measures 1,024 echo round trips with fenced TSC reads and
 reports nearest-rank percentiles. It then submits groups of 1 and 16 requests,
 draining each group before submitting another. Throughput counts successful
 request/reply pairs per guest second. Each sampling window lasts at least
-250 ms on the guest's 5 ms clock, checked every 64 completions.
+250 ms on the guest's monotonic clock, checked every 64 completions.
+
+Run `deadlines` for sleep and IPC under CPU load, `deadlines fine` for
+25–750 µs sleep, IPC and word waits, and `deadlines idle` for interrupt
+counts during a 150 ms sleep. The first two report lateness in ns.
+`system/smp` checks timestamp order on both sides of migration, rejects
+early guest returns and measures the idle interval on the host. See the
+[clock comparison](benchmarks/coordination/time/README.md) for source
+selection, masking and reference measurements.
 
 Two threads on CPU 0 each yield 4,096 times. The scheduling column divides
 elapsed virtual TSC ticks by the change in the CPU's dispatch counter during

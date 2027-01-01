@@ -345,7 +345,9 @@ Resume ordered_idle(Cpu &local) {
 
 [[noreturn]] void enter_scheduler() {
     auto &local = Cpu::local();
-    ordered_idle(local).resume(local);
+    const auto next = ordered_idle(local);
+    resume_timer(local);
+    next.resume(local);
 }
 
 Resume sched::finish_call(Cpu &local, arch::Frame &frame, Process &process, SwitchLocks &locks) {
@@ -370,30 +372,40 @@ Result<Resume> sched::try_posted(Cpu &local, arch::Frame &frame) {
     return dispatch(local.take_ready(), local);
 }
 
-Resume sched::end_slice(Cpu &local, arch::Frame &frame, SliceEnd cause) {
+Resume sched::end_slice(Cpu &local, arch::Frame &frame, SliceEnd cause, u64 time) {
     // Drain before checking control messages. A cancellation for any
     // newly admitted slot must be observed before selecting that slot.
     auto *current = local.current;
-    const bool timer = cause == SliceEnd::timer;
+    const bool timer = cause != SliceEnd::yield;
     local.admit();
-    const bool expired = !timer || expire_local(local);
+    const auto before = local.ready.count();
+    const bool expired = !timer || expire_local(local, time);
+    const auto take_turn = [&] {
+        if (cause == SliceEnd::deadline && local.ready.count() <= before)
+            return false;
+        if (current && timer)
+            local.preemptions.add();
+        return true;
+    };
     // Donate at most one task per quantum. Only the owner sees its FIFO.
-    const bool balance =
-        timer && current && local.ready.count() && idle_target(current->affinity) != Affinity::none;
+    const bool balance = cause == SliceEnd::timer && current && local.ready.count() &&
+                         idle_target(current->affinity) != Affinity::none;
     if (!current && expired && !local.ready.count() && park_empty(local))
         return parked(local);
     if (!balance && expired && !local.changes.pending()) {
         if (current)
-            return rotate(&frame, local);
+            return take_turn() ? rotate(&frame, local) : Resume::resume_current(local, frame);
         local.parking.activate();
         return dispatch(local.take_ready(), local);
     }
     SwitchLocks locks;
     local.parking.activate();
     if (timer)
-        expire(local, locks.tasks);
+        expire(local, locks.tasks, time);
     return reschedule(local, &frame, current ? current->process : nullptr, locks,
-                      balance ? Rotation::donate : Rotation::rotate);
+                      !take_turn() ? Rotation::keep
+                      : balance    ? Rotation::donate
+                                   : Rotation::rotate);
 }
 
 void sched::SwitchLocks::enter_interrupt(Cpu &local) {

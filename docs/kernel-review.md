@@ -193,7 +193,7 @@ isolation, bounded resource use and recovery.
 
 Finish [capacity validation](plans/capacity.md#sequence-and-acceptance)
 before changing the lifetime protocol. Then follow the
-[writer retirement criteria](plans/concurrency.md#writer-retirement-criteria).
+[writer retirement criteria](plans/concurrency.md#review-and-acceptance).
 Compare with both the preceding and best historical controls. Keep
 the [provisional diagnostic results](plans/review.md#provisional-kvm-evidence)
 separate. The four-CPU snapshot regression remains unexplained.

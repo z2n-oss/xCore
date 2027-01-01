@@ -44,7 +44,7 @@ struct alignas(64) Thread {
 
     void detach();
     void unblock(i64 value);
-    void block(Phase reason, u64 timeout = forever, u8 lane = 0);
+    void block(Phase reason, u64 deadline = forever, u8 lane = 0);
     bool install(u64 entry, u64 arg);
     bool install_rings(u64 address);
     void discard(TaskGuard &state);

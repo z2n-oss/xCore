@@ -1,5 +1,6 @@
 #pragma once
 #include <xc/result.hpp>
+#include <xc/deadline.hpp>
 
 namespace xc {
 struct Rings {
@@ -8,7 +9,6 @@ struct Rings {
 };
 
 Rings current_rings();
-const abi::Startup &environment();
 
 namespace detail {
 [[noreturn]] void run_thread(i32 (*entry)(void *), void *argument, Rings rings);
@@ -40,18 +40,10 @@ inline i64 invoke(abi::Call operation, u64 a, u64 b, u64 c, u64 d) {
 template <class T> u64 address(T *ptr) {
     return reinterpret_cast<u64>(ptr);
 }
-
-inline const abi::Clock &clock_page() {
-    return *reinterpret_cast<const abi::Clock *>(environment().clock_address);
-}
 } // namespace detail
 
 inline Status as_status(i64 value) {
     return value < 0 ? Status(value) : Status::ok;
-}
-
-inline u64 clock_ms() {
-    return __atomic_load_n(&detail::clock_page().uptime_ms, __ATOMIC_ACQUIRE);
 }
 
 inline unsigned cpu_count() {
@@ -106,8 +98,16 @@ inline void yield() {
     detail::invoke(abi::Call::yield);
 }
 
+inline void sleep_until(Deadline deadline) {
+    detail::invoke(abi::Call::sleep, deadline.absolute_ns());
+}
+
+inline void sleep_ns(u64 ns) {
+    sleep_until(Deadline::after_ns(ns));
+}
+
 inline void sleep_ms(u64 ms) {
-    detail::invoke(abi::Call::sleep, ms);
+    sleep_until(Deadline::after(ms));
 }
 
 inline abi::Statistics statistics() {

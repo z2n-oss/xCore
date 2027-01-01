@@ -132,6 +132,13 @@ void parsing() {
     invalid("[a]\nimage=a\ntimeout_ms=-5");
     invalid("[a]\nimage=a\nunknown=x");
     invalid("[a]\nimage=a\ntype=periodic");
+    invalid("[a]\nimage=a\ntimeout_ms=0");
+    invalid("[a]\nimage=a\nstop_ms=0");
+    invalid("[a]\nimage=a\nbackoff_ms=0");
+    check(load(compile(std::string{source} + "[job]\nimage=probe\ntype=periodic\nperiod_ms=1\n"
+                                             "timeout_ms=1\nstop_ms=1\nbackoff_ms=1"))
+              .has_value(),
+          "positive millisecond durations rejected");
     invalid("[a]\nimage=a\nperiod_ms=10");
     invalid("[a]\nimage=a\ntype=oneshot\nrestart=always");
     invalid("[a]\nimage=a\nafter=b\n[b]\nimage=b\ntype=periodic\nperiod_ms=100");

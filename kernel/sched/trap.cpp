@@ -63,10 +63,15 @@ Resume system_call(Cpu &local, arch::Frame &frame) {
     case Call::enter:
         return enter_ipc(frame, local);
     case Call::wait_word:
+    case Call::wait_word_for:
     case Call::wake_word:
         return handle_word(frame, local);
     case Call::sleep:
         if (frame.rdi) {
+            if (!wait_limit(frame.rdi)) {
+                frame.rax = 0;
+                return Resume::ready(frame);
+            }
             if (auto done = try_sleep(frame, local))
                 return *done;
             break;
@@ -145,11 +150,14 @@ Resume transition(Cpu &local, arch::Frame &frame) {
             arch::end_interrupt();
         else if (const auto line = vector - arch::irq_base; !interrupt(line))
             local.retry_irqs |= 1u << line;
-        if (auto done = try_posted(local, frame))
-            return *done;
-        SwitchLocks locks;
-        locks.enter_interrupt(local);
-        return finish_interrupt(local, frame, locks);
+        auto next = try_posted(local, frame);
+        if (!next) {
+            SwitchLocks locks;
+            locks.enter_interrupt(local);
+            next = finish_interrupt(local, frame, locks);
+        }
+        resume_timer(local);
+        return *next;
     }
     if (vector == 255) {
         // Spurious APIC interrupts have no in-service bit to acknowledge.
@@ -157,8 +165,7 @@ Resume transition(Cpu &local, arch::Frame &frame) {
     }
     if (vector == arch::timer_vector) {
         arch::end_interrupt();
-        tick(local);
-        return end_slice(local, frame, SliceEnd::timer);
+        return timer_interrupt(local, frame);
     }
     if (local.current) {
         if (vector == arch::syscall_vector && frame.rip < vm::user_end &&

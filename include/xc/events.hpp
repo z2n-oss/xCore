@@ -1,5 +1,5 @@
 #pragma once
-#include <xc/deadline.hpp>
+#include <xc/syscall.hpp>
 
 namespace xc {
 using abi::Event;
@@ -23,6 +23,13 @@ class EventLoop {
         write(sq_->entries[tail % abi::depth]);
         __atomic_store_n(&sq_->tail, tail + 1, __ATOMIC_RELEASE);
         return tail + 1;
+    }
+
+    Status wait_empty(Event &event, abi::EnterMode mode, u64 time) {
+        auto status = Status(detail::invoke(abi::Call::enter, u64(mode), time));
+        if (status != Status::ok)
+            return status;
+        return try_pop(event) ? Status::ok : Status::invalid;
     }
 
   public:
@@ -108,17 +115,14 @@ class EventLoop {
     }
 
     [[nodiscard]] Status wait(Event &event, u64 timeout_ms = forever) {
-        if (try_pop(event))
-            return Status::ok;
-        auto status =
-            Status(detail::invoke(abi::Call::enter, u64(abi::EnterMode::wait), timeout_ms));
-        if (status != Status::ok)
-            return status;
-        return try_pop(event) ? Status::ok : Status::invalid;
+        return try_pop(event) ? Status::ok
+                              : wait_empty(event, abi::EnterMode::wait_for,
+                                           monotonic::milliseconds(timeout_ms));
     }
 
     [[nodiscard]] Status wait_until(Event &event, Deadline deadline) {
-        return wait(event, deadline.remaining());
+        return try_pop(event) ? Status::ok
+                              : wait_empty(event, abi::EnterMode::wait, deadline.absolute_ns());
     }
 
     // An exclusive call never drains independent events. Refuse work in

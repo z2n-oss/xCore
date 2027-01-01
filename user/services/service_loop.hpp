@@ -5,7 +5,9 @@ namespace services {
 using namespace xc;
 
 struct NativeEvents : EventLoop {
-    static u64 now() { return clock_ms(); }
+    static Deadline deadline(u64 delay) { return Deadline::after(delay); }
+
+    static bool expired(Deadline limit) { return !limit.remaining_ns(); }
 
     static Status immediate(abi::ReplyToken token, Status status, const Message &message) {
         return reply(token, status, message);
@@ -52,20 +54,15 @@ template <class Transport = NativeEvents> class ServiceLoop {
     [[nodiscard]] Status wait(Event &event, u64 timeout = forever) {
         if (error_ != Status::ok)
             return error_;
-        const auto deadline =
-            timeout == forever ? Deadline{} : Deadline::after(events_.now(), timeout);
-        auto remaining = timeout;
+        const auto limit = events_.deadline(timeout);
         for (;;) {
-            const auto rc = events_.wait(event, remaining);
+            const auto rc = events_.wait_until(event, limit);
             if (rc != Status::ok || event.kind != Kind::rejected_reply)
                 return rc;
             if (event.status != Status::denied)
                 return Status::invalid;
-            if (deadline.finite()) {
-                remaining = deadline.remaining(events_.now());
-                if (!remaining)
-                    return Status::timeout;
-            }
+            if (events_.expired(limit))
+                return Status::timeout;
         }
     }
 };

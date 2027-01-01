@@ -27,7 +27,8 @@ class Waiters {
             __atomic_store_n(&self.phase, 1, __ATOMIC_RELEASE);
             if (__atomic_load_n(&self.stopping, __ATOMIC_ACQUIRE))
                 return i32(Status::cancelled);
-            const auto rc = detail::invoke(Call::wait_word, self.address, 0, watchdog_ms);
+            const auto rc = detail::invoke(Call::wait_word, self.address, 0,
+                                           Deadline::after(watchdog_ms).absolute_ns());
             __atomic_store_n(&self.phase, 2, __ATOMIC_RELEASE);
             return i32(rc);
         }
@@ -113,7 +114,8 @@ bool empty_wake() {
 // Keep even an unmapped address as an integer. No user access is needed
 // to distinguish a stale translation from a valid wait key.
 Status poll(u64 va, u32 expected, u64 timeout = 0) {
-    return Status(detail::invoke(Call::wait_word, va, expected, timeout));
+    return Status(
+        detail::invoke(Call::wait_word, va, expected, Deadline::after(timeout).absolute_ns()));
 }
 
 bool probe(u64 va, u32 value) {
