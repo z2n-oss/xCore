@@ -40,6 +40,25 @@ class Ledger(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unpaired"):
             list(comparison("new", samples, {}, {}, control))
 
+    def test_lane_metrics_are_consistent_within_a_topology(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def sample(cpus, tag, lanes):
+                with (root / f"{cpus}-{tag}.csv").open("w") as stream:
+                    writer = csv.writer(stream)
+                    writer.writerow(["variant", "workload", "accelerator", "cpus", "boot",
+                                     "iteration", *(f"lane{i}_p99" for i in range(lanes))])
+                    for i in range(1, 10):
+                        writer.writerow(["picked", "targets", "kvm", cpus, tag, i, *range(lanes)])
+
+            sample(2, "a", 1)
+            sample(4, "a", 3)
+            self.assertEqual(len(observations(root, "picked")), 4)
+            sample(4, "b", 1)
+            with self.assertRaisesRegex(ValueError, "inconsistent metrics"):
+                observations(root, "picked")
+
     def test_only_complete_boot_series(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "samples.csv"

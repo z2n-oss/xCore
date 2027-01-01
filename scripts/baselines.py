@@ -64,7 +64,9 @@ def observations(directory, variant):
     schemas = {}
     for (work, cpus, tag), group in groups.items():
         require(group.keys() == set(range(1, 10)), f"partial {variant} {work} {cpus} {tag}")
-        schema = schemas.setdefault(work, group[1].keys())
+        # The set of measured lanes can grow with the topology. Require
+        # every iteration and boot at the same size to report all of them.
+        schema = schemas.setdefault((work, cpus), group[1].keys())
         require(schema and all(values.keys() == schema for values in group.values()),
                 f"inconsistent metrics for {work}")
         for field in schema:
