@@ -11,10 +11,8 @@ namespace kernel {
 using namespace xc::abi;
 
 namespace {
-// The ordered writer protects the free list and reference counts.
 // A live send handle keeps its listener stable after unbinding.
-using Ports = vm::MetadataPool<Port>;
-constinit Ports::LocalPool ports;
+using Ports = vm::SharedMetadataPool<Port>;
 
 // The CPU that releases a handle can differ from the installing CPU.
 struct alignas(64) HandleDelta {
@@ -47,11 +45,11 @@ Result<Handle> install(Process &process, Capability next) {
     deltas[arch::cpu()].live.credit();
     table.next = (table.next + 1) % HandleTable::count;
     if (next.kind == Object::port)
-        ++next.port->refs;
+        next.port->retain();
     else if (next.kind == Object::region)
         next.region->retain();
     else if (next.kind == Object::io_ports || next.kind == Object::interrupt) {
-        ++next.device->refs;
+        next.device->retain();
         ++process.devices.handles;
     }
     return handle;
@@ -64,6 +62,8 @@ void remove_locked(Process &owner, unsigned index) {
 } // namespace
 
 void initialize_handles(unsigned cpus) {
+    Ports::initialize(cpus);
+    initialize_devices(cpus);
     deltas.initialize(cpus);
 }
 
@@ -90,7 +90,7 @@ Status Process::inherit_handles(const Process &parent) {
             // Only the creator can receive on its anonymous endpoint.
             if (cap.port->anonymous)
                 cap.rights = Rights::send;
-            ++cap.port->refs;
+            cap.port->retain();
         }
         live.credit();
     });
@@ -109,7 +109,7 @@ void Capability::clear(Process &owner, u32 index, RetiredRegions &retired) {
     }
     if (previous == Object::region)
         retired.drop(*region);
-    if (previous == Object::port && !--port->refs)
+    if (previous == Object::port && port->release())
         Ports::put(port);
     if (previous == Object::io_ports || previous == Object::interrupt) {
         release_device(*device, owner, HandleTable::encode(index, generation));
@@ -253,8 +253,7 @@ Status Process::close(Handle handle) {
     TaskGuard state(scheduler_lock, Owner{*this});
     if (life != Life::running)
         return Status::cancelled;
-    if (auto *cap = lookup(handle, Object::io_ports);
-        cap && cap->device->owner == this && cap->device->lease == handle) {
+    if (devices.io_lease && devices.io_lease == handle) {
         // Keep both the lease and the VM guard until every old bitmap
         // is unreachable. Another process cannot acquire these ports
         // during the drain. Resolve the capability again after re-entry.
@@ -269,7 +268,7 @@ Status Process::close(Handle handle, RetiredRegions &retired, TaskGuard &state) 
     auto *cap = lookup(handle);
     if (!cap)
         return Status::denied;
-    if (cap->kind == Object::port && cap->port->bound() && has(cap->rights, Rights::bind)) {
+    if (cap->kind == Object::port && has(cap->rights, Rights::bind) && cap->port->binding()) {
         if (!cap->port->anonymous)
             return Status::busy;
         disconnect(*this, retired, state);
@@ -313,7 +312,7 @@ Result<Handle> make_port(Process &process, PortMode mode) {
     if (bind && process.endpoint.listener)
         return std::unexpected(Status::conflict);
     const bool anonymous = mode == PortMode::anonymous;
-    auto owned = ports.take();
+    auto owned = Ports::take();
     if (!owned)
         return std::unexpected(Status::no_memory);
     auto &port = *owned;

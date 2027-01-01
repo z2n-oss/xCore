@@ -7,12 +7,33 @@ namespace kernel {
 using namespace xc::abi;
 
 namespace {
-// The ordered writer owns both reservations and device references.
-// Every live capability pins its device and the containing slab.
-using Devices = vm::MetadataPool<Device>;
-constinit Devices::LocalPool objects;
-Device *lines[arch::irq_count];
+using Devices = vm::SharedMetadataPool<Device>;
+
+// Hardware reservations survive close of the original handle. Only the
+// final reference can release the resource. The port bitmap lock never
+// covers I/O, allocation, a process wait or a VM revocation.
+constinit BlockingLock port_map{contention::Group::device};
 u64 ports[65536 / 64];
+
+struct Lease {
+    ProcessGate *gate{};
+    u64 pid{};
+    Handle handle{};
+
+    bool operator==(const Lease &) const = default;
+};
+
+// The I/O APIC has one shared register selector. Serialize each routing
+// decision and its hardware write. Never carry a process or device pointer
+// across the gap between sampling a lease and acquiring the owner.
+constinit BlockingLock controller{contention::Group::device};
+
+struct Line {
+    bool reserved{};
+    Lease lease;
+};
+
+Line lines[arch::irq_count];
 
 template <class F> bool visit_ports(const Resource &range, F fn) {
     const auto end = range.first + range.count;
@@ -28,15 +49,16 @@ template <class F> bool visit_ports(const Resource &range, F fn) {
 
 bool reserve(const Resource &range) {
     if (range.kind == Object::interrupt) {
-        // ISA aliases share one physical pin. The ordered writer
-        // serializes this check with publication after a successful grant.
-        // Only the fixed ISA line domain is involved, even for high pins.
+        // ISA aliases share one physical pin, including pins above 63.
+        BlockingGuard guard(controller);
         const auto pin = arch::irq_pin(range.first);
         for (unsigned line = 0; line < arch::irq_count; ++line)
-            if (lines[line] && arch::irq_pin(line) == pin)
+            if (lines[line].reserved && arch::irq_pin(line) == pin)
                 return false;
+        lines[range.first].reserved = true;
         return true;
     }
+    BlockingGuard guard(port_map);
     if (!visit_ports(range, [](u64 word, u64 mask) { return !(word & mask); }))
         return false;
     return visit_ports(range, [](u64 &word, u64 mask) {
@@ -47,8 +69,10 @@ bool reserve(const Resource &range) {
 
 void relinquish(const Resource &range) {
     if (range.kind == Object::interrupt) {
-        lines[range.first] = nullptr;
+        BlockingGuard guard(controller);
+        lines[range.first].reserved = false;
     } else {
+        BlockingGuard guard(port_map);
         visit_ports(range, [](u64 &word, u64 mask) {
             word &= ~mask;
             return true;
@@ -56,6 +80,10 @@ void relinquish(const Resource &range) {
     }
 }
 } // namespace
+
+void initialize_devices(unsigned cpus) {
+    Devices::initialize(cpus);
+}
 
 Result<Handle> Process::claim(const Resource &range) {
     if (range.kind == Object::interrupt) {
@@ -68,15 +96,13 @@ Result<Handle> Process::claim(const Resource &range) {
     if (!reserve(range))
         return std::unexpected(Status::conflict);
     ScopeExit reservation{[&] { relinquish(range); }};
-    auto device = objects.take();
+    auto device = Devices::take();
     if (!device)
         return std::unexpected(Status::no_memory);
     device->range = range;
     auto handle = grant(*device);
     if (!handle)
         return std::unexpected(handle.error());
-    if (range.kind == Object::interrupt)
-        lines[range.first] = device.get();
     (void)device.release();
     reservation.release();
     return handle;
@@ -87,62 +113,80 @@ Status Process::use_device(Handle handle, Object kind, TaskGuard &state) {
     if (!cap || !has(cap->rights, Rights::use))
         return Status::denied;
     auto &device = *cap->device;
-    if (device.owner && (device.owner != this || device.lease != handle))
-        return Status::busy;
-    bool reload = false;
     if (kind == Object::io_ports) {
-        if (devices.io.count && device.owner != this)
-            return Status::conflict;
-        if (!devices.io.count) {
-            devices.io = {device.range.first, device.range.count};
-            reload = true;
+        if (devices.io_lease) {
+            if (devices.io_lease == handle)
+                return Status::ok;
+            return __atomic_load_n(&device.io_in_use, __ATOMIC_RELAXED) ? Status::busy
+                                                                        : Status::conflict;
         }
-    } else {
-        // A second edge may already be queued while the driver handles
-        // the first one. Keep that line masked until the queued delivery.
-        if (!(devices.interrupts & (1u << device.range.first)))
-            arch::route_interrupt(device.range.first, true);
-    }
-    device.owner = this;
-    device.lease = handle;
-    if (reload) {
+        if (__atomic_test_and_set(&device.io_in_use, __ATOMIC_ACQUIRE))
+            return Status::busy;
+        devices.io = {device.range.first, device.range.count};
+        devices.io_lease = handle;
         // The lease is exclusive before we let another caller in. The
         // VM guard still prevents re-entry with the old I/O bitmap.
         state.reset();
         space.residents().revoke();
+        return Status::ok;
     }
+    const auto line = device.range.first;
+    const Lease owner{gate, id, handle};
+    BlockingGuard guard(controller);
+    auto &lease = lines[line].lease;
+    if (lease.gate && lease != owner)
+        return Status::busy;
+    lease = owner;
+    // An edge queued while the driver was handling the previous event
+    // keeps the line masked until the next delivery.
+    if (!(devices.interrupts & (1u << line)))
+        arch::route_interrupt(line, true);
     return Status::ok;
 }
 
 void release_device(Device &device, Process &p, Handle handle) {
-    if (device.owner == &p && device.lease == handle) {
-        if (device.range.kind == Object::io_ports) {
-            if (p.space.residents().readers())
-                panic("resident CPU at I/O lease release");
-            p.devices.io = {};
-        } else {
-            const auto line = device.range.first;
+    if (device.range.kind == Object::interrupt) {
+        const auto line = device.range.first;
+        BlockingGuard guard(controller);
+        auto &lease = lines[line].lease;
+        if (lease == Lease{p.gate, p.id, handle}) {
             arch::route_interrupt(line, false);
             p.devices.interrupts &= ~(1u << line);
+            lease = {};
         }
-        device.owner = nullptr;
-        device.lease = {};
+    } else if (p.devices.io_lease == handle) {
+        if (p.space.residents().readers())
+            panic("resident CPU at I/O lease release");
+        p.devices.io = {};
+        p.devices.io_lease = {};
+        __atomic_clear(&device.io_in_use, __ATOMIC_RELEASE);
     }
-    if (!--device.refs) {
+    if (device.release()) {
         relinquish(device.range);
         Devices::put(&device);
     }
 }
 
 void interrupt(unsigned line, TaskGuard &state) {
-    auto *device = lines[line];
-    if (!device || !device->owner)
+    Lease pending;
+    {
+        BlockingGuard guard(controller);
+        pending = lines[line].lease;
+    }
+    if (!pending.gate)
         return;
-    arch::route_interrupt(line, false);
-    auto &owner = *device->owner;
-    state.cover(Owner{owner});
-    owner.devices.interrupts |= 1u << line;
-    pump(owner, state);
+    state.cover(Owner{*pending.gate});
+    {
+        BlockingGuard guard(controller);
+        if (lines[line].lease != pending)
+            return;
+        arch::route_interrupt(line, false);
+    }
+    auto *owner = pending.gate->object;
+    if (!owner || owner->id != pending.pid || owner->life != Life::running)
+        return;
+    owner->devices.interrupts |= 1u << line;
+    pump(*owner, state);
 }
 
 bool take_interrupt(Process &p, Event &event) {
@@ -152,7 +196,8 @@ bool take_interrupt(Process &p, Event &event) {
     p.devices.interrupts &= p.devices.interrupts - 1;
     event = {};
     event.kind = Kind::interrupt;
-    event.correlation = lines[line]->lease.value;
+    // Only this process can release the lease and clear the pending bit.
+    event.correlation = lines[line].lease.handle.value;
     event.message.args[0] = line;
     return true;
 }

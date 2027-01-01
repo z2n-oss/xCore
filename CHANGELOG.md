@@ -95,6 +95,8 @@
 
 ### Changed
 
+- Device and port lifetimes use per-object references. Interrupt delivery checks the current lease before publishing an event.
+
 - Each CPU protects its own list of pending stop and affinity changes. Different producers can post control requests concurrently.
 
 - System statistics sample CPU-local counts without stopping unrelated processes. [Reading execution state](docs/specs/runtime.md#reading-execution-state) describes the guarantees for concurrent samples.

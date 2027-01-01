@@ -1,10 +1,14 @@
 #include "device/device.hpp"
 #include "fixture_process.hpp"
+#include "ipc/port.hpp"
 #include "vm/metadata.hpp"
 #include <atomic>
+#include <barrier>
+#include <thread>
 
 namespace kernel {
 using namespace xc::abi;
+extern thread_local unsigned host_cpu;
 
 namespace {
 u32 routed;
@@ -26,7 +30,7 @@ void drop(Process &owner, Handle handle, TaskGuard &state) {
 }
 
 void growth(const std::atomic<unsigned> &pages) {
-    constexpr unsigned stride = vm::MetadataPool<Device>::capacity;
+    constexpr unsigned stride = vm::SharedMetadataPool<Device>::capacity;
     constexpr unsigned total = stride * 3 + 1;
     static_assert(total > 64 && total * 2 <= 65536);
     FixtureProcess owner{};
@@ -154,6 +158,65 @@ void leases() {
           "IRQ survived the last handle");
     drop(owner, issued(owner.claim(alias)), state);
 }
+
+void contenders() {
+    FixtureProcess peers[2]{};
+    for (unsigned i = 0; i < 2; ++i) {
+        peers[i].id = TaskId{}.next(i);
+        peers[i].life = Life::running;
+        check(peers[i].handles.prepare() == Status::ok, "contender startup");
+    }
+    constexpr Resource io{Object::io_ports, 0x300, 4}, irq{Object::interrupt, 4, 1};
+    for (auto range : {io, irq}) {
+        Handle shared[2]{issued(peers[0].claim(range))};
+        check(peers[1].inherit(peers[0], {shared[0], Rights::use, 0}, shared[1]) == Status::ok,
+              "contender inheritance");
+        Port listener;
+        bool bound[2]{};
+        Status status[2]{};
+        Result<Handle> overlap[2];
+        std::barrier start(2);
+        auto compete = [&](unsigned i) {
+            host_cpu = i + 1;
+            // Each worker has exclusive ownership of its fixture. Only
+            // the resource, lease and port are shared between workers.
+            TaskGuard state;
+            start.arrive_and_wait();
+            overlap[i] = peers[i].claim({Object::io_ports, 63 + i, 2});
+            start.arrive_and_wait();
+            bound[i] = listener.bind(peers[i]);
+            start.arrive_and_wait();
+            status[i] = peers[i].use_device(shared[i], range.kind, state);
+        };
+        {
+            std::jthread first(compete, 0), second(compete, 1);
+        }
+        const unsigned holder = overlap[0] ? 0 : 1;
+        check(overlap[1 - holder] == std::unexpected(Status::conflict) &&
+                  peers[holder].close(issued(overlap[holder])) == Status::ok,
+              "concurrent overlapping claims");
+        auto &server = peers[bound[0] ? 0 : 1];
+        check(bound[0] != bound[1] && listener.binding() == server.gate && !listener.destination(),
+              "concurrent port binding");
+        listener.unbind(server);
+        const unsigned old = status[0] == Status::ok ? 0 : 1;
+        const unsigned next = 1 - old;
+        check(status[old] == Status::ok && status[next] == Status::busy, "contended device lease");
+        if (range.kind == Object::interrupt) {
+            TaskGuard state(scheduler_lock, Owner{peers[old]});
+            interrupt(irq.first, state);
+            check(peers[old].devices.interrupts, "missing IRQ before lease change");
+        }
+        check(peers[old].close(shared[old]) == Status::ok && peers[old].devices.idle(),
+              "old device lease survived close");
+        TaskGuard state;
+        check(peers[next].use_device(shared[next], range.kind, state) == Status::ok &&
+                  !peers[next].devices.interrupts &&
+                  peers[next].close(shared[next]) == Status::ok && peers[next].devices.idle() &&
+                  !routed,
+              "device takeover or final release");
+    }
+}
 } // namespace
 
 u32 arch::irq_pin(unsigned line) {
@@ -178,6 +241,7 @@ void check_devices(unsigned &budget, const std::atomic<unsigned> &pages) {
     growth(pages);
     rollback(budget, pages);
     leases();
+    contenders();
     check(pages.load() == before && count_handles() == handles, "device test leaked ownership");
 }
 } // namespace kernel

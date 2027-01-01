@@ -2,15 +2,17 @@
 #include "frames.hpp"
 
 namespace kernel::vm {
-// Registry metadata may grow under its ordered writer. The frame
-// allocator takes only a leaf arena lock, does not enter an address
-// space and never waits for a translation invalidation.
+// The frame allocator takes only a leaf arena lock, does not enter
+// an address space and never waits for a translation invalidation.
 [[nodiscard]] u64 metadata_frame();
 void release_metadata(u64 pa);
 using MetadataFrame = UniqueResource<u64, release_metadata>;
 
 template <class T>
 using MetadataPool = Pool<T, PoolMode::private_space, metadata_frame, release_metadata>;
+
+template <class T>
+using SharedMetadataPool = Pool<T, PoolMode::per_cpu, metadata_frame, release_metadata>;
 
 struct Metadata {
     static constexpr auto allocate = metadata_frame;

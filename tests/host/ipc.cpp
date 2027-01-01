@@ -64,7 +64,6 @@ std::latch mapping_pinned(1), resume_mapping(1);
 std::atomic<unsigned> metadata_pages{};
 thread_local unsigned remaining_pages = ~0u;
 constexpr unsigned fixture_cpus = 8;
-thread_local unsigned host_cpu;
 thread_local std::latch *on_drain;
 thread_local const char *forbidden_wait;
 } // namespace
@@ -73,6 +72,7 @@ thread_local const char *forbidden_wait;
 // The host supplies a bounded set of frames and explicit wakeups.
 namespace kernel {
 using namespace xc::abi;
+thread_local unsigned host_cpu;
 Thread threads[fixture_threads]{};
 ThreadCell cells[fixture_threads]{};
 
@@ -110,7 +110,7 @@ void check_unlocked(TaskGuard &guard, const char *reason) {
 }
 
 void Residency::revoke() {
-    panic("unexpected device in IPC test");
+    require(!readers(), "unexpected resident during host device revocation");
 }
 
 // Registry pages form a leaf allocation domain. Keep the stronger
@@ -935,7 +935,7 @@ void publication() {
     listener.publish(true);
     require(listener.destination() == first.gate, "missing publication");
     listener.publish(false);
-    require(!listener.destination() && listener.bound() == &first && !listener.bind(second),
+    require(!listener.destination() && listener.binding() == first.gate && !listener.bind(second),
             "unpublished server lost its reservation");
     listener.unbind(first);
     require(first.close(*handle) == Status::ok, "close released port");

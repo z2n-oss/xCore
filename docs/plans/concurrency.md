@@ -379,6 +379,12 @@ the ordinary final drain on every idle path.
 
 ## Verification for coding agents
 
+- Device reservations use leaf locks for the one I/O APIC and port
+  number space. Interrupts revalidate a stable gate, PID and handle.
+  Port bindings and references survive concurrent handover. The IPC
+  contract includes simultaneous claim and release on two CPUs. KVM
+  services, SMP, requests, population and a mixed lock profile passed.
+
 - C3 control links. A per-CPU leaf lock protects only the coalesced
   change list. The owner drops it before processing an assignment.
   Host checks removed their outer control mutex and now repost links

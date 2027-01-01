@@ -12,19 +12,24 @@ class TaskGuard;
 // range and any masked interrupt awaiting delivery to this process.
 struct DeviceState {
     arch::IoRange io{};
+    Handle io_lease{};
     u32 handles{};
     u32 interrupts{};
 
-    bool idle() const { return !handles && !io.count && !interrupts; }
+    bool idle() const { return !handles && !io.count && !io_lease && !interrupts; }
 };
 
 struct Device {
     abi::Resource range;
-    usize refs;
-    Process *owner;
-    Handle lease;
+    bool io_in_use{};
+    usize refs{};
+
+    void retain() { __atomic_fetch_add(&refs, 1, __ATOMIC_RELAXED); }
+
+    [[nodiscard]] bool release() { return !__atomic_sub_fetch(&refs, 1, __ATOMIC_ACQ_REL); }
 };
 
+void initialize_devices(unsigned cpus);
 void interrupt(unsigned line, TaskGuard &state);
 bool take_interrupt(Process &p, abi::Event &event);
 void release_device(Device &device, Process &p, Handle handle);
