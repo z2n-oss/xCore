@@ -1,0 +1,8 @@
+study,variant,revision,patch,kernel,boot,driver,profile
+prefix,baseline,6c2412e3a3,f682fd222082,c879fd7cbecf,1fbff0e4a873,953b9af11dad,5267043433e0
+prefix,direct,82ff5c8f75,bee3aca31030,c879fd7cbecf,71e02b607fec,953b9af11dad,5267043433e0
+prefix,getter,82ff5c8f75,b782fc2a735a,c879fd7cbecf,a7edd257c27e,953b9af11dad,5267043433e0
+prefix,self,82ff5c8f75,f5a952024740,c879fd7cbecf,50c35c6189e2,953b9af11dad,5267043433e0
+services,baseline,6c2412e3a3,f682fd222082,c879fd7cbecf,1fbff0e4a873,953b9af11dad,5267043433e0
+services,direct,82ff5c8f75,bee3aca31030,c879fd7cbecf,71e02b607fec,953b9af11dad,5267043433e0
+services,self,82ff5c8f75,f5a952024740,c879fd7cbecf,50c35c6189e2,953b9af11dad,5267043433e0

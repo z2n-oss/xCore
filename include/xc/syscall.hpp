@@ -1,15 +1,9 @@
 #pragma once
 #include <xc/result.hpp>
 #include <xc/deadline.hpp>
+#include <xc/tcb.hpp>
 
 namespace xc {
-struct Rings {
-    abi::Submissions *submissions;
-    const abi::Completions *completions;
-};
-
-Rings current_rings();
-
 namespace detail {
 [[noreturn]] void run_thread(i32 (*entry)(void *), void *argument, Rings rings);
 void teardown_thread();
@@ -56,10 +50,6 @@ inline unsigned cpu() {
 
 inline u64 thread_id() {
     return current_rings().completions->thread.id;
-}
-
-inline u64 thread_pointer() {
-    return detail::invoke(abi::Call::get_thread_pointer);
 }
 
 inline Status set_thread_pointer(u64 address) {

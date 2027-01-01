@@ -193,9 +193,12 @@ space. CPU membership is fixed during a boot.
 
 After TLS setup, the C++ library reads the clock and the caller's thread
 ID, CPU and low affinity word without a system call. Higher words and
-explicit thread IDs go through the kernel. The ring pointers live in
-ordinary thread-local storage. FS.base stays
-available as the thread pointer. Early runtime code can use the raw
+explicit thread IDs go through the kernel. The [native TCB](../../include/xc/tcb.hpp)
+begins with the compiler's self pointer at FS:0, followed by the two
+ring addresses. The runtime keeps one copy of those addresses. It uses
+Clang segment-qualified loads at offsets derived from the prefix layout.
+Call `thread_pointer()` only with a live TCB. Early runtime code can use
+the raw `get_thread_pointer` operation and the
 `clock`, `self`, `core` and `affinity` calls. The kernel retains authority
 over scheduling and never trusts the application to supply its own state.
 

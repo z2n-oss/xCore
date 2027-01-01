@@ -64,6 +64,7 @@ class Series {
     template <class Operation, class Check = decltype(ok)>
     bool measure(const char *name, Operation call, Check valid = ok) {
         for (unsigned i = 0; i < 64; ++i) {
+            asm volatile("" ::: "memory");
             const auto result = call();
             if (!valid(result))
                 return failed(name, "warmup", result);
@@ -83,6 +84,8 @@ class Series {
         // the per-call result check and loop control.
         const auto start = benchmark::timestamp();
         for (usize i = 0; i < iterations; ++i) {
+            // Re-read memory-backed views even when the thread ID cannot change.
+            asm volatile("" ::: "memory");
             const auto result = call();
             if (!valid(result))
                 return failed(name, "loop", result);

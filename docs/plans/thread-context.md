@@ -30,7 +30,7 @@ GS for CPU-local kernel entry. Keep the user ABI private.
   including a switch from idle, fork, and migration. Check the actual
   user FS when cloning or inspecting a live thread. Reject a local
   instruction win if the complete switch or trust contract regresses.
-- [ ] **T3 before C7, native TCB.** Compare out-of-line access, an
+- [x] **T3 before C7, native TCB.** Compare out-of-line access, an
   inlined self-pointer load and constant-offset Clang `__seg_fs` loads.
   Keep the SQ and CQ addresses in one user-owned place. Require offsets
   derived from C++ layout, static assertions and disassembly of installed
@@ -62,6 +62,12 @@ controls when a result varies by boot. Archive both selected and rejected
 candidates, their inputs, and any unresolved losses.
 
 ## Verification for coding agents
+
+- T3. [Prefix measurements](../benchmarks/coordination/threads/README.md)
+  isolate the getter, self-pointer view and direct segment loads. Fixed
+  hoisting in the 4,096-operation loop. The selected image passed the
+  volume, SMP, population and loader checks plus the host service and
+  IPC contracts. Recheck shared receivers during T4.
 
 - T1. [Yield, reuse and placement](../benchmarks/coordination/README.md)
   and [the return token](../benchmarks/coordination/thread.md) isolate

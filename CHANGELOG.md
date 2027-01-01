@@ -4,6 +4,8 @@
 
 ### Added
 
+- [Native thread state](docs/benchmarks/coordination/threads/README.md) provides direct user-space reads of the thread pointer and IPC ring addresses.
+
 - A [monotonic clock](docs/specs/runtime.md#reading-execution-state) supports absolute nanosecond deadlines for sleep, address waits and IPC. Each CPU programs its next alarm independently of the scheduling quantum.
 
 - [IRQ delivery](docs/adrs/0009-device-authority.md) can defer a busy driver after acknowledging the hardware. An unrelated interrupted task can keep its address space active.

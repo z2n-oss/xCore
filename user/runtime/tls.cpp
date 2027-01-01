@@ -9,12 +9,12 @@ namespace {
 using namespace xc;
 
 struct ThreadControl {
-    ThreadControl *self;
+    detail::ThreadHeader header;
     Mapping allocation;
 };
 
 // The x86-64 thread pointer builtin reads the self pointer at FS:0.
-static_assert(offsetof(ThreadControl, self) == 0);
+static_assert(offsetof(ThreadControl, header) == 0);
 
 struct ThreadImage {
     const link::Module *modules;
@@ -24,7 +24,6 @@ struct ThreadImage {
 
 constinit link::Module executable{};
 constinit ThreadImage image{};
-constinit thread_local Rings local_rings{};
 } // namespace
 
 Status xc::crt::prepare_tls(const abi::TlsImage &main, const link::Context *graph) {
@@ -69,8 +68,7 @@ Status xc::crt::install_tls(Rings rings) {
     if (auto status = set_thread_pointer(tp); status != Status::ok)
         return status;
     auto *control = reinterpret_cast<ThreadControl *>(tp);
-    ::new (control) ThreadControl{control, std::move(*memory)};
-    local_rings = rings;
+    ::new (control) ThreadControl{{control, rings}, std::move(*memory)};
     return Status::ok;
 }
 
@@ -81,10 +79,6 @@ void xc::crt::release_tls() {
     control->~ThreadControl();
     if (set_thread_pointer(0) != Status::ok)
         __builtin_trap();
-}
-
-Rings xc::current_rings() {
-    return local_rings;
 }
 
 extern "C" void *__tls_get_addr(const u64 *index) {
