@@ -1,12 +1,20 @@
 #include "task/registry.hpp"
 #include <algorithm>
 #include <atomic>
+#include <barrier>
 #include <cstdio>
 #include <cstdlib>
 #include <latch>
 #include <random>
 #include <thread>
 #include <vector>
+
+namespace kernel {
+[[noreturn]] void panic(const char *reason) {
+    std::puts(reason);
+    std::abort();
+}
+} // namespace kernel
 
 namespace {
 using namespace kernel;
@@ -133,6 +141,56 @@ void concurrent() {
         require(directory.take().has_value());
     done.store(true, std::memory_order_release);
 }
+
+void writers() {
+    Directory directory;
+    Frames::budget = -1;
+    constexpr unsigned lanes = 8, batch = 128;
+    Cell *held[lanes][batch]{};
+    std::barrier phase{lanes};
+    std::jthread workers[lanes];
+    for (unsigned i = 0; i < lanes; ++i)
+        workers[i] = std::jthread([&, i] {
+            phase.arrive_and_wait();
+            for (auto &item : held[i]) {
+                auto slot = directory.take();
+                require(slot.has_value());
+                item = *slot;
+            }
+            phase.arrive_and_wait();
+            if (!i) {
+                Frames::budget = 0;
+                require(directory.take() == std::unexpected(Status::no_memory));
+            }
+            phase.arrive_and_wait();
+            // Change the releasing thread each round. Alternate simultaneous
+            // claims and returns with emptying and refilling every group.
+            for (unsigned round = 1; round <= 16; ++round) {
+                auto &items = held[(i + round) % lanes];
+                auto claim = [&](Cell *&item) {
+                    auto slot = directory.take();
+                    require(slot.has_value());
+                    item = *slot;
+                    const auto index = item->name.index();
+                    require(directory.lookup(index) == item && item->object &&
+                            item->name.value == TaskId{item->object}.next(index));
+                    item->object = 0;
+                };
+                for (auto &item : items) {
+                    item->object = item->name.value;
+                    require(directory.give(*item));
+                    if (round % 2)
+                        claim(item);
+                }
+                if (!(round % 2)) {
+                    phase.arrive_and_wait();
+                    for (auto &item : items)
+                        claim(item);
+                }
+                phase.arrive_and_wait();
+            }
+        });
+}
 } // namespace
 
 int main() {
@@ -140,5 +198,7 @@ int main() {
     require(!Frames::outstanding);
     concurrent();
     require(!Frames::outstanding);
-    std::puts("registry growth, rollback, generation and publication passed");
+    writers();
+    require(!Frames::outstanding);
+    std::puts("registry growth, rollback, generation, publication and concurrent writers passed");
 }

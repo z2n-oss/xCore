@@ -379,6 +379,14 @@ the ordinary final drain on every idle path.
 
 ## Verification for coding agents
 
+- [Directory ownership](../benchmarks/coordination/ownership/README.md)
+  uses a word per group. The directory lock protects growth and changes
+  to the extension list. Concurrent writers and readers, reuse, growth
+  rollback, TSan, ASan, UBSan, leak checks, the host growth test, KVM
+  population, SMP and a lifetime lock profile passed. In that profile
+  the directory lock was taken twice. The task writer still serialized
+  access in this intermediate kernel.
+
 - Device reservations use leaf locks for the one I/O APIC and port
   number space. Interrupts revalidate a stable gate, PID and handle.
   Port bindings and references survive concurrent handover. The IPC
