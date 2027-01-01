@@ -174,7 +174,18 @@ stop_ms=30
             const auto item = index_.entry(i);
             files_.try_emplace(item.name, item.bytes.data, item.bytes.data + item.bytes.size);
         }
-        if (config.mode == "services")
+        auto firmware = config.firmware_config;
+        if (config.mode == "construction") {
+            std::ifstream program(config.dir / "construction.elf", std::ios::binary);
+            Buffer bytes(std::istreambuf_iterator<char>(program), {});
+            require(!bytes.empty(), "missing alternate root");
+            files_.emplace("construction", std::move(bytes));
+            firmware = config.path(".cfg");
+            std::ofstream output(firmware);
+            output << "kernel=\\KERNEL.ELF\narchive=\\BOOT.XAR\ninit=construction\n";
+            output.close();
+            require(bool(output), "cannot select alternate root");
+        } else if (config.mode == "services")
             service_workloads();
         else
             loader_workloads();
@@ -189,7 +200,7 @@ stop_ms=30
         Child tool;
         tool.start({config.dir / "mkimage", "volume", config.path(".img"),
                     config.dir / "BOOTX64.EFI", config.dir / "kernel.elf", config.path(".xar"),
-                    config.firmware_config});
+                    firmware});
         require(tool.exited(15s), "test fixture packaging failed");
     }
 };

@@ -94,6 +94,11 @@ Status Process::inherit_handles(const Process &parent) {
     return Status::ok;
 }
 
+void Port::drop() {
+    if (release())
+        Ports::put(this);
+}
+
 void Capability::clear(Process &owner, u32 index, RetiredRegions &retired) {
     if (kind == Object::none)
         return;
@@ -106,8 +111,8 @@ void Capability::clear(Process &owner, u32 index, RetiredRegions &retired) {
     }
     if (previous == Object::region)
         retired.drop(*region);
-    if (previous == Object::port && port->release())
-        Ports::put(port);
+    if (previous == Object::port)
+        port->drop();
     if (previous == Object::io_ports || previous == Object::interrupt) {
         release_device(*device, owner, HandleTable::encode(index, generation));
         --owner.devices.handles;
@@ -124,7 +129,7 @@ Result<Handle> Process::authority() {
     Capability system{};
     system.kind = Object::system;
     system.rights = Rights::launch | Rights::manage | Rights::power | Rights::allocate_port |
-                    Rights::hardware | Rights::boot_files;
+                    Rights::hardware | Rights::reserve;
     return install(*this, system);
 }
 
@@ -376,16 +381,21 @@ Result<Handle> Process::memory(usize pages) {
     return handle;
 }
 
-Result<u64> Process::map(const MapRequest &request) {
+Result<u64> Process::map_into(vm::Space &target, const MapRequest &request) {
     if (!request.memory)
-        return space.map(request, {}, Access::all);
+        return target.map(request, {}, Access::all);
     Guard table(handles.lock(request.memory));
     auto *cap = lookup(request.memory, Object::region);
-    if (!cap || !has(cap->rights, Rights::read))
+    const auto external = &target != &space;
+    const auto required = external ? Rights::read | Rights::transfer : Rights::read;
+    if (!cap || !has(cap->rights, required))
         return std::unexpected(Status::denied);
     const auto maximum = has(cap->rights, Rights::write) ? Access::read_write : Access::read;
+    if (!allows(maximum, request.access))
+        return std::unexpected(Status::denied);
     vm::RegionRef object{cap->region};
     table.reset();
-    return space.map(request, static_cast<vm::RegionRef &&>(object), maximum);
+    return target.map(request, static_cast<vm::RegionRef &&>(object),
+                      external ? request.access : maximum);
 }
 } // namespace kernel

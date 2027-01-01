@@ -1,5 +1,6 @@
 #pragma once
 #include "protocol/startup.hpp"
+#include "loader/archive.hpp"
 #include "protocol/manager.hpp"
 #include <xc/memory.hpp>
 #include <xc/objects.hpp>
@@ -70,11 +71,12 @@ class Policy {
         return u32(image);
     }
 
-    [[nodiscard]] Result<u64> start(u32 image, const char *args, const Unit *unit) {
+    [[nodiscard]] Result<u64> start(const boot::Archive &archive, u32 image, const char *args,
+                                    const Unit *unit) {
         Launch spec{};
-        spec.image = image;
-        if (!copy_string(spec.args, max_args, args))
-            return std::unexpected(Status::too_large);
+        spec.label = image;
+        if (unit)
+            spec.budget = Budget::reserve;
         const auto role = unit ? profile(unit->name) : Profile::regular;
         spec.listen = listener(role);
         if (unit && unit->type == Type::daemon)
@@ -93,7 +95,7 @@ class Policy {
                     return std::unexpected(store.error());
                 storage_ = std::move(*store);
             }
-            spec.archive = environment().authority;
+            spec.view = loader::payload();
             spec.grants[index(Slot::storage)] = {storage_.get(), Rights::read | Rights::write, 0};
             break;
         case Profile::echo:
@@ -103,7 +105,7 @@ class Policy {
             clients(spec, role == Profile::shell);
             break;
         }
-        return decode_value(detail::invoke(Call::start, detail::address(&spec), authority()));
+        return loader::start(archive, image, args, spec);
     }
 
     [[nodiscard]] Status publish(const Unit &unit, u64 pid, bool enabled) const {

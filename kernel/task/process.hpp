@@ -7,6 +7,7 @@
 #include "lock.hpp"
 #include "wait.hpp"
 #include "vm/vm.hpp"
+#include <xc/launch.hpp>
 
 namespace kernel {
 using vm::Region;
@@ -42,7 +43,7 @@ struct Process {
     index::Links<Process> sibling_links;
     index::List<Process, &Process::sibling_links> children;
     Lifecycle birth{this}, exit{this};
-    u32 image;
+    u64 label;
     u32 departures; // Counted once on entry to Life::stopping.
     // The directory (then the parent, if any) and supervisor exit FIFO
     // each release one reference. A private draft never enters this protocol.
@@ -73,7 +74,12 @@ struct Process {
     Status inherit(Process &from, const abi::Grant &grant, Handle &out);
     [[nodiscard]] Status inherit_handles(const Process &parent);
     [[nodiscard]] Result<Handle> memory(usize pages);
-    [[nodiscard]] Result<u64> map(const abi::MapRequest &request);
+    [[nodiscard]] Result<u64> map_into(vm::Space &target, const abi::MapRequest &request);
+
+    [[nodiscard]] Result<u64> map(const abi::MapRequest &request) {
+        return map_into(space, request);
+    }
+
     void cancel_waits(u64 base, u64 length);
     void stop(TaskGuard &state, i32 code, const arch::Frame *fault = nullptr, u64 address = 0);
     void reclaim(TaskGuard &state);
@@ -88,7 +94,8 @@ void bootstrap(const boot::Info &info);
 Process *find_process(Process &caller, u64 pid, TaskGuard &state);
 bool take_lifecycle(abi::Event &event);
 void retry_lifecycle();
-[[nodiscard]] Result<u64> launch(Process *parent, const abi::Launch &spec, TaskGuard &state);
+[[nodiscard]] Result<u64> launch(Process &parent, Handle authority, const abi::Launch &spec,
+                                 TaskGuard &state);
 [[nodiscard]] Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &state);
 i64 wait_process(Thread &caller, u64 pid, TaskGuard &state);
 } // namespace kernel

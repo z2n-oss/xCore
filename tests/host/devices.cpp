@@ -244,6 +244,7 @@ void contenders() {
         check(peers[1].inherit(peers[0], {shared[0], Rights::use, 0}, shared[1]) == Status::ok,
               "contender inheritance");
         Port listener;
+        listener.retain(); // Represents the creator's handle.
         bool bound[2]{};
         Status status[2]{};
         Result<Handle> overlap[2];
@@ -273,6 +274,7 @@ void contenders() {
         {
             TaskGuard state(Owner{server});
             listener.unbind(server);
+            check(listener.release(), "binding leaked its reference");
         }
         const unsigned old = status[0] == Status::ok ? 0 : 1;
         const unsigned next = 1 - old;

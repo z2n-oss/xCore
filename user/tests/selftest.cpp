@@ -14,7 +14,7 @@ bool rights() {
         detail::invoke(abi::Call::shutdown) != i32(Status::denied) ||
         detail::invoke(abi::Call::interrupt_ack) != i32(Status::denied) ||
         detail::invoke(abi::Call::stats, ~u64{}) != i32(Status::fault) ||
-        detail::invoke(abi::Call::stats, environment().archive) != i32(Status::fault) ||
+        detail::invoke(abi::Call::stats, environment().view) != i32(Status::fault) ||
         detail::invoke(abi::Call::stats, detail::address(&environment())) != i32(Status::fault) ||
         detail::invoke(abi::Call(0xfffe)) != i32(Status::unsupported))
         return false;

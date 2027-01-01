@@ -47,7 +47,7 @@ enum class Rights : u32 {
     power = 256,
     allocate_port = 512,
     hardware = 1024,
-    boot_files = 2048
+    reserve = 2048
 };
 
 constexpr Rights operator|(Rights a, Rights b) {
@@ -166,17 +166,6 @@ struct TaskLimits {
 
 inline constexpr u32 default_inbox = 128;
 
-struct Launch {
-    TaskLimits tasks{};
-    u32 handle_slots{~u32{}};
-    u32 inbox{default_inbox};
-    u32 image;
-    Handle archive;
-    Handle listen;
-    Grant grants[grant_count];
-    char args[max_args];
-};
-
 // Lengths and offsets in the VM interface are bytes. A nonzero address
 // requests that exact free range. Zero length maps the rest of an object.
 struct MapRequest {
@@ -196,10 +185,6 @@ struct ThreadStorage {
     u64 alignment{page_size};
 };
 
-struct TlsImage {
-    u64 address, initialized, size, alignment;
-};
-
 // Shared read-only. A nonzero scale selects a calibrated counter.
 // Only the periodic fallback writes uptime_ms after startup.
 struct Clock {
@@ -208,20 +193,15 @@ struct Clock {
     u64 origin, scale;
 };
 
-struct Startup {
-    u64 pid;
-    u32 image;
-    bool fsgsbase;
-    u64 archive;
-    u64 archive_bytes;
-    u64 clock_address;
-    u64 load_bias, entry, phdr;
-    u64 interpreter_bias;
-    u32 phnum, phentsize;
-    TlsImage tls;
+// The first argument to a new process is a read-only page containing
+// these system values followed by context_bytes opaque caller bytes.
+struct Initial {
+    u64 pid, clock_address;
+    u64 view, view_bytes;
     Handle authority;
     Handle handles[grant_count];
-    char args[max_args];
+    u32 context_bytes;
+    bool fsgsbase;
 };
 
 struct Message {

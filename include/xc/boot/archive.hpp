@@ -36,8 +36,8 @@ class Archive {
     }
 
     // Check the extent before forming a directory pointer. A process
-    // resolves only the entries it needs. The kernel validates the entire
-    // immutable directory once before granting any user mapping.
+    // resolves only the entries it needs. The boot adapter validates the entire
+    // immutable directory before selecting the root executable.
     static Archive view(Bytes bytes) {
         const auto address = reinterpret_cast<usize>(bytes.data);
         if (!address || address % alignof(Header) || bytes.size > ~usize{} - address ||

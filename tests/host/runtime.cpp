@@ -1,11 +1,28 @@
 #include <xc/boot/archive.hpp>
-#include <xc/elf/image.hpp>
+#include <xc/elf/prepare.hpp>
 #include <xc/elf/link.hpp>
 #include <xc/pager.hpp>
 #include <xc/elf/symbols.hpp>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+
+namespace {
+bool exhaust = false;
+unsigned allocations{};
+} // namespace
+
+void *xc::allocate_bytes(usize size, usize) {
+    if (exhaust)
+        return nullptr;
+    ++allocations;
+    return std::malloc(size);
+}
+
+void xc::free_bytes(void *data) {
+    --allocations;
+    std::free(data);
+}
 
 namespace {
 using namespace xc;
@@ -74,6 +91,74 @@ struct Fixture {
         at<u64>(0xb40)[1] = 0b1011;
     }
 };
+
+void construction() {
+    Fixture input;
+    auto missing = [](const char *) -> Result<Bytes> { return std::unexpected(Status::missing); };
+    unsigned submissions{};
+    auto submit = [&](const abi::Launch &launch) -> Result<u64> {
+        ++submissions;
+        const auto &start = *reinterpret_cast<const abi::Startup *>(launch.context.address);
+        const auto *ranges = reinterpret_cast<const abi::Placement *>(launch.placements.address);
+        check(launch.context.count == sizeof(start) && start.load_bias == page_size &&
+                  start.entry == page_size + input.header().entry &&
+                  start.tls.address == page_size + 0x2900,
+              "native startup");
+        check(ranges[1].offset == 0x610 && ranges[1].address == page_size * 2 &&
+                  ranges[1].from == reinterpret_cast<u64>(input.data + 0x610),
+              "segment residue");
+        if (start.interpreter_bias) {
+            check(start.interpreter_bias == 4 * page_size && launch.placements.count == 6 &&
+                      launch.entry == start.interpreter_bias + input.header().entry &&
+                      launch.view.count == page_size && launch.writes.count == 0 &&
+                      launch.seals.count == 1,
+                  "interpreter owns main RELRO and relocation");
+        } else {
+            const auto *writes = reinterpret_cast<const abi::Write *>(launch.writes.address);
+            check(launch.writes.count == 33 && writes[0].value == page_size + 0x23 &&
+                      writes[1].value == page_size && writes[32].value == start.entry &&
+                      writes[32].address == page_size + 0x2c00 && launch.seals.count == 1 &&
+                      launch.placements.count == 3 && !launch.view.count,
+                  "static RELR and RELA");
+        }
+        return 42;
+    };
+    check(prepare({}, {}, input.file(), {}, missing, submit) == std::unexpected(Status::missing),
+          "missing interpreter");
+    Fixture interpreter;
+    interpreter.segments()[0].type = interpreter.segments()[4].type = 0;
+    interpreter.tags()[0] = {};
+    auto resolve = [&](const char *name) -> Result<Bytes> {
+        check(equal(name, "/boot/ld-xcore"), "caller resolves interpreter");
+        return interpreter.file();
+    };
+    check(prepare({}, {}, input.file(), {page_size, page_size}, resolve, submit) == 42 &&
+              submissions == 1 && !allocations,
+          "interpreted submission");
+    input.segments()[0].type = 0;
+    input.tags()[5] = {Tag::flags, 0};
+    // A packed table large enough to grow the inline relocation buffer.
+    // The first addend crosses into zero fill and the rest are all BSS.
+    input.segments()[3].memsz = 0x700;
+    input.segments()[3].filesz = 0x4fc;
+    input.at<u64>(0xb40)[0] = 0x2df8;
+    input.at<u64>(0xb40)[1] = 0xffffffff;
+    *input.at<u32>(0xdf8) = 0x23;
+    exhaust = true;
+    check(prepare({}, {}, input.file(), {}, missing, submit) ==
+                  std::unexpected(Status::no_memory) &&
+              submissions == 1,
+          "no submission on exhausted plan storage");
+    exhaust = false;
+    check(prepare({}, {}, input.file(), {}, missing, submit) == 42 && submissions == 2 &&
+              !allocations,
+          "growth and cleanup");
+    input.at<Rela>(0xb00)->offset = 0x1610;
+    check(prepare({}, {}, input.file(), {}, missing, submit) ==
+                  std::unexpected(Status::bad_image) &&
+              submissions == 2 && !allocations,
+          "immutable patch rollback");
+}
 
 void parsing() {
     Fixture input;
@@ -203,6 +288,7 @@ void storage() {
 
 int main() {
     parsing();
+    construction();
     tables();
     storage();
     std::puts("runtime contracts passed");

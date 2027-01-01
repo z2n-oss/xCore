@@ -1,70 +1,37 @@
 #pragma once
-#include <xc/base.hpp>
+#include <xc/elf/header.hpp>
 
 namespace xc::elf {
-inline constexpr u16 executable = 2, shared = 3;
 enum class Role { kernel, program, interpreter, library };
-
-struct Header {
-    u8 ident[16];
-    u16 type, machine;
-    u32 version;
-    u64 entry, phoff, shoff;
-    u32 flags;
-    u16 ehsize, phentsize, phnum, shentsize, shnum, shstrndx;
-};
-
-struct Segment {
-    u32 type, flags;
-    u64 offset, vaddr, paddr, filesz, memsz, align;
-    static constexpr u32 exec = 1, write = 2, read = 4;
-    static constexpr u32 load = 1, dynamic = 2, interp = 3, tls = 7;
-    static constexpr u32 stack = 0x6474e551, relro = 0x6474e552;
-};
-
-static_assert(sizeof(Header) == 64 && sizeof(Segment) == 56);
 
 // Immutable, file-relative ELF view. It deliberately knows nothing about
 // address-space allocation, page-table encoding or boot file names.
 class Image {
-    const Header *header_{};
-    const Segment *segments_{};
+    Headers headers_{};
     const Segment *dynamic_{}, *tls_{}, *relro_{}, *stack_{};
     const char *interpreter_{};
-    Bytes file_{};
     u64 begin_{}, end_{}, alignment_{page_size};
 
     bool backed(const Segment &segment) const {
         if (!segment.filesz)
             return true;
         const auto bytes = bytes_at(segment.vaddr);
-        return bytes.size >= segment.filesz && bytes.data == file_.data + segment.offset;
+        return bytes.size >= segment.filesz && bytes.data == headers_.source(segment);
     }
 
     bool inspect(Bytes file, u64 first, u64 limit, Role role) {
-        if (!file.data || !file.contains(0, sizeof(Header)) ||
-            reinterpret_cast<usize>(file.data) % 8 || first >= limit || (first | limit) % page_size)
+        if (first >= limit || (first | limit) % page_size || !headers_.parse(file))
             return false;
-        const auto &h = *reinterpret_cast<const Header *>(file.data);
-        constexpr u8 magic[] = {0x7f, 'E', 'L', 'F', 2, 1, 1};
-        for (usize i = 0; i < sizeof(magic); ++i)
-            if (h.ident[i] != magic[i])
-                return false;
-        if ((h.type != executable && h.type != shared) || h.machine != 62 || h.version != 1 ||
-            h.ehsize != sizeof(h) || h.phentsize != sizeof(Segment) || !h.phnum || h.phoff % 8 ||
-            !file.contains(h.phoff, h.phnum * sizeof(Segment)) ||
-            (role == Role::kernel && h.type != executable) ||
+        const auto &h = header();
+        if ((role == Role::kernel && h.type != executable) ||
             (role == Role::library && h.type != shared))
             return false;
         if (h.type == shared)
             first = 0;
-        file_ = file;
-        header_ = &h;
-        segments_ = reinterpret_cast<const Segment *>(file.data + h.phoff);
         begin_ = limit;
         bool entry_valid = false;
         for (usize i = 0; i < h.phnum; ++i) {
-            const auto &s = segments_[i];
+            const auto &s = headers_[i];
             if (s.type == Segment::interp) {
                 if (interpreter_ || role != Role::program || s.filesz < 2 ||
                     !file.contains(s.offset, s.filesz))
@@ -84,8 +51,7 @@ class Image {
             if (s.type != Segment::load && s.type != Segment::dynamic && s.type != Segment::tls &&
                 s.type != Segment::relro)
                 continue;
-            if (s.filesz > s.memsz || !file.contains(s.offset, s.filesz) || s.vaddr >= limit ||
-                s.memsz > limit - s.vaddr || (s.align && (s.align & (s.align - 1))))
+            if (!s.fits(file, limit))
                 return false;
             if (s.type == Segment::dynamic) {
                 if (role == Role::kernel || dynamic_ || s.offset % 8 || !s.filesz || s.filesz % 16)
@@ -105,18 +71,12 @@ class Image {
                 relro_ = &s;
             } else if (s.memsz) {
                 const auto page = align_down(s.vaddr);
-                const auto alignment = max(page_size, s.align);
-                // Segments may start anywhere in a page. Separate page
-                // ownership keeps zero fill and W^X unambiguous.
-                if (page < first || page < end_ || s.vaddr % alignment != s.offset % alignment ||
-                    !(s.flags & Segment::read) || (s.flags & 3) == 3 ||
-                    (role == Role::kernel && s.vaddr != page))
+                if (!s.mappable(max(first, end_)) || (role == Role::kernel && s.vaddr != page))
                     return false;
                 begin_ = min(begin_, page);
                 end_ = align_up(s.vaddr + s.memsz);
-                alignment_ = max(alignment_, alignment);
-                if (s.flags & Segment::exec && h.entry >= s.vaddr && h.entry - s.vaddr < s.filesz)
-                    entry_valid = true;
+                alignment_ = max(alignment_, s.align);
+                entry_valid |= s.contains_entry(h.entry);
             }
         }
         if (!end_ || (role != Role::library && !entry_valid) ||
@@ -142,7 +102,7 @@ class Image {
         return parse(file, page_size, 1ull << 47, role);
     }
 
-    const Header &header() const { return *header_; }
+    const Header &header() const { return headers_.header(); }
 
     const Segment *dynamic() const { return dynamic_; }
 
@@ -154,9 +114,9 @@ class Image {
 
     u64 stack_size() const { return stack_ ? stack_->memsz : 0; }
 
-    u64 entry() const { return header_->entry; }
+    u64 entry() const { return header().entry; }
 
-    bool relocatable() const { return header_->type == shared; }
+    bool relocatable() const { return header().type == shared; }
 
     u64 first() const { return begin_; }
 
@@ -166,14 +126,7 @@ class Image {
 
     u64 alignment() const { return alignment_; }
 
-    template <class F> bool load(F visit) const {
-        for (usize i = 0; i < header_->phnum; ++i) {
-            const auto &s = segments_[i];
-            if (s.type == Segment::load && s.memsz && !visit(s, file_.data + s.offset))
-                return false;
-        }
-        return true;
-    }
+    template <class F> bool load(F visit) const { return headers_.load(visit); }
 
     Bytes bytes_at(u64 address) const {
         Bytes result{};
@@ -197,11 +150,11 @@ class Image {
     u64 phdr(u64 bias) const {
         u64 result{};
         load([&](const Segment &s, const u8 *) {
-            const usize size = header_->phnum * sizeof(Segment);
-            if (s.offset > header_->phoff || size > s.filesz ||
-                header_->phoff - s.offset > s.filesz - size)
+            const usize size = header().phnum * sizeof(Segment);
+            if (s.offset > header().phoff || size > s.filesz ||
+                header().phoff - s.offset > s.filesz - size)
                 return true;
-            result = bias + s.vaddr + (header_->phoff - s.offset);
+            result = bias + s.vaddr + (header().phoff - s.offset);
             return false;
         });
         return result;

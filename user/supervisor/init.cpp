@@ -19,7 +19,7 @@ class Supervisor {
     Result<u64> start(u32 image, const char *args, u32 unit = Child::application) {
         const auto *definition = unit == Child::application ? nullptr : &services_.unit(unit);
         return children_.launch(image, unit,
-                                [&] { return policy_.start(image, args, definition); });
+                                [&] { return policy_.start(archive_, image, args, definition); });
     }
 
     void forked(const Event &event) {
@@ -255,8 +255,9 @@ class Supervisor {
 };
 } // namespace
 
-int app_main(const xc::abi::Startup &info) {
-    const auto archive = xc::boot::Archive::view(info.archive, info.archive_bytes);
+int app_main(const xc::abi::Startup &) {
+    const auto &info = xc::environment();
+    const auto archive = xc::boot::Archive::view(info.view, info.view_bytes);
     const auto index = archive.find(xc::units::filename);
     if (index < 0)
         return 1;

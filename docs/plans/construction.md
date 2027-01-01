@@ -7,14 +7,14 @@ Read [executable loading](../adrs/0008-linking.md) and
 
 ## Implementation order
 
-- [ ] **L1. Bootstrap.** Let the boot adapter select the root from
+- [x] **L1. Bootstrap.** Let the boot adapter select the root from
   configuration and pass its validated byte extent and immutable payload
   through XCBP. The kernel accepts a static x86-64 ET_EXEC root with
   page-disjoint PT_LOAD ranges, a file-backed executable entry and
   checked user permissions. Reject dynamic roots. Keep TLS, relocations,
   archive lookup and interpreter policy outside the kernel. Prove the
   contract with malformed records and both firmware packages.
-- [ ] **L2. Process transaction.** Separate authority, inherited grants,
+- [x] **L2. Process transaction.** Separate authority, inherited grants,
   entry and stack from opaque user startup data. A construction request
   describes mapping sources, private initialization, snapshots, shared
   objects, writes and final seals. Validate each captured value, ownership,
@@ -22,7 +22,7 @@ Read [executable loading](../adrs/0008-linking.md) and
   address space and thread, then commit together. An early return must
   release mappings, grants, port reservation, identity and execution slot.
   Check denial, malformed late operations and recovery of the same port.
-- [ ] **L3. User ELF.** Put address planning, segment generation, static
+- [x] **L3. User ELF.** Put address planning, segment generation, static
   RELA/RELR, TLS description, PT_INTERP and RELRO in a reusable C++26
   library. Make the byte source and dependency lookup explicit. Keep
   dynamic symbol resolution, library relocation and constructor order
@@ -66,3 +66,30 @@ The pre-migration control passed the host ownership and IPC sanitizer
 runs, all 25 script tests, the 130-header isolation scan, 1,147 local
 links, lint on 172 translation units and KVM volume, SMP, population
 and loader. See [the T4 study](../benchmarks/coordination/threads/README.md).
+
+### L1–L3 checkpoint
+
+The `loader` capture follows the `prior` T4 control in the launch study.
+Both firmware packages, SMP, loader, requests, services and the alternate
+construction root passed on KVM. The latter verifies failed shared writes,
+a late seal violation, a non-executable entry and an invalid context.
+Two valid launches reuse the same port. Their shared page stays read-only,
+their snapshots diverge privately and an initializer crosses a page.
+Host boot, runtime, ownership, IPC and service contracts passed. ASan,
+UBSan and leak checks passed for the first four, plus TSan for ownership
+and IPC. All 25 script checks and the 137-header isolation scan passed.
+The linked kernel contains only the root and header ELF parsers. Compare
+startup after the split using the three saved artifacts in one series.
+
+Clang's analyzer could not prove that the final affinity word was
+nonempty when entering a freshly committed process. Give empty, partial
+and full bitmap masks defined values in a shared constexpr operation.
+The `bounded` capture has the same boot archive as `loader`. Registry,
+interrupt, device and shootdown contracts and KVM construction, SMP
+and 65-vCPU affinity checks passed.
+
+An explicit empty-string-table check resolved a second static analyzer
+diagnostic. Only `ld-xcore` changed in the archive. The runtime host
+contract, its targeted clang-tidy run and KVM loader and single-file
+EFI tests passed. Use the resulting `elf` capture for the paired series.
+Run the full lint command again after the manager split.

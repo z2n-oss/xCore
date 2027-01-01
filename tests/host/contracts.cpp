@@ -3,6 +3,7 @@
 #include <xc/detail/bytes.hpp>
 #include "../../tools/archive.hpp"
 #include <xc/elf/format.hpp>
+#include <xc/elf/root.hpp>
 #include "config.hpp"
 #include "inventory.hpp"
 #include <array>
@@ -82,9 +83,9 @@ void handoff() {
     good.trampoline = 0x8000;
     good.rsdp = 0x101000;
     good.kernel = {0x200000, 0x100000};
-    good.archive = {0x300000, 0x2000};
+    good.payload = {0x300000, 0x2000};
+    good.root = {0x301000, page_size - 7};
     good.inventory = {0x103000, page_size};
-    std::memcpy(good.init, "init", 5);
     good.count = 2;
     std::array<boot::Range, 2> ranges{{{0x400000, 0x1000}, {0x500000, 0x1000}}};
     require(good.valid(record, ranges.data()), "valid XCBP");
@@ -97,14 +98,20 @@ void handoff() {
     };
     reject([](auto &h) { h.magic ^= 1; }, "magic");
     reject([](auto &h) { --h.major; }, "major version");
-    reject([](auto &h) { h.bytes = 112; }, "truncated header");
+    reject([](auto &h) { --h.bytes; }, "truncated header");
     reject([](auto &h) { h.count = 257; }, "truncated inventory");
     reject([](auto &h) { h.inventory.start = record; }, "mutable handoff");
     reject([](auto &h) { h.inventory.start = h.page_table; }, "inventory alias");
-    reject([](auto &h) { h.archive = h.kernel; }, "module overlap");
+    reject([](auto &h) { h.kernel.size += page_size; }, "payload overlap");
+    reject([](auto &h) { h.root.size = 0; }, "empty root");
+    reject([](auto &h) { ++h.root.start; }, "unaligned root");
+    reject([](auto &h) { h.root.start = h.payload.start - page_size; }, "root before payload");
+    reject([](auto &h) { h.root.size = page_size + 1; }, "root past payload");
+    reject([](auto &h) { h.root.size = ~u64{}; }, "wrapped root");
     reject([](auto &h) { h.trampoline = 0x100000; }, "SIPI address");
     reject([](auto &h) { h.page_table = boot::startup_limit; }, "AP root above 4 GiB");
-    reject([](auto &h) { h.init[31] = 'x'; }, "unterminated init");
+    good.root = good.payload;
+    require(good.valid(record, ranges.data()), "root can occupy the entire payload");
     const auto reject_range = [&](boot::Range range, const char *what) {
         auto copy = ranges;
         copy[0] = range;
@@ -112,6 +119,7 @@ void handoff() {
     };
     reject_range(ranges[1], "overlapping memory");
     reject_range(good.kernel, "kernel alias");
+    reject_range(good.payload, "allocator freed the boot payload");
     reject_range(good.inventory, "allocator freed the inventory");
     reject_range({record, page_size}, "allocator freed the header");
     reject_range({0x400000, ~u64{} - page_size + 1}, "range overflow");
@@ -208,17 +216,23 @@ void archive() {
     }
 }
 
+elf::Header header(u16 count, u64 entry) {
+    elf::Header h{};
+    std::memcpy(h.ident, "\177ELF\2\1\1", 7);
+    h.type = elf::executable;
+    h.machine = 62;
+    h.version = 1;
+    h.entry = entry;
+    h.ehsize = h.phoff = sizeof(h);
+    h.phentsize = sizeof(elf::Segment);
+    h.phnum = count;
+    return h;
+}
+
 void executable() {
     alignas(8) u8 buffer[2 * page_size]{};
     auto &h = *reinterpret_cast<elf::Header *>(buffer);
-    std::memcpy(h.ident, "\177ELF\2\1\1", 7);
-    h.type = 2;
-    h.machine = 62;
-    h.version = 1;
-    h.entry = page_size;
-    h.ehsize = h.phoff = sizeof(h);
-    h.phentsize = sizeof(elf::Segment);
-    h.phnum = 1;
+    h = header(1, page_size);
     auto &segment = *reinterpret_cast<elf::Segment *>(buffer + h.phoff);
     segment = {1, 5, page_size, page_size, 0, 16, page_size, page_size};
     elf::Image image;
@@ -237,6 +251,67 @@ void executable() {
     require(!valid(), "program header offset");
 }
 
+void root() {
+    using elf::Segment;
+
+    struct File {
+        elf::Header h;
+        Segment segments[3];
+        u8 data[24];
+
+        Bytes bytes() const { return {reinterpret_cast<const u8 *>(this), sizeof(*this)}; }
+    };
+
+    // LLD can put text and data partway into distinct pages and describe
+    // a zero-initialized TLS template outside the load segments.
+    constexpr auto offset = offsetof(File, data);
+    constexpr auto text = page_size + offset, data = 2 * page_size + offset + 16;
+    File good{};
+    good.h = header(3, text + 7);
+    good.segments[0] = {Segment::load, Segment::read | Segment::exec, offset, text, 0, 8, 16,
+                        page_size};
+    good.segments[1] = {
+        Segment::load, Segment::read | Segment::write, offset + 16, data, 0, 8, page_size,
+        page_size};
+    good.segments[2] = {Segment::tls, Segment::read, offset, 4 * page_size, 0, 0, 8, 8};
+    elf::Root image;
+    require(image.parse(good.bytes()) && image.entry() == good.h.entry, "static root");
+    unsigned count = 0;
+    require(image.load([&](const Segment &s, const u8 *source) {
+        const auto i = count++;
+        return i < 2 && &s == &good.segments[i] && source == good.data + 16 * i;
+    }) && count == 2,
+            "root borrows only LOAD bytes");
+    require(!image.load([](const auto &, const auto *) { return false; }), "root map failure");
+
+    auto reject = [&](auto mutate, const char *what) {
+        auto bad = good;
+        mutate(bad);
+        require(!image.parse(bad.bytes()), what);
+    };
+    reject([](auto &f) { f.h.type = elf::shared; }, "position-independent root");
+    reject([](auto &f) { f.h.machine = 183; }, "wrong root architecture");
+    reject([](auto &f) { f.h.phnum = 4; }, "truncated root program headers");
+    reject([](auto &f) { ++f.h.entry; }, "root entry in zero fill");
+    reject([](auto &f) { f.segments[2].type = Segment::interp; }, "interpreted root");
+    reject([](auto &f) { f.segments[2].type = Segment::dynamic; }, "dynamic root");
+    reject([](auto &f) { f.segments[0].flags |= Segment::write; }, "writable root code");
+    reject([](auto &f) { f.segments[0].flags = Segment::exec; }, "unreadable root code");
+    reject([](auto &f) { f.segments[1].vaddr -= page_size; }, "root LOADs sharing a page");
+    reject([](auto &f) { ++f.segments[1].filesz; }, "root past exact file size");
+    reject([](auto &f) { f.segments[1].memsz = 7; }, "root file larger than memory");
+    reject([](auto &f) { ++f.segments[1].vaddr; }, "root alignment mismatch");
+    reject([](auto &f) { f.segments[1].align = 3; }, "invalid root alignment");
+    reject([](auto &f) { f.segments[1].memsz = ~u64{}; }, "wrapped root LOAD");
+    reject(
+        [](auto &f) {
+            f.segments[0].vaddr -= page_size;
+            f.h.entry -= page_size;
+        },
+        "root in the null page");
+    reject([](auto &f) { f.segments[1].vaddr += 1ull << 47; }, "root outside user space");
+}
+
 void configuration() {
     auto parse = [](const char *text) {
         efi::Config config;
@@ -245,6 +320,17 @@ void configuration() {
     require(parse("kernel=K\r\narchive=A\ninit=other"), "alternate init");
     require(!parse("kernel=K\narchive=A\n"), "missing init");
     require(!parse("kernel=K\narchive=A\ninit=one\ninit=two\n"), "duplicate init");
+
+    efi::Config config;
+    constexpr char command[] = "init=other";
+    require(config.parse({reinterpret_cast<const u8 *>(command), sizeof(command) - 1}, true),
+            "embedded configuration");
+    const auto files = packing::encode({{"init", {1}}, {"other", {2, 3}}});
+    const auto root = config.root({files.data(), files.size()});
+    require(root.size == 2 && root.data == files.data() + 2 * page_size, "configured root extent");
+    require(!config.root({files.data(), files.size() - 1}).size, "truncated boot payload");
+    const auto missing = packing::encode({{"init", {1}}});
+    require(!config.root({missing.data(), missing.size()}).size, "missing configured root");
 }
 } // namespace
 
@@ -254,6 +340,7 @@ int main() {
     handoff();
     archive();
     executable();
+    root();
     configuration();
     std::puts("boot contracts passed");
 }

@@ -119,7 +119,7 @@ constexpr bool valid_alignment(u64 alignment, u64 phase = 0) {
            phase < alignment && phase % page_size == 0;
 }
 
-enum class Use : u8 { anonymous, shared, image, borrowed, startup, thread, guard, ring };
+enum class Use : u8 { anonymous, shared, image, borrowed, immutable, startup, thread, guard, ring };
 
 struct Area;
 using AreaIndex = index::Packed<Area, 127>;
@@ -133,12 +133,14 @@ struct Area {
     bool joins_previous{};
     RegionRef object{};
     u64 offset{};
-    // Image initialization bytes are immutable slices of the boot archive.
+    // Lazy initialization borrows only permanently immutable source bytes.
     // bytes may start or finish in the middle of the first or last page.
     Bytes bytes{};
     u64 data_address{};
     Area *previous{}, *next{};
     AreaIndex::Hook hook{};
+
+    bool borrowed() const { return use == Use::borrowed || use == Use::immutable; }
 
     bool managed() const {
         return use == Use::anonymous || use == Use::shared || use == Use::image;
@@ -199,7 +201,8 @@ class Space {
     const Area *lookup(u64 va);
     u64 find(u64 length, u64 alignment = page_size, u64 phase = 0, u64 minimum = user_min) const;
     Status insert(Area area);
-    [[nodiscard]] Result<u64> expose(boot::Range range);
+    [[nodiscard]] Result<u64> expose(boot::Range range, Use use = Use::borrowed);
+    [[nodiscard]] boot::Range immutable(u64 address, u64 bytes);
     [[nodiscard]] Result<u64> map(const abi::MapRequest &request, RegionRef object, Access maximum);
 
     Status unmap(u64 base, u64 length, bool internal = false, RetiredAreas *removed = nullptr) {
@@ -211,7 +214,12 @@ class Space {
     }
 
     bool clone_into(Space &child);
-    [[nodiscard]] Result<u64> snapshot(u64 base, u64 length);
+    [[nodiscard]] Result<u64> snapshot_into(Space &target, u64 base, u64 length, u64 dest,
+                                            Access access);
+
+    [[nodiscard]] Result<u64> snapshot(u64 base, u64 length) {
+        return snapshot_into(*this, base, length, 0, Access::none);
+    }
 
     u64 physical(u64 va, Access needed = Access::read);
     bool fault(u64 va, u64 error);

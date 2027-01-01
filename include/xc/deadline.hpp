@@ -1,11 +1,12 @@
 #pragma once
 #include <xc/clock.hpp>
+#include <xc/program.hpp>
 
 namespace xc {
-const abi::Startup &environment();
+const abi::Initial &environment();
 
 namespace detail {
-inline const abi::Clock &clock_page(const abi::Startup &startup = environment()) {
+inline const abi::Clock &clock_page(const abi::Initial &startup = environment()) {
     return *reinterpret_cast<const abi::Clock *>(startup.clock_address);
 }
 } // namespace detail

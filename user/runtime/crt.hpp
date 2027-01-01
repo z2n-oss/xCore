@@ -7,6 +7,8 @@ struct Context;
 }
 
 namespace [[gnu::visibility("hidden")]] crt {
+[[noreturn]] void enter(const abi::Initial &system, const abi::Startup &program, Rings rings,
+                        const link::Context *graph);
 [[nodiscard]] Status prepare_tls(const abi::TlsImage &main, const link::Context *graph);
 [[nodiscard]] Status install_tls(Rings rings, u64 storage = 0);
 void release_tls();

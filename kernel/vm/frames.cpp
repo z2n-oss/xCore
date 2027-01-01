@@ -172,7 +172,7 @@ void initialize(const boot::Info &info) {
     }
     arch::switch_root(supervisor);
     protect_alias(info.kernel);
-    protect_alias(info.archive);
+    protect_alias(info.payload);
     arch::flush_root();
 }
 

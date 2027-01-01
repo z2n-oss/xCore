@@ -109,7 +109,7 @@ class Symbols {
     }
 
     const char *string(u64 offset) const {
-        if (offset >= strings_.size)
+        if (!strings_.data || offset >= strings_.size)
             return nullptr;
         return reinterpret_cast<const char *>(strings_.data + offset);
     }

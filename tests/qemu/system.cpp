@@ -380,6 +380,15 @@ void high_memory(Guest &guest, const Config &config) {
 }
 
 void run(const Config &config) {
+    if (config.mode == "construction") {
+        Fixtures{}.build(config);
+        Child machine;
+        machine.start(config.qemu);
+        require(machine.exited(25s), "alternate root did not complete");
+        std::ifstream log(config.path(".log"));
+        contains(std::string(std::istreambuf_iterator<char>(log), {}), "xCore: shutdown");
+        return;
+    }
     if (config.mode == "loader" || config.mode == "services")
         Fixtures{}.build(config);
     Guest guest(config);

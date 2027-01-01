@@ -98,23 +98,27 @@ Status Space::insert(Area area) {
 
 // The owner guarantees that these boot-lifetime frames outlive every
 // address space. Fork inherits their addresses and never takes a COW copy.
-Result<u64> Space::expose(boot::Range range) {
-    if (!range.valid())
+Result<u64> Space::expose(boot::Range range, Use use) {
+    if ((use != Use::immutable && use != Use::borrowed) || !range.valid())
         return std::unexpected(Status::invalid);
     const auto base = find(range.size);
     if (!base)
         return std::unexpected(Status::no_memory);
-    const auto status = insert({base,
-                                base + range.size,
-                                Access::read,
-                                Access::read,
-                                Use::borrowed,
-                                false,
-                                {},
-                                range.start});
+    const auto status =
+        insert({base, base + range.size, Access::read, Access::read, use, false, {}, range.start});
     if (status != Status::ok)
         return std::unexpected(status);
     return base;
+}
+
+// Only permanently pinned, immutable bytes can be used to initialize
+// a private page on a later fault. A read-only mapping may still have
+// a mutable owner, as with the clock.
+boot::Range Space::immutable(u64 address, u64 bytes) {
+    const auto *area = lookup(address);
+    if (!area || area->use != Use::immutable || bytes > area->end - address)
+        return {};
+    return {area->offset + (address - area->begin), bytes};
 }
 
 Result<u64> Space::map(const abi::MapRequest &request, RegionRef object, Access maximum) {
@@ -247,29 +251,33 @@ bool Space::clone_into(Space &child) {
             continue;
         if (child.insert(*area) != Status::ok)
             return false;
-        if (!area->object && area->use != Use::borrowed &&
+        if (!area->object && !area->borrowed() &&
             !sharing.copy(area->begin, area->end, child.pages_, area->begin))
             return false;
     }
     return true;
 }
 
-Result<u64> Space::snapshot(u64 base, u64 length) {
-    if (!valid_range(base, length))
+Result<u64> Space::snapshot_into(Space &target, u64 base, u64 length, u64 dest, Access access) {
+    const bool external = this != &target;
+    if (!valid_range(base, length) || (dest && !valid_range(dest, length)))
         return std::unexpected(Status::invalid);
     const u64 end = base + length;
     for (auto va = base; va < end;) {
         const auto *area = lookup(va);
         if (!area)
             return std::unexpected(Status::missing);
-        if (area->use != Use::anonymous)
+        if (area->use != Use::anonymous || (external && !allows(area->access, access)))
             return std::unexpected(Status::denied);
         va = area->end;
     }
-    const auto dest = find(length);
-    if (!dest || !can_allocate())
+    if (!dest)
+        dest = target.find(length);
+    else if (auto *after = target.ranges_.lower(dest); after && after->begin < dest + length)
+        return std::unexpected(Status::conflict);
+    if (!dest || !target.can_allocate())
         return std::unexpected(Status::no_memory);
-    Reservation pending(*this, dest);
+    Reservation pending(target, dest);
     // Share only frame references while peers can still store to the old
     // pages. The last invalidation is the snapshot's commit point. Also
     // flush on failure, before rolling back a partially installed view.
@@ -278,8 +286,9 @@ Result<u64> Space::snapshot(u64 base, u64 length) {
         const auto *source = lookup(cursor);
         const auto limit = min(source->end, end);
         const auto start = pending.cursor();
-        if (!pending.append(limit - cursor, source->access, source->maximum, Use::anonymous) ||
-            !sharing.copy(cursor, limit, pages_, start))
+        if (!pending.append(limit - cursor, external ? access : source->access,
+                            external ? access : source->maximum, Use::anonymous) ||
+            !sharing.copy(cursor, limit, target.pages_, start))
             return std::unexpected(Status::no_memory);
         cursor = limit;
     }
@@ -291,7 +300,7 @@ u64 Space::populate(const Area &area, u64 page) {
     if (!can_allocate())
         return 0;
     const auto offset = area.offset + page - area.begin;
-    const auto owned = !area.object && area.use != Use::borrowed;
+    const auto owned = !area.object && !area.borrowed();
     OwnedFrame frame{owned ? allocate() : 0};
     const auto pa = area.object ? area.object->frame(offset, true) : owned ? frame.get() : offset;
     if (!pa)

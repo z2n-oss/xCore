@@ -23,12 +23,17 @@ struct Port {
 
     [[nodiscard]] bool release() { return !__atomic_sub_fetch(&refs_, 1, __ATOMIC_ACQ_REL); }
 
-    // The launch draft reserves the binding before dropping control to
-    // load the image. Only a successful readiness handshake exposes it.
+    void drop();
+
+    // The binding owns a reference even if the constructor exits.
+    // Only a successful readiness handshake exposes the destination.
     [[nodiscard]] bool bind(Process &server) {
         ProcessGate *empty = nullptr;
-        return __atomic_compare_exchange_n(&bound_, &empty, Owner{server}.gate, false,
-                                           __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+        const bool attached = __atomic_compare_exchange_n(
+            &bound_, &empty, Owner{server}.gate, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+        if (attached)
+            retain();
+        return attached;
     }
 
     // The gate survives process reuse. Protect it and recheck the binding
@@ -45,6 +50,7 @@ struct Port {
             panic("detaching a different port owner");
         publish(false);
         __atomic_store_n(&bound_, nullptr, __ATOMIC_RELEASE);
+        drop();
     }
 };
 

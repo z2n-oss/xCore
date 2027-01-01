@@ -7,7 +7,7 @@
 #include "ipc/route.hpp"
 #include "sched/scheduler.hpp"
 #include "sched/words.hpp"
-#include <xc/boot/archive.hpp>
+#include "construct.hpp"
 #include <xc/memory.hpp>
 #include "diag/trace.hpp"
 #include "loader.hpp"
@@ -24,11 +24,10 @@ using Readers = vm::SharedMetadataPool<LocalReaders>;
 // the detached FIFO and the act of filling a waiting receive queue.
 constinit index::Inbox<Lifecycle> pending;
 constinit index::LocalQueue<Lifecycle> lifecycle;
-boot::Archive images;
-boot::Range volume;
 [[clang::no_destroy]] constinit vm::OwnedFrame clock_page;
 
-bool publish(Process &process, Startup &start) {
+bool publish(Process &process, Initial &start, vm::Space *source = nullptr, u64 context = 0) {
+    start.pid = process.id;
     start.fsgsbase = arch::fsgsbase;
     auto &space = process.space;
     if (!start.clock_address) {
@@ -49,8 +48,10 @@ bool publish(Process &process, Startup &start) {
     auto pa = space.physical(base);
     if (!pa)
         return false;
-    memcpy(vm::direct(pa), &start, sizeof(start));
-    return true;
+    auto *page = vm::direct(pa);
+    memcpy(page, &start, sizeof(start));
+    return !start.context_bytes ||
+           (source && source->copy_from(page + sizeof(start), context, start.context_bytes));
 }
 
 void recycle(Process &p) {
@@ -171,68 +172,18 @@ Result<NewThread> build_thread(Process &p, u64 entry, u64 arg, TaskGuard &state,
     return thread;
 }
 
-Result<u64> prepare(Process &p, Process *parent, const Launch &spec, TaskGuard &state) {
-    Startup start{};
-    start.pid = p.id;
-    p.image = start.image = spec.image;
-    memcpy(start.args, spec.args, sizeof(start.args));
-    p.supervisor = !parent;
-    p.limits = spec.tasks;
-    p.endpoint.mailbox.limit = spec.inbox;
-    if (auto status = p.handles.prepare({spec.handle_slots}); status != Status::ok)
-        return std::unexpected(status);
-    if (!parent) {
-        auto authority = p.authority();
-        if (!authority)
-            return std::unexpected(authority.error());
-        start.authority = *authority;
-    } else if (spec.archive && !parent->authorized(spec.archive, Rights::boot_files))
-        return std::unexpected(Status::denied);
-    if (parent) {
-        for (usize i = 0; i < grant_count; ++i) {
-            if (!spec.grants[i].handle)
-                continue;
-            auto status = p.inherit(*parent, spec.grants[i], start.handles[i]);
-            if (status != Status::ok)
-                return std::unexpected(status);
-        }
-        if (spec.listen) {
-            auto *cap = parent->lookup(spec.listen, Object::port);
-            if (!cap || !has(cap->rights, Rights::bind))
-                return std::unexpected(Status::denied);
-            if (!cap->port->bind(p))
-                return std::unexpected(Status::busy);
-            p.endpoint.listener = cap->port;
-        }
-    }
-    // This slot remains invisible to process lookup until every mapping
-    // and the initial thread are ready. The child already owns its grants.
-    const auto entry = state.unlocked(Owner{p}, [&]() -> Result<u64> {
-        if (!p.space.create(p.supervisor || spec.listen || spec.archive))
-            return std::unexpected(Status::no_memory);
-        trace::record(trace::Op::open, p.space.root(), p.image);
-        auto address = load_program(p, volume, images, !parent || spec.archive, start);
-        if (address && !publish(p, start))
-            return std::unexpected(Status::no_memory);
-        return address;
-    });
-    if (!entry)
-        return std::unexpected(entry.error());
-    auto thread = build_thread(p, *entry, p.startup, state);
-    if (!thread)
-        return std::unexpected(thread.error());
-    state.acquire(Owner{p});
-    (*thread)->affinity.allow_all(arch::cpu_count());
+// All fallible work is complete. Once posted, the first thread can
+// start on another CPU before the creator returns to user space.
+u64 commit(NewProcess &draft, NewThread &thread) {
+    auto &p = *draft;
+    thread->affinity.allow_all(arch::cpu_count());
     p.life = Life::running;
-    if (p.supervisor)
-        supervisor = &p;
     p.gate->local = p.readers.get();
     process_storage.publish(p);
     sched::Cpu::local().processes.credit();
-    // Publishing a runnable slot lets a remote CPU execute immediately.
-    // Finish the process and bind the listener before posting its first slot.
     const auto id = p.id;
-    start_thread(thread->release());
+    draft.commit();
+    start_thread(thread.release());
     return id;
 }
 
@@ -300,7 +251,7 @@ bool take_lifecycle(Event &event) {
         event = {};
         event.kind = Kind::forked;
         event.source = p.id;
-        event.message.args[0] = p.image;
+        event.message.args[0] = p.label;
     } else {
         event = p.death;
         release(p);
@@ -318,35 +269,96 @@ void bootstrap(const boot::Info &info) {
     initialize_handles(cpus);
     initialize_ipc(cpus);
     configure_scheduler(*vm::direct<abi::Clock>(clock_page.get()));
-    volume = info.archive;
-    images = boot::Archive::view({vm::direct<u8>(volume.start), volume.size});
-    if (!images.valid())
-        panic("invalid boot archive");
-    const auto image = images.find(info.init);
-    if (image < 0)
-        panic("initial image missing");
-    Launch spec{};
-    spec.image = image;
     TaskGuard state;
-    if (!launch(nullptr, spec, state))
-        panic("cannot launch initial task");
-    log("xCore: initial task ");
-    log(info.init);
-    log("\n");
+    NewProcess draft(state);
+    if (!draft)
+        panic("root process allocation");
+    auto &p = *draft;
+    p.supervisor = true;
+    p.stack_size = 1 << 20;
+    if (p.handles.prepare({~u32{}}) != Status::ok || !p.space.create(true))
+        panic("root address space");
+    trace::record(trace::Op::open, p.space.root(), 0);
+    auto authority = p.authority();
+    auto entry = load_root(p.space, info.root);
+    if (!entry || !authority)
+        panic("invalid root program");
+    auto payload = p.space.expose(info.payload, vm::Use::immutable);
+    if (!payload)
+        panic("root payload");
+    Initial initial{};
+    initial.view = *payload;
+    initial.view_bytes = info.payload.size;
+    initial.authority = *authority;
+    if (!publish(p, initial))
+        panic("root startup record");
+    auto thread = build_thread(p, *entry, p.startup, state);
+    if (!thread)
+        panic("root entry");
+    supervisor = &p;
+    commit(draft, *thread);
+    log("xCore: initial task ready\n");
 }
 
-Result<u64> launch(Process *parent, const Launch &spec, TaskGuard &state) {
-    if (parent && !parent->supervisor)
-        return std::unexpected(Status::denied);
-    if (!spec.tasks.threads || spec.image >= images.count() || spec.args[max_args - 1])
+Result<u64> launch(Process &creator, Handle authority, const Launch &spec, TaskGuard &state) {
+    if (!spec.tasks.threads || !spec.stack_size || spec.stack_size % page_size ||
+        spec.stack_size > vm::user_end - 4 * page_size ||
+        spec.context.count > page_size - sizeof(Initial) || spec.budget > Budget::reserve)
         return std::unexpected(Status::invalid);
-    NewProcess p(state);
-    if (!p)
-        return std::unexpected(p.error());
-    auto status = prepare(*p, parent, spec, state);
-    if (status)
-        p.commit();
-    return status;
+    const auto required =
+        spec.budget == Budget::reserve ? Rights::launch | Rights::reserve : Rights::launch;
+    if (!creator.authorized(authority, required))
+        return std::unexpected(Status::denied);
+    NewProcess draft(state);
+    if (!draft)
+        return std::unexpected(draft.error());
+    auto &p = *draft;
+    p.label = spec.label;
+    p.stack_size = spec.stack_size;
+    p.limits = spec.tasks;
+    p.endpoint.mailbox.limit = spec.inbox;
+    if (auto rc = p.handles.prepare({spec.handle_slots}); rc != Status::ok)
+        return std::unexpected(rc);
+    Initial initial{};
+    initial.context_bytes = u32(spec.context.count);
+    for (usize i = 0; i < grant_count; ++i) {
+        if (!spec.grants[i].handle)
+            continue;
+        auto rc = p.inherit(creator, spec.grants[i], initial.handles[i]);
+        if (rc != Status::ok)
+            return std::unexpected(rc);
+    }
+    // The creator's VM lock pins its input addresses. Releasing process
+    // control here lets other CPUs deliver IPC during construction.
+    const auto rc = state.unlocked(Owner{creator}, [&] {
+        if (!p.space.create(spec.budget == Budget::reserve))
+            return Status::no_memory;
+        trace::record(trace::Op::open, p.space.root(), p.label);
+        auto status = construct(creator, p.space, spec, initial);
+        if (status != Status::ok)
+            return status;
+        return publish(p, initial, &creator.space, spec.context.address) ? Status::ok
+                                                                         : Status::fault;
+    });
+    if (rc != Status::ok)
+        return std::unexpected(rc);
+    auto thread = build_thread(p, spec.entry, p.startup, state);
+    if (!thread)
+        return std::unexpected(thread.error());
+    state.acquire(Owner{creator}, Owner{p});
+    if (creator.life != Life::running)
+        return std::unexpected(Status::cancelled);
+    if (!creator.authorized(authority, required))
+        return std::unexpected(Status::denied);
+    if (spec.listen) {
+        auto *cap = creator.lookup(spec.listen, Object::port);
+        if (!cap || !has(cap->rights, Rights::bind) || cap->port->anonymous)
+            return std::unexpected(Status::denied);
+        if (!cap->port->bind(p))
+            return std::unexpected(Status::busy);
+        p.endpoint.listener = cap->port;
+    }
+    return commit(draft, *thread);
 }
 
 bool Thread::install_rings(u64 address) {
@@ -434,20 +446,20 @@ Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
     auto t = std::move(*reserved);
     child.limits = parent.limits;
     child.endpoint.mailbox.limit = parent.endpoint.mailbox.limit;
-    child.image = parent.image;
+    child.label = parent.label;
     child.startup = parent.startup;
     child.stack_size = parent.stack_size;
     const bool cloned = state.unlocked(Owner{parent}, [&] {
-        Startup start{};
+        Initial start{};
         if (!parent.space.fetch(parent.startup, start))
             panic("missing process startup record");
-        start.pid = child.id;
         // The child inherits pointers and the calling stack. Its queue
         // contents and kernel reply credits always start empty.
         if (!child.space.create(false))
             return false;
-        trace::record(trace::Op::open, child.space.root(), child.image);
-        return parent.space.clone_into(child.space) && publish(child, start) &&
+        trace::record(trace::Op::open, child.space.root(), child.label);
+        return parent.space.clone_into(child.space) &&
+               publish(child, start, &parent.space, parent.startup + sizeof(Initial)) &&
                t->install_rings(caller.queue_base);
     });
     if (!cloned)

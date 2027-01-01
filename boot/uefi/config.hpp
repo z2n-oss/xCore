@@ -1,5 +1,5 @@
 #pragma once
-#include <xc/base.hpp>
+#include <xc/boot/archive.hpp>
 
 namespace efi {
 struct Config {
@@ -38,6 +38,14 @@ struct Config {
                 return false;
         }
         return init[0] && (embedded || (kernel[0] && archive[0]));
+    }
+
+    xc::Bytes root(xc::Bytes payload) const {
+        const auto files = xc::boot::Archive::view(payload);
+        if (!files.valid())
+            return {};
+        const auto index = files.find(init);
+        return index < 0 ? xc::Bytes{} : files.file(index);
     }
 };
 } // namespace efi

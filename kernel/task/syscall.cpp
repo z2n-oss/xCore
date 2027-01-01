@@ -83,8 +83,9 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
         return p.space.store(a, snapshot) ? 0 : result(Status::fault);
     }
     case Call::start:
-        return controlled<Launch>(p, state, b, Rights::launch, a,
-                                  [&](const Launch &spec) { return launch(&p, spec, state); });
+        return controlled<Launch>(p, state, b, Rights::launch, a, [&](const Launch &spec) {
+            return launch(p, Handle{b}, spec, state);
+        });
     case Call::claim:
         return controlled<Resource>(p, state, a, Rights::hardware, b,
                                     [&](const Resource &request) { return p.claim(request); });

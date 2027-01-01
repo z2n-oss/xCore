@@ -9,7 +9,7 @@ extern "C" Callback __preinit_array_start[], __preinit_array_end[];
 extern "C" Callback __init_array_start[], __init_array_end[];
 extern "C" Callback __fini_array_start[], __fini_array_end[];
 
-constinit const abi::Startup *startup{};
+constinit const abi::Initial *startup{};
 
 void initialize(const link::Context *graph) {
     for (auto *fn = __preinit_array_start; fn != __preinit_array_end; ++fn)
@@ -44,7 +44,7 @@ void finalize(const link::Context *graph) {
 }
 } // namespace
 
-const abi::Startup &xc::environment() {
+const abi::Initial &xc::environment() {
     return *startup;
 }
 
@@ -71,16 +71,23 @@ void xc::detail::teardown_thread() {
 
 int app_main(const xc::abi::Startup &);
 
-extern "C" [[noreturn]] void _start(const xc::abi::Startup *info, abi::Submissions *sq,
+extern "C" [[noreturn]] void _start(const xc::abi::EntryPage *info, abi::Submissions *sq,
                                     const abi::Completions *cq, const link::Context *context) {
-    startup = info;
-    const auto status = crt::prepare_tls(info->tls, context);
+    if (info->system.context_bytes != sizeof(abi::Startup))
+        exit_process(126);
+    crt::enter(info->system, info->program, {sq, cq}, context);
+}
+
+[[noreturn]] void xc::crt::enter(const abi::Initial &system, const abi::Startup &program,
+                                 Rings rings, const link::Context *context) {
+    startup = &system;
+    const auto status = prepare_tls(program.tls, context);
     if (status == Status::bad_image)
         exit_process(126);
-    if (status != Status::ok || crt::install_tls({sq, cq}) != Status::ok)
+    if (status != Status::ok || install_tls(rings) != Status::ok)
         exit_process(125);
     initialize(context);
-    const int code = app_main(*info);
+    const int code = app_main(program);
     crt::drain_thread_callbacks();
     crt::finish_process_callbacks();
     finalize(context);

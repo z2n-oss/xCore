@@ -8,11 +8,12 @@ using namespace services;
 
 static_assert(sizeof(fs::Store) == tmpfs_backing_pages * page_size);
 
-int app_main(const abi::Startup &self) {
+int app_main(const abi::Startup &) {
     auto memory = Mapping::map(service(Slot::storage), true);
-    if (!memory || !self.archive)
+    const auto &self = environment();
+    if (!memory || !self.view)
         return 1;
-    const auto archive = boot::Archive::view(self.archive, self.archive_bytes);
+    const auto archive = boot::Archive::view(self.view, self.view_bytes);
     if (!archive.count())
         return 1;
     auto tree = fs::Tree::attach(memory->data(), memory->size());

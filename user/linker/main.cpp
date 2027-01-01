@@ -183,7 +183,7 @@ class Loader {
     }
 };
 
-void report(const abi::Startup &startup, Rings rings, LoadError error) {
+void report(const abi::Initial &startup, Rings rings, LoadError error) {
     const auto terminal = startup.handles[services::index(services::Slot::terminal)];
     if (!terminal)
         return;
@@ -208,18 +208,19 @@ void report(const abi::Startup &startup, Rings rings, LoadError error) {
 } // namespace
 } // namespace linker
 
-extern "C" [[noreturn]] void _start(const xc::abi::Startup *info, xc::abi::Submissions *sq,
+extern "C" [[noreturn]] void _start(const xc::abi::EntryPage *info, xc::abi::Submissions *sq,
                                     const xc::abi::Completions *cq) {
-    if (!info->archive || !info->entry)
+    if (!info->system.view || info->system.context_bytes != sizeof(xc::abi::Startup) ||
+        !info->program.entry)
         xc::exit_process(126);
-    const auto archive = xc::boot::Archive::view(info->archive, info->archive_bytes);
-    auto context = linker::Loader(*info, archive).load();
+    const auto archive = xc::boot::Archive::view(info->system.view, info->system.view_bytes);
+    auto context = linker::Loader(info->program, archive).load();
     if (!context) {
-        linker::report(*info, {sq, cq}, context.error());
+        linker::report(info->system, {sq, cq}, context.error());
         xc::exit_process(126);
     }
-    using Entry = void (*)(const xc::abi::Startup *, xc::abi::Submissions *,
+    using Entry = void (*)(const xc::abi::EntryPage *, xc::abi::Submissions *,
                            const xc::abi::Completions *, const xc::link::Context *);
-    reinterpret_cast<Entry>(info->entry)(info, sq, cq, *context);
+    reinterpret_cast<Entry>(info->program.entry)(info, sq, cq, *context);
     __builtin_trap();
 }

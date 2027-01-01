@@ -26,7 +26,7 @@ struct Range {
 
 struct Info {
     static constexpr u64 signature = 0x50424358; // XCBP
-    static constexpr u16 revision = 2;
+    static constexpr u16 revision = 3;
 
     u64 magic;
     u16 major, minor;
@@ -35,8 +35,8 @@ struct Info {
     u64 trampoline;
     u64 rsdp;
     Range kernel;
-    Range archive;
-    char init[32];
+    Range payload;
+    Range root; // Exact file bytes inside the immutable payload.
     u32 count;
     u32 reserved;
     Range inventory;
@@ -46,11 +46,10 @@ struct Info {
     bool valid(u64 address, const Range *ranges) const {
         if (magic != signature || major != revision || bytes < sizeof(Info) || bytes > page_size ||
             !count || !ranges || count > inventory.size / sizeof(Range) || trampoline >= 0x100000 ||
-            !rsdp || rsdp >= startup_limit || !init[0] || init[31] ||
-            kernel.size > kernel_limit - kernel_base)
+            !rsdp || rsdp >= startup_limit || kernel.size > kernel_limit - kernel_base)
             return false;
         const Range pinned[] = {kernel,
-                                archive,
+                                payload,
                                 {page_table, page_size},
                                 {trampoline, page_size},
                                 {address, page_size},
@@ -62,6 +61,11 @@ struct Info {
                 if (pinned[i].overlaps(pinned[j]))
                     return false;
         }
+        // Only the payload owns pages. The root borrows a nonempty byte
+        // range, which can end partway through its last page.
+        if (root.start % page_size || root.start < payload.start || !root.size ||
+            root.size > payload.size || root.start - payload.start > payload.size - root.size)
+            return false;
         u64 last = 0x100000;
         for (u32 i = 0; i < count; ++i) {
             const auto range = ranges[i];
@@ -78,5 +82,6 @@ struct Info {
     }
 };
 
-static_assert(sizeof(Info) == 128 && offsetof(Info, inventory) == 112);
+static_assert(sizeof(Info) == 112 && offsetof(Info, payload) == 56 && offsetof(Info, root) == 72 &&
+              offsetof(Info, inventory) == 96);
 } // namespace xc::boot

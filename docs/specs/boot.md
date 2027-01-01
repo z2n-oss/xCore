@@ -2,7 +2,10 @@
 
 ## Scope
 
-XCBP is a one-way handoff to a freestanding x86-64 kernel. The wire layout
+XCBP v3 is a one-way handoff to a freestanding x86-64 kernel. The adapter
+selects the first user executable and supplies its exact extent inside an
+immutable payload. The kernel can start that process without a directory
+parser or a configured file name. The wire layout
 is [defined and size-checked in C++](../../include/xc/boot/protocol.hpp). It contains
 little-endian integers with natural alignment. No firmware types, callbacks
 or C++ ownership conventions cross this boundary.
@@ -28,7 +31,7 @@ The other processors must be available for INIT/SIPI startup.
   The adapter may also identity map its final transition instructions.
   Process page tables must exclude these identity mappings.
 - The adapter reserves the boot record in a zero-initialized 4 KiB page.
-  Place the record, inventory, startup PML4, kernel, boot module and ACPI
+  Place the record, inventory, startup PML4, kernel, payload and ACPI
   data below 4 GiB. The AP trampoline needs a page below 1 MiB. Exclude
   all of these and every page of the active table hierarchy from usable RAM.
   The kernel may allocate its own supervisor root anywhere in usable RAM.
@@ -38,17 +41,22 @@ The other processors must be available for INIT/SIPI startup.
 | Offset | Field | Contract |
 | ---: | --- | --- |
 | 0 | magic, u64 | ASCII XCBP followed by four zero bytes |
-| 8 | major, minor, u16 each | Major 2. Additive minor updates keep the prefix and its semantics. |
-| 12 | bytes, u32 | Header length in bytes, at least 128 and at most 4096 |
+| 8 | major, minor, u16 each | Major 3. Additive minor updates keep the prefix and its semantics. |
+| 12 | bytes, u32 | Header length in bytes, at least 112 and at most 4096 |
 | 16 | page_table, u64 | Physical PML4 address |
 | 24 | trampoline, u64 | Reserved nonzero page below 1 MiB |
 | 32 | rsdp, u64 | Physical ACPI 2.0+ root pointer |
 | 40 | kernel, two u64 | Physical base and page-rounded byte count, at most 64 MiB |
-| 56 | archive, two u64 | Physical base and page-rounded byte count of the read-only boot module |
-| 72 | init, 32 bytes | Nonempty NUL-terminated name of the initial image |
-| 104 | count, u32 | Nonzero number of free ranges in the inventory |
-| 108 | reserved, u32 | Producers write zero |
-| 112 | inventory, two u64 | Physical base and reserved byte count of a page-aligned, page-rounded buffer |
+| 56 | payload, two u64 | Page-aligned physical base and nonzero whole-page byte count |
+| 72 | root, two u64 | Page-aligned physical base and exact byte count of the first user executable |
+| 88 | count, u32 | Nonzero number of free ranges in the inventory |
+| 92 | reserved, u32 | Producers write zero |
+| 96 | inventory, two u64 | Physical base and reserved byte count of a page-aligned, page-rounded buffer |
+
+The entire nonempty `root` range must lie within `payload`. It can begin
+at the payload base and may end partway through the last page. Reserve
+the payload once for the life of the boot. The root borrows its bytes
+from that reservation. Padding after the root is outside the ELF file.
 
 The inventory starts with `count` consecutive 16-byte records. Each is a
 pair of u64 values giving a physical start and byte count. Ranges must be
@@ -61,10 +69,31 @@ allocating memory. A loader is trusted to supply the mappings, backing memory
 and correct classification of reserved pages. Validation cannot establish
 these facts from a pointer alone.
 
+## First user executable
+
+The [root reader](../../include/xc/elf/root.hpp) accepts a static,
+little-endian x86-64 ELF64 `ET_EXEC`. It checks the header and program
+table against the exact file length. `PT_INTERP` and `PT_DYNAMIC` are
+forbidden. Only `PT_LOAD` contributes mappings.
+
+Nonempty load segments must occupy disjoint pages in ascending order
+from 4 KiB up to the exclusive user limit of 2⁴⁷ bytes. A segment may
+start inside a page. The file offset and virtual address must agree
+modulo the greater of 4 KiB and the segment alignment. An alignment
+above one must be a power of two. Every segment must be readable.
+Reject simultaneous write and execute access. The file bytes must fit
+both the executable and the declared memory extent. Zero-fill the
+remainder. The entry point must lie in file-backed executable code.
+
+The root runs at its linked addresses. Its runtime handles its TLS
+metadata. User space handles ordinary program loading, relocation,
+interpreter selection and [dynamic linking](runtime.md#executables-and-threads).
+
 ## Boot archive
 
-The [archive](../../include/xc/boot/archive.hpp) is a separate read-only
-module. XCA2 is independent of the XCBP revision. Regenerate the kernel,
+The UEFI adapter and the initial user process share the
+[XCA2 archive format](../../include/xc/boot/archive.hpp) for the payload.
+XCA2 is independent of the XCBP revision. Rebuild the adapter, kernel,
 user programs and archive together.
 
 | Offset | Field |
@@ -86,7 +115,9 @@ records and after the preceding payload. Empty files may share an offset.
 The module ends at the first page boundary at or after the last byte.
 UEFI rejects a partial last page. Both firmware paths use the same bytes.
 
-The kernel checks the immutable directory once before launching init.
+The UEFI adapter validates the whole directory, resolves the configured
+`init` name and rejects a missing or empty executable. It passes the
+selected file's physical address and byte length in `root`.
 Consumers validate the declared extent before indexing and check the
 names and payload bounds they access. File lookup uses binary search.
 The interpreter reserves demand-paged scratch space for possible file
@@ -105,7 +136,8 @@ Multiboot2 would translate its modules and memory tags into the same record
 and establish the CPU state.
 
 Run `xmake test contracts/boot` for host-side input checks, including
-padded and unordered firmware descriptors and RAM above 4 GiB.
+root selection, malformed ELF segments, truncated payloads, padded
+and unordered firmware descriptors and RAM above 4 GiB.
 `XCORE_ACCEL=kvm xmake test system/ram` boots a 5 GiB guest, checks that
 the supervisor root resides in high RAM and verifies demand-zero mapping,
 frame recovery, sparse mappings and copy-on-write.

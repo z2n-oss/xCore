@@ -1,14 +1,11 @@
 #pragma once
-#include <xc/abi.hpp>
 #include <xc/boot/protocol.hpp>
-#include <xc/boot/archive.hpp>
 #include <xc/result.hpp>
 
 namespace kernel {
-using namespace xc;
-struct Process;
+namespace vm {
+class Space;
+}
 
-[[nodiscard]] Result<u64> load_program(Process &process, boot::Range volume,
-                                       const boot::Archive &archive, bool expose_archive,
-                                       abi::Startup &info);
+[[nodiscard]] xc::Result<xc::u64> load_root(vm::Space &space, xc::boot::Range bytes);
 } // namespace kernel

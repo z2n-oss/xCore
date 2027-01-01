@@ -1,5 +1,5 @@
 #pragma once
-#include <xc/abi.hpp>
+#include <xc/program.hpp>
 
 namespace xc::link {
 using Callback = void (*)();

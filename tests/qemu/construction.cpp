@@ -1,0 +1,118 @@
+// Alternate XCBP root. This executable is absent from distribution images.
+#include <xc/boot/archive.hpp>
+#include <xc/elf/prepare.hpp>
+#include <xc/events.hpp>
+#include <xc/objects.hpp>
+
+namespace {
+using namespace xc;
+using namespace xc::abi;
+
+constexpr u64 shared_address = 1ull << 40;
+constexpr u64 snapshot = shared_address + page_size;
+constexpr u64 initialized = snapshot + page_size;
+constexpr u64 fresh = initialized + 2 * page_size;
+
+int child() {
+    if (detail::invoke(Call::start, 0, 0) != i64(Status::denied))
+        return 1;
+    auto &value = *reinterpret_cast<volatile u64 *>(snapshot);
+    if (value != 11 || *reinterpret_cast<u64 *>(fresh) != 23 ||
+        protect_range(fresh, page_size, Access::read_write) != Status::denied ||
+        protect_range(shared_address, page_size, Access::read_write) != Status::denied)
+        return 2;
+    u64 captured{};
+    memcpy(&captured, reinterpret_cast<const void *>(initialized + page_size - 3),
+           sizeof(captured));
+    if (captured != 0x1122334455667788 || *reinterpret_cast<u8 *>(initialized) ||
+        *reinterpret_cast<u64 *>(shared_address) != 37)
+        return 3;
+    value = 99;
+    return 0;
+}
+
+Result<u64> submit(const Launch &request) {
+    return decode_value(
+        detail::invoke(Call::start, detail::address(&request), environment().authority.value));
+}
+
+Result<u64> exercise(Launch spec) {
+    auto port = create_port();
+    auto memory = create_memory(1);
+    auto source = Mapping::allocate(1);
+    if (!port || !memory || !source)
+        return std::unexpected(Status::no_memory);
+    auto shared = Mapping::map(memory->get(), true);
+    if (!shared || spec.placements.count > 8)
+        return std::unexpected(Status::invalid);
+    *shared->data<u64>() = 37;
+    *source->data<u64>() = 11;
+    spec.listen = port->get();
+    spec.grants[0] = {memory->get(), Rights::read, 0};
+    Placement ranges[12];
+    auto n = spec.placements.count;
+    memcpy(ranges, reinterpret_cast<const void *>(spec.placements.address), n * sizeof(Placement));
+    const u64 bytes = 0x1122334455667788;
+    ranges[n++] = {shared_address, page_size, Access::read, Source::shared, memory->get().value};
+    ranges[n++] = {snapshot, page_size, Access::read_write, Source::snapshot, source->address()};
+    ranges[n++] = {initialized,   2 * page_size,           Access::read,
+                   Source::bytes, detail::address(&bytes), page_size - 3,
+                   sizeof(bytes)};
+    ranges[n++] = {fresh, page_size, Access::read_write, Source::zero};
+    spec.placements = Input<Placement>::from(ranges, n);
+    Write patch{shared_address, 0};
+    spec.writes = Input<Write>::from(&patch, 1);
+    const auto before = statistics();
+    if (submit(spec) != std::unexpected(Status::denied) || *shared->data<u64>() != 37)
+        return std::unexpected(Status::conflict);
+    patch = {fresh, 23};
+    const Seal seals[] = {{fresh, page_size, Access::read}, {fresh, page_size, Access::read_write}};
+    spec.seals = Input<Seal>::from(seals, 2);
+    if (submit(spec) != std::unexpected(Status::denied))
+        return std::unexpected(Status::conflict);
+    spec.seals.count = 1;
+    const auto entry = spec.entry;
+    spec.entry = fresh;
+    if (submit(spec) != std::unexpected(Status::invalid))
+        return std::unexpected(Status::conflict);
+    spec.entry = entry;
+    spec.context = {~u64{}, 1};
+    if (submit(spec) != std::unexpected(Status::fault))
+        return std::unexpected(Status::conflict);
+    spec.context = {};
+    auto after = statistics();
+    if (before.processes != after.processes || before.threads != after.threads ||
+        before.handles != after.handles || before.memory_objects != after.memory_objects)
+        return std::unexpected(Status::limit);
+
+    // All failed starts used the same endpoint and the same source pages.
+    EventLoop loop;
+    for (unsigned i = 0; i < 2; ++i) {
+        const auto pid = submit(spec);
+        if (!pid)
+            return pid;
+        Event event{};
+        do {
+            if (loop.wait(event, 2000) != Status::ok || event.source != *pid)
+                return std::unexpected(Status::timeout);
+        } while (event.kind != Kind::exited);
+        if (event.status != Status::ok || event.message.args[0] || *source->data<u64>() != 11)
+            return std::unexpected(Status::fault);
+    }
+    return 0;
+}
+} // namespace
+
+int app_main(const xc::abi::Startup &) {
+    const auto &env = xc::environment();
+    if (!env.authority)
+        return child();
+    const auto archive = xc::boot::Archive::view(env.view, env.view_bytes);
+    const auto file = archive.find("construction");
+    auto missing = [](const char *) -> xc::Result<xc::Bytes> {
+        return std::unexpected(xc::Status::missing);
+    };
+    if (file >= 0 && xc::elf::prepare({}, {}, archive.file(file), {}, missing, exercise))
+        xc::detail::invoke(xc::abi::Call::shutdown, env.authority.value);
+    return 1;
+}

@@ -4,7 +4,7 @@
 
 ### Added
 
-- The [process construction and recovery contract](docs/plans/construction.md) separates the static root, application loader and service manager.
+- XCBP v3 selects a static root. A [user-space ELF builder](include/xc/elf/prepare.hpp) now creates ordinary programs through one [process construction transaction](docs/specs/runtime.md#constructing-a-process). A private draft supports demand-zero storage, initialized ranges, attenuated shared mappings, snapshots, writes and seals.
 
 - Worker threads reserve aligned private storage together with the guarded stack. Join also releases the storage after raw thread exit.
 

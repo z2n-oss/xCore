@@ -149,7 +149,8 @@ for _, name in ipairs({"kernel", "profile-kernel", "locks-kernel"}) do
         set_policy("build.fence", true)
         -- Keep link order independent of directory enumeration for paired kernel trials.
         add_files("common/memory.cpp", "kernel/main.cpp", "kernel/device/devices.cpp",
-                  "kernel/task/loader.cpp", "kernel/task/process.cpp", "kernel/vm/frames.cpp",
+                  "kernel/task/loader.cpp", "kernel/task/construct.cpp",
+                  "kernel/task/process.cpp", "kernel/vm/frames.cpp",
                   "kernel/diag/contention.cpp", "kernel/diag/trace.cpp", "kernel/vm/residency.cpp",
                   "kernel/vm/vm.cpp", "kernel/sched/scheduler.cpp", "kernel/sched/cpu.cpp",
                   "kernel/sched/context.cpp", "kernel/sched/timer.cpp", "kernel/sched/wait.cpp",
@@ -215,7 +216,18 @@ local function program(source, mode)
     target_end()
 end
 
-program("supervisor/init")
+local function root(name, source)
+    elf(name)
+        add_deps("runtime")
+        add_includedirs("user")
+        add_files("user/init/entry.cpp", source)
+        add_cxxflags("-fpie", "-ftls-model=local-exec", {force = true})
+        add_ldflags("-static", "--no-dynamic-linker", "--entry=_root", {force = true})
+    target_end()
+end
+root("init", "user/supervisor/init.cpp")
+root("construction", "tests/qemu/construction.cpp")
+table.insert(programs, "init")
 program("services/serial/serial")
 program("services/tmpfs/tmpfs")
 program("services/echo")
@@ -342,7 +354,8 @@ target("xcore")
 target_end()
 
 host_tool("system", "tests/qemu/system.cpp")
-    add_deps("image", "efi", {inherit = false})
+    add_deps("image", "efi", "construction", {inherit = false})
+    add_tests("construction", {runargs = {"construction", "2"}})
     add_tests("volume", {runargs = {"volume", "2"}})
     add_tests("efi", {runargs = {"efi", "4"}})
     add_tests("smp", {runargs = {"smp", "8"}})

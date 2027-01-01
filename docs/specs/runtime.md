@@ -235,6 +235,42 @@ memory capability against the requested and granted access. Replacement,
 unmapping and process death must cancel obsolete requests. There is no active
 user pager in this milestone.
 
+### Constructing a process
+
+Boot enters the [static root](boot.md#first-user-executable) directly.
+For all later programs, a holder of launch authority passes one
+[construction record](../../include/xc/launch.hpp) to `start`. The caller
+supplies the first instruction address, stack size, an opaque label,
+resource limits, endpoint and grants. A distinct reserve right permits
+using the emergency memory budget. The caller keeps input buffers stable
+until the call returns. The kernel captures and checks each descriptor
+before applying it to an unpublished address space.
+
+Each placement reserves a disjoint page range. Demand-zero pages have
+no initial data. A byte source can begin at an offset within its range.
+Private pages can borrow initialization bytes from a permanent immutable
+view, including the boot payload. For another source the kernel captures
+the initialized bytes directly into private frames. A shared mapping
+requires transfer rights and sufficient object access. A private
+snapshot can only attenuate the source's current permissions. The
+destination's maximum access is the requested access in both cases.
+
+After placement, writes can patch writable private words. They cannot
+modify a shared object. A seal permanently lowers maximum permissions.
+The optional immutable view is an aligned subrange of the constructor's
+view. The kernel chooses addresses for that view, the clock, entry page,
+guarded stack and event rings. Binding and publication follow successful
+entry validation and preparation of the first thread. Failure leaves
+no new PID, handle, mapping or port binding. COW may leave a source PTE
+read-only until its next private write.
+
+The [ELF builder](../../include/xc/elf/prepare.hpp) takes a byte view and
+an interpreter resolver. It computes load biases, emits segments and
+prepares relative relocations and seals. Its [archive adapter](../../user/loader/archive.hpp)
+selects files for the current boot package. Other constructors may submit
+their own non-ELF plans. Run `xmake test system/construction` to boot a
+different root and exercise the transaction independently of services.
+
 ### Executables and threads
 
 The x86-64 profile uses little-endian ELF64. The image reader follows the
@@ -245,8 +281,11 @@ free of simultaneous write and execute permission. Entry must name file-backed
 executable bytes. A library can omit the entry. The UEFI adapter has a
 separate aligned high-half ET_EXEC profile.
 
-The process entry receives a read-only Startup record and queue pointers.
-Program headers, entry, load bias and PT_TLS describe the program. The
+The process entry receives a read-only page and queue pointers. The
+kernel supplies the [system prefix](../../include/xc/abi.hpp) and copies
+opaque context bytes. The [native startup record](../../include/xc/program.hpp)
+describes program headers, entry, load bias, arguments and PT_TLS.
+The initial root uses its own linker headers to bootstrap TLS and RELRO. The
 interpreter receives a read-only boot archive and follows DT_NEEDED by file
 name or absolute path under /boot. It passes a process-local link context in
 RCX to the native CRT. RCX is zero for static programs. Each subsequent native
