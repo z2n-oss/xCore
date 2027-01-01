@@ -386,3 +386,113 @@ The separate syscall checks used 36 more. Freeze `unified` at release
 kernel `34e1ff571055`, diagnostic kernel `e2847be7d8b5` and guest
 `e0383340efb2`. Preserve the previous and historical controls before
 running the independently specified input.
+
+## Independent progress
+
+The `delay` captures add the same guest and a single-use control call
+in two private builds. CPU zero holds a writer until receiving a signal
+or until 2³¹ TSC ticks expire. CPU one waits until the writer is held.
+In the lifetime workload a different process creates a child thread,
+joins it, verifies the old ID and checks that all four mappings have
+gone before it signals. In a separate run an independent IPC client
+signals at the end of its first batch. Neither probe was compiled into
+any timing image.
+
+| Control held | Child lifetime on 2 / 4 / 8 CPUs | IPC batch on 2 / 4 / 8 CPUs |
+| --- | --- | --- |
+| P0.6 scheduler ticket | expired / expired / expired | completed on all |
+| C3 process writer | completed on all | completed on all |
+
+IPC could already proceed under the previous control gate when the
+caller and destination were outside its closed set. The change removes
+the extra shared writer from unrelated lifetime operations. At eight
+CPUs the first C3 lifetime injection recorded completion under the
+gate but failed a later workload check. That guest gives no more
+specific reason. Preserve the failed boot and the unchanged repeat,
+which completed the whole workload. These probes test independence,
+not the cost of a typical switch or a bound on host scheduling.
+
+## Frozen validation inputs
+
+The common release guest is `e0383340efb2`. The old control and first
+per-process build use the same overlap diagnostics from `21f3bde`.
+The manifest for `p0`, `cut` and `chosen` was frozen before opening the
+separate sibling design. Its first 2,863 bytes match the recorded
+SHA-256 `6c03e3333f46cb68f9026f1e6b28fd1f263a8ac1fed8220c970fdd2f969211cb`.
+
+### Ordinary comparison
+
+The [selected input](selected/) contains nine samples per timing boot,
+four alternating boot orders and three kernels. The 504 timing boots
+and 45 profile boots passed. The table uses medians across the 36
+samples per image and CPU count. A lifetime ends after its matching
+join. Progress counts the smallest number of joins completed by any
+worker by the first finish.
+
+| CPUs | Lifetimes per billion ticks, P0.6 → C3 | Lifetime p99 | Progress out of 256 | Echo plus tmpfs time change |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 | 217,738 → 222,502 | 9,645 → 9,065 | 255 → 253 | −0.9% |
+| 4 | 299,109 → 440,758 | 17,331 → 9,215 | 255 → 246 | +0.5% |
+| 8 | 239,352 → 638,982 | 41,134 → 13,159 | 252 → 180 | +0.7% |
+
+All twelve lifetime pairs gained throughput. At eight CPUs the lock
+profile recorded 31,742 queued calls on 32,141 scheduler acquisitions.
+Process control queued 15 times in 32,486 acquisitions. Total writer
+wait fell from 230,761,472 to 51,826 ticks. The old ticket paced workers
+together. Once independent, the slowest worker can lag the fastest
+on two shared host cores. The eight-CPU interval including that last
+worker fell by 63%. The experimental fixed-slot `Reclaim-freshlife`
+still leads on throughput by 8–13% depending on topology. Its storage
+rules are superseded. See the [earlier lifetime analysis](../lifetime.md).
+
+The [mixed IPC](selected/contend.csv) elapsed penalties are 3.3%,
+5.3% and 5.2%. At two CPUs its pooled IPC p99 rose by 69.5%. At
+eight CPUs wake p99 rose by 44.4%. Retain the earlier maximum and
+skew measurements alongside this cost of a fairer local turn.
+[Grants](selected/channels.csv) lost 10.4% at two CPUs and 1.6% at
+eight across all four pairs. Both involve shared endpoint or handle
+state. Keep the earlier [claim-order experiments](#making-writer-progress-explicit)
+and the throughput deficit against historical controls in the endpoint
+review. Echo plus tmpfs still takes 3.7–5.8% longer than the best
+individual historical trials. The small difference between C3 and
+P0.6 is comparable to the [link placement effect](#checking-address-placement).
+
+The [migration control](selected/transfer.csv) at four CPUs rose from
+3,350,837 to 4,337,917 ticks in all four pairs. Its median round trip
+rose to 17,298. This workload changes affinity in a single address space.
+A process writer still serializes every move. Revisit the [local migration
+experiment](../lifetime.md#after-publishing-a-migration) on the selected
+code with a separate control for the empty CPU continuation.
+
+### Concurrent siblings in one address space
+
+The [sibling workload](siblings/threadmix.csv) is separate from both
+the handle benchmark and the disjoint lifetime test. Each creator runs
+four warmup pairs and 128 measured sibling pairs. Both siblings publish
+stack, TLS and ring identities before either can exit. They alternate
+placement and join order and make 128 migrations per lane. Validate
+complete work, early progress, stale IDs, missing retired mappings,
+TLS contents, live objects and warmed page counts. Each interval runs
+from start to matching join, so pairs overlap. Fairness is the fastest
+lane's elapsed time divided by the slowest.
+
+The adapter uses 64-bit thread identities, compares the signed 32-bit
+exit value separately and bounds only the private test's sample buffer
+at the largest input. The common parsers require exact token boundaries.
+An initial parser with leading spaces in its field names failed to
+read the first warmup. A new-format lock reader also rejected the
+P0.6 binary report. Keep both attempts. The matching P0.6 reader and
+the same common workload validator passed. The ordinary and diagnostic
+kernels match the frozen controls byte for byte.
+
+| CPUs | Lifetimes per billion ticks, P0.6 → C3 | C3 minimum progress | Worst lane p99 | C3 fairness |
+| ---: | ---: | ---: | ---: | ---: |
+| 3 | 41,298 → 40,559 | 238 | 214,481 → 206,200 | 97.2% |
+| 6 | 35,717 → 34,799 | 243 | 613,087 → 583,031 | 97.8% |
+| 8 | 31,736 → 31,809 | 240 | 1,011,173 → 933,507 | 97.1% |
+
+All 36 timing and nine diagnostic boots passed. Worst-lane p99 and
+maximum improved in every pair. Throughput at three and six CPUs fell
+1.8% and 2.6% in every pair. Creation and join still share process
+and VM control. Use this as a regression case for self-migration.
+It has now been revealed. Reserve a fresh input for the next choice.

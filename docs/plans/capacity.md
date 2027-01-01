@@ -213,7 +213,7 @@ holds the four original images and sealed wake inputs. The selected
 capture is `development/20270101T130602Z/p06/screen2/direct` under
 `artifacts/benchmarks/`. See [local storage](../benchmarks/baselines.md#local-storage)
 if the capture has moved into an archive. The wake inputs have now
-been used. The separate C3 validation workload remains sealed.
+been used. The [C3 validation workload](../benchmarks/coordination/ownership/README.md#concurrent-siblings-in-one-address-space) is now a regression input.
 
 - `work-capacity-user/tmpfs/NOTES.md` describes paged tmpfs growth and
   service manifest experiments. The proposed `xc::populate(void *, usize)`
@@ -228,4 +228,4 @@ are evidence for ordering and costs. Their fixed-size slot pool and
 the last CPU departure requirement, the stale timer check, and the
 queue ownership requirement for a quiet exit.
 
-Continue with [C3](concurrency.md#c3-order-of-experiments) on the growing registries.
+The [C3 study](concurrency.md#c3-order-of-experiments) uses growing registries throughout.

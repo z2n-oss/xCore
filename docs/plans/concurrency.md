@@ -276,6 +276,24 @@ for all kernels. The acceptance workload stays uninstrumented.
   the existing direct root transition for a rotation and a blocking wait.
   Include dispatch, register-only calls, shared wakeups and creation.
 
+#### Affinity transfers on the selected directory
+
+The first ordinary comparison confirms a four-CPU migration regression.
+Measure placement before changing it. Transfer the existing assignment
+under a CPU-local process pin when the calling thread changes its own
+mask. Compare immediate parking with the existing empty-owner poll.
+Use one mask validator and one publication operation for local and
+remote changes. Preserve register saves, IRQ exclusion, current control
+posts and the process stop barrier. The owner must not retain a borrowed
+thread after posting it. Preserve a writer path for incoming changes,
+foreign threads and whole-set copying from the user's address space.
+
+Compare migration, timers, sibling lifecycle and unrelated IPC against
+the [frozen C3 results](../benchmarks/coordination/ownership/README.md#ordinary-comparison).
+Verify high CPU IDs and simultaneous remote affinity writes. Also keep
+a mixed affinity workload out of selection, with staggered shared-memory
+handoffs, CPU subsets and an independent distribution of target CPUs.
+
 ### Placement and wait indexes after C3
 
 Follow the [placement and address wait plan](placement-and-waits.md)
@@ -356,6 +374,19 @@ costs and the original fixed buckets as controls.
   run relevant lint, sanitizer and KVM checks and record residual trade-offs.
 
 ## Verification for coding agents
+
+- [C3 validation](../benchmarks/coordination/ownership/README.md#independent-progress).
+  The injected writer allows unrelated creation and retirement on two,
+  four and eight CPUs. All 549 ordinary and 45 sibling comparison boots
+  passed. The latter adapted the earlier independently specified guest
+  to current IDs and the shared host validator. The eight-CPU disjoint
+  rate rose 167% over the paired P0.6 release. Preserve the observed
+  fairness costs and the four-CPU self-migration regression. KVM volume,
+  EFI, topology, wide masks, 5 GiB, loader, service recovery, population,
+  SMP, request and diagnostic overlap tests passed. Lint checked 169
+  translation units. Header and script tests passed, as did host ASan,
+  UBSan, leak and TSan checks on registries, claims, local queues and IPC.
+
 
 - C3 selection. The [screening series](../benchmarks/coordination/ownership/README.md#decision-before-independent-validation)
   covers 4,236 accepted boots and 36 separate syscall probes. Retain
@@ -457,5 +488,6 @@ P0.6 is complete. The [C3 ownership study](../benchmarks/coordination/ownership/
 covers the removal of the scheduler ticket and admission table. Keep
 `3815470` as the single-writer control, `57d4ee1` as the first
 per-process checkpoint and `21f3bde` as the revised diagnostic guest.
-Complete the directory density and delayed-owner checks, then freeze
-the selected build before opening the independent validation workload.
+The [ordinary and independent results](../benchmarks/coordination/ownership/README.md#ordinary-comparison)
+are now in the ledger. Recheck self-directed migration on `5960f83`,
+then continue [placement and address waits](placement-and-waits.md).
