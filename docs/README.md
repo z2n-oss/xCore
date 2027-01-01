@@ -24,6 +24,7 @@
 - [Architecture stabilization plan](plans/stabilization.md) describes module boundaries, ownership and the verification sequence.
 - [Capacity and ownership](plans/capacity.md) tracks the removal of system-wide storage limits and identity coupling.
 - [Coordination experiments](plans/concurrency.md) track the next changes to CPU ownership and concurrent services.
+- [CPU placement and address waits](plans/placement-and-waits.md) covers placement hints, wake ownership and index selection.
 - [User coroutine plan](plans/coroutines.md) defines how C++ tasks own frames, tickets and cancellation on one thread.
 
 ## Project maintenance

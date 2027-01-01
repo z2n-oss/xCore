@@ -252,6 +252,39 @@ current acquisition and retirement rules.
   Incomplete work and missing overlap both invalidate timed samples.
   Retain the reason for every rejected run.
 
+#### C3 tail follow-up
+
+The four-CPU shared-service tail rose in both directory series. Report
+per-client maxima and percentiles outside the timed section. Also split
+Echo from tmpfs elapsed time. Repack an identical instrumented guest
+for all kernels. The acceptance workload stays uninstrumented.
+
+- A sender promotes its local pin after it holds the server. Try
+  releasing the caller first so that a new arrival at the server cannot
+  immediately collide with the departing caller. Measure refused claims.
+- Test the scheduling hypothesis separately. On a new local wake, allow
+  an already committed, still runnable caller to yield to the ready FIFO.
+  Do this after all claims have gone. Check progress, extra switches and
+  elapsed time, including independent channels and fan-in. A diagnostic
+  limited to the direct transfer cannot become the general policy.
+- Keep the registration rules independent of both experiments. A
+  diagnostic can establish that a particular decision affects latency
+  without justifying new production state or another IPC scheduler.
+- Compare a common FIFO decision at syscall return to an IPC-only rule.
+  The caller can yield only after committing the call. A blocked or
+  switched thread never rotates a second time. Separately compare using
+  the existing direct root transition for a rotation and a blocking wait.
+  Include dispatch, register-only calls, shared wakeups and creation.
+
+### Placement and wait indexes after C3
+
+Follow the [placement and address wait plan](placement-and-waits.md)
+before extending endpoint ownership. First measure actual placement
+traffic and resolve singleton masks. Compare owner-maintained idle hints
+separately from the parking protocol. Then separate address lookup
+from waiter ownership, cancellation and queueing. Keep the C3 wake
+costs and the original fixed buckets as controls.
+
 ### C4 experiments on endpoint ownership
 
 1. Start from the selected C2 and C3 builds. Preserve the complete binary

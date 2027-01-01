@@ -1,0 +1,171 @@
+# CPU placement and address waits
+
+## Order and decision rule
+
+Finish the [C3 comparison](concurrency.md#review-and-acceptance) first.
+Keep its guest, driver, source, rejected candidates and per-client tails.
+The next two checkpoints precede C4. A change to a different subsystem
+must have its own control. Keep polling, timer frequency, IPC admission
+and the VM policy fixed while comparing indexes.
+
+1. **Placement.** Count actual decisions and remote reads, fix singleton
+   recognition, and compare one pass with idle hints. Keep ordinary
+   placement simple if the opportunity is small.
+2. **Address waits.** Measure collision, cancellation and storage costs.
+   Compare indexes separately from synchronization, then validate the
+   selected ownership protocol in the guest. Prioritize eliminating the
+   per-process table and unrelated queue scans.
+3. **Review.** Revisit other fixed indexes and scans. Close a comparison
+   after a control, a credible challenger, an explanation of any repeated
+   losses, a retest and independent validation. A new trial needs a new
+   falsifiable explanation. Preserve a faster general solution when a
+   simpler replacement causes material harm.
+
+### Placement
+
+[Current selection](../../kernel/sched/scheduler.cpp) checks a singleton
+and a locally eligible event peer. It can then inspect parking flags and
+scan load hints again over the same eligible CPUs. The timer can also
+look for an idle target. [Affinity](../../kernel/task/affinity.hpp) only
+recognizes a singleton in a one-word set. This misses a narrow binding
+on a larger machine. It does not violate affinity.
+
+- [ ] In a separate diagnostic kernel count calls by reason, mask words
+  and eligible CPUs examined, remote parking and pressure reads, early
+  exits, repeated visits, idle transitions and post destinations. Relate
+  the counts to scheduling events, assignments and time. Include timing
+  of remote reads against local reads on a pinned host. Separate actual
+  counters from estimates of cache traffic. Only report inter-node
+  measurements on a host with independent NUMA nodes.
+- [ ] Check an exact singleton anywhere in the mask, including the
+  highest bit, padding, a second bit in a later word, inheritance and
+  replacement. Prefer existing integer bit primitives when the installed
+  freestanding library cannot supply `std::countr_zero`. Skip zero words.
+- [ ] Compare the existing two scans with a single scan and early exit.
+  Measure whether searching for a global minimum improves completion,
+  balance or migrations enough to justify the reads. The assignment
+  still needs a valid target under process ownership. A sampled load
+  is only a hint.
+- [ ] Isolate a compact idle hint. Intersect `affinity[word] & idle[word]`
+  before choosing a set bit. Keep the local parking flag, ordered post,
+  final drain and wake obligation authoritative. A stale or missed hint
+  can cost a placement opportunity. It must never suppress a required
+  wake. Compare maintaining hints without reading them to using them.
+  Have the owner update only on actual transitions. Measure extra RMWs,
+  cache-line sharing, true contention, stale choices and cross-node
+  traffic where observable. No write on every remote post.
+- [ ] Test idle, partly loaded, saturated and mixed runs, including
+  sparse, dense and single-CPU affinity, high CPU IDs, different levels
+  of sharing and simultaneous control changes. Preserve the [compact
+  parking regression](../benchmarks/coordination/README.md#idle-notifications-and-cpu-ownership).
+  That experiment coupled the bitmap to notification. It did not test
+  an advisory intersection maintained only by the CPU owner.
+
+A flat mask needs 48 bytes at 384 CPUs and 8 KiB over the entire 16-bit
+index space. The representable range is separate from the boot adapter's
+actual interrupt routing limit. A hierarchy or compressed set would
+add lookup and update work for ordinary dense sets. Defer it until a
+measured problem warrants the complexity.
+
+[WakeTargets](../../kernel/sched/wakes.hpp) is a different object.
+Each issuer owns a row of 16-byte words. Its storage in bytes is
+`C × round_up(ceil(C / 64), 4) × 16` before page rounding. This is
+16 KiB at 256 CPUs, 48 KiB at 384 and 256 KiB at 1,024. Flush work
+scales with touched words. Review actual row occupancy, clearing, CPU
+locality and memory cost against the [earlier comparisons](../benchmarks/coordination/capacity/wakes.md).
+Keep the verified coalescing and delayed-issuer independence unless
+another representation justifies replacing them.
+
+### Waiting by object
+
+The [baseline](../../kernel/sched/words.hpp) puts all waiters in 128
+global locked chains. Hash collisions couple lookup, synchronization
+and cancellation. [Every process](../../kernel/task/word_waits.hpp)
+pays for 128 heads and two active words, 1,040 bytes on x86-64, even
+with no waiters. Adding buckets would amplify this coupling. A shared
+wake can search and validate a prefix more than once. Preserve the
+[older wake and poll results](../benchmarks/coordination/README.md#separating-yield-and-wake)
+as controls for different mechanisms.
+
+- [ ] Measure empty, unique and contended keys, chain visits, repeat
+  probes, blocking and failed claims, live memory and retained space
+  after a peak. Account for both shared and private waits. Separate
+  lookup, queue work and CPU dispatch.
+- [ ] Give each distinct key a FIFO. A private key belongs to an
+  address space and uses the virtual byte offset so COW preserves it.
+  A shared key belongs to the backing region and uses its byte offset.
+  Pin or otherwise prove the owner's lifetime before following a queue
+  through an alias. A recycled physical address cannot identify a new
+  generation of an old object. Keep cancellation by mapping and thread
+  independent of index size. Compare stable nodes embedded in waiters
+  with separately owned queues, including first and last waiter cost.
+- [ ] Serialize comparison and registration against wake under the same
+  key protection. Registration may not fail after publishing a link
+  unless it removes every link. Timer, cancellation, unmap, process
+  stop and wake compete for exactly one removal. Unlink before posting
+  an assignment. Never block on a peer gate under an index lock. If
+  protection is dropped, retain only stable identities and validate the
+  live binding again. Define the visibility and final release point of
+  a key and of the last mapping. A failed allocation must leave no
+  published waiter or orphaned key.
+- [ ] Use direct links for arbitrary cancellation. Aim for constant
+  work to append or detach on an existing FIFO and work proportional
+  to deliveries for a batch. Distinguish the cost to find or remove
+  the key from the cost of changing its queue. Measure the degenerate
+  case of one key with many owners and alias mappings.
+- [ ] Test aliasing at different virtual addresses, a shared object
+  mapped twice in one process, COW, remap of the same VA, stale timer
+  entries, concurrent registration and delivery, timeout, cancellation,
+  unmap, forced exit and recovery, allocation failure and high-water
+  reclamation. Check no missed or duplicate completion, dangling link,
+  unbalanced resource count or dependence on a stopped CPU.
+
+### Comparing indexes
+
+Use one operation trace and the same FIFO semantics, allocator
+accounting and key equality. Measure against the current chains.
+Shortlist at least one dynamic hash design and one balanced tree. A
+segmented hash offers stable storage and local growth. Open addressing
+reduces indirection but needs bounded clusters, deletion and growth.
+Intrusive AVL and red-black trees offer bounded depth without a table
+rehash. Compare available tuned implementations before writing another.
+A radix index is competitive for shared prefixes. A B+ tree earns its
+fanout when node occupancy offsets split cost and slack. A small sorted
+array is attractive when shifts and a second representation pay for
+themselves. Exclude unsuitable designs with a concrete reason before
+implementation. There is no required winner.
+
+Compare mean and worst-case work, locality, pointer reads, memory
+per active key and empty owner, allocation and release, probe lengths,
+rotations, rehashes, splits and peak retention. Include lookup, miss,
+registration, arbitrary cancellation, wake-one, bulk wake and churn.
+Check contention, per-client progress and code complexity separately.
+At comparable performance prefer deterministic bounds and stable
+tails. A clear hash win needs explicit collision, memory and growth
+limits and evidence under independent distributions.
+
+Use hosted tests for deterministic trace replay, failure injection,
+concurrent owners and sanitizers. Use paired, pinned KVM boots with the
+same ordinary guest, separate diagnostics and unchanged controls.
+Cover small and large key populations, dense, sparse, skewed and
+colliding keys, many threads on one address, disjoint processes,
+cross-process shared memory, batches, deadlines and lifecycle churn.
+Vary CPU count and placement. Repeat small work after growth. Include
+p50, p95, p99, p99.9 and maximum where the sample population supports
+them. Report the sample unit and count. Keep rates, actual work,
+memory and fairness alongside tails. Hold back a distinct workload
+before choosing the implementation. Compare the preceding release and
+[historical best](../benchmarks/baselines.md). Attribute stable losses,
+try a general repair and retest before accepting a trade-off.
+
+### Related indexes
+
+Check CPU masks in revocation and placement, per-process capability
+banks, endpoint waiting and cancellation, IRQ routing, timer removal,
+VM range indexes and frame allocation. For each, record the unit of
+growth, owner, publication and retirement protocol, current hot scans
+and consequences of collisions. Separate a bounded local operation
+from a system-wide limit. A useful bound on one IPC submission, a
+cache line or one allocation segment does not justify capping the
+system at that size. Choose types, RAII and compile-time layout checks
+that remove work and encode lifetimes without extra dispatch.

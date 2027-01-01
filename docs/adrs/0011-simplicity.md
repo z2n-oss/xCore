@@ -47,6 +47,17 @@ then verify a general fix under independent load.
 Report any necessary compromise with the measured benefit, cost,
 alternatives and affected workloads.
 
+Measure frequency and data movement before promoting a worst-case
+bound to a performance priority. A compact dense mask can be the right
+representation even when a shared write on every notification is too
+expensive. Separate representation, synchronization, ownership and
+policy in the experiment. Model realistic population and growth,
+including empty owners, delayed reclamation and high-water recovery.
+Use local limits for bounded work. Keep system capacity independent.
+Shortlist credible alternatives by operation semantics, expected
+locality, lifetime and failure costs. Stop when the evidence supports
+a decision and the remaining alternatives lack a concrete advantage.
+
 Finish every stage with a review directed at deletion. Trace production
 callers, remove obsolete paths and test-only mechanisms, collapse
 duplicated decisions and reassess module boundaries. Record what was
