@@ -3,7 +3,7 @@
 #include "filesystem.hpp"
 
 namespace services::fs {
-static_assert(name_size <= abi::max_text);
+static_assert(sizeof(boot::Entry::name) <= name_size && name_size <= abi::max_text);
 
 [[nodiscard]] inline Result<Message> handle(FileSystem &files, const Message &request) {
     const auto op = FileOp(request.op);
@@ -29,8 +29,24 @@ static_assert(name_size <= abi::max_text);
         return edited(files.write(path,
                                   {reinterpret_cast<const u8 *>(path + path_size), request.length},
                                   op == FileOp::append ? Write::append : Write::replace));
+    case FileOp::list: {
+        Message page{};
+        auto status = files.list(path, request.args[0], [&](View item, u64 next) {
+            Entry row{.size = item.bytes.size, .directory = u8(item.type == Type::directory)};
+            memcpy(row.name, item.name.data, item.name.size);
+            memcpy(page.text + page.length, &row, sizeof(row));
+            page.length += sizeof(row);
+            if (page.length == entries_per_reply * sizeof(row)) {
+                page.args[0] = next;
+                return false;
+            }
+            return true;
+        });
+        if (status != Status::ok)
+            return std::unexpected(status);
+        return page;
+    }
     case FileOp::stat:
-    case FileOp::list:
     case FileOp::read:
         break;
     default:
@@ -38,7 +54,7 @@ static_assert(name_size <= abi::max_text);
     }
 
     const auto offset = request.args[0];
-    const auto item = op == FileOp::list ? files.list(path, offset) : files.inspect(path);
+    const auto item = files.inspect(path);
     if (!item)
         return std::unexpected(item.error());
     if (op == FileOp::read && item->type == Type::directory)
@@ -53,10 +69,8 @@ static_assert(name_size <= abi::max_text);
     } else if (item->name.size) {
         out->args[0] = item->type == Type::directory;
         out->args[1] = item->bytes.size;
-        out->args[2] = item->next;
         out->length = item->name.size;
-        for (usize i = 0; i < item->name.size; ++i)
-            out->text[i] = item->name.data[i];
+        memcpy(out->text, item->name.data, item->name.size);
     }
     return out;
 }

@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import select
 import socket
+import struct
 import subprocess
 from time import monotonic_ns as clock, sleep
 
@@ -102,7 +103,27 @@ def validate(program, text, cpus, seen):
               f"incomplete dynamic run: {text}")
 
 
-def exercise(console, cpus, spawned, resumed):
+def file_commands(image):
+    """Build byte-exact console expectations from the measured image's archive."""
+    data = image.with_name("boot.xar").read_bytes()
+    magic, count = struct.unpack_from("<4sI", data)
+    check(magic == b"XCA2" and count, "missing XCA2 directory")
+    listing = []
+    contents = {}
+    for i in range(count):
+        name, start, size = struct.unpack_from("<32sQQ", data, 8 + i * 48)
+        name = name.rstrip(b"\0").decode()
+        listing.append(f"{name}  {size} bytes\n")
+        if name in ("welcome.txt", "LICENSE"):
+            text = data[start:start + size].decode().replace("\r", "")
+            contents[name] = text if text.endswith("\n") else text + "\n"
+    return {"ls /boot": ("list", "".join(listing)),
+            "cat /boot/welcome.txt": ("short", contents["welcome.txt"]),
+            "cat /boot/LICENSE": ("long", contents["LICENSE"]),
+            "cat /boot/hello": ("elf", "ELF64 executable\n")}
+
+
+def exercise(console, cpus, spawned, resumed, files):
     welcome, prompt = console.until(seconds=45)
     check(f"xCore  |  x86_64  |  {cpus} CPUs" in welcome, "wrong welcome banner")
     while True:
@@ -114,13 +135,24 @@ def exercise(console, cpus, spawned, resumed):
         sleep(0.01)
     rows = [("prompt", 0, prompt - resumed), ("spawn_to_prompt", 0, prompt - spawned),
             ("boot_check", 0, clock() - resumed)]
+    if files:
+        # Exercise a partially filled last page and short names in a mutable directory.
+        names = [f"d{i}" for i in range(17)]
+        for name in names:
+            check(not console.command(f"mkdir /tmp/{name}")[0], "creating test directory")
+        files["ls /tmp"] = ("ram", "".join(f"{name}/\n" for name in names))
     seen = set()
     for iteration in range(13):
-        for program in PROGRAMS:
+        for program in files or PROGRAMS:
             output, ns = console.command(program)
-            validate(program, output, cpus, seen)
+            if files:
+                operation, expected = files[program]
+                check(output == expected, f"incorrect output from {program}")
+            else:
+                validate(program, output, cpus, seen)
+                operation = program.split()[0]
             if iteration:
-                rows.append((program.split()[0], iteration, ns))
+                rows.append((operation, iteration, ns))
         if not iteration:
             before = console.stats()
     after = console.stats()
@@ -133,7 +165,7 @@ def exercise(console, cpus, spawned, resumed):
     return rows, before, after
 
 
-def boot(directory, image, firmware, pins):
+def boot(directory, image, firmware, pins, files):
     directory.mkdir()
     command = [
         "qemu-system-x86_64", "-machine", "q35", "-accel", "kvm", "-cpu", "host",
@@ -156,7 +188,7 @@ def boot(directory, image, firmware, pins):
                     with control, control.makefile("rwb", buffering=0) as qmp:
                         control.settimeout(10)
                         resumed = start(qmp, child.pid, pins)
-                        return exercise(Console(child, serial), len(pins), spawned, resumed)
+                        return exercise(Console(child, serial), len(pins), spawned, resumed, files)
                 finally:
                     if child.poll() is None:
                         child.kill()
@@ -187,6 +219,8 @@ def main():
     parser.add_argument("--cpus", type=int, nargs="+", default=[2, 8])
     parser.add_argument("--tags", nargs="+", default=["a", "b"])
     parser.add_argument("--pin", type=int, nargs="+", required=True)
+    parser.add_argument("--files", action="store_true",
+                        help="check listings and file output against the adjacent boot.xar")
     args = parser.parse_args()
     variants = [capture(value) for value in args.variants]
     firmware = Path(os.getenv("XCORE_OVMF", "/usr/share/edk2/x64/OVMF.4m.fd")).resolve(strict=True)
@@ -216,7 +250,9 @@ def main():
                     print(*key, flush=True)
                     boots.writerow([*key, order, ",".join(map(str, pins)), digest, image, firmware])
                     info.flush()
-                    rows, before, after = boot(out / f"{tag}-{cpus}-{label}", image, firmware, pins)
+                    files = file_commands(image) if args.files else None
+                    rows, before, after = boot(out / f"{tag}-{cpus}-{label}", image,
+                                               firmware, pins, files)
                     counts.writerow([*key, "warm", *before])
                     counts.writerow([*key, "before_shutdown", *after])
                     live.flush()

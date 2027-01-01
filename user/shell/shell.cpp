@@ -54,23 +54,25 @@ class Shell {
 
     static void list(const char *path) {
         u64 cursor = 0;
-        for (;;) {
-            auto entry = fs::list(path, cursor);
-            if (!entry) {
-                report(entry.error());
-                return;
+        do {
+            auto page = fs::list(path, cursor);
+            if (!page)
+                return report(page.error());
+            // A row fits the name, uint64 size and the fixed suffix.
+            Text<1 + fs::entries_per_reply *(fs::name_size + 29)> out;
+            for (usize i = 0; i < page->count; ++i) {
+                const auto &entry = page->rows[i];
+                out.append(entry.name);
+                if (entry.directory)
+                    out.append('/');
+                else
+                    out.append("  ").decimal(entry.size).append(" bytes");
+                out.append('\n');
             }
-            if (!entry->next)
+            if (print_bytes(out.c_str(), out.size()) != Status::ok)
                 return;
-            Text<96> row;
-            row.append(entry->name);
-            if (entry->directory)
-                row.append('/');
-            else
-                row.append("  ").decimal(entry->size).append(" bytes");
-            line(row.c_str());
-            cursor = entry->next;
-        }
+            cursor = page->next;
+        } while (cursor);
     }
 
     static void cat(const char *path) {

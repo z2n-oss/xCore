@@ -141,3 +141,8 @@ Check a client-side batch before adding synchronization or threads.
   input and restart. Check a second path where command costs change
   consistently. Stop after one comparison and one correction. Remove
   an optional pipeline if the extra state has no general value.
+
+[The comparison](../benchmarks/coordination/tasks/README.md#directory-and-console-work)
+retains batched directory replies and the existing terminal driver.
+The transfer of a file to the UART stays sequential. No worker pool,
+new shared index or change to file mutation ownership was needed.

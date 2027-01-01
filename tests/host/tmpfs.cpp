@@ -1,4 +1,5 @@
 #include "services/tmpfs/request.hpp"
+#include "client/files.hpp"
 #include "../../tools/archive.hpp"
 #include <iostream>
 #include <memory>
@@ -70,11 +71,23 @@ void paths() {
     check(client.read("/boot/notice") == "boot", "archive read");
     check(client.read("/boot/z1063") == "v" && client.read("/boot/z1256") == "v",
           "archive entry collided with a RAM slot or the missing sentinel");
-    const auto high = client.send(FileOp::list, "/boot", Status::ok, {}, 257);
-    check(equal(high.text, "z1256"), "high archive cursor");
-    const auto item = client.send(FileOp::list, "/boot");
-    check(!item.args[0] && item.args[1] == 4 && item.args[2] == 1 && equal(item.text, "notice"),
+    auto high = fs::decode_listing(client.send(FileOp::list, "/boot", Status::ok, {}, 257), 257);
+    check(high && high->count == 1 && !high->next && equal(high->rows[0].name, "z1256"),
+          "high archive cursor");
+    auto packet = client.send(FileOp::list, "/boot");
+    const auto page = fs::decode_listing(packet, 0);
+    check(page && page->count == fs::entries_per_reply && page->next == page->count &&
+              !page->rows[0].directory && page->rows[0].size == 4 &&
+              equal(page->rows[0].name, "notice"),
           "archive listing");
+    check(!fs::decode_listing(packet, page->next), "non-progressing cursor");
+    packet.length = abi::max_text + 1;
+    check(!fs::decode_listing(packet, 0), "oversized listing");
+    packet.length = sizeof(fs::Entry) - 1;
+    check(!fs::decode_listing(packet, 0), "incomplete directory entry");
+    packet.length = sizeof(fs::Entry);
+    memset(packet.text, 1, packet.length);
+    check(!fs::decode_listing(packet, 0), "unterminated name");
     check(!client.send(FileOp::list, "/boot", Status::ok, {}, forever).length, "archive end");
     for (auto op : {FileOp::append, FileOp::write, FileOp::create, FileOp::mkdir, FileOp::rmdir,
                     FileOp::remove})
@@ -143,13 +156,20 @@ void capacity() {
     Client client(tree);
     check(client.read("/tmp/nested/child") == "first", "child before parent after reattach");
     u64 cursor = 0;
-    for (unsigned i = 4; i < fs::capacity; ++i) {
-        auto item = client.send(FileOp::list, "/tmp", Status::ok, {}, cursor);
-        check(item.args[2] == i + 1 && item.text == (i == 62 ? "nested" : std::to_string(i)),
-              "listing after slot reuse");
-        cursor = item.args[2];
-    }
-    check(!client.send(FileOp::list, "/tmp", Status::ok, {}, cursor).length, "list end");
+    unsigned listed = 4;
+    do {
+        auto page =
+            fs::decode_listing(client.send(FileOp::list, "/tmp", Status::ok, {}, cursor), cursor);
+        check(page.has_value(), "list after slot reuse");
+        for (usize i = 0; i < page->count; ++i, ++listed) {
+            auto &item = page->rows[i];
+            check(item.name == (listed == 62 ? "nested" : std::to_string(listed)) &&
+                      item.directory == (listed == 62),
+                  "listing order");
+        }
+        cursor = page->next;
+    } while (cursor);
+    check(listed == fs::capacity, "incomplete listing");
     check(!client.send(FileOp::list, "/tmp", Status::ok, {}, forever).length, "large cursor");
     std::string contents(fs::file_size, '\0');
     for (unsigned i = 0; i < contents.size(); ++i)

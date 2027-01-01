@@ -112,3 +112,43 @@ The worker loop uses direct rings. The kernel and its measured algorithm
 were unchanged. Retain the uncertainty and the [eight-CPU service
 repeat](recheck/streams.csv) for the combined review. The C8 rollout
 does not settle the earlier service deficit.
+
+## Directory and console work
+
+The service follow-up uses pinned KVM and [50 boot records](files.csv).
+Run [startup.py](../../../../scripts/startup.py) with `--files`, a capture
+directory per build, the pin order above and a new output directory.
+The harness checks the complete listing against the adjacent archive,
+a short text, the full license and the binary marker. The first group
+warms the services. Medians and maxima cover twelve additional commands
+of each kind per boot, including serial echo and the next prompt. The
+submission delta includes both services, the shell and statistics traffic.
+The same kernel runs throughout. Warm and final process, thread, region,
+handle and outstanding-call counts match. The second stats sample reports
+one fewer free page in every build, including the control. Use a repeated
+warm cycle to check for growth.
+
+- In `read`, two orders on 2, 4 and 8 CPUs compare `base` (f86c475),
+  `listing` (three complete rows per file reply with grouped output)
+  and `pipeline` (overlap the next read with the preceding print).
+  Median submissions per twelve groups fall from 3,238 to 2,506.
+  Two suspended packets and a join add 1,920 bytes of shell text.
+  The 11,357-byte license already spends about 50 ms in console output.
+  Overlap costs another 0.4–0.8% by CPU count. Remove that variant.
+- The 46-entry boot listing costs 0.7–1.5% more wall time with grouped
+  replies. Printing larger chunks changes the sequence of UART FIFO
+  probes, waits and interrupts. In `fifo` we tested that boundary by
+  sending each available group with one REP OUTSB, both alone (`fifo`)
+  and with grouping (`groups`). The four- and eight-CPU license medians
+  rise from about 50 to 64 ms. There are also slower boots for the
+  unchanged control. Retain ordinary port writes. This rules out the
+  proposed correction on this host and leaves the precise host timing
+  effect unresolved.
+- `ram` adds seventeen short directory names on 3 and 7 CPUs, with
+  all entries checked in slot order. Median submissions fall from 3,694
+  to 2,691. The three-CPU directory median improves 6.6%. At seven the
+  control's entire console is slower, so the 30% directory improvement
+  is an upper bound on these runs. Keep grouping for fewer directory
+  resolutions, calls and console requests. Accept the small residual on
+  long boot listings. Shell text grows 144 bytes and tmpfs text shrinks
+  by the same amount. The file service still has a single commit owner.

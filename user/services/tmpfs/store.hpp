@@ -1,5 +1,7 @@
 #pragma once
+#include "protocol/files.hpp"
 #include <xc/memory.hpp>
+#include <bit>
 #include <xc/result.hpp>
 #include <xc/text.hpp>
 
@@ -9,7 +11,6 @@ using namespace xc;
 inline constexpr unsigned root = 0, boot_directory = 1;
 inline constexpr unsigned capacity = 64, missing = ~0u;
 inline constexpr usize file_size = page_size;
-inline constexpr usize name_size = 32;
 
 struct Name {
     const char *data;
@@ -41,12 +42,11 @@ struct Name {
 enum class Type : u8 { empty, file, directory };
 enum class Write { replace, append };
 
-// Borrowed until the next mutation. A null name ends a directory scan.
+// Borrowed until the next mutation.
 struct View {
     Name name;
     Type type;
     Bytes bytes;
-    u64 next{};
 };
 
 // One aligned store publishes everything that can change while a slot
@@ -61,7 +61,7 @@ struct alignas(u64) Record {
 
 static_assert(sizeof(Record) == sizeof(u64) && __atomic_always_lock_free(sizeof(Record), nullptr));
 
-struct Slot {
+struct StorageSlot {
     Record record;
     char name[name_size];
 
@@ -74,13 +74,13 @@ struct Slot {
     void publish(Record next) { __atomic_store(&record, &next, __ATOMIC_RELEASE); }
 };
 
-// The supervisor retains these pages. No process address or derived index
+// Init retains these pages. No process address or derived index
 // belongs here. The first page contains all directory metadata.
 struct Store {
     static constexpr u64 signature = 0x0153464d545843;
     static constexpr u64 formatting = ~signature;
     u64 magic;
-    Slot slots[capacity];
+    StorageSlot slots[capacity];
     alignas(page_size) u8 data[capacity][2][file_size];
 };
 
@@ -96,7 +96,7 @@ class Tree {
 
     static constexpr u64 bit(unsigned id) { return u64{1} << id; }
 
-    static unsigned first(u64 mask) { return mask ? __builtin_ctzll(mask) : missing; }
+    static unsigned first(u64 mask) { return mask ? unsigned(std::countr_zero(mask)) : missing; }
 
     void link(unsigned id, unsigned parent) {
         occupied_ |= bit(id);
@@ -212,10 +212,13 @@ class Tree {
             {store_.slots[id].name, r.name_length}, r.type, {store_.data[id][r.bank], r.length}};
     }
 
-    Status erase(unsigned id) {
+    Status erase(unsigned id, Type type) {
+        const auto current = record(id);
+        if (current.type != type)
+            return type == Type::directory ? Status::not_directory : Status::is_directory;
         if (children_[id])
             return Status::not_empty;
-        const auto parent = record(id).parent;
+        const auto parent = current.parent;
         store_.slots[id].publish({});
         children_[parent] &= ~bit(id);
         occupied_ &= ~bit(id);
@@ -234,6 +237,8 @@ class Tree {
 
     Status write(unsigned id, Bytes bytes, Write mode) {
         auto r = record(id);
+        if (r.type == Type::directory)
+            return Status::is_directory;
         // Appends only touch the hidden suffix. A replacement writes to
         // the other bank. Neither can disturb the published prefix.
         if (mode == Write::replace) {

@@ -11,7 +11,7 @@ inline async::Task<Result<Entry>> stat_async(auto &exec, const char *path, Deadl
         co_return std::unexpected(m.error());
     if (auto rc = co_await exec.exchange(service(Slot::filesystem), *m, until); rc != Status::ok)
         co_return std::unexpected(rc);
-    co_return decode_entry(*m, 0, false);
+    co_return decode_entry(*m);
 }
 } // namespace fs
 

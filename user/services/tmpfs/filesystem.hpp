@@ -84,28 +84,32 @@ class FileSystem {
         return view(at->parent, at->index);
     }
 
-    Result<View> list(const char *path, u64 cursor) const {
+    Status list(const char *path, u64 cursor, auto append) const {
         const auto at = resolve(path);
         if (!at)
-            return std::unexpected(at.error());
+            return at.error();
         if (at->index == missing)
-            return std::unexpected(Status::missing);
+            return Status::missing;
         if (!directory(*at))
-            return std::unexpected(Status::not_directory);
-        unsigned id;
-        if (at->index == boot_directory) {
-            if (cursor >= archive_.count())
-                return View{};
-            id = cursor;
-        } else {
-            id = tree_.next(at->index, cursor);
-            if (id == missing)
-                return View{};
+            return Status::not_directory;
+        for (;;) {
+            unsigned id;
+            if (at->index == boot_directory) {
+                if (cursor >= archive_.count())
+                    return Status::ok;
+                id = cursor;
+            } else {
+                id = tree_.next(at->index, cursor);
+                if (id == missing)
+                    return Status::ok;
+            }
+            auto item = view(at->index, id);
+            if (!item)
+                return item.error();
+            cursor = u64(id) + 1;
+            if (!append(*item, cursor))
+                return Status::ok;
         }
-        auto item = view(at->index, id);
-        if (item)
-            item->next = u64(id) + 1;
-        return item;
     }
 
     Status remove(const char *path, Type type) {
@@ -114,9 +118,7 @@ class FileSystem {
             return at.error();
         if (at->index == missing)
             return Status::missing;
-        if (tree_.record(at->index).type != type)
-            return type == Type::directory ? Status::not_directory : Status::is_directory;
-        return tree_.erase(at->index);
+        return tree_.erase(at->index, type);
     }
 
     Status create(const char *path, Type type) {
@@ -138,8 +140,6 @@ class FileSystem {
             return at.error();
         if (at->index == missing)
             return tree_.create(at->parent, at->name, Type::file, data);
-        if (directory(*at))
-            return Status::is_directory;
         return tree_.write(at->index, data, mode);
     }
 };

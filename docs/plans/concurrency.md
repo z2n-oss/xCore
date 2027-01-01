@@ -369,7 +369,7 @@ parallel tails, shared relays and mixed service traffic in C4.
   A per-thread list needs ownership that survives thread exit, cross-thread
   returns and fork. Count any retained pages and the cost of registration
   before committing to a cache.
-- [ ] **C8. Runtime and service concurrency.** Build a [native C++26
+- [x] **C8. Runtime and service concurrency.** Build a [native C++26
   coroutine runtime](coroutines.md) over the existing per-thread rings.
   Migrate selected clients, foreground control and service continuations.
   Preserve explicit business state and the direct batch API.
@@ -388,6 +388,12 @@ parallel tails, shared relays and mixed service traffic in C4.
   run relevant lint, sanitizer and KVM checks and record residual trade-offs.
 
 ## Verification for coding agents
+
+- C8 service review. [Fifty KVM boots](../benchmarks/coordination/tasks/README.md#directory-and-console-work)
+  cover file replies and two rejected alternatives. SMP, services and
+  volume passed with the selected archive. Both file and serial contracts
+  passed under xmake, ASan, UBSan and leak checks. Rebuilt the accepted
+  archive byte for byte after removing both experimental paths.
 
 - C8 task execution. [Comparison and rollout](../benchmarks/coordination/tasks/README.md)
   cover 328 executor boots, 54 channel and service boots and 20 cold
