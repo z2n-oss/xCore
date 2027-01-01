@@ -1,0 +1,13 @@
+workload,variant,boot,accelerator,cpus,group,acquired,queued,try_busy,wait_tsc,held_tsc,max_wait,max_hold
+transfer,p0,a,kvm,2,scheduler,6430,673,0,162136,5156362,5054,221508
+transfer,p0,a,kvm,4,scheduler,12641,9237,0,16753274,9965278,16858,227512
+transfer,p0,a,kvm,8,scheduler,25048,24528,0,187218518,20695980,25888,271546
+transfer,frozen,a,kvm,2,process,6673,282,0,73198,3964110,978,222380
+transfer,frozen,a,kvm,4,process,12877,9979,0,14976022,7665670,12790,223312
+transfer,frozen,a,kvm,8,process,25307,24551,0,161612996,17435370,45974,439574
+transfer,park,a,kvm,2,process,524,0,0,0,804916,0,224584
+transfer,park,a,kvm,4,process,593,0,0,0,983570,0,266744
+transfer,park,a,kvm,8,process,709,0,0,0,1390340,0,383470
+transfer,move,a,kvm,2,process,529,0,0,0,830458,0,223946
+transfer,move,a,kvm,4,process,590,0,0,0,884252,0,224334
+transfer,move,a,kvm,8,process,716,0,0,0,2277642,0,426938

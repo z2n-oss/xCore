@@ -81,6 +81,8 @@ struct alignas(64) ProcessGate {
         return {};
     }
 
+    [[nodiscard]] LocalReaders::Pin enter(unsigned cpu) { return enter((*local)[cpu]); }
+
     void drain(auto wait) {
         while (!drained()) {
             wait();

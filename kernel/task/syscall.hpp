@@ -27,6 +27,7 @@ template <class T> constexpr i64 encode(const Result<T> &outcome) {
         return i64(*outcome);
 }
 
+[[nodiscard]] Status select_affinity(Thread &caller, Thread &target, u64 word, u64 mask);
 bool handle_control(Thread &thread, arch::Frame &frame, TaskGuard &state);
 void handle_syscall(Thread &thread, arch::Frame &frame, TaskGuard &state);
 } // namespace kernel

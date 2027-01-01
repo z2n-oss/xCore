@@ -29,7 +29,7 @@ class [[nodiscard]] LocalTable {
 
   public:
     LocalTable(ProcessGate &gate, unsigned cpu, TicketLock &lock)
-        : table_(lock), admitted_(gate.enter((*gate.local)[cpu])) {}
+        : table_(lock), admitted_(gate.enter(cpu)) {}
 
     explicit operator bool() const { return bool(admitted_); }
 };

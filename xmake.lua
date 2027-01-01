@@ -371,6 +371,9 @@ benchmark("pages", "pages")
 benchmark("vacancies", "vacancies")
 benchmark("growth", "growth")
 
+host_tool("placement-bench", "bench/sched/placement.cpp")
+target_end()
+
 host_tool("supervisor-bench", "bench/services.cpp")
     add_includedirs("user")
 target_end()

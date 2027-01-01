@@ -5,9 +5,9 @@
 namespace kernel {
 using namespace xc;
 
-// The task writer owns the set. A pinned running thread may sample a
-// word without admission. The scheduler treats an unlocked scan only as
-// a hint and checks the actual placement again under ownership.
+// The running CPU can replace its own mask under a local process pin.
+// A remote change takes process control. A pinned thread can sample one
+// word without either. Recheck any unlocked scan before assignment.
 class Affinity {
     using Words = vm::CpuWords<u64>;
     Words words_;

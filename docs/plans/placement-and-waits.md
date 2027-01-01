@@ -30,7 +30,7 @@ look for an idle target. [Affinity](../../kernel/task/affinity.hpp) only
 recognizes a singleton in a one-word set. This misses a narrow binding
 on a larger machine. It does not violate affinity.
 
-- [ ] In a separate diagnostic kernel count calls by reason, mask words
+- [x] In a [separate diagnostic kernel](../benchmarks/coordination/placement/README.md) count calls by reason, mask words
   and eligible CPUs examined, remote parking and pressure reads, early
   exits, repeated visits, idle transitions and post destinations. Relate
   the counts to scheduling events, assignments and time. Include timing

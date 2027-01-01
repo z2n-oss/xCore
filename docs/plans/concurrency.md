@@ -98,7 +98,7 @@ Keep failure evidence and retest the repair before measuring again.
 - [x] **P0. Capacity and ownership.** Complete the [capacity plan](capacity.md)
   before C3. Keep the C2 controls and the outstanding fairness and mixed
   tail measurements. Rework the experiments below for growing registries.
-- [ ] **C3. Task lifetime and scheduling.** Apply the selected design to
+- [x] **C3. Task lifetime and scheduling.** Apply the selected design to
   control, local dispatch, migration, affinity changes, joins, child waits,
   exits and reclamation. Replace shared writes with CPU-owned accounting and
   coalesced notifications where profitable. Test stop racing final departure,
@@ -375,6 +375,16 @@ costs and the original fixed buckets as controls.
 
 ## Verification for coding agents
 
+- C3 migration. [Local ownership and polling](../benchmarks/coordination/placement/README.md)
+  removed per-move writer contention. The 180 ordinary and diagnostic
+  boots, 27 sibling checks and 164 additional control boots retain the
+  gains and IPC limits. Host registry, admission, queue, shootdown and
+  IPC checks passed. KVM volume, SMP and 65-CPU wide mask tests passed.
+  No new configuration switch, queue or synchronization type remains.
+  The closure of C3 removes the common scheduler writer. It leaves
+  same-process control and object-level coordination in place.
+
+
 - [C3 validation](../benchmarks/coordination/ownership/README.md#independent-progress).
   The injected writer allows unrelated creation and retirement on two,
   four and eight CPUs. All 549 ordinary and 45 sibling comparison boots
@@ -489,5 +499,5 @@ covers the removal of the scheduler ticket and admission table. Keep
 `3815470` as the single-writer control, `57d4ee1` as the first
 per-process checkpoint and `21f3bde` as the revised diagnostic guest.
 The [ordinary and independent results](../benchmarks/coordination/ownership/README.md#ordinary-comparison)
-are now in the ledger. Recheck self-directed migration on `5960f83`,
-then continue [placement and address waits](placement-and-waits.md).
+are now in the ledger. The [self-migration review](../benchmarks/coordination/placement/README.md#removing-process-wide-serialization-from-self-migration)
+closes the C3 ownership change. Continue [placement and address waits](placement-and-waits.md).

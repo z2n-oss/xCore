@@ -3,6 +3,7 @@
 #include "scheduler.hpp"
 #include "task/process.hpp"
 #include "task/thread.hpp"
+#include "task/syscall.hpp"
 #include "arch/x86_64/instructions.hpp"
 
 namespace kernel {
@@ -152,6 +153,26 @@ Resume parked(Cpu &local) {
     return Resume::idle();
 }
 } // namespace
+
+// The running CPU owns this mask while process control is excluded.
+// Save the complete context before transferring the existing assignment.
+// A pending control post must be withdrawn by the ordered path first.
+Result<Resume> sched::try_affinity(Cpu &local, arch::Frame &frame) {
+    auto &self = *local.current;
+    auto &process = *self.process;
+    auto pin = process.gate->enter(local.id());
+    if (!pin || local.changes.pending() || process.life != Life::running)
+        return std::unexpected(Status::busy);
+    const auto status = select_affinity(self, self, frame.rdx, frame.rsi);
+    frame.rax = result(status);
+    if (status != Status::ok || self.affinity.contains(local.id()))
+        return Resume::ready(frame);
+    save(self, frame);
+    local.current = nullptr;
+    assign(self, local);
+    pin.reset();
+    return after_block(local, Assignment::additional, Idle::poll);
+}
 
 void reconsider(Thread &thread) {
     Cpu::reconsider(thread.cpu, thread);

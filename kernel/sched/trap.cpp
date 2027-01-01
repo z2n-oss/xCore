@@ -48,8 +48,13 @@ Resume system_call(Cpu &local, arch::Frame &frame) {
         frame.rax = 0;
         return Resume::ready(frame);
     case Call::affinity:
-        if (frame.rsi || (frame.rdi && frame.rdi != thread.id))
+        if (frame.rdi && frame.rdi != thread.id)
             break;
+        if (frame.rsi) {
+            if (auto resume = try_affinity(local, frame))
+                return *resume;
+            break;
+        }
         frame.rsi = frame.rdx < Affinity::count(arch::cpu_count())
                         ? thread.affinity.word(unsigned(frame.rdx))
                         : 0;

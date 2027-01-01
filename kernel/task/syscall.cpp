@@ -54,7 +54,7 @@ i64 controlled(Process &p, TaskGuard &state, u64 handle, Rights required, u64 ad
     return encode(commit(request));
 }
 
-// The owner gate covers both the published low word and placement.
+// A writer can change any mask. A local pin covers only the running thread.
 // A remote assignment is reconsidered by the CPU that owns its links.
 void publish_affinity(Thread &caller, Thread &target) {
     const auto low = target.affinity.word(0);
@@ -235,6 +235,14 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
 }
 } // namespace
 
+Status select_affinity(Thread &caller, Thread &target, u64 word, u64 mask) {
+    if (!Affinity::valid(arch::cpu_count(), word, mask))
+        return Status::invalid;
+    target.affinity.select(unsigned(word), mask);
+    publish_affinity(caller, target);
+    return Status::ok;
+}
+
 // A live thread pins its ring pages and task slot until dispatch. These
 // calls need no walk of the caller's memory and cannot change I/O leases.
 bool handle_control(Thread &t, arch::Frame &frame, TaskGuard &state) {
@@ -290,11 +298,7 @@ bool handle_control(Thread &t, arch::Frame &frame, TaskGuard &state) {
                 frame.rsi = word < Affinity::count(cpus) ? other->affinity.word(unsigned(word)) : 0;
                 return 0;
             }
-            if (!Affinity::valid(cpus, word, b))
-                return result(Status::invalid);
-            other->affinity.select(unsigned(word), b);
-            publish_affinity(t, *other);
-            return 0;
+            return result(select_affinity(t, *other, word, b));
         });
     case Call::wait_process:
         return route([&] { return wait_process(t, a, state); });

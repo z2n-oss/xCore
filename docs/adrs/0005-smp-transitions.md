@@ -112,6 +112,17 @@ only, estimate another CPU's load by adding its published count and
 pending posts in a widened sum. A concurrent admission
 may be counted twice or missed. No lifetime decision uses this hint.
 
+A running thread can change its own affinity word under a local
+process pin. The pin excludes foreign mask changes and stop. If a
+control request is pending, the ordered path withdraws it before a
+move. Mask validation and publication to the read-only thread view
+are common to both paths. Save all register state before posting the
+existing assignment. The former CPU keeps no thread pointer across
+the post. Drop the pin before dispatch or the existing empty-queue
+poll. A migration passes no live-register identity. A whole-set write
+from user memory still stages and validates all words before commit.
+See the [paired migration study](../benchmarks/coordination/placement/README.md#removing-process-wide-serialization-from-self-migration).
+
 Each CPU owns an intrusive [deadline heap](../../kernel/index/deadlines.hpp).
 A timed wait lends it a node embedded in the thread. Only the local CPU
 can arm the node. Publish the wait reason and owner in a single atomic
