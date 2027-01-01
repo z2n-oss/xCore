@@ -3,6 +3,7 @@
 #include <xc/objects.hpp>
 #include <xc/thread.hpp>
 #include <bit>
+#include <memory>
 #include <new>
 #include <utility>
 
@@ -53,7 +54,7 @@ struct Slab {
     [[nodiscard]] static Mapping retire(Slab &slab) {
         // The page also stores its own owner. Unmap from the stack.
         auto page = std::move(slab.page);
-        slab.~Slab();
+        std::destroy_at(&slab);
         return page;
     }
 };

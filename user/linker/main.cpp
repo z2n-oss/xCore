@@ -4,7 +4,7 @@
 #include <xc/events.hpp>
 #include <xc/memory.hpp>
 #include <xc/boot/archive.hpp>
-#include <new>
+#include <memory>
 
 namespace linker {
 namespace {
@@ -34,7 +34,7 @@ class Loader {
         if (!item.name || context_ || count_ >= archive_.count())
             return std::unexpected(LoadError{"invalid dependency graph"});
         const auto id = count_++;
-        auto *object = ::new (&objects_[id]) Object{};
+        auto *object = std::construct_at(&objects_[id]);
         if (!object->open(item.bytes, file, id ? nullptr : &startup_))
             return std::unexpected(LoadError{"invalid ELF image", item.name});
         ids_[file] = id + 1;
@@ -129,7 +129,7 @@ class Loader {
         objects_ = reinterpret_cast<Object *>(scratch->data() + offset);
         ScopeExit cleanup{[&] {
             for (auto i = count_; i; --i)
-                objects_[i - 1].~Object();
+                std::destroy_at(&objects_[i - 1]);
         }};
 
         // Insertion order is the global symbol search order. Dependencies
@@ -144,7 +144,7 @@ class Loader {
         auto metadata = Mapping::create({.length = length});
         if (!metadata || !*metadata)
             return std::unexpected(LoadError{"out of memory"});
-        context_ = ::new (metadata->data()) link::Context{};
+        context_ = std::construct_at(metadata->data<link::Context>());
         context_->count = count_;
         context_->modules = reinterpret_cast<link::Module *>(context_ + 1);
         auto *initializers = reinterpret_cast<u32 *>(context_->modules + count_);
@@ -152,7 +152,7 @@ class Loader {
         link::Layout layout;
         for (u32 i = 0; i < context_->count; ++i) {
             auto &object = objects_[i];
-            auto &m = *::new (&context_->modules[i]) link::Module{};
+            auto &m = *std::construct_at(&context_->modules[i]);
             m.tls = elf::tls_image(object.image, object.bias);
             if (!layout.add(m.tls, m.offset) || !object.lifecycle(m))
                 return std::unexpected(LoadError{"invalid runtime metadata"});

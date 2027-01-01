@@ -82,6 +82,9 @@ void recovery(Guest &guest) {
     guest.expect("svc status echo", "inactive  last=stopped");
     guest.expect("cat /tmp/reboot", "temporary");
     guest.expect("ps", std::to_string(spin) + "  spin  app");
+    guest.expect("kill 9223372036854775807", "error: not found");
+    for (const auto *bad : {"9223372036854775808", "18446744073709551616", "-1", "", "7x"})
+        guest.expect(std::string("kill ") + bad, "error: invalid argument");
     guest.quiet("kill " + std::to_string(spin));
     guest.expect("svc start echo", "service  running");
     guest.expect("run init", "error: permission denied");

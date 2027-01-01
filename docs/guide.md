@@ -63,8 +63,10 @@ XCORE_ACCEL=tcg xmake run efi
 ```
 
 To use an optimized build, run `xmake f -m release` followed by `xmake`.
-The artifacts move to `build/release/`. Return to the default with
-`xmake f -m debug` and rebuild.
+The artifacts move to `build/release/`. Release user programs and shared
+libraries omit static symbol tables to keep the resident archive small.
+The kernel retains its symbols. Use `xmake f -m debug` and rebuild for
+source-level debugging.
 
 ## Take a tour
 

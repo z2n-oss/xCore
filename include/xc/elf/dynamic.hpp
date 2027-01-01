@@ -1,5 +1,7 @@
 #pragma once
 #include <xc/elf/format.hpp>
+#include <xc/memory.hpp>
+#include <bit>
 
 namespace xc::elf {
 enum class Tag : u64 {
@@ -177,7 +179,7 @@ class Dynamic {
             if (!cursor || cursor > ~u64{} - 63 * 8)
                 return false;
             for (u64 mask = entry >> 1; mask; mask &= mask - 1)
-                if (!visit(cursor + 8 * __builtin_ctzll(mask)))
+                if (!visit(cursor + 8 * std::countr_zero(mask)))
                     return false;
             cursor += 63 * 8;
         }

@@ -4,6 +4,7 @@
 #include "client/files.hpp"
 #include "client/manager.hpp"
 #include "protocol/fault.hpp"
+#include <charconv>
 
 namespace {
 using namespace services;
@@ -145,13 +146,8 @@ class Shell {
             }
             if (!entry->next())
                 return;
-            Text<100> row;
-            row.decimal(entry->pid())
-                .append("  ")
-                .append(entry->name())
-                .append(entry->application() ? "  app  " : "  system  ")
-                .decimal(entry->restarts());
-            line(row.c_str());
+            line<"{}  {}  {}  {}">(entry->pid(), entry->name(),
+                                   entry->application() ? "app" : "system", entry->restarts());
             cursor = entry->next();
         }
     }
@@ -164,11 +160,10 @@ class Shell {
         }
         m.length = length(command);
         if (background) {
-            Text<64> text;
             m.args[0] = 1;
             const auto response = request(service(Slot::manager), m);
             if (response.status == Status::ok)
-                line(text.append("started pid=").decimal(response.message.args[0]).c_str());
+                line<"started pid={}">(response.message.args[0]);
             else
                 report(manager::outcome(response.status));
             return;
@@ -189,28 +184,25 @@ class Shell {
             quitting_ = true;
             return;
         }
-        Text<140> text;
         detached_ = !job || job->status == Status::interrupted;
         if (detached_) {
             if (!job)
                 report(manager::outcome(job.error()));
-            line(text.append("job ")
-                     .decimal(last_job_.value)
-                     .append(" interrupted, use fg to reattach")
-                     .c_str());
+            line<"job {} interrupted, use fg to reattach">(last_job_.value);
             return;
         }
         if (job->status == Status::fault) {
-            text.append("fault vector=").decimal(job->vector).append(" rip=").hex(job->ip);
+            Diagnostic text;
+            format_to<"fault vector={} rip={:#x}">(text, job->vector, job->ip);
             if (job->vector == 14)
                 text.append(" address=").hex(job->address);
-            line(text.c_str());
+            line(text);
         } else if (job->status != Status::ok) {
             report(job->status);
         } else if (job->stop != shell::Stop::none && job->code == forced_exit) {
             line(job->stop == shell::Stop::interrupt ? "^C" : "terminal lost, job stopped");
         } else if (job->code) {
-            line(text.append("exit=").decimal(job->code).c_str());
+            line<"exit={}">(job->code);
         }
     }
 
@@ -248,19 +240,8 @@ class Shell {
             const auto &r = *result;
             if (!*r.summary())
                 return;
-            Text<288> row;
-            row.append(r.summary())
-                .append(" pid=")
-                .decimal(r.pid())
-                .append(" runs=")
-                .decimal(r.runs())
-                .append(" restarts=")
-                .decimal(r.restarts())
-                .append(" failures=")
-                .decimal(r.failures())
-                .append(" kills=")
-                .decimal(r.kills());
-            line(row.c_str());
+            line<"{} pid={} runs={} restarts={} failures={} kills={}">(
+                r.summary(), r.pid(), r.runs(), r.restarts(), r.failures(), r.kills());
             if (*name)
                 return;
             cursor = r.next();
@@ -309,119 +290,43 @@ class Shell {
         }
         auto ready = manager::unit(ManagerOp::wait_ready, name, old->pid());
         if (ready) {
-            Text<96> text;
-            line(text.append(name)
-                     .append(revoke ? " lease probe" : " disconnected")
-                     .append(", replacement ready")
-                     .c_str());
+            line<"{} {}, replacement ready">(name, revoke ? "lease probe" : "disconnected");
         } else
             report(ready.error());
     }
 
     static void show_stats() {
         const auto s = statistics();
-        Text<224> text;
-        text.append("cpus=")
-            .decimal(s.cpus)
-            .append(" uptime_ms=")
-            .decimal(s.uptime_ms)
-            .append(" processes=")
-            .decimal(s.processes)
-            .append(" threads=")
-            .decimal(s.threads)
-            .append(" free_pages=")
-            .decimal(s.free_pages)
-            .append(" regions=")
-            .decimal(s.memory_objects)
-            .append(" handles=")
-            .decimal(s.handles)
-            .append(" in_flight=")
-            .decimal(s.in_flight);
-        line(text.c_str());
-        text.clear();
-        text.append("switches=")
-            .decimal(s.context_switches)
-            .append(" preemptions=")
-            .decimal(s.preemptions)
-            .append(" submissions=")
-            .decimal(s.submissions)
-            .append(" replies=")
-            .decimal(s.replies);
-        line(text.c_str());
-        text.clear();
-        text.append("ipc_routed=")
-            .decimal(s.ipc_routed)
-            .append(" ipc_ordered=")
-            .decimal(s.ipc_ordered)
-            .append(" ipc_queued=")
-            .decimal(s.ipc_queued)
-            .append(" ipc_local=")
-            .decimal(s.ipc_local)
-            .append(" ipc_remote=")
-            .decimal(s.ipc_remote)
-            .append(" ipc_grants=")
-            .decimal(s.ipc_grants);
-        line(text.c_str());
-        text.clear();
-        text.append("idle_polls=")
-            .decimal(s.idle_polls)
-            .append(" idle_hits=")
-            .decimal(s.idle_hits)
-            .append(" root_reuses=")
-            .decimal(s.root_reuses);
-        line(text.c_str());
-        text.clear();
-        text.append("word_cached=")
-            .decimal(s.word_cached)
-            .append(" word_resolved=")
-            .decimal(s.word_resolved)
-            .append(" word_ordered=")
-            .decimal(s.word_ordered)
-            .append(" word_early=")
-            .decimal(s.word_early);
-        line(text.c_str());
-        text.clear();
-        text.append("pages_populated=")
-            .decimal(s.demand_faults)
-            .append(" cow_copies=")
-            .decimal(s.cow_copies)
-            .append(" forks=")
-            .decimal(s.forks);
-        line(text.c_str());
-        text.clear();
-        text.append("tlb_batches=")
-            .decimal(s.tlb_batches)
-            .append(" tlb_targets=")
-            .decimal(s.tlb_targets)
-            .append(" tlb_acks=")
-            .decimal(s.tlb_acknowledged)
-            .append(" tlb_departures=")
-            .decimal(s.tlb_departures)
-            .append(" tlb_ipis=")
-            .decimal(s.tlb_ipis)
-            .append(" tlb_full=")
-            .decimal(s.tlb_full);
-        line(text.c_str());
-        text.clear();
-        text.append("tlb_drains=")
-            .decimal(s.tlb_drains)
-            .append(" tlb_drain_targets=")
-            .decimal(s.tlb_drain_targets);
-        line(text.c_str());
+
+        line<"cpus={} uptime_ms={} processes={} threads={} free_pages={} regions={} handles={} "
+             "in_flight={}">(s.cpus, s.uptime_ms, s.processes, s.threads, s.free_pages,
+                             s.memory_objects, s.handles, s.in_flight);
+
+        line<"switches={} preemptions={} submissions={} replies={}">(
+            s.context_switches, s.preemptions, s.submissions, s.replies);
+
+        line<"ipc_routed={} ipc_ordered={} ipc_queued={} ipc_local={} ipc_remote={} ipc_grants={}">(
+            s.ipc_routed, s.ipc_ordered, s.ipc_queued, s.ipc_local, s.ipc_remote, s.ipc_grants);
+
+        line<"idle_polls={} idle_hits={} root_reuses={}">(s.idle_polls, s.idle_hits, s.root_reuses);
+
+        line<"word_cached={} word_resolved={} word_ordered={} word_early={}">(
+            s.word_cached, s.word_resolved, s.word_ordered, s.word_early);
+
+        line<"pages_populated={} cow_copies={} forks={}">(s.demand_faults, s.cow_copies, s.forks);
+
+        line<"tlb_batches={} tlb_targets={} tlb_acks={} tlb_departures={} tlb_ipis={} tlb_full={}">(
+            s.tlb_batches, s.tlb_targets, s.tlb_acknowledged, s.tlb_departures, s.tlb_ipis,
+            s.tlb_full);
+
+        line<"tlb_drains={} tlb_drain_targets={}">(s.tlb_drains, s.tlb_drain_targets);
         for (unsigned i = 0; i < s.cpus; ++i) {
             const auto sample = cpu_statistics(i);
             if (!sample) {
                 report(sample.error());
                 return;
             }
-            text.clear();
-            text.append("cpu")
-                .decimal(i)
-                .append(" switches=")
-                .decimal(sample->switches)
-                .append(" ticks=")
-                .decimal(sample->timer_irqs);
-            line(text.c_str());
+            line<"cpu{} switches={} ticks={}">(i, sample->switches, sample->timer_irqs);
         }
     }
 
@@ -477,7 +382,9 @@ class Shell {
             observe(attach);
         } else if (equal(cmd, "kill")) {
             u64 pid;
-            if (!number(args, pid) || pid >> 63) {
+            const auto *end = args + length(args);
+            const auto [next, error] = std::from_chars(args, end, pid);
+            if (error != std::errc{} || next != end || pid >> 63) {
                 report(Status::invalid);
                 return;
             }
@@ -549,12 +456,7 @@ class Shell {
 
   public:
     void interact() {
-        Text<100> text;
-        text.append("\nxCore  |  x86_64  |  ")
-            .decimal(cpu_count())
-            .append(" CPUs\n"
-                    "Type 'help' for commands.\n");
-        print(text.c_str());
+        line<"\nxCore  |  x86_64  |  {} CPUs\nType 'help' for commands.">(cpu_count());
         print(prompt);
         while (!quitting_) {
             auto event = request(service(Slot::terminal), message(TerminalOp::input));

@@ -4,6 +4,8 @@
 
 ### Added
 
+- [Bounded diagnostics](docs/specs/runtime.md#bounded-diagnostics) check literal fields and types at compile time. Kernel faults and shell status output use the same conversion code. Release user images omit static symbol tables.
+
 - `fg` reattaches to the same JobId after a prolonged manager outage. The prompt stays available for recovery commands.
 
 - [Scoped C++26 coroutines](docs/specs/runtime.md#asynchronous-scopes) support structured joins, cancellation, deadlines and bounded frame storage. Foreground jobs keep accepting interrupts during manager recovery. The probe checks the filesystem and Echo concurrently.

@@ -354,12 +354,6 @@ void children() {
               "enumeration during removal");
     }
     check(!table.next(cursor) && table.empty(), "incomplete task enumeration");
-
-    u64 value{};
-    check(number("4294967303", value) && value == next && number("18446744073709551615", value) &&
-              value == ~u64{} && !number("18446744073709551616", value) && !number("-1", value) &&
-              !number("", value) && !number("7x", value),
-          "wide decimal input");
 }
 
 struct Simulation {

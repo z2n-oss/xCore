@@ -2,6 +2,7 @@
 #include <xc/elf/prepare.hpp>
 #include <xc/elf/link.hpp>
 #include <xc/pager.hpp>
+#include <xc/format.hpp>
 #include <xc/elf/symbols.hpp>
 #include <cstdio>
 #include <cstdlib>
@@ -34,6 +35,41 @@ void check(bool ok, const char *description) {
         std::fprintf(stderr, "runtime contract failed: %s\n", description);
         std::exit(EXIT_FAILURE);
     }
+}
+
+template <Format Pattern, class... Args>
+concept Formattable = requires(Text<8> &out, Args... args) { format_to<Pattern>(out, args...); };
+
+static_assert(Formattable<"{} {:#x}", const char *, u64>);
+static_assert(!Formattable<"{}"> && !Formattable<"", i32>);
+static_assert(!Formattable<"{", u32> && !Formattable<"{}x}", u64>);
+static_assert(!Formattable<"{:#x}", const char *> && !Formattable<"{:#x}", i32>);
+static_assert(!Formattable<"{}", void *> && !Formattable<"{:d}", unsigned>);
+
+void diagnostics() {
+    Text<96> text;
+    format_to<"{} {}{} {} {:#x} {:#x}">(text, "limits", INT64_MIN, '/', ~u64{}, ~u64{}, 0u);
+    check(!text.truncated() &&
+              equal(text.c_str(),
+                    "limits -9223372036854775808/ 18446744073709551615 0xffffffffffffffff 0x0"),
+          "signed and unsigned output limits");
+    text.clear();
+    format_to<"{} {}">(text, static_cast<const char *>(nullptr), 0);
+    check(!text.truncated() && equal(text.c_str(), "(null) 0"), "null string and zero");
+    Text<5> exact;
+    format_to<"{}!!">(exact, 42);
+    check(!exact.truncated() && exact.size() == 4 && equal(exact.c_str(), "42!!"),
+          "exact diagnostic");
+    format_to<"x">(exact);
+    check(exact.truncated() && equal(exact.c_str(), "42!!"), "truncated suffix");
+    exact.clear();
+    format_to<"a{}x">(exact, "bcdef");
+    check(exact.truncated() && equal(exact.c_str(), "abcd"), "truncated string");
+    Text<1> empty;
+    format_to<"">(empty);
+    check(!empty.truncated() && !empty.size() && !*empty.c_str(), "empty diagnostic");
+    empty.decimal(0);
+    check(empty.truncated() && !*empty.c_str(), "terminator survives overflow");
 }
 
 struct Fixture {
@@ -309,6 +345,7 @@ void storage() {
 } // namespace
 
 int main() {
+    diagnostics();
     parsing();
     construction();
     tables();

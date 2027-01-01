@@ -3,7 +3,7 @@
 #include "protocol/terminal.hpp"
 #include <xc/events.hpp>
 #include <xc/memory.hpp>
-#include <xc/text.hpp>
+#include <xc/format.hpp>
 
 namespace services {
 inline Status print_bytes(const char *s, usize bytes, bool newline = false) {
@@ -32,8 +32,23 @@ inline void line(const char *s) {
     (void)print_bytes(s, length(s), true);
 }
 
+// Bound each formatted diagnostic to two terminal messages. Larger
+// streams go through print_bytes directly.
+using Diagnostic = Text<2 * abi::max_text>;
+
+inline void line(const Diagnostic &text) {
+    if (text.truncated())
+        return line("error: diagnostic too long");
+    (void)print_bytes(text.c_str(), text.size(), true);
+}
+
+template <Format Pattern, class... Args> void line(Args... values) {
+    Diagnostic text;
+    line(format_to<Pattern>(text, values...));
+}
+
 inline void report(Status status) {
     if (status != Status::ok)
-        line(Text<128>{}.append("error: ").append(describe(status)).c_str());
+        line<"error: {}">(describe(status));
 }
 } // namespace services

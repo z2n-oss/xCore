@@ -1,3 +1,4 @@
+#include "diag/print.hpp"
 #include "process.hpp"
 #include "thread.hpp"
 #include "storage.hpp"
@@ -580,14 +581,9 @@ void Process::stop(TaskGuard &state, i32 code, const arch::Frame *fault, u64 add
     if (life != Life::running)
         return;
     if (initial()) {
-        if (fault) {
-            log("initial task exception vector=");
-            hex(fault->vector);
-            log(" ip=");
-            hex(fault->rip);
-            log(" address=");
-            hex(address);
-        }
+        if (fault)
+            log<"initial task exception vector={:#x} ip={:#x} address={:#x}">(fault->vector,
+                                                                              fault->rip, address);
         panic("initial task stopped");
     }
     life = Life::stopping;

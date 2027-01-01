@@ -1,7 +1,9 @@
 #pragma once
 #include <xc/heap.hpp>
 #include <xc/ownership.hpp>
-#include <new>
+#include <xc/memory.hpp>
+#include <memory>
+#include <type_traits>
 
 namespace supervision {
 using namespace xc;
@@ -13,15 +15,14 @@ template <class T> using Storage = UniqueResource<T *, free_bytes>;
 // Class records have member initializers. The graph builder fills every
 // scalar deadline and edge slot before exposing the graph.
 template <class T> [[nodiscard]] Storage<T> records(usize count) {
-    static_assert(__is_trivially_destructible(T));
+    static_assert(std::is_trivially_destructible_v<T>);
     if (!count || count > ~usize{} / sizeof(T))
         return {};
     auto *memory = allocate_bytes(count * sizeof(T), alignof(T));
     if (!memory)
         return {};
     auto *items = static_cast<T *>(memory);
-    for (usize i = 0; i < count; ++i)
-        ::new (items + i) T;
+    std::uninitialized_default_construct_n(items, count);
     return Storage<T>{items};
 }
 } // namespace supervision

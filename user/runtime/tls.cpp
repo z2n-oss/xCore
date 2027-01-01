@@ -2,7 +2,7 @@
 #include <xc/elf/link.hpp>
 #include <xc/memory.hpp>
 #include <xc/objects.hpp>
-#include <new>
+#include <memory>
 #include <utility>
 
 namespace {
@@ -85,7 +85,7 @@ Status xc::crt::install_tls(Rings rings, u64 storage) {
     else if (auto status = set_thread_pointer(tp); status != Status::ok)
         return status;
     auto *control = reinterpret_cast<ThreadControl *>(tp);
-    ::new (control) ThreadControl{{control, rings}, std::move(allocation)};
+    std::construct_at(control, detail::ThreadHeader{control, rings}, std::move(allocation));
     return Status::ok;
 }
 
@@ -93,7 +93,7 @@ void xc::crt::release_tls() {
     // Move ownership off the mapping before destroying the control block.
     auto *control = static_cast<ThreadControl *>(__builtin_thread_pointer());
     auto allocation = std::move(control->allocation);
-    control->~ThreadControl();
+    std::destroy_at(control);
     // Worker storage stays mapped until kernel retirement. The only
     // remaining operation on this thread is its exit syscall.
     if (allocation && set_thread_pointer(0) != Status::ok)

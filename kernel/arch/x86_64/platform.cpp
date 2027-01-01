@@ -4,7 +4,7 @@
 #include "instructions.hpp"
 #include "kvm_clock.hpp"
 #include "alarm.hpp"
-#include "log.hpp"
+#include "diag/print.hpp"
 #include "thread_bases.hpp"
 #include "arch/per_cpu.hpp"
 #include <cpuid.h>
@@ -394,9 +394,7 @@ void initialize(const boot::Info &info, u64 root) {
             panic("APIC timer calibration");
         log(scale ? "xCore: stable TSC, LAPIC countdown\n" : "xCore: periodic clock\n");
     }
-    log("xCore: CPUs online=");
-    hex(topology.count);
-    log("\n");
+    log<"xCore: CPUs online={:#x}\n">(topology.count);
 }
 
 [[noreturn]] void start() {

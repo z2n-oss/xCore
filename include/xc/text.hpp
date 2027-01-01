@@ -46,26 +46,23 @@ inline char *word(char *&cursor) {
     return start;
 }
 
-inline bool number(const char *text, u64 &value) {
-    if (!*text)
-        return false;
-    u64 n = 0;
-    for (; *text; ++text) {
-        if (*text < '0' || *text > '9')
-            return false;
-        const auto digit = u64(*text - '0');
-        if (n > (~u64{} - digit) / 10)
-            return false;
-        n = n * 10 + digit;
-    }
-    value = n;
-    return true;
-}
-
 template <usize N> class Text {
+    static_assert(N > 0);
     char bytes_[N]{};
     usize used_{};
     bool full_{};
+
+    // Keep the conversion loop shared by the fields of a record.
+    template <unsigned Base> [[gnu::noinline]] Text &digits(u64 value) {
+        char buffer[Base == 10 ? 20 : 16];
+        auto *end = buffer + sizeof(buffer);
+        auto *start = end;
+        do {
+            *--start = "0123456789abcdef"[value % Base];
+            value /= Base;
+        } while (value);
+        return append(start, end - start);
+    }
 
   public:
     Text &append(char c) {
@@ -79,23 +76,28 @@ template <usize N> class Text {
     }
 
     Text &append(const char *s) {
-        while (*s)
-            append(*s++);
+        while (used_ < N - 1 && *s)
+            bytes_[used_++] = *s++;
+        bytes_[used_] = 0;
+        full_ |= *s != 0;
         return *this;
     }
 
-    Text &decimal(u64 n) {
-        if (n >= 10)
-            decimal(n / 10);
-        return append(char('0' + n % 10));
+    Text &append(const char *s, usize count) {
+        const auto n = min(count, N - 1 - used_);
+        if (n)
+            __builtin_memcpy(bytes_ + used_, s, n);
+        used_ += n;
+        bytes_[used_] = 0;
+        full_ |= n != count;
+        return *this;
     }
 
+    Text &decimal(u64 n) { return digits<10>(n); }
+
     Text &hex(u64 n) {
-        if (n >= 16)
-            hex(n / 16);
-        else
-            append("0x");
-        return append("0123456789abcdef"[n % 16]);
+        append("0x", 2);
+        return digits<16>(n);
     }
 
     const char *c_str() const { return bytes_; }

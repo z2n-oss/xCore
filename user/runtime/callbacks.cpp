@@ -1,6 +1,8 @@
 #include "crt.hpp"
 #include <xc/heap.hpp>
-#include <new>
+#include <xc/memory.hpp>
+#include <memory>
+#include <type_traits>
 
 namespace {
 using namespace xc;
@@ -30,7 +32,7 @@ class Callbacks {
         auto *storage = allocate_bytes(sizeof(Entry), alignof(Entry));
         if (!storage)
             return -1;
-        head_ = ::new (storage) Entry{head_, action, dso};
+        head_ = std::construct_at(static_cast<Entry *>(storage), head_, action, dso);
         return 0;
     }
 
@@ -43,7 +45,7 @@ class Callbacks {
         // The callback can exit its thread without unwinding its caller.
         // Release the node before handing the action to application code.
         UniqueResource<Entry *, free_bytes> entry{*cursor};
-        static_assert(__is_trivially_destructible(Entry));
+        static_assert(std::is_trivially_destructible_v<Entry>);
         *cursor = entry->next;
         return entry->action;
     }

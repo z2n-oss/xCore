@@ -1,6 +1,6 @@
 #include "frames.hpp"
 #include "metadata.hpp"
-#include "log.hpp"
+#include "diag/print.hpp"
 #include "index/frame_bands.hpp"
 #include "arch/x86_64/instructions.hpp"
 #include "arch/x86_64/platform.hpp"
@@ -183,11 +183,7 @@ void initialize_frame_arenas(unsigned count) {
         panic("inconsistent free frame count");
     memory = {};
     reserve = min(free_count() / 32, 1024);
-    log("xCore: free frames=");
-    hex(free_count());
-    log(" kernel root=");
-    hex(supervisor);
-    log("\n");
+    log<"xCore: free frames={:#x} kernel root={:#x}\n">(free_count(), supervisor);
 }
 
 u64 kernel_root() {

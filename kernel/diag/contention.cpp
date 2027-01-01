@@ -2,7 +2,7 @@
 #ifdef XCORE_LOCK_PROFILE
 #include "arch/x86_64/platform.hpp"
 #include "arch/per_cpu.hpp"
-#include "log.hpp"
+#include "diag/print.hpp"
 
 namespace kernel::contention {
 namespace {
@@ -110,9 +110,7 @@ void dump() {
             out.taken += read(src.taken);
             out.missed += read(src.missed);
         }
-    log("xCore: snapshot peak=");
-    hex(__atomic_load_n(&snapshot_peak, __ATOMIC_RELAXED));
-    log("\n");
+    log<"xCore: snapshot peak={:#x}\n">(__atomic_load_n(&snapshot_peak, __ATOMIC_RELAXED));
     emit(&report, sizeof(report));
 }
 } // namespace kernel::contention

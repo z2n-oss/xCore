@@ -436,3 +436,30 @@ as freestanding-deleted. Use non-throwing observers, `transform` or
 `and_then` on the target. An unexpected error must propagate or be
 handled at the current layer. Reserve kernel panics for violated internal
 invariants or a fatal loss of the initial task.
+
+## Bounded diagnostics
+
+[Format a literal](../../include/xc/format.hpp) into a caller-owned
+[Text](../../include/xc/text.hpp) buffer. The size includes the final zero.
+Each call appends to the buffer. Check `truncated()` before using the result
+as a complete record. Use `clear()` to start again.
+
+```cpp
+xc::Text<96> text;
+xc::format_to<"worker {} at {:#x}">(text, 7, xc::u64{4096});
+```
+
+The result is `worker 7 at 0x1000`. An empty field accepts a decimal
+integer up to 64 bits, a plain character or a C string. `{:#x}` takes
+an unsigned integer. Braces are reserved for fields. Mismatched types,
+counts and unsupported specifiers fail at compile time. For arbitrary
+text use a string field or append it directly. For binary output pass
+an explicit length to the transport.
+
+The compiler splits the literal into spans and conversions. The renderer
+reads one argument word per field and uses neither allocation nor
+floating point. The [console](../../user/client/console.hpp) caps a
+formatted line at two IPC messages including the newline and reports
+overflow. The [kernel](../../kernel/diag/print.hpp) sends a bounded
+diagnostic to debugcon. The [panic path](../../kernel/arch/x86_64/log.cpp)
+can always emit a raw reason without the formatter or an online driver.

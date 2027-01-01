@@ -6,13 +6,14 @@
 #include <xc/memory.hpp>
 #include <xc/ownership.hpp>
 #include <xc/result.hpp>
+#include <type_traits>
 
 namespace xc::elf {
 namespace planning {
 // Most programs fit in the submitting thread's stack. Large program
 // header and relocation tables grow independently of the ABI.
 template <class T, usize Inline> class Records {
-    static_assert(__is_trivially_copyable(T));
+    static_assert(std::is_trivially_copyable_v<T>);
     T local_[Inline];
     UniqueResource<T *, free_bytes> spill_;
     usize count_{}, capacity_{Inline};

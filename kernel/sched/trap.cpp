@@ -1,3 +1,4 @@
+#include "diag/print.hpp"
 #include "arch/x86_64/instructions.hpp"
 #include "clock.hpp"
 #include "device/device.hpp"
@@ -119,16 +120,8 @@ Resume ordered_trap(Cpu &local, arch::Frame &frame, u64 address) {
 }
 
 [[noreturn, gnu::cold]] void kernel_fault(const Cpu &local, const arch::Frame &frame, u64 address) {
-    log("kernel exception on CPU ");
-    hex(local.id());
-    log(" vector=");
-    hex(frame.vector);
-    log(" error=");
-    hex(frame.error);
-    log(" rip=");
-    hex(frame.rip);
-    log(" cr2=");
-    hex(address);
+    log<"kernel exception on CPU {:#x} vector={:#x} error={:#x} rip={:#x} cr2={:#x}">(
+        local.id(), frame.vector, frame.error, frame.rip, address);
     panic("kernel exception");
 }
 

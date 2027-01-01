@@ -2,6 +2,7 @@
 #include "message.hpp"
 #include <xc/memory.hpp>
 #include <xc/result.hpp>
+#include <type_traits>
 
 namespace custody {
 using namespace xc;
@@ -48,7 +49,7 @@ inline constexpr u64 advanced = 1;
 
 struct Census {
     using T = Identity;
-    static_assert(__is_trivially_copyable(T));
+    static_assert(std::is_trivially_copyable_v<T>);
     static constexpr usize capacity = abi::max_text / sizeof(T);
     T items[capacity]{};
     usize count{};

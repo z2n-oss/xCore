@@ -67,6 +67,10 @@ local function elf(name, script)
         if script then
             add_cxxflags("-fno-pic", "-fno-pie", {force = true})
             add_files(script)
+        elseif is_mode("release") then
+            -- Every user image lives in the resident boot archive.
+            -- Keep dynamic linking metadata and omit local symbol tables.
+            set_strip("all")
         end
 end
 
@@ -289,6 +293,9 @@ local function library(name, tls, hash)
     table.insert(programs, name)
     freestanding(name, "x86_64-unknown-none-elf")
         set_kind("shared")
+        if is_mode("release") then
+            set_strip("all")
+        end
         add_files("user/demo/" .. name .. ".cpp")
         add_cxxflags("-fPIC", "-ftls-model=" .. tls, {force = true})
         add_shflags("-Wl,-soname,lib" .. name .. ".so",

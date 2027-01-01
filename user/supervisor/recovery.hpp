@@ -5,6 +5,7 @@
 #include "protocol/custody.hpp"
 #include <xc/events.hpp>
 #include <xc/objects.hpp>
+#include <memory>
 
 namespace supervision {
 using namespace services;
@@ -26,7 +27,7 @@ class Recovery {
 
     custody::Delivery &page() const { return *state_.data<custody::Delivery>(); }
 
-    Header &header() const { return *reinterpret_cast<Header *>(state_.data() + page_size); }
+    Header *header() const { return reinterpret_cast<Header *>(state_.data() + page_size); }
 
     History<UnitState> *rows() const {
         return reinterpret_cast<History<UnitState> *>(state_.data() + page_size + sizeof(Header));
@@ -57,21 +58,20 @@ class Recovery {
             return false;
         state_ = std::move(*mapping);
         if (deposit_) {
-            ::new (state_.data()) custody::Delivery{};
-            ::new (state_.data() + page_size) Header{};
-            for (u32 i = 0; i < count; ++i)
-                ::new (rows() + i) History<UnitState>{};
+            std::construct_at(state_.data<custody::Delivery>());
+            std::construct_at(header());
+            std::uninitialized_value_construct_n(rows(), count);
         }
         return true;
     }
 
-    Journal<UnitState> units() { return {header().unit_head, rows()}; }
+    Journal<UnitState> units() { return {header()->unit_head, rows()}; }
 
-    Journal<Job> jobs() { return {header().job_head, &header().job}; }
+    Journal<Job> jobs() { return {header()->job_head, &header()->job}; }
 
-    bool shutting_down() const { return __atomic_load_n(&header().shutdown, __ATOMIC_ACQUIRE); }
+    bool shutting_down() const { return __atomic_load_n(&header()->shutdown, __ATOMIC_ACQUIRE); }
 
-    void shutdown() { __atomic_store_n(&header().shutdown, 1, __ATOMIC_RELEASE); }
+    void shutdown() { __atomic_store_n(&header()->shutdown, 1, __ATOMIC_RELEASE); }
 
     u64 root() const { return root_; }
 

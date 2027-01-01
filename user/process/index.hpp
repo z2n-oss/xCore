@@ -3,7 +3,7 @@
 #include <xc/memory.hpp>
 #include <xc/ownership.hpp>
 #include <xc/result.hpp>
-#include <new>
+#include <memory>
 #include <type_traits>
 #include <utility>
 
@@ -20,7 +20,7 @@ template <class T> class ProcessIndex {
         unsigned height{1};
     };
 
-    static_assert(__is_trivially_destructible(Node));
+    static_assert(std::is_trivially_destructible_v<Node>);
     using Detached = UniqueResource<Node *, free_bytes>;
 
     Node *root_{};
@@ -139,7 +139,7 @@ template <class T> class ProcessIndex {
         auto *storage = allocate_bytes(sizeof(Node), alignof(Node));
         if (!storage)
             return std::unexpected(Status::no_memory);
-        Detached draft{::new (storage) Node{}};
+        Detached draft{std::construct_at(static_cast<Node *>(storage))};
         auto pid = start();
         if (!pid)
             return std::unexpected(pid.error());

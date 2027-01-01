@@ -182,28 +182,20 @@ The [coordination work](concurrency.md) follows the module split.
 The [C3 study](../benchmarks/coordination/ownership/README.md) tracks
 the replacement of the global scheduling writer and its dependencies.
 
-### Deferred C++26 library and diagnostics review
+### C++26 library and diagnostics review
 
-Keep this work separate from the scheduling comparison.
-
-- [ ] Probe the installed headers and linked symbols under the actual
-  kernel and user flags. Audit local algorithms, views, bit operations,
-  numeric conversions and lifetime utilities for available freestanding
-  equivalents. Compare semantics and generated code before deleting helpers.
-  One concrete C3 probe is `std::bit_width` for a directory tier count.
-  The hosted build passed. With the kernel's `-mgeneral-regs-only`, the
-  installed libc++ `<bit>` pulled in `long double` declarations from
-  `<limits>` that Clang rejected. Recheck toolchain support before moving
-  this calculation off the integer builtin.
-- [ ] Review [kernel diagnostics](../../kernel/log.hpp) and
-  [user text output](../../include/xc/text.hpp). Evaluate compile-time
-  format and type checking in the style of `fmt` and `std::format`.
-  Separate formatting into bounded buffers from delivery. Preserve a
-  minimal allocation-free panic path independent of services and locks.
-- [ ] Test rejected formats, limits, truncation, early boot, panic and
-  serial service recovery. Check stack use, image size, output cost and
-  undefined symbols. Keep kernel floating-point registers reserved for
-  user state and avoid implicit hosted runtime dependencies.
+- [x] Probed 17 libc++ headers under the actual kernel and user flags.
+  Keep the integer builtins where the kernel cannot include `<bit>`.
+  Use standard bit queries, object construction, destruction, traits and
+  integer parsing where the target library supports them. Keep the UEFI
+  adapter independent of C++ library headers.
+- [x] [Bounded diagnostics](../specs/runtime.md#bounded-diagnostics)
+  share a compile-time checked format and keep delivery separate. The
+  emergency panic path has no formatting, allocation or service dependency.
+- [x] [Check results](../benchmarks/coordination/integration/diagnostics.md)
+  include rejected fields, truncation, host cost, stack frames, imports,
+  root failure, both launch modes and recovery after serial failure.
+  Release user images omit static symbols. Debug builds retain them.
 
 ## Ownership and concurrent transitions
 
@@ -293,4 +285,4 @@ logs and checksums in `artifacts/benchmarks/stabilization/`.
 
 ## Agent handoff
 
-Continue immediately with the [concurrency plan](concurrency.md#agent-handoff). Keep the two archived images together with their own drivers. The native ABI changed at U4.
+The [concurrency plan](concurrency.md#agent-handoff) records the follow-up. Keep the two archived images together with their own drivers. The native ABI changed at U4.
