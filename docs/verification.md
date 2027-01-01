@@ -3,7 +3,11 @@
 Start with a working [build](guide.md). System tests use the same kernel,
 programs and QEMU settings as the interactive shell. `locks/overlap`
 uses the lock diagnostic kernel in a separate guest. The loader test adds
-invalid programs to a private copy of the archive.
+invalid programs to a private copy of the archive. The
+[mixed test](benchmarks/coordination/integration/README.md) adds a
+private client and checks progress through manager and service faults.
+See the [comparison](benchmarks/coordination/integration/README.md#release-comparison)
+for the paired KVM results and the remaining performance risks.
 
 ## Run the suite
 

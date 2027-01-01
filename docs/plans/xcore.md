@@ -25,7 +25,7 @@ caller. Do not add a generic manager or a second implementation per user.
 | L1–L3 and R1–R3 | [Bootstrap, user-space ELF and independent management](construction.md) complete. The [launch study](../benchmarks/coordination/launch/README.md) records startup costs and the recovery protocol. |
 | T3–T4 and C7 | [Native TCB and worker setup](../benchmarks/coordination/threads/README.md) and [concurrent allocation](../benchmarks/coordination/heap/README.md) complete. Verified cross-thread release and fork cleanup. |
 | C8 | [Bounded tasks and file groups](../benchmarks/coordination/tasks/README.md) complete. Direct batches remain available. |
-| C9 and library review | Rehearse the boot and recovery guide, run mixed and failure workloads, check both deliverables and audit public documentation and ADRs. |
+| C9 and library review | [Mixed failure tests and comparisons](../benchmarks/coordination/integration/README.md) and [freestanding checks](../benchmarks/coordination/integration/diagnostics.md) complete. Two-CPU grant delivery and shared receiver tails remain performance risks. |
 | Release | Verify all selected results against the delivered artifacts. Follow the [approval and publication procedure](../releases.md). |
 
 The [libc roadmap](libc.md) concerns future source compatibility. The
@@ -164,11 +164,10 @@ results at each layer.
 
 ## Agent handoff
 
-The capability and IPC study is complete. Keep the selected `classify` image,
-other candidates, raw profiles, logs and transcripts under
-`artifacts/benchmarks/capability/` outside the build directory. Verified
-measurement rows are in Git. The stabilization evidence is under
-`artifacts/benchmarks/stabilization/`. Keep the files named by `k6.sha256`
-and `u9.sha256` unchanged. See the [test and architecture review](review.md) and the
-[capacity checkpoint](capacity.md#agent-handoff) before continuing the
-[coordination work](concurrency.md#agent-handoff).
+The [coordination review](concurrency.md#agent-handoff) closes C9.
+The [construction record](construction.md) covers root authority,
+transactional launch and manager recovery. See the
+[service guide](../specs/services.md#replacing-the-manager) for the
+failure contract. Keep all older image and driver pairs identified
+by the [baseline ledger](../benchmarks/baselines.md#local-storage).
+The archived captures retain their original paths.

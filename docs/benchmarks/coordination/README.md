@@ -20,7 +20,9 @@ cross-thread frees and the cost of unmapping while holding a lock.
 The [task study](tasks/README.md) compares exclusive requests, explicit
 batches and scoped coroutines, including cancellation with a live grant.
 The [integrated workload](integration/README.md) tracks service recovery,
-client latency and page reclamation while applications run.
+client latency and page reclamation while applications run. The
+[release comparison](integration/README.md#release-comparison) includes
+historical gaps, lock profiles and a separate request distribution.
 
 The [diagnostic review](../../plans/review.md#provisional-kvm-evidence)
 records the cost of removing two test counters and an open four-CPU

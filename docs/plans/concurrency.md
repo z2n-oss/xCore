@@ -379,7 +379,7 @@ parallel tails, shared relays and mixed service traffic in C4.
   changing file publication or error semantics. Check responsiveness of
   the recovery console, deadlines, late replies, interrupts and retained
   storage during failures. Measure service throughput and tail latency.
-- [ ] **C9. Combined review.** Run sustained mixes of CPU work, short-lived
+- [x] **C9. Combined review.** Run sustained mixes of CPU work, short-lived
   tasks, memory edits, grants and real service traffic. Inject service
   failures while clients make progress. Verify no leaked frames, slots,
   grants, outstanding calls or abandoned replies. Compare representative
@@ -402,14 +402,22 @@ disconnect and verify replies by full ticket and payload.
 Check client-verified grants, private copies, continued preemption and the
 client's bounded latency sample. Check object counts across replacement.
 Compare free pages after repeating the cycle against the same owners.
-Keep the
-helper out of distribution images. Use KVM on a small and a larger
+Keep the helper out of distribution images. Use KVM on a small and a larger
 guest, then run a finite comparison of unchanged normal workloads
 against the previous stage and the historical ledger. Treat sustained
 resource growth or lost progress as failures. Timing effects of the
 fault sequence are observations, without a latency threshold.
 
 ## Verification for coding agents
+
+- C9 review. The [integrated comparison](../benchmarks/coordination/integration/README.md#release-comparison)
+  covers 286 KVM boots. The [diagnostics checks](../benchmarks/coordination/integration/diagnostics.md)
+  cover the cold and warm launch costs. Debug volume, EFI and loader
+  passed. Runtime traps passed volume, loader, mixed and SMP. Restoring
+  release flags reproduced the measured kernel, archive and both
+  deliverables. Host runtime and services passed ASan, UBSan and leak
+  detection. Stop the comparison here. Keep two-CPU transfer rate,
+  shared-receiver tails and historical service costs visible.
 
 - C9 workload. [Nine mixed boots](../benchmarks/coordination/integration/README.md)
   passed with the normal kernel and test-only client. Nine additional
@@ -430,7 +438,7 @@ fault sequence are observations, without a latency threshold.
   passed TSan. Eight affected KVM tests passed. After sharing the client
   event handler, adoption, services, SMP and volume passed again. Checked
   148 standalone headers, 25 script tests and 185 lint inputs. The
-  [service follow-up](coroutines.md#service-follow-up) remains open.
+  [service follow-up](coroutines.md#service-follow-up) then measured the file pipeline.
 
 - C7. [Concurrent heap](../benchmarks/coordination/heap/README.md)
   complete. Six KVM scenarios passed. Rebuilt the freestanding runtime
@@ -629,8 +637,12 @@ per-process checkpoint and `21f3bde` as the revised diagnostic guest.
 The [ordinary and independent results](../benchmarks/coordination/ownership/README.md#ordinary-comparison)
 are now in the ledger. The [self-migration review](../benchmarks/coordination/placement/README.md#removing-process-wide-serialization-from-self-migration)
 closes the C3 ownership change. [Placement and address waits](placement-and-waits.md)
-are complete. Use the `Waits` and `Waits-odd` ledger results for C4.
-The wait test archive gained a mapping race after the timed runs. Pair
-all new candidates with a new control built with the same inputs.
-C4–C6 have since landed. Use `Endpoints`, `Walk`, `Clock`, `Alarm`
-and `ClockMix` to track service costs during T3–T4 and C7–C9.
+are complete. The wait test archive gained a mapping race after timing.
+Use a control built with the same inputs for any new comparison.
+
+C4–C9 are complete. Use `C9` and `C9Mixed` with the earlier
+`Endpoints`, `Walk`, `Clock`, `Alarm`, `LifeTLS` and `Launch`
+records. Reopen the [remaining costs](../benchmarks/coordination/integration/README.md#rechecks-and-remaining-costs)
+when new evidence can separate instruction layout, CPU placement and
+real work on the contended destination. Keep the production IPC
+protocol free of experiment selectors.

@@ -23,7 +23,7 @@
 - [Native libc roadmap](plans/libc.md) tracks C and POSIX source compatibility.
 - [Architecture stabilization plan](plans/stabilization.md) describes module boundaries, ownership and the verification sequence.
 - [Capacity and ownership](plans/capacity.md) tracks the removal of system-wide storage limits and identity coupling.
-- [Coordination experiments](plans/concurrency.md) track the next changes to CPU ownership and concurrent services.
+- [Coordination experiments](plans/concurrency.md) track CPU ownership, shared operations and service concurrency.
 - [CPU placement and address waits](plans/placement-and-waits.md) covers placement hints, wake ownership and index selection.
 - [Process construction and service recovery](plans/construction.md) separates root bootstrap, application loading and replaceable supervision.
 - [User coroutine plan](plans/coroutines.md) defines how C++ tasks own frames, tickets and cancellation on one thread.
