@@ -56,6 +56,30 @@ void receipts() {
     check(page.cursor() == 2 * count && !ledger.census(0, 1).length, "ledger did not drain");
 }
 
+void interrupted_detach() {
+    u64 head{};
+    History<Job> row;
+    try {
+        Journal jobs(head, &row);
+        Foreground first(&jobs);
+        check(first.run(9, {1}, {1, 2}, []() -> Result<u64> { return 18; }) == Status::ok,
+              "start before shell exit");
+        first.detach(9, [](u64) { throw Lost{}; });
+        check(false, "missing stop");
+    } catch (Lost) {
+    }
+    Journal jobs(head, &row);
+    Foreground next(&jobs);
+    next.adopt(18);
+    u64 stopped{};
+    next.reconcile([&](u64 pid) { stopped = pid; });
+    auto start = []() -> Result<u64> { return 19; };
+    check(stopped == 18 && next.run(10, {1}, {3, 4}, start) == Status::busy && !next.exited(18) &&
+              next.run(10, {2}, {5, 6}, start) == Status::ok &&
+              next.exited(19) == abi::ReplyToken{5, 6},
+          "detached child crossed shell generations");
+}
+
 void adoption() {
     u64 head{};
     History<Job> row;
@@ -97,6 +121,7 @@ void adoption() {
 void check_recovery(const supervision::Catalog &config) {
     receipts();
     adoption();
+    interrupted_detach();
     u64 head{};
     std::vector<History<UnitState>> rows(config.count());
     const auto terminal = *config.find("serial");

@@ -162,7 +162,9 @@ readiness event after a crash. It does not poll the failed service.
 
 On `shutdown`, the manager closes application work, requests service stops
 in reverse topological order and waits for process exit events before asking
-init to power down. Invalid boot records or loss of init stop the system.
+init to power down. An invalid XCBP handoff or loss of init stops the
+system. Invalid service records make the manager exit. Init retries
+with backoff. A permanently invalid manifest needs a new boot archive.
 
 ## Replacing the manager
 
@@ -235,7 +237,10 @@ to the active shell PID, the application PID and the original run token.
 Only that shell's management grant can interrupt the current number.
 Background launches and forked descendants have independent lifetimes.
 A replacement shell starts a new sequence. The manager stops the old
-foreground process before clearing the binding. A replacement manager
+foreground process and retains the PID until the exit receipt arrives.
+During this interval a replacement shell can use the console. A new
+foreground launch returns `busy` until the slot clears. At most one PID
+can match an uncommitted foreground launch during a census. A replacement manager
 recovers the job or its terminal result. The same shell posts a fresh
 `attach` request with the original JobId. A lost request that never
 started a job completes with cancellation. No reattachment starts a
@@ -247,6 +252,12 @@ The run reply reports the exit, including a fault if one occurred first.
 The shell drains both tickets before printing another prompt. If serial
 disconnects, the shell waits for readiness through the manager and reinstalls
 the watch. A failed recovery requests a stop for the foreground job.
+An identical readiness subscription from this shell replaces its old
+reply token without extending the deadline. A different query or command
+on the occupied unit returns `busy`. This lets the console continue even
+if the foreground exit withdrew a pending readiness ticket. Target
+failure reports `service unavailable`. Losing the management channel
+reports a separate interruption.
 
 ## Authority
 

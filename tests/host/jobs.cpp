@@ -106,6 +106,8 @@ int main() try {
     scenario({{2, Status::peer_closed}, {1}, {3}}, Stop::none, 1, 1, 1);
     scenario({{2, Status::peer_closed}, {3, Status::timeout}, {4}, {1}}, Stop::console_lost, 0, 1,
              1);
+    scenario({{2, Status::peer_closed}, {3, Status::unavailable}, {4}, {1}}, Stop::console_lost, 0,
+             1, 1);
     scenario({{1, Status::peer_closed}, {0}, {3}, {2, Status::cancelled}}, Stop::none, 1, 1, 0, 1);
     scenario({{1, Status::peer_closed}, {0}, {3, Status::peer_closed}, {0}, {2}, {5}, {4}},
              Stop::interrupt, 0, 1, 0, 2);

@@ -49,8 +49,10 @@ class Foreground {
         if (id.value <= job_.highest)
             return Status::conflict;
         if (job_.pid) {
-            job_.highest = id.value;
-            save();
+            if (job_.shell) {
+                job_.highest = id.value;
+                save();
+            }
             return Status::busy;
         }
         job_ = {.shell = shell, .highest = id.value, .id = id, .starting = true};
@@ -129,13 +131,14 @@ class Foreground {
     void detach(u64 shell, auto stop) {
         if (shell != job_.shell)
             return;
-        // A replacement can receive the same shell exit until it commits
-        // the cursor. Keep the target recoverable through the stop call.
+        // Stop can return before the final CPU releases the child. Keep
+        // the sole foreground slot occupied until the PID's exit receipt.
+        // A census can then identify at most one launch awaiting adoption.
+        waiter_ = {};
+        job_ = {.pid = job_.pid, .interrupted = job_.pid != 0};
+        save();
         if (job_.pid)
             stop(job_.pid);
-        waiter_ = {};
-        job_ = {};
-        save();
     }
 };
 } // namespace supervision

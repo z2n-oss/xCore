@@ -23,6 +23,7 @@ enum class Status : i32 {
     too_large = -17,
     unsupported = -18,
     interrupted = -19,
+    unavailable = -20,
 };
 
 struct Handle {

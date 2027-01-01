@@ -148,3 +148,22 @@ image. Host tests place the main program and interpreter at the user
 ceiling in turn. Both cases passed the runtime contract with ASan,
 UBSan and leak checks. KVM construction, loader and standalone EFI
 passed.
+
+### First-release recovery review
+
+Keep the old foreground PID after losing its shell until the matching
+exit, including across an interrupted stop. This prevents a stale
+foreground process from matching a later launch in the census. The
+one active shell can replace its own identical readiness query when
+a cancelled watch has left a token in the manager. Preserve the old
+deadline. Report that a unit is unavailable separately from losing
+the control connection. The service and job contracts passed, including
+manager loss during detach. ASan, UBSan and leak checks passed for
+services and the file protocol. Adoption, requests, services and
+volume passed on KVM.
+
+Init has access to the emergency allocation budget. Birth registration
+in its PID ledger still needs memory. If that budget is exhausted too,
+the root cannot safely acknowledge new births. Its failure remains
+fatal. A policy for earlier admission backpressure belongs with
+resource accounting.

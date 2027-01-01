@@ -94,14 +94,24 @@ class Controls {
     Controls(const Controls &) = delete;
     Controls &operator=(const Controls &) = delete;
 
-    [[nodiscard]] Status submit(u32 i, const abi::Event &event, u64 now) {
+    [[nodiscard]] Status submit(u32 i, const abi::Event &event, u64 now, auto cancel) {
         if (i >= services_.catalog.count() || !event.token())
             return Status::invalid;
         if (services_.shutting_down())
             return Status::conflict;
-        if (pending_.get()[i].token)
-            return Status::busy;
+        auto &slot = pending_.get()[i];
         const auto op = ManagerOp(event.message.op);
+        if (slot.token) {
+            // Only the active shell submits controls. A withdrawn watch can
+            // leave a token here after the kernel has released the ticket.
+            // Replace the same subscription without repeating a command or
+            // resetting the deadline. Shell exit clears every subscription.
+            if (!slot.require_ready || op != ManagerOp::wait_ready ||
+                slot.previous != event.message.args[0])
+                return Status::busy;
+            cancel(std::exchange(slot.token, event.token()));
+            return Status::ok;
+        }
         u64 previous = 0;
         if (op == ManagerOp::wait_ready) {
             const auto pid = event.message.args[0];
@@ -126,7 +136,7 @@ class Controls {
             if (const auto rc = services_.command(i, command, now); rc != Status::ok)
                 return rc;
         }
-        pending_.get()[i] = {event.token(), now, previous, op == ManagerOp::wait_ready, active_};
+        slot = {event.token(), now, previous, op == ManagerOp::wait_ready, active_};
         active_ = i;
         return Status::ok;
     }
@@ -154,7 +164,7 @@ class Controls {
             }
             const auto status = waiting ? Status::timeout
                                 : pending.require_ready && s.state != State::running
-                                    ? Status::peer_closed
+                                    ? Status::unavailable
                                     : Status::ok;
             complete(release(*link), status, i);
         }

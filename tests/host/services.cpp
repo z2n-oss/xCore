@@ -580,8 +580,9 @@ void large_graph() {
         request.message.op = u32(ManagerOp::unit_start);
         request.origin = caller(i).origin;
         request.correlation = caller(i).value;
-        check(controls->submit(i, request, now) == Status::ok &&
-                  controls->submit(i, request, now) == Status::busy,
+        auto cancel = [](abi::ReplyToken) { check(false, "displaced active command"); };
+        check(controls->submit(i, request, now, cancel) == Status::ok &&
+                  controls->submit(i, request, now, cancel) == Status::busy,
               "duplicate active control");
         launch(i);
         if (i % 2)
@@ -672,9 +673,10 @@ void foreground() {
     check(!can_control(s.manager, successor, control), "unready shell admitted");
     s.ready(s.shell, successor);
     check(can_control(s.manager, successor, control) &&
-              jobs.run(successor, {1}, caller(8), launch) == Status::ok &&
-              jobs.interrupt(shell, {1}, stop) == Status::denied && !jobs.exited(104) &&
-              jobs.exited(105) == caller(8),
+              jobs.run(successor, {1}, caller(8), launch) == Status::busy && launches == 4 &&
+              !jobs.exited(104) && jobs.run(successor, {2}, caller(9), launch) == Status::ok &&
+              jobs.interrupt(shell, {2}, stop) == Status::denied && !jobs.exited(104) &&
+              jobs.exited(105) == caller(9),
           "stale foreground result reached the replacement shell");
     s.manager.shutdown();
     check(!can_control(s.manager, successor, control), "control after shutdown");
@@ -686,6 +688,7 @@ void controls() {
     check(controls.has_value(), "control allocation");
     auto &pending = *controls;
     auto &m = s.manager;
+    abi::ReplyToken displaced{};
     auto submit = [&](u32 i, ManagerOp op, u64 token, u64 previous = 0) {
         abi::Event event{};
         event.kind = abi::Kind::request;
@@ -693,7 +696,10 @@ void controls() {
         event.correlation = caller(token).value;
         event.message.op = u32(op);
         event.message.args[0] = previous;
-        return pending.submit(i, event, s.now);
+        return pending.submit(i, event, s.now, [&](abi::ReplyToken prior) {
+            check(!displaced, "displaced another waiter");
+            displaced = prior;
+        });
     };
     auto none = [](abi::ReplyToken, Status, u32) { throw std::runtime_error("unexpected reply"); };
     auto expect = [&](u64 token, Status result, u32 unit) {
@@ -725,9 +731,12 @@ void controls() {
     check(m.delay(s.now) == 20, "readiness erased the previous launch failure");
     s.now += 20;
     s.launch("tmpfs", 7);
-    check(pending.poll(s.now, none) == 14980, "replacement released before readiness");
+    check(submit(s.tmp, ManagerOp::wait_ready, 11, 7) == Status::busy && !displaced &&
+              submit(s.tmp, ManagerOp::wait_ready, 12, 2) == Status::ok && displaced == caller(3) &&
+              pending.poll(s.now, none) == 14980,
+          "readiness resubscription lost its deadline");
     s.ready(s.tmp, 7);
-    expect(3, Status::ok, s.tmp);
+    expect(12, Status::ok, s.tmp);
     check(!unit_row(m, (1ull << 32) + s.tmp, s.now).length, "truncated service cursor");
     const auto row = unit_row(m, s.tmp, s.now);
     check(row.args[0] == 7 && row.op == s.tmp + 1 &&
@@ -765,7 +774,7 @@ void controls() {
     m.command(s.tmp, Command::stop, s.now);
     s.action(Action::notify, "tmpfs");
     m.exited(s.tmp, 7, false, 0, s.now);
-    expect(10, Status::peer_closed, s.tmp);
+    expect(10, Status::unavailable, s.tmp);
     m.shutdown();
     check(submit(s.tmp, ManagerOp::unit_start, 11) == Status::conflict,
           "queued control during shutdown");

@@ -151,6 +151,8 @@ constexpr const char *describe(Status status) {
         return "too large";
     case Status::interrupted:
         return "management interrupted, query status";
+    case Status::unavailable:
+        return "service unavailable";
     case Status::unsupported:
         return "unsupported operation";
     }

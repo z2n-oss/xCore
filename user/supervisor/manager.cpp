@@ -173,7 +173,9 @@ class Supervisor {
             (void)reply(event.token(), status);
             return;
         }
-        const auto status = controls_.submit(*index, event, now);
+        const auto status = controls_.submit(*index, event, now, [&](abi::ReplyToken prior) {
+            loop_.respond(prior, Status::cancelled);
+        });
         if (status != Status::ok)
             loop_.respond(event.token(), status);
     }
