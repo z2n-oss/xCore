@@ -167,6 +167,8 @@
 
 ### Fixed
 
+- The population test checks exact page return after the supervisor has consumed pending exit records. A parent can finish waiting while some of those records still own pages.
+
 - Affinity queries return the status and CPU mask separately. A full 64-bit word can no longer be confused with a stale thread error.
 
 - `forktest` now tolerates temporary process slot pressure while the supervisor drains exit notifications. The capacity test still verifies an immediate refusal at exhaustion.

@@ -398,7 +398,10 @@ void run(const Config &config) {
         require(field(guest.command("stats"), "cpu" + std::to_string(count - 1) + " switches="),
                 "last CPU was never scheduled");
     } else if (config.mode == "population") {
-        check_population(guest);
+        // The supervisor observes all child exits before completing the
+        // foreground job. A parent wait alone can leave unreaped records.
+        const auto warm = resources(check_population(guest));
+        require(resources(check_population(guest)) == warm, "population resource drift");
     } else if (config.mode == "requests") {
         contains(guest.expect("selftest", "SELFTEST PASS"), "PASS cancellation");
         guest.expect("channels cancel", "CHANNELS CANCEL PASS replied=1 cancelled=15");

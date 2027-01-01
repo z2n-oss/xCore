@@ -158,8 +158,11 @@ checks 822 transfers, deadlines, stale process and thread identities,
 and accounting after reuse. `system/smp` also runs 138 threads in one
 process and keeps 67 direct children live while replacing one. The
 first wave warms pages, including the permanent generation directory.
-Require equal free page counts after successive waves. This measures
-recovery at a fixed peak. The metadata of a higher peak is retained.
+Check live objects after each wave. Require equal free page counts
+after two complete runs. The supervisor consumes exit records in order
+and may still own some child payloads when the parent finishes waiting.
+The foreground response marks completion of the parent's exit too.
+This measures recovery at a fixed peak. The metadata of a higher peak is retained.
 
 ## Separating the identity changes
 

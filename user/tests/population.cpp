@@ -215,14 +215,13 @@ const char *populate(const abi::Statistics &baseline, u32 wave, const Ids &befor
     return ids.retired() ? nullptr : "stale";
 }
 
-bool recovered(const abi::Statistics &expected, bool pages) {
+bool recovered(const abi::Statistics &expected) {
     const auto deadline = Deadline::after(timeout_ms);
     do {
         const auto now = statistics();
         if (now.processes == expected.processes && now.threads == expected.threads &&
             now.memory_objects == expected.memory_objects && now.handles == expected.handles &&
-            now.in_flight == expected.in_flight &&
-            (!pages || now.free_pages == expected.free_pages))
+            now.in_flight == expected.in_flight)
             return true;
         sleep_ms(1);
     } while (deadline.remaining());
@@ -244,11 +243,11 @@ int app_main(const xc::abi::Startup &) {
     ScopeExit finish{[&] { done.arrive(); }};
 
     Ids previous;
-    auto baseline = statistics();
+    const auto baseline = statistics();
     for (u32 wave = 0; wave < waves; ++wave) {
         Ids current;
         auto *error = populate(baseline, wave, previous, current);
-        if (!error && !recovered(baseline, wave != 0))
+        if (!error && !recovered(baseline))
             error = "resources";
         if (error) {
             Text<96> text;
@@ -260,8 +259,6 @@ int app_main(const xc::abi::Startup &) {
             return 1;
         }
         previous = current;
-        if (!wave)
-            baseline = statistics(); // Account for lazy stacks and code after warmup.
     }
     Text<120> text;
     line(text.append("POPULATION PASS children=")

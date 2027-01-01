@@ -182,6 +182,14 @@ now returns its status separately from the CPU mask. The live all-ones
 mask and a retired TID are distinct. Volume, topology and the 65-vCPU
 wide case passed, including the raw register and syscall checks.
 
+The initial post-growth comparison stopped on a page mismatch.
+Diagnostic replays of both the original and compact directories
+recovered two or three *more* pages in the second wave. The other
+resource counts matched. The exit FIFO can retain a zombie after
+parent collection. Keep object checks inside the waves and compare
+the page totals outside after supervisor collection. Two complete
+runs of three waves passed on KVM.
+
 ## Agent handoff
 
 Paused at the user's request after the width audit. P0.6 remains open.
