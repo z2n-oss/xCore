@@ -332,7 +332,7 @@ parallel tails, shared relays and mixed service traffic in C4.
   grants, revoked tokens and simultaneous shutdown. Inspect repeated
   message copies, zeroing, scans and fixed polling. Compare adaptive
   polling with fixed and disabled controls for local and remote peers.
-- [ ] **C5. VM and reclamation.** Audit pressure, pool contention, shared
+- [x] **C5. [VM and reclamation](../benchmarks/coordination/retirement/README.md).** Audit pressure, pool contention, shared
   object publication, page-table mutation, COW and the last-reference
   path. Compare bounded per-owner caches and batch retirement. Only reuse
   translations and frames after the last relevant acknowledgement or
@@ -375,6 +375,15 @@ parallel tails, shared relays and mixed service traffic in C4.
   run relevant lint, sanitizer and KVM checks and record residual trade-offs.
 
 ## Verification for coding agents
+
+- C5 selected the [one-walk retirement](../benchmarks/coordination/retirement/README.md)
+  after comparing detached counts, sender bookkeeping, frame grouping
+  and sparse traversal. The final 180-boot series retains late-start
+  rejections separately. Release volume, EFI, SMP, high memory, population
+  and rollback passed with byte-identical selected artifacts. Ownership
+  passed ASan, UBSan, leak checks and TSan on the final path. The same
+  tools covered shootdown and IPC contracts. Lint analyzed 172 files
+  before the last branch removal. Repeat with C6.
 
 - [Endpoint selection](../benchmarks/coordination/endpoints/README.md)
   used 210 paired KVM boots with lock controls and 36 independent boots.

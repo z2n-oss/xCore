@@ -25,7 +25,7 @@ extern Counters counters;
 // CPUs can retire their own bit without waiting for any lock.
 class Residency {
     friend class PageTable;
-    u32 evict_{}, targets_{};
+    u32 evict_{};
     Shootdown request_;
     u64 revision_{};
 
@@ -51,49 +51,59 @@ class Residency {
     bool evicting() const { return __atomic_load_n(&evict_, __ATOMIC_ACQUIRE); }
 
     void service(unsigned cpu);
-    [[nodiscard]] bool issue(u64 address, usize pages);
-    void finish();
+    // Only the writer consumes the number of published targets.
+    [[nodiscard]] unsigned issue(u64 address, usize pages);
+    void finish(unsigned targets);
+
+    void invalidate(u64 address, usize pages) {
+        if (const auto targets = issue(address, pages))
+            finish(targets);
+    }
+
     void revoke();
     void replace(u64 va, u64 &translation, u64 value);
 };
 
-// A short unmap can overlap remote invalidation with the area-index edits.
-// A contiguous run of at most 64 leaves crosses at most one boundary at
-// each level. No allocation, even when an unmap is reclaiming the last RAM.
+class PageTable;
+
+// Transfer detached references to a bounded batch until remote
+// translations retire. Any contiguous run of up to 64 leaves crosses
+// at most one boundary at each of the three levels.
 class [[nodiscard]] Retirement {
   public:
-    static constexpr unsigned max_leaves = 64;
+    static constexpr unsigned guaranteed_leaves = FrameBatch::chunk;
 
   private:
-    static_assert(max_leaves <= 512);
-    static_assert(max_leaves + 2 * 3 <= FrameBatch::capacity);
+    static_assert(guaranteed_leaves <= 512);
+    static_assert(guaranteed_leaves + 2 * 3 <= FrameBatch::capacity);
     FrameBatch frames_;
-    Residency *pending_{};
-    bool drained_{};
-    bool detached_{};
+    Residency &root_;
+    unsigned pending_{};
+    bool drained_{}, detached_{};
+
+    friend class PageTable;
+    void add(u64 pa, bool table = false);
+    void publish(u64 first, usize pages);
 
   public:
-    Retirement() = default;
+    Retirement(PageTable &table, u64 base, u64 end, Access access, bool erase);
     Retirement(const Retirement &) = delete;
     Retirement &operator=(const Retirement &) = delete;
     ~Retirement();
-
-    void drain(Residency &residents);
-    void add(u64 pa, bool table = false);
-    void publish(Residency &residents, u64 first, usize pages);
 };
 
 // One lower-half x86-64 page tree per address space. A private leaf owns
 // one frame reference even while its effective protection is Access::none.
 class PageTable {
+    friend class Retirement;
+    void change(u64 base, u64 end, Access access, bool erase, Retirement &retired);
     u64 root_{};
 
     struct Path;
-    enum class Walk { lookup, install, erase };
+    enum class Walk { lookup, install, track };
     template <Walk mode> u64 *walk(u64 va, Path &path, u64 *skip = nullptr);
-    u64 *lookup(u64 va, u64 *skip = nullptr);
-    template <class F>
-    bool visit(u64 base, u64 end, bool erase, F fn, Retirement *retired = nullptr);
+    u64 *lookup(u64 va);
+    template <class F> bool visit(u64 base, u64 end, F fn, Retirement *erase = nullptr);
 
   public:
     Residency residents;
@@ -113,7 +123,6 @@ class PageTable {
     void destroy();
     bool insert(u64 va, u64 pa, Access access, bool owned);
     [[nodiscard]] Result<u64> acquire(u64 va, bool writing, bool privileged);
-    void change(u64 base, u64 end, Access access, bool erase, Retirement &retired);
 
     // Cover all source ranges in a snapshot or fork. Complete a partial
     // downgrade even if construction of a later leaf fails.

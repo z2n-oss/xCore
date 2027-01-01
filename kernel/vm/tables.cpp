@@ -41,31 +41,36 @@ void free_tree(u64 pa, unsigned level, FrameBatch &frames) {
 }
 } // namespace
 
+Retirement::Retirement(PageTable &table, u64 base, u64 end, Access access, bool erase)
+    : root_(table.residents) {
+    table.change(base, end, access, erase, *this);
+}
+
 Retirement::~Retirement() {
     if (pending_)
-        pending_->finish();
+        root_.finish(pending_);
     // The FrameBatch member cannot release the final references until
     // after this destructor body has obtained every acknowledgment.
 }
 
-void Retirement::drain(Residency &residents) {
-    residents.revoke();
-    drained_ = true;
-}
-
 void Retirement::add(u64 pa, bool table) {
     detached_ |= table;
-    if (drained_)
-        frames_.add(pa);
-    else
-        frames_.defer(pa);
+    if (!drained_) {
+        if (frames_.try_defer(pa))
+            return;
+        // No frame has been released yet. The VM lock prevents re-entry
+        // from this first overflow through the rest of the walk.
+        root_.revoke();
+        drained_ = true;
+        frames_.spill();
+    }
+    frames_.add(pa);
 }
 
-void Retirement::publish(Residency &residents, u64 first, usize pages) {
-    // Clearing a non-leaf can also invalidate paging-structure caches for
-    // adjacent addresses. In that case reload the whole root on each CPU.
-    if (residents.issue(first, detached_ ? 0 : pages))
-        pending_ = &residents;
+void Retirement::publish(u64 first, usize pages) {
+    // A non-leaf edit also invalidates paging-structure caches.
+    if (!drained_)
+        pending_ = root_.issue(first, detached_ ? 0 : pages);
 }
 
 bool PageTable::create() {
@@ -98,6 +103,8 @@ struct PageTable::Path {
 
     u64 *links[3];
     unsigned depth{};
+
+    unsigned occupancy() const { return unsigned((*links[depth - 1] & mask) / unit); }
 
     void added() const {
         if (!depth)
@@ -160,9 +167,9 @@ template <PageTable::Walk mode> u64 *PageTable::walk(u64 va, Path &path, u64 *sk
     return &page[(va >> 12) & 511];
 }
 
-u64 *PageTable::lookup(u64 va, u64 *skip) {
+u64 *PageTable::lookup(u64 va) {
     Path unused;
-    return walk<Walk::lookup>(va, unused, skip);
+    return walk<Walk::lookup>(va, unused);
 }
 
 bool PageTable::insert(u64 va, u64 pa, Access access, bool owned) {
@@ -205,35 +212,37 @@ Result<u64> PageTable::acquire(u64 va, bool writing, bool privileged) {
 
 // Skip absent subtrees in a sparse range. Prune once per populated leaf
 // table, including a partially mapped final table.
-template <class F> bool PageTable::visit(u64 base, u64 end, bool erase, F fn, Retirement *retired) {
+template <class F> bool PageTable::visit(u64 base, u64 end, F fn, Retirement *erase) {
     while (base < end) {
         u64 next = end;
         Path path;
-        auto *entry = erase ? walk<Walk::erase>(base, path, &next) : lookup(base, &next);
+        auto *entry = walk<Walk::track>(base, path, &next);
         if (!entry) {
             base = next;
             continue;
         }
         next = min(end, align_up(base + 1, 1ull << 21));
-        unsigned removed = 0;
+        // The incoming link counts all live leaves, even outside a
+        // partial edit. Once we have seen them all the suffix is empty.
+        const auto limit = path.occupancy();
+        unsigned seen = 0;
         for (; base < next; base += page_size, ++entry) {
             if (!*entry)
                 continue;
             if (!fn(base, *entry))
                 return false;
-            ++removed;
+            if (++seen == limit)
+                break;
         }
-        if (erase && removed)
-            path.prune(removed, retired);
+        base = next;
+        if (erase && seen)
+            path.prune(seen, erase);
     }
     return true;
 }
 
 void PageTable::change(u64 base, u64 end, Access access, bool erase, Retirement &retired) {
     const auto count = (end - base) / page_size;
-    // Long unmaps instead drain residency once. This bounds temporary
-    // storage and avoids sending a train of IPIs for a sparse range.
-    const bool drain = erase && count > Retirement::max_leaves;
     bool changed = false;
     auto edit = [&](u64, u64 &entry) {
         const auto owned = (entry & private_page) != 0;
@@ -241,34 +250,20 @@ void PageTable::change(u64 base, u64 end, Access access, bool erase, Retirement 
         const auto updated = erase ? 0 : leaf(pa, access, owned);
         if (updated == entry)
             return true;
-        // An untouched reservation has no translation to evict. Drain
-        // once before modifying or freeing the first actual leaf.
-        if (drain && !changed)
-            retired.drain(residents);
         if (erase && owned)
             retired.add(pa);
         entry = updated;
         changed = true;
         return true;
     };
-    if (count == 1) {
-        Path path;
-        auto *entry = erase ? walk<Walk::erase>(base, path) : lookup(base);
-        if (!entry || !*entry)
-            return;
-        edit(base, *entry);
-        if (erase)
-            path.prune(1, &retired);
-    } else {
-        visit(base, end, erase, edit, &retired);
-    }
-    if (changed && !drain)
-        retired.publish(residents, base, count);
+    visit(base, end, edit, erase ? &retired : nullptr);
+    if (changed)
+        retired.publish(base, count);
 }
 
 PageTable::Sharing::~Sharing() {
-    if (limit_ && source_.residents.issue(first_, (limit_ - first_) / page_size))
-        source_.residents.finish();
+    if (limit_)
+        source_.residents.invalidate(first_, (limit_ - first_) / page_size);
 }
 
 bool PageTable::Sharing::copy(u64 base, u64 end, PageTable &child, u64 destination) {
@@ -281,7 +276,7 @@ bool PageTable::Sharing::copy(u64 base, u64 end, PageTable &child, u64 destinati
     u64 destination_base{};
     u64 *targets = nullptr;
     Path path;
-    return source_.visit(base, end, false, [&](u64 va, u64 &entry) {
+    return source_.visit(base, end, [&](u64 va, u64 &entry) {
         if (!(entry & private_page))
             panic("private mapping without a frame reference");
         const auto pa = entry & address_bits;

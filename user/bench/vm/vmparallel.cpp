@@ -620,6 +620,103 @@ int sweep(u32 cpus) {
     return 0;
 }
 
+// Keep all CPUs resident while a sparse view is replaced at the same
+// address. Touch one leaf per table and verify a fresh frame on every
+// reuse. The counter window excludes mapping, first faults and cleanup.
+bool holes(u32 cpus) {
+    constexpr auto extent = 2 * boundary;
+    constexpr u32 span = boundary / page_size;
+    const auto stride = benchmark::page_stride(cpus);
+    Mapping view;
+    u64 address = 0, ticks[sweep_samples]{}, elapsed = 0;
+    u64 batches = 0, drains = 0, targets = 0, commands = 0, full = 0, departures = 0;
+    if (!together(cpus, [&](Lane &lane) {
+            const auto slot = lane.id * stride;
+            for (auto &r = lane.round; r < warmup + sweep_samples; ++r) {
+                if (!lane.id) {
+                    auto area = Mapping::create(
+                        {.length = extent, .address = address, .alignment = boundary});
+                    if (!area || (address && area->address() != address))
+                        return lane.fail("sparse mapping");
+                    address = area->address();
+                    view = std::move(*area);
+                }
+                if (!lane.meet())
+                    return false;
+                for (u32 i = 0; i < 2; ++i) {
+                    auto *page = view.data<volatile u64>() + (i * span + r / 2 % span) * words;
+                    if (page[slot])
+                        return lane.fail("sparse reuse");
+                    page[slot] = tag(r, lane.id, i);
+                }
+                if (!lane.meet())
+                    return false;
+                const auto next = (lane.id + 1) % cpus;
+                for (u32 i = 0; i < 2; ++i) {
+                    auto *page = view.data<volatile u64>() + (i * span + r / 2 % span) * words;
+                    if (page[next * stride] != tag(r, next, i))
+                        return lane.fail("sparse peer");
+                }
+                if (!lane.meet())
+                    return false;
+                if (!lane.id) {
+                    const auto before = statistics();
+                    const auto start = benchmark::timestamp();
+                    const auto result = view.unmap();
+                    const auto end = benchmark::timestamp();
+                    const auto after = statistics();
+                    if (result != Status::ok || end <= start)
+                        return lane.fail("sparse unmap");
+                    if (r >= warmup) {
+                        ticks[r - warmup] = end - start;
+                        elapsed += end - start;
+                        const auto remote = after.tlb_targets - before.tlb_targets;
+                        const auto left = after.tlb_departures - before.tlb_departures;
+                        if (remote != after.tlb_acknowledged - before.tlb_acknowledged + left)
+                            return lane.fail("unaccounted target");
+                        batches += after.tlb_batches - before.tlb_batches;
+                        drains += after.tlb_drains - before.tlb_drains;
+                        targets += remote + after.tlb_drain_targets - before.tlb_drain_targets;
+                        commands += after.tlb_ipis - before.tlb_ipis;
+                        full += after.tlb_full - before.tlb_full;
+                        departures += left;
+                    }
+                }
+                if (!lane.meet())
+                    return false;
+            }
+            return true;
+        }))
+        return false;
+    const auto latency = benchmark::percentiles(ticks, sweep_samples);
+    Text<320> out;
+    out.append("HOLES PASS cpus=")
+        .decimal(cpus)
+        .append(" samples=")
+        .decimal(sweep_samples)
+        .append(" elapsed_tsc=")
+        .decimal(elapsed)
+        .append(" p50=")
+        .decimal(latency.p50)
+        .append(" p95=")
+        .decimal(latency.p95)
+        .append(" p99=")
+        .decimal(latency.p99)
+        .append(" batches=")
+        .decimal(batches)
+        .append(" drains=")
+        .decimal(drains)
+        .append(" targets=")
+        .decimal(targets)
+        .append(" ipis=")
+        .decimal(commands)
+        .append(" full=")
+        .decimal(full)
+        .append(" departures=")
+        .decimal(departures);
+    return !out.truncated() && print_bytes(out.c_str(), out.size(), true) == Status::ok;
+}
+
 struct Series {
     u64 ticks[sweep_samples]{};
     u64 batches{}, drains{};
@@ -782,6 +879,12 @@ int app_main(const abi::Startup &startup) {
         return 1;
     }
     ScopeExit restore{[&] { (void)mask.apply(); }};
+    if (equal(startup.args, "holes")) {
+        if (shoot::holes(cpus))
+            return 0;
+        line("HOLES FAIL");
+        return 1;
+    }
     if (equal(startup.args, "unchanged")) {
         if (shoot::unchanged(cpus))
             return 0;

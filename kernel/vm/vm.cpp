@@ -224,8 +224,7 @@ Status Space::change(u64 base, u64 length, Access access, bool erase, bool inter
     // Reverse destruction waits for translation retirement before dropping
     // the final area reference. The caller may pin areas across cancellation.
     RetiredAreas local;
-    Retirement retired;
-    pages_.change(base, end, access, erase, retired);
+    Retirement retired{pages_, base, end, access, erase};
     for (auto *node = first; node && node->begin < end;) {
         auto *next = node->next;
         if (erase) {

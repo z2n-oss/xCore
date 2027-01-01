@@ -84,10 +84,22 @@ class [[nodiscard]] FrameBatch {
 
     // The last six slots let a short unmap retain detached ancestors
     // without flushing before its remote acknowledgments arrive.
-    void defer(u64 pa) {
+    [[nodiscard]] bool try_defer(u64 pa) {
         if (count_ == capacity)
-            panic("unmap retirement overflow");
+            return false;
         frames_[count_++] = pa;
+        return true;
+    }
+
+    // Resume ordinary streaming after the deferred buffer fills. Return
+    // a whole allocator word and carry the detached tail only once.
+    void spill() {
+        if (count_ != capacity)
+            panic("partial retirement spill");
+        count_ = chunk;
+        flush();
+        for (unsigned i = chunk; i < capacity; ++i)
+            frames_[count_++] = frames_[i];
     }
 
     void add(u64 pa) {

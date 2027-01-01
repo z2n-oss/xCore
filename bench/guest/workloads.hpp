@@ -72,6 +72,8 @@ inline const Scenario &scenario_for(const std::string &workload) {
         {"wait_isolated", "waitset isolated", "WAITSET", wait_fields},
         {"wait_alias", "waitset alias", "WAITSET", wait_fields},
         {"wait_stagger", "waitset stagger", "WAITSET", wait_fields},
+        {"holes", "vmparallel holes", "HOLES",
+         "p50,p95,p99,batches,drains,targets,ipis,full,departures"},
         {"unchanged", "vmparallel unchanged", "UNCHANGED",
          "protect_p50,protect_p95,protect_p99,protect_batches,protect_drains,"
          "snapshot_p50,snapshot_p95,snapshot_p99,snapshot_batches,snapshot_drains,"
@@ -164,6 +166,18 @@ inline void check_sample(std::string_view workload, std::string_view text, unsig
     }
     if (workload == "relays") {
         return emit(relay_sample(text, cpus));
+    }
+    if (workload == "holes") {
+        std::array row{field(text, "p50="),     field(text, "p95="),    field(text, "p99="),
+                       field(text, "batches="), field(text, "drains="), field(text, "targets="),
+                       field(text, "ipis="),    field(text, "full="),   field(text, "departures=")};
+        require(field(text, "cpus=") == cpus && field(text, "samples=") == 128 && row[0] &&
+                    std::is_sorted(row.begin(), row.begin() + 3) && row[3] + row[4] &&
+                    row[3] + row[4] <= 128 && row[5] <= (cpus - 1) * (row[3] + row[4]) &&
+                    row[5] >= row[3] + row[4] && row[6] >= row[3] && row[6] <= row[5] &&
+                    row[7] <= row[3] && row[8] <= row[5],
+                "incomplete sparse retirement or invalid TLB accounting");
+        return emit(row);
     }
     if (workload == "unchanged") {
         return emit(unchanged_sample(text));

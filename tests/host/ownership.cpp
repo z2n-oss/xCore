@@ -559,7 +559,7 @@ void retirement() {
     require(table.create(), "retirement root");
     const auto before = free_count();
     // The worst case detaches six ancestors at a 512 GiB boundary.
-    constexpr auto count = Retirement::max_leaves;
+    constexpr auto count = Retirement::guaranteed_leaves;
     constexpr auto base = (1ull << 39) - page_size;
     constexpr auto size = count * page_size;
     for (unsigned i = 0; i < count; ++i)
@@ -568,19 +568,35 @@ void retirement() {
     simulate_remote = true;
     budget = 0;
     {
-        Retirement retired;
-        table.change(base, base + size, Access::read, false, retired);
+        Retirement retired{table, base, base + size, Access::read, false};
         require(pending && published_count == count, "batched protection");
     }
     require(!pending, "protect left a request pending");
     {
-        Retirement retired;
-        table.change(base, base + size, Access::none, true, retired);
+        Retirement retired{table, base, base + size, Access::none, true};
         require(pending && !published_count && !table.acquire(base, false, false),
                 "unlink before flushing cached ancestors");
         require(free_count() + count + 6 == before, "early release during invalidation");
     }
     require(!pending && free_count() == before, "release after remote acknowledgments");
+    // One more private leaf overflows the batch after both halves
+    // of the tree have been detached. Revoke once, even across flushes.
+    for (const auto extent : {count + 1, FrameBatch::capacity * 3}) {
+        budget = -1;
+        const auto old_drains = drains, old_batches = batches;
+        for (unsigned i = 0; i < extent; ++i)
+            require(table.insert(base + i * page_size, allocate(), Access::read_write, true),
+                    "overflow setup");
+        budget = 0;
+        {
+            Retirement retired{table, base, base + extent * page_size, Access::none, true};
+            const auto returned = ((extent + 6 - 1) / count) * count;
+            require(free_count() + extent + 6 == before + returned, "partial retirement stream");
+            require(!pending && drains == old_drains + 1 && batches == old_batches,
+                    "wrong overflow barrier");
+        }
+        require(free_count() == before, "overflow left a frame behind");
+    }
     budget = -1;
     Space space;
     require(space.create(false), "retirement space");
@@ -626,8 +642,9 @@ void unchanged_translations() {
                 space.protect(last, 2 * page_size, Access::read) == Status::missing &&
                 batches == old_batches + 1,
             "same access must check holes, seal the range and avoid redundant IPIs");
-    require(space.unmap(base, length) == Status::ok && drains == old_drains + 1 && !refs(pa),
-            "late populated leaf needs exactly one drain");
+    require(space.unmap(base, length) == Status::ok && drains == old_drains &&
+                batches == old_batches + 2 && !pending && !published_count && !refs(pa),
+            "sparse unmap must retire detached tables without evicting the root");
     simulate_remote = false;
 }
 
@@ -679,8 +696,7 @@ void table_occupancy() {
     OwnedFrame frame(allocate());
     PageTable tree;
     auto change = [&](u64 from, u64 to, Access access, bool erase) {
-        Retirement retired;
-        tree.change(from, to, access, erase, retired);
+        Retirement retired{tree, from, to, access, erase};
     };
     require(tree.create() && !tree.create(), "page tree lifecycle");
     const auto baseline = free_count();
@@ -797,17 +813,17 @@ void Residency::revoke() {
     ++drains;
 }
 
-bool Residency::issue(u64 first, usize count) {
+unsigned Residency::issue(u64 first, usize count) {
     require(!pending, "overlapping batch");
     ++batches;
     published_base = first;
     published_count = count;
     pending = simulate_remote;
-    return pending;
+    return pending ? online - 1 : 0;
 }
 
-void Residency::finish() {
-    require(pending, "unpaired finish");
+void Residency::finish(unsigned targets) {
+    require(pending && targets == online - 1, "unpaired finish");
     pending = false;
 }
 

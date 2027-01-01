@@ -385,9 +385,14 @@ root and the current command. It carries no pointer into a retired tree.
 Invalidate up to four pages individually on this target. Reload CR3 for
 larger runs and when unlinking paging structures. See the
 [range measurements](../benchmarks/README.md#translation-invalidation).
-The writer overlaps the wait with interval updates. It can retire up to
-64 consecutive leaves and six ancestors on the stack. Large unmaps drain residency just before the first populated leaf is
-removed. Untouched reservations have no reader translations to retire.
+The writer overlaps the wait with interval updates. Count actual detached
+references. They fit on the stack for any contiguous span of 64 leaves
+and up to six ancestors, or for much larger sparse ranges. On the first
+overflow, drain the resident CPUs once under the VM lock before returning
+a single reference. The same lock excludes reentry for the remaining
+walk. Return full allocator words and carry the suffix into the next
+batch. See the [retirement study](../benchmarks/coordination/retirement/README.md).
+Untouched reservations have no reader translations to retire.
 Device lease changes and failed table construction also drain residency.
 An unmap pins detached shared objects through wait cancellation so
 no outstanding waiter can refer to a recycled region.

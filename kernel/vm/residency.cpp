@@ -8,7 +8,7 @@ namespace {
 constexpr usize local_limit = 4;
 static_assert(local_limit < page_size);
 
-void invalidate(u64 first, unsigned pages) {
+void invalidate_local(u64 first, unsigned pages) {
     if (!pages)
         arch::flush_root();
     for (unsigned i = 0; i < pages; ++i)
@@ -17,10 +17,10 @@ void invalidate(u64 first, unsigned pages) {
 } // namespace
 
 void Residency::service(unsigned cpu) {
-    request_.service(cpu, invalidate);
+    request_.service(cpu, invalidate_local);
 }
 
-bool Residency::issue(u64 address, usize pages) {
+unsigned Residency::issue(u64 address, usize pages) {
     advance();
     if (pages > local_limit)
         pages = 0;
@@ -29,7 +29,6 @@ bool Residency::issue(u64 address, usize pages) {
             return arch::notify_peers(targets, arch::tlb_vector, base);
         });
     if (issued.targets) {
-        targets_ = issued.targets;
         auto &events = counters.local();
         events.batches.add();
         events.ipis.add(issued.ipis);
@@ -38,14 +37,14 @@ bool Residency::issue(u64 address, usize pages) {
             events.full.add();
     }
     if (issued.local)
-        invalidate(address, unsigned(pages));
-    return issued.targets != 0;
+        invalidate_local(address, unsigned(pages));
+    return issued.targets;
 }
 
-void Residency::finish() {
+void Residency::finish(unsigned targets) {
     const auto departed = request_.finish(arch::relax);
     auto &events = counters.local();
-    events.acknowledged.add(targets_ - departed);
+    events.acknowledged.add(targets - departed);
     events.departures.add(departed);
 }
 
@@ -56,8 +55,7 @@ void Residency::replace(u64 va, u64 &translation, u64 value) {
     const bool changing =
         value && ((value ^ translation) & addresses) && request_.readers(arch::cpu());
     translation = changing ? 0 : value;
-    if (issue(align_down(va), 1))
-        finish();
+    invalidate(align_down(va), 1);
     if (changing)
         translation = value;
 }

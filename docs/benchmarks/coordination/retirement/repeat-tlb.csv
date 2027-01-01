@@ -1,0 +1,7 @@
+variant,workload,cpus,batches,targets,acknowledged,departures,ipis,full,drains,drain_targets,residual_tsc,drain_tsc,drain_ipis
+length,shoot,5,2061,8211,8211,0,2061,99,31,109,1503390,31136,31
+length,shoot,7,2079,12431,12431,0,2079,99,33,177,1481526,29574,33
+length,shoot,8,2088,14562,14562,0,2088,99,30,194,1227772,31122,30
+track,shoot,5,2090,8318,8318,0,2090,128,0,0,1648808,0,0
+track,shoot,7,2112,12599,12599,0,2112,132,0,0,2089828,0,0
+track,shoot,8,2120,14751,14751,0,2120,131,0,0,1386366,0,0

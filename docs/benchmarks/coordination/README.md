@@ -7,7 +7,9 @@ The [placement comparison](placement/README.md) measures how often
 a scheduler scans remote state. The [address wait study](waits/README.md)
 isolates key lookup, FIFO operations and contention. The
 [endpoint study](endpoints/README.md) tests one or many receiving
-threads, grant delivery, partial batches and the idle poll.
+threads, grant delivery, partial batches and the idle poll. The
+[retirement study](retirement/README.md) compares unmap strategies,
+remote acknowledgements and return to the physical allocator.
 
 The [diagnostic review](../../plans/review.md#provisional-kvm-evidence)
 records the cost of removing two test counters and an open four-CPU
