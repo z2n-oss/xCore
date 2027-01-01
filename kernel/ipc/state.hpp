@@ -9,16 +9,15 @@ namespace kernel {
 struct Process;
 struct Thread;
 
-// Both links belong to the target. An origin credit remains active
-// through the reply, but occupies the inbox only until delivery.
+// The origin owns a credit through the terminal response. The target
+// links that credit once, in submission order.
 struct Request {
     Thread *origin;
     Process *target;
-    abi::ReplyToken token;
+    u64 correlation; // Zero when inactive. The origin supplies the full TID.
     u64 cookie, position;
     abi::Event *delivery;
     index::Links<Request> links;
-    index::Links<Request> queued;
 };
 
 static_assert(sizeof(abi::Event) * abi::depth <= page_size);
@@ -26,7 +25,10 @@ static_assert(sizeof(abi::Event) * abi::depth <= page_size);
 struct Mailbox {
     u32 waiting{};
     u32 limit{abi::default_inbox};
-    index::List<Request, &Request::queued> queued;
+    // An empty inbox is a prerequisite for a waiting receiver. Direct
+    // transfers therefore precede queued deliveries. The unread suffix
+    // advances in FIFO order. A withdrawal can unlink any credit.
+    Request *unread{};
     index::List<Request> active;
 
     void enqueue(Request &request, abi::Event &message);

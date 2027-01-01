@@ -1199,7 +1199,7 @@ void route(ThreadRings &endpoint, bool block = false, Thread *wake = nullptr);
 
 // The receiver may itself be a client. Fill every possible number of
 // credits with requests in the opposite direction, including ring wrap.
-void partial_delivery(bool attach) {
+void partial_delivery(bool attach, bool split) {
     for (u32 held = 0; held <= depth; ++held) {
         Channel c;
         auto listener = make_port(c.client, PortMode::bound);
@@ -1218,29 +1218,38 @@ void partial_delivery(bool attach) {
             echoes[i] = tx.pop(Kind::request).token();
 
         const u32 delivered = depth - held;
+        // With a second waiter the remaining suffix can transfer directly.
+        // An exhausted first receiver is not linked at all.
+        std::optional<ThreadRings> spare;
+        if (split && held)
+            spare.emplace(c.server, 2, ~u32{} - 2).wait();
         for (u32 i = 0; i < depth; ++i)
             tx.post(c, i, attach);
-        if (attach)
-            route(tx, true, delivered ? &rx.thread : nullptr);
-        else
-            tx.wait();
-        const auto receive = [&](u32 i) {
-            auto event = rx.receive(c, i);
+        route(tx, true, spare ? &spare->thread : delivered ? &rx.thread : nullptr);
+        const auto receive = [&](ThreadRings &receiver, u32 i) {
+            auto event = receiver.receive(c, i);
             require(bool(event.memory) == attach &&
                         (!attach || c.server.try_close_memory(event.memory) == Status::ok),
                     "missing or duplicate attachment");
             return event.token();
         };
         for (u32 i = 0; i < delivered; ++i)
-            calls[i] = receive(i);
+            calls[i] = receive(rx, i);
         rx.empty();
+        if (spare) {
+            require(!c.server.endpoint.mailbox.waiting, "queued behind an available receiver");
+            for (u32 i = delivered; i < depth; ++i)
+                calls[i] = receive(*spare, i);
+            spare->empty();
+        }
         for (u32 i = 0; i < held; ++i) {
             require(respond(c.client, echoes[i], Status::ok, {}) == Status::ok, "reverse response");
             rx.response(i, Status::ok);
         }
         rx.flush();
-        for (u32 i = delivered; i < depth; ++i)
-            calls[i] = receive(i);
+        if (!spare)
+            for (u32 i = delivered; i < depth; ++i)
+                calls[i] = receive(rx, i);
         rx.empty();
         for (auto token : calls)
             require(rx.loop.post_reply(token) == Status::ok, "reply after partial receive");
@@ -1484,7 +1493,7 @@ void outbox_lifetime() {
         route(tx);
         auto &queue = tx.thread.queue;
         const auto &mailbox = channel.server.endpoint.mailbox;
-        auto *request = mailbox.queued.first;
+        auto *request = mailbox.unread;
         require(mailbox.waiting == depth && queue.reserved == depth &&
                     metadata_pages.load() == started + 1,
                 "queued publication allocated storage");
@@ -1493,14 +1502,15 @@ void outbox_lifetime() {
             require(slot < depth && request->delivery &&
                         reinterpret_cast<u8 *>(request->delivery) ==
                             vm::direct(queue.outbox.get()) + slot * sizeof(Event) &&
-                        request->delivery->token() == request->token,
+                        request->delivery->token() ==
+                            ReplyToken{request->origin->id, request->correlation},
                     "queued event outside its source credit");
-            request = request->queued.next;
+            request = request->links.next;
         }
         require(!request, "inbox exceeded its occupied credits");
     }
     const auto &mailbox = channel.server.endpoint.mailbox;
-    require(!mailbox.waiting && !mailbox.queued.first && !mailbox.active.first &&
+    require(!mailbox.waiting && !mailbox.unread && !mailbox.active.first &&
                 metadata_pages.load() == started,
             "abandonment left a link or page after retirement");
 }
@@ -1745,8 +1755,7 @@ void crossing_peers() {
             require(!on_wait, "disconnect failed to drain origin");
             check(state, c.server);
             const auto &box = c.server.endpoint.mailbox;
-            require(!c.server.endpoint.listener && !box.active.first && !box.queued.first &&
-                        !box.waiting,
+            require(!c.server.endpoint.listener && !box.active.first && !box.unread && !box.waiting,
                     "disconnect retained a binding or request");
         });
         draining.wait();
@@ -1899,7 +1908,7 @@ void reused_origin(bool same) {
     route(*old);
     route(rx);
     const auto stale = rx.receive(c, 1).token();
-    require(old->thread.queue.pending[0].token == stale, "missing initial request");
+    require(old->thread.queue.pending[0].correlation == stale.value, "missing initial request");
     require(rx.loop.post_reply(stale) == Status::ok, "late reply");
     auto pending = prepare(rx.thread);
     old.reset();
@@ -1915,7 +1924,7 @@ void reused_origin(bool same) {
     }
     const auto token = sibling.pop(Kind::request).token();
     require(token.origin != stale.origin && token.value == stale.value &&
-                fresh.thread.queue.pending[0].token == token && !attempt(pending) &&
+                fresh.thread.queue.pending[0].correlation == token.value && !attempt(pending) &&
                 !rx.cq.submitted && collect_stats().in_flight == 1,
             "late reply completed a recycled slot");
     retry_ordered(pending);
@@ -1969,7 +1978,7 @@ void wrong_recipient(bool mixed) {
     for (unsigned i = 0; i < rounds; ++i) {
         tx.post(c, i);
         route(tx);
-        const auto token = c.server.endpoint.mailbox.queued.first->delivery->token();
+        const auto token = c.server.endpoint.mailbox.unread->delivery->token();
         require(wrong.loop.post_reply(token) == Status::ok, "wrong recipient probe");
         // Duplicate slots require per-entry rejection, even while the
         // real endpoint clears the delivery link.
@@ -2119,7 +2128,7 @@ void withdrawal() {
     require(tx.loop.cancel(local) == Status::ok && tx.loop.cancel(local) == Status::missing &&
                 tx.loop.pending_submission(local),
             "local withdrawal");
-    tx.flush();
+    route(tx);
     terminal(local, Status::cancelled);
     require(!c.server.endpoint.mailbox.waiting && !collect_stats().in_flight &&
                 count_handles() == handles,
@@ -2517,7 +2526,7 @@ void fork_grant(bool claimed, GrantOutcome outcome) {
                         region->refs == 3 && count_handles() == 6,
                     "unread CQ grant missing from fork");
         } else {
-            auto *queued = parent.endpoint.mailbox.queued.first;
+            auto *queued = parent.endpoint.mailbox.unread;
             require(queued && queued->delivery && queued->delivery->memory,
                     "missing mailbox grant");
             grant = queued->delivery->memory;
@@ -2744,20 +2753,29 @@ void concurrent_routes() {
             if (all_sent) {
                 for (unsigned slot = 0; slot < depth; ++slot) {
                     const auto &r = q.pending[slot];
-                    require(r.origin == &senders[i]->thread && r.token &&
-                                r.token != previous[i][slot] && !q.available.contains(slot),
+                    ReplyToken key{senders[i]->thread.id, r.correlation};
+                    require(r.origin == &senders[i]->thread && key && key != previous[i][slot] &&
+                                !q.available.contains(slot),
                             "invalid or reused reply token");
-                    previous[i][slot] = r.token;
+                    previous[i][slot] = key;
                 }
             }
             reserved += q.reserved;
             const auto &box = servers[i].endpoint.mailbox;
             queued += box.waiting;
-            for (auto *r = box.active.first; r; r = r->links.next)
-                require(++active <= lanes * depth && r->token && r->target == &servers[i] &&
-                            box.queued.contains(*r) == bool(r->delivery) &&
-                            (!r->delivery || r->delivery->token() == r->token),
+            unsigned unread = 0;
+            bool suffix = false;
+            for (auto *r = box.active.first; r; r = r->links.next) {
+                suffix |= box.unread == r;
+                unread += suffix;
+                require(++active <= lanes * depth && r->correlation && r->target == &servers[i] &&
+                            suffix == bool(r->delivery) &&
+                            (!r->delivery ||
+                             r->delivery->token() == ReplyToken{r->origin->id, r->correlation}),
                         "incomplete active request");
+            }
+            require(unread == box.waiting && bool(box.unread) == bool(unread),
+                    "broken unread suffix");
         }
         require(!(queued % depth) && queued <= active && active == reserved &&
                     reserved == sample.in_flight &&
@@ -2905,8 +2923,10 @@ int main() {
     request_identity();
     withdrawal();
     cancellation_race();
-    partial_delivery(false);
-    partial_delivery(true);
+    for (const bool split : {false, true}) {
+        partial_delivery(false, split);
+        partial_delivery(true, split);
+    }
     rejected_grants();
     segmented_grants();
     grant_lifetimes();

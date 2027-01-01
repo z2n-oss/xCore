@@ -12,7 +12,7 @@ struct Endpoint {
     u64 notifications{};
 
   private:
-    // A polling CPU should not contend on the queue writer's cache line.
+    // An unclaimed poll may read the hint, never the mailbox links.
     bool incoming_{};
 
   public:
@@ -31,7 +31,7 @@ struct Endpoint {
     }
 
     void reset() {
-        if (listener || receivers.first || mailbox.active.first || mailbox.queued.first ||
+        if (listener || receivers.first || mailbox.active.first || mailbox.unread ||
             mailbox.waiting)
             panic("retiring a live endpoint");
         notifications = 0;

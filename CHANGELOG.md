@@ -97,6 +97,8 @@
 
 ### Changed
 
+- Each endpoint now uses one list for outstanding and queued requests. Uniform batches can fill several waiting receivers without a process-wide write transaction. The kernel stores 384 fewer bytes of credit metadata per thread.
+
 - Waiters on a private virtual address or shared memory offset now have
   a FIFO in their own address space or backing object. This removes
   the machine-wide wait chains and the 1,040-byte cancellation index

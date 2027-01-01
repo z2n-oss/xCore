@@ -42,6 +42,7 @@ inline const Scenario &scenario_for(const std::string &workload) {
         {"holdout_f", "holdout f", "HOLDOUT", holdout_fields},
         {"solo", "interference solo", "INTERFERENCE", interference_fields},
         {"interference", "interference", "INTERFERENCE", interference_fields},
+        {"workers", "channels workers", "FANIN", "rpc_per_gtsc,p50,p95,p99"},
         {"fanin", "channels fanin", "FANIN", "rpc_per_gtsc,p50,p95,p99"},
         {"fanin_grants", "channels fanin grants", "FANIN", "rpc_per_gtsc,p50,p95,p99"},
         {"grants", "channels grants", "CHANNELS", "rpc_per_gtsc,p50,p95,p99"},
@@ -107,7 +108,7 @@ inline void check_sample(std::string_view workload, std::string_view text, unsig
     if (workload == "handles" || workload == "siblings") {
         return emit(handle_sample(text, cpus));
     }
-    if (workload == "fanin" || workload == "fanin_grants") {
+    if (workload == "workers" || workload == "fanin" || workload == "fanin_grants") {
         return emit(channel_sample(text, cpus, true, workload == "fanin_grants", true));
     }
     if (workload == "channels" || workload == "cross" || workload == "grants") {

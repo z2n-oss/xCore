@@ -444,7 +444,78 @@ bool fan_client(Channel &c) {
     return team.signal(done) && team.wait(release);
 }
 
-bool fan_in(Team &team, u64 &elapsed) {
+// Competing receivers own independent CQs. A client verifies every
+// slot, even when one batch is split across workers. Only the controller
+// times the interval. Timeouts let idle receivers notice the final barrier.
+struct Receiver {
+    Team *team;
+    u64 *children;
+    u32 core;
+    u32 served{};
+    Thread thread;
+
+    bool run() {
+        if (pin_cpu(core) != Status::ok)
+            return team->fail("receiver affinity");
+        Channel c{*team, 0, environment().pid, 0, {}};
+        while (!team->stopped() && !__atomic_load_n(&team->flags[release], __ATOMIC_ACQUIRE)) {
+            Event event;
+            const auto rc = c.loop.wait(event, 10);
+            if (rc == Status::timeout)
+                continue;
+            if (rc != Status::ok)
+                return team->fail("receiver wait");
+            const auto id = event.message.args[2];
+            if (!id || id > team->cpus)
+                return team->fail("receiver id");
+            c.id = u32(id);
+            c.client = children[id - 1];
+            const auto cookie = event.message.args[0];
+            u32 seen{};
+            if (!c.check<true>(event, u32(cookie) / width, seen) ||
+                c.loop.post_reply(event.token(), Status::ok, c.payload(cookie, c.server)) !=
+                    Status::ok)
+                return team->fail("receiver reply");
+            ++served;
+        }
+        return !team->stopped() && pinned(core);
+    }
+
+    static i32 serve(void *arg) { return static_cast<Receiver *>(arg)->run() ? 0 : 1; }
+};
+
+bool receive_together(Team &team, u64 *children, u64 &elapsed) {
+    benchmark::Array<Receiver> receivers(team.cpus);
+    if (!receivers)
+        return team.fail("receiver storage");
+    for (u32 i = 0; i < team.cpus; ++i) {
+        auto &r = receivers[i];
+        r.team = &team;
+        r.children = children;
+        r.core = i;
+        if (r.thread.start(Receiver::serve, &r) != Status::ok)
+            return team.fail("start receiver");
+    }
+    if (!team.wait(answered))
+        return false;
+    const auto begin = benchmark::timestamp();
+    if (!team.signal(start) || !team.wait(done))
+        return false;
+    const auto end = benchmark::timestamp();
+    if (end <= begin || !pinned(0) || !team.signal(release))
+        return team.fail("receiver controller");
+    elapsed = end - begin;
+    u64 count = 0;
+    for (auto &r : receivers) {
+        auto rc = r.thread.join();
+        if (!rc || *rc)
+            return team.fail("join receiver");
+        count += r.served;
+    }
+    return count == u64(team.cpus) * (batches + 1) * fan_width || team.fail("receiver count");
+}
+
+bool fan_in(Team &team, u64 &elapsed, bool workers) {
     benchmark::Array<u64> children(team.cpus);
     benchmark::Array<u32> next(team.cpus);
     if (!children || !next)
@@ -471,6 +542,8 @@ bool fan_in(Team &team, u64 &elapsed) {
         }
         children[i] = *pid;
     }
+    if (workers)
+        return receive_together(team, children.data(), elapsed);
     // The service must see each accepted prefix intact, even when a
     // single CQ drain contains requests from several independent clients.
     Channel service{team, 0, server, 0, listener->get()};
@@ -723,7 +796,8 @@ bool stress(Team &team, u32 cpus) {
 int app_main(const abi::Startup &startup) {
     const auto cpus = cpu_count();
     const auto shared = equal(startup.args, "fanin grants");
-    const auto fan = shared || equal(startup.args, "fanin");
+    const auto workers = equal(startup.args, "workers");
+    const auto fan = workers || shared || equal(startup.args, "fanin");
     const auto grants = shared || equal(startup.args, "grants");
     const auto cross = fan || grants || equal(startup.args, "cross");
     const auto cancel = equal(startup.args, "cancel");
@@ -760,7 +834,7 @@ int app_main(const abi::Startup &startup) {
         return 0;
     }
     const auto mode = cancel ? Mode::cancel : cross ? Mode::cross : Mode::local;
-    if (!(fan ? fan_in(team, elapsed) : run(team, mode, elapsed)) || team.stopped()) {
+    if (!(fan ? fan_in(team, elapsed, workers) : run(team, mode, elapsed)) || team.stopped()) {
         line(out.append(cancel ? "CHANNELS CANCEL FAIL stage=" : "CHANNELS FAIL stage=")
                  .append(team.diagnostic())
                  .append(" pid=")

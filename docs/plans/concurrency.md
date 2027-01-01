@@ -325,7 +325,7 @@ parallel tails, shared relays and mixed service traffic in C4.
 
 ### Kernel follow-through
 
-- [ ] **C4. Endpoint and IPC.** Establish explicit ownership of listener
+- [x] **C4. Endpoint and IPC.** Establish explicit ownership of listener
   publication, queue cells, reply credits and attachments. Compare current
   paired claims with independent receiver admission, single-owner drains
   and batched handoff. Cover many clients, multiple receivers, queued
@@ -375,6 +375,14 @@ parallel tails, shared relays and mixed service traffic in C4.
   run relevant lint, sanitizer and KVM checks and record residual trade-offs.
 
 ## Verification for coding agents
+
+- [Endpoint selection](../benchmarks/coordination/endpoints/README.md)
+  used 210 paired KVM boots with lock controls and 36 independent boots.
+  Rechecked single-worker, grant, relay and wait losses with alternate
+  layout and CPU placements. Preserve the two-CPU worker and eight-CPU
+  wait tail risks for the timer comparison. The host IPC contract passed
+  with ASan, UBSan, leak checks and TSan. The four-CPU requests and
+  eight-CPU SMP tests used the identical selected kernel and archive.
 
 - The [wait study](../benchmarks/coordination/waits/README.md) includes
   192 paired timing boots of the selected layout, 12 odd-CPU runs and

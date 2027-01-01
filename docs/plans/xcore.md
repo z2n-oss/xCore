@@ -20,7 +20,7 @@ caller. Do not add a generic manager or a second implementation per user.
 
 | Checkpoint | Completion criterion |
 | --- | --- |
-| CPU ownership | P0.6, C3 and placement complete. Close address waits with bounded per-key lookup, cancellation, release and cross-owner progress. |
+| CPU ownership | P0.6, C3, placement and [owner-scoped waits](../benchmarks/coordination/waits/README.md) complete. |
 | C4–C6 | Review IPC, VM, reclamation, interrupts and time. Eliminate avoidable shared gates and waits, preserve publication and hardware ordering. Verify competing clients and device replacement. |
 | T3–T4 and C7 | Measure native TCB access and thread setup, concurrent allocation, cross-thread release and fork cleanup. |
 | C8 | Exercise bounded stackless tasks, real IPC tickets, cancellation and service failure. Keep direct batch paths available. |

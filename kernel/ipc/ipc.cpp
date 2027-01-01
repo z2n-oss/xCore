@@ -197,9 +197,11 @@ void cover_batch(TaskGuard &state, Process &caller, const Submission *items, uns
 }
 
 // Only the real target protects the delivery link. A stale token or
-// a wrong recipient must stop before inspecting it.
+// a wrong recipient must stop before inspecting it. The caller already
+// checked the origin generation before looking inside the credit.
 bool delivered(const Request &pending, Process &server, ReplyToken token) {
-    return token && pending.token == token && pending.target == &server && !pending.delivery;
+    return token && pending.correlation == token.value && pending.target == &server &&
+           !pending.delivery;
 }
 
 Request *request(Process &server, ReplyToken token, const Owners &scope) {
@@ -216,7 +218,7 @@ void unlink(Request &r) {
     auto &q = r.origin->queue;
     q.available.give(&r - q.pending);
     --q.reserved;
-    r.token = {};
+    r.correlation = 0;
 }
 
 void withdraw(Request &r, RetiredRegions &retired) {
@@ -276,7 +278,7 @@ bool take(Process &process, Event &event) {
     if (process.supervisor && take_lifecycle(event))
         return true;
     auto &box = process.endpoint.mailbox;
-    auto *message = box.queued.first;
+    auto *message = box.unread;
     if (!message) {
         process.endpoint.drained();
         return false;
@@ -306,7 +308,7 @@ void deliver(Thread &thread, const Destination &route, const Submission &sqe, u6
     const auto token = ReplyKey::issue(++queue.sequence, thread.id, slot);
     auto &pending = queue.pending[slot];
 
-    pending = {&thread, server, token, sqe.cookie, position, nullptr, {}, {}};
+    pending = {&thread, server, token.value, sqe.cookie, position, nullptr, {}};
     box.active.push(pending);
     ++queue.reserved;
     const auto write = [&](Event &event) {
@@ -326,7 +328,7 @@ void deliver(Thread &thread, const Destination &route, const Submission &sqe, u6
         if (attachment)
             server->handles.publish_grant(attachment);
     } else {
-        const bool empty = !box.queued.first;
+        const bool empty = !box.unread;
         auto &message = queue.message(slot);
         write(message);
         box.enqueue(pending, message);
@@ -377,15 +379,13 @@ Status submit(Thread &thread, const Submission &sqe, u64 position, EventWait wai
     return Status::ok;
 }
 
-// One destination and at most one waiting receiver. Any failed precondition
-// sends the entire batch through the ordered, per-entry admission path.
+// Reserve room for the entire batch before the first delivery. A
+// receiver can only reduce the number of slots used by the inbox.
 bool can_send(Thread &thread, Process &server, u32 count) {
     const auto &box = server.endpoint.mailbox;
     auto &q = thread.queue;
-    auto *receiver = server.endpoint.receivers.first;
-    return count <= box.limit - box.waiting &&
-           (!receiver || (!receiver->links.next && !server.endpoint.mailbox.waiting)) &&
-           q.room(count) && q.sequence <= ReplyKey::last_sequence - count;
+    return count <= box.limit - box.waiting && q.room(count) &&
+           q.sequence <= ReplyKey::last_sequence - count;
 }
 
 Thread *send_all(Thread &thread, const Destination &route, const Submission *items, u32 count,
@@ -396,10 +396,18 @@ Thread *send_all(Thread &thread, const Destination &route, const Submission *ite
     cpu.submitted.add(count);
     cpu.requests.credit(count);
     u32 i = 0;
-    if (receiver) {
+    // A waiter is linked only while the inbox is empty and the CQ has
+    // room. Commit each contiguous prefix before waking its owner. Keep
+    // the final waiter for the caller's normal scheduling decision.
+    while (receiver) {
         Publication output(receiver->queue);
         for (; i < count && output.room(); ++i)
             deliver(thread, route, items[i], first + i, attachment(i), &output);
+        if (i == count || !receiver->links.next)
+            break;
+        output.commit();
+        receiver->unblock(0);
+        receiver = route.server->endpoint.receivers.first;
     }
     cpu.queued.add(count - i);
     for (; i < count; ++i)
@@ -505,11 +513,13 @@ void Mailbox::enqueue(Request &request, Event &message) {
         panic("inbox admission mismatch");
     ++waiting;
     request.delivery = &message;
-    queued.push(request);
+    if (!unread)
+        unread = &request;
 }
 
 void Mailbox::remove(Request &request) {
-    queued.erase(request);
+    if (unread == &request)
+        unread = request.links.next;
     request.delivery = nullptr;
     --waiting;
 }
@@ -651,7 +661,7 @@ Result<Exchange> PendingBatch::try_group(Participation &claims) {
             auto *other = origin ? origin->process : nullptr;
             if (!other || other->life != Life::running)
                 return std::unexpected(Status::unsupported);
-        } else {
+        } else if (item.action != SubmissionKind::withdrawn) {
             return std::unexpected(Status::unsupported);
         }
     }
@@ -737,7 +747,7 @@ Status cancel_request(Thread &caller, Ticket ticket) {
         return Status::cancelled;
     // Only the caller can reuse this credit. A peer completing it while
     // we acquired the pair clears the token before dropping the caller.
-    if (!match || !match->token)
+    if (!match || !match->correlation)
         return Status::missing;
     withdraw(*match, retired);
     complete(*match, Status::cancelled, {});

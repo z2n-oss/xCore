@@ -22,9 +22,11 @@ Each accepted request still belongs to exactly one server incarnation.
 
 Each thread has a writable submission page and a read-only completion page.
 One kernel-only page backs undelivered events for the thread's credits.
-Allocate it with the rings. The request itself carries the active and
-queued links. Dequeue releases the queued link. Completion or withdrawal
-releases the active link. Only then may thread retirement return the page.
+Allocate it with the rings. The target links each active credit once in
+submission order. The unread inbox is a suffix of this list. Reception
+moves the suffix cursor. Withdrawal of any credit unlinks it in constant
+time, advancing the cursor first if needed. Only after unlinking every
+credit may thread retirement return the page.
 A new thread can start with an empty sequence because its TID includes
 a fresh generation.
 
@@ -78,9 +80,10 @@ At depth 16 the credit takes four bits and the sequence has 60 bits.
 Refuse exhaustion before wrap. Changing the number of processes or
 threads has no effect on either word. Resolve the current thread owner
 before admission and check coverage before reading a credit. Under
-the claims,
-match the entire token and the target and require that delivery has
-completed. These checks handle a late reply across thread or process
+the claims, match the origin against the thread ID, the correlation
+against the credit and the target against the replying process. Only
+then read the delivery state. The origin ID never needs a second copy
+inside the credit. These checks handle a late reply across thread or process
 reuse and preserve the original request if any field is wrong.
 
 A submission can also carry a reply. Successful replies publish directly
@@ -98,6 +101,15 @@ sender's reserved slots also own the queued records. Receiving a request
 releases its delivery slot but keeps its token active. A fallback reuses
 the same frozen submissions.
 
+Only link a receiver with completion room after draining the inbox.
+While a waiter exists, a newly accepted request can go directly to its
+CQ. For a uniform batch, publish a contiguous prefix per waiter in FIFO
+order and detach it before selecting the next. The last wake is available
+for a direct handoff. Only a remainder without a receiver can join the
+inbox. This invariant survives withdrawal, out-of-order replies and
+recycling credits. The sender and receiver retain their own pages.
+No sender can wait for a server thread to run while holding claims.
+
 A prefix containing several destinations or both requests and replies
 can instead claim a set. Protect the caller and then each distinct peer
 before committing any entry. Release all claims on conflict. Reserve
@@ -112,8 +124,9 @@ the final block decision, including a partially accepted prefix.
 
 A grant in a multi-destination or mixed-action prefix requires the
 ordered writer. Same-port requests can use the grant transaction below.
-Ordered delivery also handles unavailable peers, withdrawn entries,
-special kernel events and persistent contention. It uses the same
+A withdrawn submission requires only caller coverage. Ordered delivery
+also handles unavailable peers, special kernel events and persistent
+contention. It uses the same
 per-entry results and completion credit rules.
 See the [handoff ordering](0005-smp-transitions.md) for CPU ownership.
 
