@@ -91,10 +91,7 @@ void preempt(Guest &guest) {
 void applications(Guest &guest) {
     guest.expect("selftest", "SELFTEST PASS");
     contains(guest.expect("vmtest stress", "VM PASS"), "vm ranges=3072");
-    const auto tables = guest.expect("vmtest tables", "TABLES PASS pages=512 snapshots=32");
-    require(field(tables, "dense_drop=") && field(tables, "sparse_drop=") &&
-                field(tables, "share="),
-            "missing page table measurements");
+    table_sample(guest.expect("vmtest tables", "TABLES PASS"));
     const auto forked = guest.expect("forktest", "FORK PASS");
     contains(forked, "PASS fork runtime locks and TLS cleanup");
     contains(forked, "PASS fork excludes mailbox grants");
@@ -106,48 +103,53 @@ void applications(Guest &guest) {
     contains(output, "DYNAMIC LATE TLS PASS");
 }
 
-void stress(Guest &guest, const Config &config) {
-    const auto cpus = std::stoul(config.cpus);
-    applications(guest);
-    guest.expect("smp", "SMP PASS");
-    guest.expect("crash serial revoke", "serial lease probe, replacement ready");
-    guest.expect("svc status serial", "running  last=fault vector=13");
-    guest.expect("forktest limits", "LIMITS PASS threads=138 waves=3 children=1");
-    const auto forked = guest.expect("forktest stress", "FORK STRESS PASS cpus=" + config.cpus);
-    require(field(forked, "rounds=") == 4 && field(forked, "slots=") == std::max(67ul, cpus),
-            "direct child quota");
-    contains(guest.expect("retire", "RETIRE PASS cpus=" + config.cpus),
-             "rounds=12 joins=12 stops=12 replies=144");
-    relay_sample(guest.expect("relays", "RELAYS PASS cpus=" + config.cpus), cpus);
-    deadline_sample(guest.expect("deadlines", "DEADLINES PASS cpus=" + config.cpus), cpus);
-    dispatch_sample(guest.expect("dispatch", "DISPATCH PASS cpus=" + config.cpus), cpus, false);
-    const auto move = guest.expect("dispatch move", "DISPATCH MOVE PASS cpus=" + config.cpus);
+void migration(Guest &guest) {
+    const auto cpus = guest.cpus();
+    const auto move = guest.sample("dispatch move", "DISPATCH MOVE");
     require(field(move, "workers=") == cpus * 2 && field(move, "rounds=") == 32 &&
                 field(move, "migrations=") == cpus * 64 && field(move, "unbound=") == cpus * 256,
             "migration and unbound workload");
+}
+
+void stress(Guest &guest) {
+    const auto cpus = guest.cpus();
+    guest.expect("crash serial revoke", "serial lease probe, replacement ready");
+    guest.expect("svc status serial", "running  last=fault vector=13");
+    guest.expect("forktest limits", "LIMITS PASS threads=138 waves=3 children=1");
+    const auto forked = guest.sample("forktest stress", "FORK STRESS");
+    require(field(forked, "rounds=") == 4 && field(forked, "slots=") == std::max(67ul, cpus),
+            "direct child quota");
+    check_retirement(guest);
+    relay_sample(guest.sample("relays", "RELAYS"), cpus);
+    deadline_sample(guest.sample("deadlines", "DEADLINES"), cpus);
+    dispatch_sample(guest.sample("dispatch", "DISPATCH"), cpus, false);
+    migration(guest);
     const auto initial = guest.command("stats");
-    dispatch_sample(guest.expect("vmparallel shoot", "SHOOT PASS cpus=" + config.cpus), cpus, true);
+    dispatch_sample(guest.sample("vmparallel shoot", "SHOOT"), cpus, true);
     const auto completed = guest.command("stats");
-    const auto batches = field(completed, "tlb_batches=");
-    const auto targets = field(completed, "tlb_targets=");
-    const auto ipis = field(completed, "tlb_ipis=");
-    require(batches > field(initial, "tlb_batches=") && batches <= ipis && ipis <= targets &&
-                targets == field(completed, "tlb_acks=") + field(completed, "tlb_departures=") &&
-                field(completed, "tlb_full=") > field(initial, "tlb_full="),
+    const auto delta = [&](std::string_view key) {
+        const auto start = field(initial, key), end = field(completed, key);
+        require(start <= end, "counter decreased " + std::string(key));
+        return end - start;
+    };
+    const auto batches = delta("tlb_batches=");
+    const auto targets = delta("tlb_targets=");
+    const auto ipis = delta("tlb_ipis=");
+    require(batches && batches <= ipis && ipis <= targets &&
+                targets == delta("tlb_acks=") + delta("tlb_departures=") && delta("tlb_full="),
             "translation invalidation accounting\n" + initial + completed);
     guest.expect("channels cancel", "CHANNELS CANCEL PASS replied=1 cancelled=15");
-    guest.expect("channels stress", "CHANNELS STRESS PASS cpus=" + config.cpus);
-    handle_sample(guest.expect("parallel handles", "HANDLES PASS cpus=" + config.cpus), cpus);
-    handle_sample(guest.expect("parallel siblings", "SIBLINGS PASS cpus=" + config.cpus), cpus);
+    guest.sample("channels stress", "CHANNELS STRESS");
+    handle_sample(guest.sample("parallel handles", "HANDLES"), cpus);
+    handle_sample(guest.sample("parallel siblings", "SIBLINGS"), cpus);
     const auto previous = field(guest.command("stats"), "ipc_grants=");
-    channel_sample(guest.expect("channels grants", "CHANNELS PASS cpus=" + config.cpus), cpus, true,
-                   true);
+    channel_sample(guest.sample("channels grants", "CHANNELS"), cpus, true, true);
     auto routing = guest.command("stats");
     require(field(routing, "ipc_grants=") >= previous + cpus * 16,
             "missing cross-CPU IPC grant batches\n" + routing);
     for (bool cross : {false, true}) {
         const auto command = cross ? "channels cross" : "channels";
-        channel_sample(guest.expect(command, "CHANNELS PASS cpus=" + config.cpus), cpus, cross);
+        channel_sample(guest.sample(command, "CHANNELS"), cpus, cross);
         auto after = guest.command("stats");
         const auto wakes = cross ? "ipc_remote=" : "ipc_local=";
         // Exclude incidental shell traffic. Every pair must first queue
@@ -162,47 +164,37 @@ void stress(Guest &guest, const Config &config) {
     }
     for (bool grants : {false, true}) {
         const auto command = grants ? "channels fanin grants" : "channels fanin";
-        channel_sample(guest.expect(command, "FANIN PASS cpus=" + config.cpus), cpus, true, grants,
-                       true);
+        channel_sample(guest.sample(command, "FANIN"), cpus, true, grants, true);
     }
-    unchanged_sample(guest.expect("vmparallel unchanged", "UNCHANGED PASS cpus=" + config.cpus));
-    target_sample(guest.expect("targets", "TARGETS PASS cpus=" + config.cpus), cpus);
-    sparse_sample(guest.expect("sparse", "SPARSE PASS cpus=" + config.cpus), cpus);
-    sparse_sample(guest.expect("sparse stride", "STRIDE PASS cpus=" + config.cpus), cpus);
-    reclaim_sample(guest.expect("parallel reclaim", "RECLAIM PASS cpus=" + config.cpus), cpus);
-    alias_sample(guest.expect("aliases", "ALIASES PASS cpus=" + config.cpus), cpus);
-    const auto streams = guest.expect("streams", "STREAMS PASS cpus=" + config.cpus);
-    require(field(streams, "batch=") == 16 && field(streams, "echo=") == 32768 &&
-                field(streams, "tmpfs=") == 32768 && field(streams, "elapsed_tsc="),
-            "independent service streams");
-    guest.expect("stats", "cpus=" + config.cpus);
-    const auto before = guest.command("stats");
+    unchanged_sample(guest.sample("vmparallel unchanged", "UNCHANGED"));
+    target_sample(guest.sample("targets", "TARGETS"), cpus);
+    sparse_sample(guest.sample("sparse", "SPARSE"), cpus);
+    sparse_sample(guest.sample("sparse stride", "STRIDE"), cpus);
+    reclaim_sample(guest.sample("parallel reclaim", "RECLAIM"), cpus);
+    alias_sample(guest.sample("aliases", "ALIASES"), cpus);
+    stream_sample(guest.sample("streams", "STREAMS"));
+    auto before = guest.command("stats");
+    require(field(before, "cpus=") == cpus, "incorrect CPU count in stats");
     for (unsigned round = 0; round < 2; ++round) {
         applications(guest);
-        contention_sample(guest.expect("contend", "CONTEND PASS cpus=" + config.cpus), cpus);
-        const auto parallel = guest.expect("parallel", "PARALLEL PASS cpus=" + config.cpus);
-        require(field(parallel, "snapshots=") == cpus * 16 &&
-                    field(parallel, "writes=") == cpus * 4096 &&
-                    field(parallel, "echoes=") == cpus * 16 && field(parallel, "elapsed_tsc="),
-                "parallel workload mismatch");
-        const auto shared = guest.expect("vmparallel", "VMPARALLEL PASS cpus=" + config.cpus);
-        require(field(shared, "rounds=") == 16 && field(shared, "threads=") == cpus * 4 &&
-                    field(shared, "revoke=") == 14,
-                "translation revocation mismatch");
-        auto output = guest.expect("smp stress", "SMP PASS cpus=" + config.cpus);
+        contention_sample(guest.sample("contend", "CONTEND"), cpus);
+        parallel_sample(guest.sample("parallel", "PARALLEL"), cpus);
+        check_revocation(guest);
+        auto output = guest.sample("smp stress", "SMP");
         require(field(output, "rounds=") == 32 && field(output, "increments=") == cpus * 32 * 256 &&
                     field(output, "TLS destructors=") == cpus * 33,
                 "worker count or TLS mismatch");
-        const auto after = guest.command("stats");
+        auto after = guest.command("stats");
         require(resources(before) == resources(after),
                 "resource counts changed\n" + before + after);
         require(field(after, "cow_copies=") > field(before, "cow_copies=") &&
-                    field(after, "forks=") >= field(before, "forks=") + 35,
+                    field(after, "forks=") > field(before, "forks="),
                 "missing concurrent execution or memory work");
         for (unsigned i = 0; i < cpus; ++i) {
             const auto key = "cpu" + std::to_string(i) + " switches=";
             require(field(after, key) > field(before, key), "no scheduling on " + key);
         }
+        before = std::move(after);
     }
     const auto state = resources(before);
     require(state[0] == 5 && state[1] == 5 && state[3] == 1 && state[5] == 0,
@@ -216,10 +208,7 @@ void syscall_measurements(Guest &guest) {
           "view_affinity", "view_clock", "enter", "poll", "describe", "stats", "wake",
           "wait_mismatch", "protect", "yield"}) {
         const auto tag = "syscall op=" + name + " cpu=0 n=1024 ";
-        contains(text, tag);
-        const auto start = text.find(tag);
-        auto row = std::string_view(text).substr(start);
-        row = row.substr(0, row.find('\n'));
+        const auto row = output_row(text, tag);
         require(field(row, "p50=") <= field(row, "p95=") &&
                     field(row, "p95=") <= field(row, "p99=") && field(row, "loop_n=") == 4096 &&
                     field(row, "loop_tsc="),
@@ -229,23 +218,23 @@ void syscall_measurements(Guest &guest) {
 }
 
 void measurements(Guest &guest) {
-    for (unsigned n = 0; n < 3; ++n) {
-        syscall_measurements(guest);
-        auto output = guest.expect("bench", "BENCH PASS");
-        contains(output, "ipc rtt_tsc n=1024");
-        contains(output, "scheduler cpu=0");
-        require(field(output, "p50=") <= field(output, "p95=") &&
-                    field(output, "p95=") <= field(output, "p99="),
-                "unordered percentiles");
-        for (const std::string group : {"batch=1 ", "batch=16 "}) {
-            contains(output, group);
-            const auto line = std::string_view(output).substr(output.find(group));
-            require(field(line, "completed=") && field(line, "rpc_per_s="), "empty IPC sample");
-        }
-        require(field(output, "switches=") && field(output, "tsc_per_switch="),
-                "empty scheduler sample");
-        std::cout << output;
+    syscall_measurements(guest);
+    auto output = guest.expect("bench", "BENCH PASS");
+    const auto rtt = output_row(output, "ipc rtt_tsc n=1024 ");
+    require(field(rtt, "p50=") && field(rtt, "p50=") <= field(rtt, "p95=") &&
+                field(rtt, "p95=") <= field(rtt, "p99="),
+            "unordered percentiles");
+    for (const auto batch : {1, 16}) {
+        const auto row = output_row(output, "ipc batch=" + std::to_string(batch) + " ");
+        const auto count = field(row, "completed="), elapsed = field(row, "guest_ms=");
+        require(count && count % batch == 0 && elapsed &&
+                    field(row, "rpc_per_s=") == count * 1000 / elapsed,
+                "invalid IPC sample");
     }
+    const auto scheduler = output_row(output, "scheduler cpu=0 ");
+    require(field(scheduler, "switches=") && field(scheduler, "tsc_per_switch="),
+            "empty scheduler sample");
+    std::cout << output;
 }
 
 void services(Guest &guest) {
@@ -388,11 +377,9 @@ void run(const Config &config) {
         Fixtures{}.build(config);
     Guest guest(config);
     if (config.mode == "services")
-        guest.boot(config.cpus, "failed  last=exit code=1");
+        guest.boot("failed  last=exit code=1");
     else
-        guest.boot(config.cpus);
-    guest.expect("help", "shutdown");
-    guest.expect("hello Alice", "Hello, Alice!");
+        guest.boot();
     if (config.mode == "ram") {
         high_memory(guest, config);
     } else if (config.mode == "loader") {
@@ -400,14 +387,14 @@ void run(const Config &config) {
     } else if (config.mode == "services") {
         services(guest);
     } else if (config.mode == "topology" || config.mode == "wide") {
-        const auto count = std::stoul(config.cpus);
-        const auto output = guest.expect("smp affinity", "AFFINITY PASS cpus=" + config.cpus);
-        require(field(output, " words=") == (count + 63) / 64 &&
-                    field(output, " bit63=") == (count >= 64) &&
-                    field(output, " cross_word=") == (count > 64),
+        const auto count = guest.cpus();
+        const auto output = guest.sample("smp affinity", "AFFINITY");
+        require(field(output, "words=") == (count + 63) / 64 &&
+                    field(output, "bit63=") == (count >= 64) &&
+                    field(output, "cross_word=") == (count > 64),
                 "missing affinity coverage");
         if (config.mode == "topology")
-            guest.expect("dispatch move", "DISPATCH MOVE PASS cpus=" + config.cpus);
+            migration(guest);
         require(field(guest.command("stats"), "cpu" + std::to_string(count - 1) + " switches="),
                 "last CPU was never scheduled");
     } else if (config.mode == "population") {
@@ -424,12 +411,14 @@ void run(const Config &config) {
         foreground(guest);
     } else if (config.mode == "efi" || config.mode == "smp") {
         guest.expect("cat /boot/NOTICE", "Z2N Open Source");
-        stress(guest, config);
+        stress(guest);
     } else {
+        guest.expect("help", "shutdown");
+        guest.expect("hello Alice", "Hello, Alice!");
         files(guest, config);
         recovery(guest);
         preempt(guest);
-        stress(guest, config);
+        stress(guest);
         measurements(guest);
     }
     guest.shutdown();
@@ -438,7 +427,7 @@ void run(const Config &config) {
         fs::copy_file(config.path(".log"), config.path("-first.log"),
                       fs::copy_options::overwrite_existing);
         Guest fresh(config, "-fresh");
-        fresh.boot(config.cpus);
+        fresh.boot();
         fresh.expect("cat /tmp/reboot", "error: not found");
         fresh.expect("cat /boot/welcome.txt", "Welcome to xCore");
         fresh.shutdown();

@@ -40,26 +40,16 @@ bool latency() {
             return false;
         value = benchmark::timestamp() - start;
     }
-    // Sort outside the timed interval and use nearest-rank percentiles.
-    for (usize i = 1; i < samples; ++i) {
-        const auto value = values[i];
-        usize j = i;
-        while (j && values[j - 1] > value) {
-            values[j] = values[j - 1];
-            --j;
-        }
-        values[j] = value;
-    }
-    const auto percentile = [&](unsigned p) { return values[(samples * p + 99) / 100 - 1]; };
+    const auto latency = benchmark::percentiles(values, samples);
     Text<150> output;
     output.append("ipc rtt_tsc n=")
         .decimal(samples)
         .append(" p50=")
-        .decimal(percentile(50))
+        .decimal(latency.p50)
         .append(" p95=")
-        .decimal(percentile(95))
+        .decimal(latency.p95)
         .append(" p99=")
-        .decimal(percentile(99));
+        .decimal(latency.p99);
     line(output.c_str());
     return true;
 }

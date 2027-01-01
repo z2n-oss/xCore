@@ -10,6 +10,7 @@ invalid programs to a private copy of the archive.
 ```sh
 xmake
 XCORE_ACCEL=kvm xmake test
+python3 -m unittest discover -s tests/scripts
 xmake lint
 ```
 
@@ -43,11 +44,14 @@ and public header in isolation with its freestanding Clang search paths.
 | `quiescence-contracts/quiescence` | Eight CPU slots, overlapping and disjoint process sets, extension refusal, reopening and release ordering |
 | `admission-bench/admission` | Concurrent publication, conflicting and disjoint writers, extension, reuse and fallback for three admission layouts |
 | `shootdown-contracts/shootdown` | Translation invalidation, acknowledgment and departure |
+| `registry-contracts/registry` | Concurrent directory publication, identity reuse, generation exhaustion and allocation rollback |
+| `vacancies-bench/vacancies` | Vacancy selection and reuse in sparse and dense sets |
 | `growth-bench/growth` | Task directory growth, rollback and page return |
 | `ownership/rollback` | VM rollback, reclamation and shared page publication |
 | `index-bench/indexes`, `scheduler-bench/scheduler` | Compare range, ready and timer indexes with reference models |
 | `pages-bench/pages`, `frames-bench/frames` | Validate page storage and frame allocator candidates |
 | `locks/overlap` | Four CPUs, concurrent page-table walks during snapshots, measured after revocation in a dedicated diagnostic boot |
+| `system/population` | Three waves of 40 children and 80 clients, handle transfer, churn and return to idle |
 | `system/requests` | Four CPUs, ring pressure, local and admitted cancellation, grant ownership, foreground ETX, surviving background process and resource return |
 | `system/services` | Cold boot with tmpfs and echo inactive, failed probe, recovery from the same shell, storage retention, jobs, deadlines and repeated failures |
 | `system/volume` | Two CPUs, separate files, shell and tmpfs operations, recovery, preemption, SMP stress, measurement and a second clean boot |
@@ -81,35 +85,27 @@ The channel checks also send grants to separate endpoints and share
 one server across clients. The host verifies that `ipc_grants` advances,
 that the expected number of RPCs completed and that each latency
 distribution is ordered.
-The second pass compares page counts after the initial demand faults.
 
-The stress test warms the system, then runs two rounds of the application
+The stress test runs two rounds of the application
 suite and `smp stress`. Each stress run includes 32 rounds of shared
 increments, affinity changes, thread-local data and destructors, IPC and
 copy-on-write mappings. It checks counts for each CPU and compares live
 processes, threads, free pages, memory objects, handles and outstanding
-requests after each run. A separate workload keeps three CPU-bound programs
+requests after each run. Each pass must advance the fork, copy and
+per-CPU switch counters since the previous sample. Pinned workers pass
+progress to their peers on every lap. A separate workload keeps three CPU-bound programs
 busy on two CPUs and checks timer preemption.
 
 ### Fork and supervisor progress
 
-A parent may collect a child while its exit notification is still
-pending for the supervisor. Each such notification retains a process
-slot. Outside the explicit saturation checks, [fork tests](../user/tests/forkstress.hpp)
-sleep on a temporary `limit` and try again for up to five seconds.
-Every other failure is immediate. A full table of live children must
-still refuse a new fork without a retry.
-
-A two-CPU volume check once returned exit code 5 during the 32 isolation
-checks. A standalone repeat passed, as did 64 invocations of an
-instrumented guest. To reproduce the pressure, delay the supervisor for
-200 ms on the first call to `Supervisor::forked` in a separate test build.
-Run `forktest` on two KVM CPUs. Both the original and simplified admission
-kernels stopped at 26 successful forks with `limit` and exit code 5.
-Both completed all 53 forks with the bounded wait. The original transcript
-lacked the individual syscall result, so this explains a reproducible
-failure mode without establishing the exact cause of the first exit.
-The delay is absent from production.
+`forktest` checks queue admission, mailbox grants, private and shared
+pages, identity, IPC, late wait, faults and calling-thread state. It
+also races fork against runtime locks and TLS cleanup. The
+[quota checks](../user/tests/forkstress.hpp) reduce the launch budget,
+fill it, require immediate refusal and admit a replacement after collection.
+A stale child ID must fail. Stress covers at least 67 simultaneous child
+slots and four combinations of parent exit, fault and orphan collection.
+Only asynchronous progress and reclamation use bounded waits.
 
 ### Variable-width IPC
 
@@ -130,7 +126,8 @@ For thread and TLS changes, set `XCORE_WORKLOAD=lifegroup` or
 how to separate first entry, local rotation, cross-CPU migration and
 parallel join costs. Keep lock instrumentation out of latency runs.
 
-Run the following on a quiet KVM host to collect three samples.
+The volume scenario checks one complete measurement. To collect a series,
+repeat `sysbench` and `bench` in the same interactive guest on a quiet host.
 
 ```sh
 xmake f -m release

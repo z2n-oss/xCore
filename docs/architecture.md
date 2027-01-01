@@ -173,7 +173,8 @@ credit. A server receives a single-use reply token. A full queue reports
 backpressure. A timeout ends the wait and leaves admitted work outstanding.
 When a receiver is already waiting, a request can go directly into its
 completion page. Otherwise the sender supplies a stable slot in the
-service inbox. The inbox admits up to 128 queued requests. A server can
+service inbox. The [launch budget](specs/runtime.md#resource-policy)
+sets the queued request limit. Its default is 128. A server can
 queue replies with `post_reply`, then submit them with the next `flush` or
 kernel wait. Only rejected replies return events to the server.
 The [service loop](../user/services/service_loop.hpp) drains a full submission

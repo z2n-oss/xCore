@@ -13,7 +13,7 @@ int main(int argc, char **argv) try {
     config.qemu.insert(config.qemu.end(), argv + 5, argv + argc);
     std::cout << "Profiling " << config.accelerator << " on " << config.cpus << " CPUs\n";
     Guest guest(config);
-    guest.boot(config.cpus);
+    guest.boot();
     guest.expect("dynamic", "DYNAMIC FINI PASS");
     guest.expect("hello trace", "Hello, trace!");
     guest.expect("vmtest", "VM PASS");

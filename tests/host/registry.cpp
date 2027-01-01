@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <latch>
 #include <random>
 #include <thread>
 #include <vector>
@@ -105,24 +106,30 @@ void concurrent() {
     auto first = directory.take();
     require(first.has_value());
     (*first)->owner = 42;
+    constexpr unsigned count = 131075;
     std::atomic<bool> done{};
-    std::atomic<unsigned> started{};
-    std::jthread readers[4];
+    constexpr unsigned workers = 4;
+    std::latch ready{workers};
+    std::jthread readers[workers];
     for (auto &reader : readers)
         reader = std::jthread([&] {
-            ++started;
-            unsigned cursor = 0;
-            while (!done.load(std::memory_order_acquire)) {
-                if (auto *cell = directory.lookup(cursor)) {
+            ready.count_down();
+            for (unsigned cursor = 0; cursor < count;) {
+                const auto finished = done.load(std::memory_order_acquire);
+                const auto *cell = directory.lookup(cursor);
+                if (cell) {
+                    // The writer can still be assigning the identity in this cell.
                     require(cell->owner == (cursor ? 0u : 42u));
                     ++cursor;
+                } else {
+                    require(!finished);
+                    std::this_thread::yield();
                 }
                 require(directory.lookup(0) == *first);
             }
         });
-    while (started != 4)
-        std::this_thread::yield();
-    for (unsigned i = 1; i < 131075; ++i)
+    ready.wait();
+    for (unsigned i = 1; i < count; ++i)
         require(directory.take().has_value());
     done.store(true, std::memory_order_release);
 }

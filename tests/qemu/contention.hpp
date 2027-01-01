@@ -12,9 +12,7 @@ inline auto channel_sample(std::string_view text, uint64_t cpus, bool cross, boo
     const auto elapsed = field(text, "elapsed_tsc=");
     const auto rate = field(text, "rpc_per_gtsc=");
     const auto completed = field(text, "completed=");
-    if (grants || fan_in)
-        require(field(text, "grants=") == (grants ? samples * width : 0),
-                "incomplete grant workload");
+    require(field(text, "grants=") == (grants ? samples * width : 0), "incomplete grant workload");
     require(field(text, "cross=") == cross &&
                 field(text, fan_in ? "clients=" : "pairs=") == clients &&
                 field(text, "batch=") == width && field(text, "samples=") == samples &&
@@ -25,6 +23,52 @@ inline auto channel_sample(std::string_view text, uint64_t cpus, bool cross, boo
     require(sample[1] && sample[1] <= sample[2] && sample[2] <= sample[3],
             "unordered channel latencies");
     return sample;
+}
+
+inline auto table_sample(std::string_view text) {
+    std::array values{field(text, "dense_add="), field(text, "dense_drop="),
+                      field(text, "sparse_add="), field(text, "sparse_drop="),
+                      field(text, "share=")};
+    uint64_t sum{};
+    for (const auto cost : values) {
+        require(cost, "missing page table timing");
+        sum += cost;
+    }
+    require(field(text, "pages=") == 512 && field(text, "snapshots=") == 32 &&
+                field(text, "elapsed_tsc=") == sum,
+            "incorrect page table workload");
+    return values;
+}
+
+inline auto stream_sample(std::string_view text) {
+    const auto echo = field(text, "echo=");
+    const auto tmpfs = field(text, "tmpfs=");
+    require(field(text, "batch=") == 16 && echo == 32768 && tmpfs == 32768 &&
+                field(text, "elapsed_tsc="),
+            "incomplete service streams");
+    return std::array{echo, tmpfs};
+}
+
+inline auto parallel_sample(std::string_view text, uint64_t cpus) {
+    const auto snapshots = field(text, "snapshots=");
+    const auto writes = field(text, "writes=");
+    const auto echoes = field(text, "echoes=");
+    require(field(text, "rounds=") == 16 && field(text, "pages=") == 256 &&
+                snapshots == cpus * 16 && writes == snapshots * 256 && echoes == snapshots &&
+                field(text, "elapsed_tsc="),
+            "incomplete snapshot workload");
+    return std::array{snapshots, writes, echoes};
+}
+
+inline void check_revocation(Guest &guest) {
+    const auto text = guest.sample("vmparallel", "VMPARALLEL");
+    require(field(text, "rounds=") == 16 && field(text, "threads=") == guest.cpus() * 4 &&
+                field(text, "revoke=") == 14,
+            "translation revocation mismatch");
+}
+
+inline void check_retirement(Guest &guest) {
+    contains(guest.sample("retire", "RETIRE"), "rounds=12 joins=12 stops=12 replies=144");
 }
 
 inline constexpr const char *alias_groups[] = {
@@ -44,7 +88,7 @@ inline auto mapping_sample(std::string_view text, uint64_t cpus, const char *con
     std::array<uint64_t, N * 3> sample{};
     unsigned pos = 0;
     for (auto name : groups) {
-        const auto key = std::string(" ") + name;
+        const auto key = std::string(name);
         for (auto suffix : {"_p50=", "_p95=", "_p99="})
             sample[pos++] = field(text, key + suffix);
         require(sample[pos - 3] && sample[pos - 3] <= sample[pos - 2] &&
@@ -84,12 +128,10 @@ inline auto target_sample(std::string_view text, uint64_t cpus) {
             "incomplete target sweep");
     std::vector<uint64_t> values;
     for (unsigned n = 1; n < cpus; ++n) {
-        const auto pos = text.find("targets" + std::to_string(n) + " ");
-        require(pos != text.npos, "missing target count");
-        const auto row = text.substr(pos, text.find('\n', pos) - pos);
+        const auto row = output_row(text, "targets" + std::to_string(n) + " ");
         std::array<uint64_t, std::size(target_fields)> counts;
         for (unsigned i = 0; i < counts.size(); ++i)
-            counts[i] = field(row, std::string(" ") + target_fields[i] + "=");
+            counts[i] = field(row, std::string(target_fields[i]) + "=");
         const auto &[batches, targets, ipis, acks, departed, lo, mid, hi, gaps, a, b, c] = counts;
         require(batches && batches <= 256 && batches <= ipis && ipis <= targets &&
                     targets <= n * batches && acks + departed == targets,
@@ -115,11 +157,8 @@ inline auto contention_sample(std::string_view text, uint64_t cpus) {
             "inconsistent contention timing");
     unsigned i = 4;
     for (std::string_view op : {"ipc", "yield16", "wake"}) {
-        const auto pos = text.find("contend op=" + std::string(op) + " ");
-        require(pos != text.npos, "no latency distribution");
-        auto row = text.substr(pos);
-        row = row.substr(0, row.find('\n'));
-        require(field(row, " n=") == cpus * (op == "wake" ? 256 : 128), "missing samples");
+        const auto row = output_row(text, "contend op=" + std::string(op) + " ");
+        require(field(row, "n=") == cpus * (op == "wake" ? 256 : 128), "missing samples");
         auto p50 = field(row, "p50=");
         auto p95 = field(row, "p95=");
         auto p99 = field(row, "p99=");
@@ -189,7 +228,9 @@ inline auto dispatch_sample(std::string_view text, uint64_t cpus, bool shootdown
                     field(text, "handoffs=") == cpus * 2048 &&
                     field(text, "yields=") >= cpus * 2048,
                 "incomplete handoff workload");
-    std::array times{field(text, "p50="), field(text, "p95="), field(text, "p99=")};
+    std::array times{field(text, shootdown ? "protect_p50=" : "p50="),
+                     field(text, shootdown ? "protect_p95=" : "p95="),
+                     field(text, shootdown ? "protect_p99=" : "p99=")};
     require(times[0] && times[0] <= times[1] && times[1] <= times[2] && field(text, "elapsed_tsc="),
             "unordered latency percentiles");
     return times;

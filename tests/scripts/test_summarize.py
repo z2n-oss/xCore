@@ -1,13 +1,24 @@
 import struct
 import unittest
 
-from scripts.summarize import DRAIN_FIELDS, align_lock_groups, drain_rows, lifegroup_runs
+from scripts.summarize import DRAIN_FIELDS, align_lock_groups, drain_rows, lifegroup_runs, measurements
 
 
 def report(*rows, signature=b"XCDRAIN"):
     record = struct.Struct(f"<{len(rows[0])}Q")
     return (struct.pack("<8sII", signature, record.size, len(rows)) +
             b"".join(record.pack(*row) for row in rows))
+
+
+class Shootdown(unittest.TestCase):
+    def test_protection_distribution(self):
+        stats = "processes=5 threads=5 free_pages=99 regions=1 handles=12 in_flight=0\n"
+        row = ("SHOOT PASS cpus=2 elapsed_tsc=900 protect_p50=20 protect_p95=30 "
+               "protect_p99=50\n")
+        trace = stats + row * 10 + stats
+        self.assertEqual(measurements(trace)[-1]["p99"], "50")
+        with self.assertRaisesRegex(ValueError, "missing protection p99"):
+            measurements(trace.replace("protect_p99", "gap_p99"))
 
 
 class LockColumns(unittest.TestCase):

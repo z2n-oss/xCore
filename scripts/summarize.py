@@ -34,6 +34,10 @@ def measurements(serial):
         if prefix:
             extra.update({f"{prefix[1]}_{k}": v for k, v in fields.items()})
         if " PASS " in line and "elapsed_tsc" in fields:
+            if line.startswith("SHOOT PASS "):
+                for key in ("p50", "p95", "p99"):
+                    require("protect_" + key in fields, f"missing protection {key}")
+                    fields[key] = fields["protect_" + key]
             if "kernel_parallel_peak" in fields:
                 fields["kernel_peak"] = fields["kernel_parallel_peak"]
             samples.append(fields | extra)

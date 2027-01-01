@@ -91,6 +91,8 @@
 
 ### Changed
 
+- System tests check progress between successive rounds and validate complete output fields. Both host measurement drivers share the workload checks. The volume smoke test collects one sample, and the IPC and syscall reports share the percentile implementation.
+
 - Ordinary kernels no longer scan other CPUs or count overlapping snapshot walks for `stats`. Pinned workers check user progress. `xmake test locks/overlap` checks snapshot concurrency with the diagnostic kernel on KVM.
 
 - Historical ready queues and fixed-size frame allocator models now live under `bench/`. VM ownership checks exercise the active sparse allocator, including single-owner and mixed batch returns.

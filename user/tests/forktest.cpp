@@ -370,8 +370,5 @@ int app_main(const abi::Startup &startup) {
     if (!callback_exit())
         return 8;
     line("PASS exit inside callback");
-    for (unsigned i = 0; i < 32; ++i)
-        if (!isolated())
-            return 5;
     return runtime_fork();
 }

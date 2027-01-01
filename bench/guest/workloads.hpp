@@ -1,0 +1,203 @@
+#pragma once
+#include "../../tests/qemu/contention.hpp"
+#include "../../tests/qemu/holdout.hpp"
+#include "../../tests/qemu/interference.hpp"
+#include "../../tests/qemu/threadlife.hpp"
+#include <algorithm>
+#include <array>
+
+namespace checks {
+struct Scenario {
+    std::string_view name;
+    const char *command, *marker;
+    const char *fields{};
+};
+
+inline constexpr const char *ranges[] = {"protect1",  "protect2",  "protect4",  "protect8",
+                                         "protect15", "protect16", "protect32", "protect64",
+                                         "snapshot1", "snapshot32"};
+
+inline void for_ranges(auto fn) {
+    for (auto range : ranges)
+        for (auto role : {"writer", "readers"})
+            for (auto percentile : {"p50", "p95", "p99"})
+                fn(std::string(range), std::string(role) + "_" + percentile);
+}
+
+inline constexpr std::array tls_groups{"empty", "get", "cq", "id"};
+
+inline const Scenario &scenario_for(const std::string &workload) {
+    static constexpr Scenario scenarios[] = {
+        {"threadlife", "sysbench threadlife", "THREADLIFE", threadlife_fields},
+        {"thread_remote", "sysbench thread_remote", "THREADLIFE", threadlife_fields},
+        {"lifegroup", "lifegroup", "LIFEGROUP", lifegroup_fields},
+        {"holdout_a", "holdout a", "HOLDOUT", holdout_fields},
+        {"holdout_b", "holdout b", "HOLDOUT", holdout_fields},
+        {"holdout_c", "holdout c", "HOLDOUT", holdout_fields},
+        {"holdout_d", "holdout d", "HOLDOUT", holdout_fields},
+        {"holdout_e", "holdout e", "HOLDOUT", holdout_fields},
+        {"holdout_f", "holdout f", "HOLDOUT", holdout_fields},
+        {"solo", "interference solo", "INTERFERENCE", interference_fields},
+        {"interference", "interference", "INTERFERENCE", interference_fields},
+        {"fanin", "channels fanin", "FANIN", "rpc_per_gtsc,p50,p95,p99"},
+        {"fanin_grants", "channels fanin grants", "FANIN", "rpc_per_gtsc,p50,p95,p99"},
+        {"grants", "channels grants", "CHANNELS", "rpc_per_gtsc,p50,p95,p99"},
+        {"handles", "parallel handles", "HANDLES"},
+        {"siblings", "parallel siblings", "SIBLINGS"},
+        {"channels", "channels", "CHANNELS", "rpc_per_gtsc,p50,p95,p99"},
+        {"cross", "channels cross", "CHANNELS", "rpc_per_gtsc,p50,p95,p99"},
+        {"sparse", "sparse", "SPARSE"},
+        {"stride", "sparse stride", "STRIDE"},
+        {"targets", "targets", "TARGETS"},
+        {"aliases", "aliases", "ALIASES"},
+        {"sweep", "vmparallel sweep", "SWEEP"},
+        {"reclaim", "parallel reclaim", "RECLAIM"},
+        {"parallel", "parallel", "PARALLEL", "snapshots,writes,echoes"},
+        {"streams", "streams", "STREAMS", "echo,tmpfs"},
+        {"tables", "vmtest tables", "TABLES", "dense_add,dense_drop,sparse_add,sparse_drop,share"},
+        {"contend", "contend", "CONTEND",
+         "busy,ipc_tsc,yield_tsc,wake_tsc,ipc_p50,ipc_p95,ipc_p99,"
+         "yield16_p50,yield16_p95,yield16_p99,wake_p50,wake_p95,wake_p99"},
+        {"relays", "relays", "RELAYS", "retries,p50,p95,p99"},
+        {"unchanged", "vmparallel unchanged", "UNCHANGED",
+         "protect_p50,protect_p95,protect_p99,protect_batches,protect_drains,"
+         "snapshot_p50,snapshot_p95,snapshot_p99,snapshot_batches,snapshot_drains,"
+         "unmap_p50,unmap_p95,unmap_p99,unmap_batches,unmap_drains"},
+        {"deadlines", "deadlines", "DEADLINES", "p50_ms,p95_ms,p99_ms"},
+        {"tls", "tls", "TLS"},
+        {"base", "sysbench base", "BASE",
+         "same_p50,same_p95,same_p99,changed_p50,changed_p95,changed_p99,same_tsc"},
+        {"transfer", "dispatch transfer", "TRANSFER", "p50,p95,p99"},
+        {"dispatch", "dispatch", "DISPATCH", "p50,p95,p99"},
+        {"shoot", "vmparallel shoot", "SHOOT", "p50,p95,p99"}};
+    const auto *scenario = std::ranges::find(scenarios, workload, &Scenario::name);
+    require(scenario != std::end(scenarios), "unknown XCORE_WORKLOAD " + workload);
+
+    return *scenario;
+}
+
+// Both release timings and lock profiles must complete the same work.
+// The caller decides whether to retain the validated sample.
+inline void check_sample(std::string_view workload, std::string_view text, unsigned long cpus,
+                         auto emit) {
+    if (workload == "threadlife" || workload == "thread_remote") {
+        return emit(threadlife_sample(text, cpus, workload == "thread_remote"));
+    }
+    if (workload == "lifegroup") {
+        return emit(lifegroup_sample(text, cpus));
+    }
+    if (workload.starts_with("holdout_")) {
+        return emit(holdout_sample(text, cpus, workload.back()));
+    }
+    if (workload == "solo" || workload == "interference") {
+        return emit(interference_sample(text, cpus, workload == "interference"));
+    }
+    if (workload == "handles" || workload == "siblings") {
+        return emit(handle_sample(text, cpus));
+    }
+    if (workload == "fanin" || workload == "fanin_grants") {
+        return emit(channel_sample(text, cpus, true, workload == "fanin_grants", true));
+    }
+    if (workload == "channels" || workload == "cross" || workload == "grants") {
+        return emit(channel_sample(text, cpus, workload != "channels", workload == "grants"));
+    }
+    if (workload == "reclaim") {
+        return emit(reclaim_sample(text, cpus));
+    }
+    if (workload == "tls") {
+        require(field(text, "samples=") == 512 && field(text, "batch=") == 64,
+                "incomplete TLS batch");
+        std::array<uint64_t, tls_groups.size() * 3> values{};
+        unsigned pos = 0;
+        for (auto group : tls_groups)
+            for (auto suffix : {"_p50=", "_p95=", "_p99="}) {
+                const auto value = field(text, std::string(group) + suffix);
+                require(value && (pos % 3 == 0 || values[pos - 1] <= value), "invalid TLS latency");
+                values[pos++] = value;
+            }
+        return emit(values);
+    }
+    if (workload == "base") {
+        std::array row{field(text, "same_p50="),    field(text, "same_p95="),
+                       field(text, "same_p99="),    field(text, "changed_p50="),
+                       field(text, "changed_p95="), field(text, "changed_p99="),
+                       field(text, "same_tsc=")};
+        require(field(text, "samples=") == 1024 && field(text, "loops=") == 4096 && row[0] &&
+                    row[0] <= row[1] && row[1] <= row[2] && row[3] && row[3] <= row[4] &&
+                    row[4] <= row[5] && row[6],
+                "invalid thread base measurements");
+        return emit(row);
+    }
+    if (workload == "relays") {
+        return emit(relay_sample(text, cpus));
+    }
+    if (workload == "unchanged") {
+        return emit(unchanged_sample(text));
+    }
+    if (workload == "deadlines") {
+        return emit(deadline_sample(text, cpus));
+    }
+    if (workload == "sparse" || workload == "stride") {
+        return emit(sparse_sample(text, cpus));
+    }
+    if (workload == "targets") {
+        return emit(target_sample(text, cpus));
+    }
+    if (workload == "aliases") {
+        return emit(alias_sample(text, cpus));
+    }
+    if (workload == "sweep") {
+        require(field(text, "samples=") == 128, "incomplete shootdown sweep");
+        unsigned i = 0;
+        std::array<uint64_t, std::size(ranges) * 6> values{};
+        for_ranges([&](const auto &range, const auto &key) {
+            const auto value = field(output_row(text, range + " "), key + "=");
+            require(value && (i % 3 == 0 || values[i - 1] <= value), "invalid shootdown latency");
+            values[i++] = value;
+        });
+        return emit(values);
+    }
+    if (workload == "contend") {
+        return emit(contention_sample(text, cpus));
+    }
+    if (workload == "transfer") {
+        return emit(transfer_sample(text, cpus));
+    }
+    if (workload == "dispatch" || workload == "shoot") {
+        return emit(dispatch_sample(text, cpus, workload == "shoot"));
+    }
+
+    if (workload == "tables")
+        return emit(table_sample(text));
+    if (workload == "streams")
+        return emit(stream_sample(text));
+    require(workload == "parallel", "missing workload check");
+    emit(parallel_sample(text, cpus));
+}
+
+inline void run_sample(Guest &guest, const Scenario &scenario, auto emit) {
+    const auto text = scenario.name == "tables" ? guest.expect(scenario.command, "TABLES PASS")
+                                                : guest.sample(scenario.command, scenario.marker);
+    const auto elapsed = field(text, "elapsed_tsc=");
+    require(elapsed, "no elapsed ticks");
+    check_sample(scenario.name, text, guest.cpus(),
+                 [&](const auto &values) { emit(elapsed, values); });
+}
+
+inline void check_sample(Guest &guest, const std::string &name) {
+    run_sample(guest, scenario_for(name), [](auto, const auto &) {});
+}
+
+inline std::string steady_resources(Guest &guest) {
+    // Fault in the shell's statistics formatter before sampling free pages.
+    guest.expect("stats", "cpus=");
+    return guest.command("stats");
+}
+
+inline void check_resources(std::string_view before, std::string_view after) {
+    for (const auto *name :
+         {"processes=", "threads=", "free_pages=", "regions=", "handles=", "in_flight="})
+        require(field(before, name) == field(after, name),
+                std::string("resource drift in ") + name);
+}
+} // namespace checks

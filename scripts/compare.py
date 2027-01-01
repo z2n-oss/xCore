@@ -6,6 +6,11 @@ from pathlib import Path
 import re
 import subprocess
 
+if __package__:
+    from . import holdout
+else:
+    import holdout
+
 
 def boot(directory, tag, cpus, pins, workload, driver, firmware, cpu):
     name = f"{tag}-{workload}-{driver}-{cpus}"
@@ -58,6 +63,14 @@ def main():
     for token in args.tags + args.timings + args.locks:
         if not re.fullmatch(r"\w+", token):
             parser.error(f"invalid tag or workload {token}")
+    # A boot outside the trace grid cannot be independently verified.
+    for work in args.timings + args.locks:
+        if work.startswith("holdout_"):
+            for count in args.cpus:
+                try:
+                    holdout.plan(count, work)
+                except ValueError as exc:
+                    parser.error(f"{work} with {count} CPUs: {exc}")
     for directory in args.variants:
         subprocess.run(["sha256sum", "--check", "--quiet", "SHA256SUMS"],
                        check=True, cwd=directory)

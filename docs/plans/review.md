@@ -98,6 +98,36 @@ baseline promotion follows from this pass.
 - Keep latency collection outside correctness decisions. Preserve archived
   formats in offline readers and verify that new samples remain comparable.
 
+## Coverage decisions
+
+The [test matrix](../verification.md) covers the host contracts, candidate
+checks, QEMU images, service and failure fixtures. The registry readers
+must visit all 131,075 cells even when the writer finishes early.
+`forktest` retains a checked isolation transaction and the actual races.
+Repeating isolation 32 more times tested neither the launch budget nor
+identity reuse. Those have dedicated cases. Two successive rounds now
+check their own progress. The migration counts also apply to the nine-CPU
+guest. Command parsing checks complete fields on the intended row.
+
+Both host drivers now use the same commands and checks. The lock driver
+keeps its separate report and warmup rules. Offline replay covered all 36
+measured commands, 284 valid reports and four malformed examples. The
+two guest percentile sorts now use the same in-place nearest-rank helper.
+The volume scenario runs one full measurement. Historical three-sample
+results remain available. The 21 Python checks cover the ledger, archive
+formats, trace replay and malformed input. The comparison tool rejects
+a profile outside the independent verifier's grid before booting QEMU.
+
+## Kernel simplification criteria
+
+Keep the selected red-black range index, its packed inline leaf and the
+published partitioned sparse page index. Remove alternative algorithms
+reachable only through old host comparisons from kernel templates.
+Retain rollback and structural checks against live implementations.
+Use the archived point of comparison for a historical rerun. Check the
+compiled executable sections before scheduling more guest work. This step
+does not change admission, queue ownership, polling or retry policies.
+
 ## Agent handoff
 
 Local evidence lives under `artifacts/benchmarks/review/20270101/diagnostics/`.

@@ -1,8 +1,5 @@
 #include "../kernel/diag/contention.hpp"
-#include "../tests/qemu/contention.hpp"
-#include "../tests/qemu/holdout.hpp"
-#include "../tests/qemu/interference.hpp"
-#include "../tests/qemu/threadlife.hpp"
+#include "guest/workloads.hpp"
 #include <cstddef>
 #include <cstring>
 #include <cstdlib>
@@ -60,142 +57,31 @@ int main(int argc, char **argv) try {
     auto machine = reserve_machine(config);
     config.qemu.insert(config.qemu.end(), argv + 5, argv + argc);
     Guest guest(config);
-    guest.boot(config.cpus);
+    guest.boot();
     const auto *selected = std::getenv("XCORE_WORKLOAD");
     const bool overlap = config.mode == "overlap";
     const std::string workload = overlap ? "parallel" : selected ? selected : "mixed";
     const bool acceptance = workload.starts_with("holdout_");
     std::string before;
-    if (acceptance) {
-        require(workload.size() == 9 && workload.back() >= 'a' && workload.back() <= 'f',
-                "unknown holdout");
-    }
     for (unsigned round = 0; round < 3; ++round) {
-        if (acceptance) {
-            const auto command = std::string("holdout ") + workload.back();
-            holdout_sample(guest.expect(command, "HOLDOUT PASS cpus=" + config.cpus),
-                           std::stoul(config.cpus), workload.back());
-            // Warm both the launcher and the statistics formatter before sampling.
-            if (!round) {
-                guest.expect("stats", "cpus=" + config.cpus);
-                before = guest.command("stats");
-            }
-            continue;
+        if (workload == "mixed") {
+            for (const auto *part : {"contend", "parallel", "streams"})
+                check_sample(guest, part);
+            check_revocation(guest);
+        } else if (workload == "retire") {
+            check_retirement(guest);
+        } else {
+            check_sample(guest, workload);
         }
-        if (workload == "threadlife" || workload == "thread_remote") {
-            threadlife_sample(
-                guest.expect("sysbench " + workload, "THREADLIFE PASS cpus=" + config.cpus),
-                std::stoul(config.cpus), workload == "thread_remote");
-            continue;
-        }
-        if (workload == "lifegroup") {
-            lifegroup_sample(guest.expect("lifegroup", "LIFEGROUP PASS cpus=" + config.cpus),
-                             std::stoul(config.cpus));
-            continue;
-        }
-        if (workload == "solo" || workload == "interference") {
-            const auto churn = workload == "interference";
-            const auto command = churn ? "interference" : "interference solo";
-            interference_sample(guest.expect(command, "INTERFERENCE PASS cpus=" + config.cpus),
-                                std::stoul(config.cpus), churn);
-            continue;
-        }
-        if (workload == "fanin" || workload == "fanin_grants") {
-            const auto grants = workload == "fanin_grants";
-            const auto command = grants ? "channels fanin grants" : "channels fanin";
-            channel_sample(guest.expect(command, "FANIN PASS cpus=" + config.cpus),
-                           std::stoul(config.cpus), true, grants, true);
-            continue;
-        }
-        if (workload == "grants") {
-            channel_sample(guest.expect("channels grants", "CHANNELS PASS cpus=" + config.cpus),
-                           std::stoul(config.cpus), true, true);
-            continue;
-        }
-        if (workload == "handles" || workload == "siblings") {
-            const auto marker =
-                workload == "handles" ? "HANDLES PASS cpus=" : "SIBLINGS PASS cpus=";
-            handle_sample(guest.expect("parallel " + workload, marker + config.cpus),
-                          std::stoul(config.cpus));
-            continue;
-        }
-        if (workload == "channels" || workload == "cross") {
-            guest.expect(workload == "channels" ? "channels" : "channels cross",
-                         "CHANNELS PASS cpus=" + config.cpus);
-            continue;
-        }
-        if (workload == "targets") {
-            guest.expect("targets", "TARGETS PASS cpus=" + config.cpus);
-            continue;
-        }
-        if (workload == "stride") {
-            guest.expect("sparse stride", "STRIDE PASS cpus=" + config.cpus);
-            continue;
-        }
-        if (workload == "sparse") {
-            guest.expect("sparse", "SPARSE PASS cpus=" + config.cpus);
-            continue;
-        }
-        if (workload == "shoot") {
-            guest.expect("vmparallel shoot", "SHOOT PASS cpus=" + config.cpus);
-            continue;
-        }
-        if (workload == "reclaim" || workload == "parallel") {
-            if (workload == "reclaim")
-                reclaim_sample(guest.expect("parallel reclaim", "RECLAIM PASS cpus=" + config.cpus),
-                               std::stoul(config.cpus));
-            else
-                guest.expect("parallel", "PARALLEL PASS cpus=" + config.cpus);
-            continue;
-        }
-        if (workload == "relays") {
-            guest.expect("relays", "RELAYS PASS cpus=" + config.cpus);
-            continue;
-        }
-        if (workload == "retire") {
-            contains(guest.expect("retire", "RETIRE PASS cpus=" + config.cpus),
-                     "rounds=12 joins=12 stops=12 replies=144");
-            continue;
-        }
-        if (workload == "transfer") {
-            transfer_sample(guest.expect("dispatch transfer", "TRANSFER PASS cpus=" + config.cpus),
-                            std::stoul(config.cpus));
-            continue;
-        }
-        if (workload == "streams" || workload == "dispatch") {
-            const auto marker =
-                workload == "streams" ? "STREAMS PASS cpus=" : "DISPATCH PASS cpus=";
-            guest.expect(workload, marker + config.cpus);
-            continue;
-        }
-        if (workload == "deadlines") {
-            guest.expect("deadlines", "DEADLINES PASS cpus=" + config.cpus);
-            continue;
-        }
-        if (workload == "aliases") {
-            guest.expect("aliases", "ALIASES PASS cpus=" + config.cpus);
-            continue;
-        }
-        if (workload == "contend") {
-            guest.expect("contend", "CONTEND PASS cpus=" + config.cpus);
-            continue;
-        }
-        require(workload == "mixed", "unknown XCORE_WORKLOAD " + workload);
-        guest.expect("contend", "CONTEND PASS cpus=" + config.cpus);
-        guest.expect("parallel", "PARALLEL PASS cpus=" + config.cpus);
-        guest.expect("streams", "STREAMS PASS cpus=" + config.cpus);
-        guest.expect("vmparallel", "VMPARALLEL PASS cpus=" + config.cpus);
+        if (acceptance && !round)
+            before = steady_resources(guest);
     }
-    if (acceptance) {
-        const auto after = guest.command("stats");
-        for (const auto *name :
-             {"processes=", "threads=", "free_pages=", "regions=", "handles=", "in_flight="})
-            require(field(before, name) == field(after, name), "holdout resource drift");
-    }
+    if (acceptance)
+        check_resources(before, guest.command("stats"));
     guest.shutdown();
     std::ifstream source(config.path(".log"), std::ios::binary);
     std::string bytes(std::istreambuf_iterator<char>{source}, {});
-    const auto cpus = std::stoul(config.cpus);
+    const auto cpus = guest.cpus();
     const auto report = read_report(bytes, cpus);
     if (overlap) {
         const auto peak = logged_hex(bytes, "xCore: snapshot peak=0x");

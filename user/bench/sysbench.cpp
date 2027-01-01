@@ -38,30 +38,18 @@ class Series {
     }
 
     bool report(const char *name, u64 elapsed) {
-        // Sort outside the measured interval and use nearest-rank percentiles.
-        for (usize gap = samples / 2; gap; gap /= 2) {
-            for (usize i = gap; i < samples; ++i) {
-                const auto value = ticks_[i];
-                auto at = i;
-                while (at >= gap && ticks_[at - gap] > value) {
-                    ticks_[at] = ticks_[at - gap];
-                    at -= gap;
-                }
-                ticks_[at] = value;
-            }
-        }
-        const auto percentile = [&](usize p) { return ticks_[(samples * p + 99) / 100 - 1]; };
+        const auto latency = benchmark::percentiles(ticks_, samples);
         Text<192> row;
         row.append("syscall op=")
             .append(name)
             .append(" cpu=0 n=")
             .decimal(samples)
             .append(" p50=")
-            .decimal(percentile(50))
+            .decimal(latency.p50)
             .append(" p95=")
-            .decimal(percentile(95))
+            .decimal(latency.p95)
             .append(" p99=")
-            .decimal(percentile(99))
+            .decimal(latency.p99)
             .append(" loop_n=")
             .decimal(iterations)
             .append(" loop_tsc=")

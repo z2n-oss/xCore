@@ -45,13 +45,32 @@ inline void contains(std::string_view text, std::string_view expected) {
     throw std::system_error(errno, std::generic_category(), what);
 }
 
+inline std::string_view output_row(std::string_view text, std::string_view prefix) {
+    while (!text.empty()) {
+        const auto row = text.substr(0, text.find('\n'));
+        if (row.starts_with(prefix))
+            return row;
+        if (row.size() == text.size())
+            break;
+        text.remove_prefix(row.size() + 1);
+    }
+    throw std::runtime_error("missing output row " + std::string(prefix));
+}
+
 inline uint64_t field(std::string_view text, std::string_view name) {
-    const auto pos = text.find(name);
-    require(pos != text.npos, "missing field " + std::string(name));
+    // Some keys include a qualifier, for example "cpu3 switches=".
+    const auto separator = [](char ch) { return ch == ' ' || ch == '\n'; };
+    auto pos = text.find(name);
+    while (pos != text.npos && pos && !separator(text[pos - 1]))
+        pos = text.find(name, pos + 1);
+    if (pos == text.npos)
+        throw std::runtime_error("missing field " + std::string(name));
     text.remove_prefix(pos + name.size());
     uint64_t number{};
-    const auto result = std::from_chars(text.data(), text.data() + text.size(), number);
-    require(result.ec == std::errc{}, "invalid number after " + std::string(name));
+    const auto *end = text.data() + text.size();
+    const auto [next, error] = std::from_chars(text.data(), end, number);
+    if (error != std::errc{} || (next != end && !separator(*next)))
+        throw std::runtime_error("invalid number after " + std::string(name));
     return number;
 }
 
@@ -228,6 +247,7 @@ class Child {
 
 class Guest {
     static constexpr std::string_view prompt = "xcore> ";
+    const unsigned long cpus_;
     Pipe input_, output_;
     std::ofstream transcript_;
     std::string pending_;
@@ -282,7 +302,7 @@ class Guest {
 
   public:
     explicit Guest(const Config &config, const std::string &suffix = "")
-        : transcript_(config.path(suffix + ".serial.txt")) {
+        : cpus_(std::stoul(config.cpus)), transcript_(config.path(suffix + ".serial.txt")) {
         require(bool(transcript_), "cannot create transcript");
         child_.start(config.qemu, input_.read_fd(), output_.write_fd());
         input_.close_end(0);
@@ -292,10 +312,12 @@ class Guest {
     Guest(const Guest &) = delete;
     Guest &operator=(const Guest &) = delete;
 
-    void boot(const std::string &cpus, std::string_view outcome = "complete  last=success") {
+    unsigned long cpus() const { return cpus_; }
+
+    void boot(std::string_view outcome = "complete  last=success") {
         const auto welcome = until(prompt, 45s);
-        contains(welcome, "xCore  |  x86_64  |  " + cpus + " CPUs");
-        child_.pin_cpus(std::stoul(cpus));
+        contains(welcome, "xCore  |  x86_64  |  " + std::to_string(cpus_) + " CPUs");
+        child_.pin_cpus(cpus_);
         // The prompt guarantees a console. Wait for the independent probe
         // before taking resource counts or running service workloads.
         const auto deadline = Clock::now() + 10s;
@@ -348,6 +370,13 @@ class Guest {
     std::string expect(const std::string &line, const std::string &part) {
         auto text = command(line);
         contains(text, part);
+        return text;
+    }
+
+    std::string sample(const std::string &line, const std::string &marker) {
+        auto text = command(line);
+        const auto summary = output_row(text, marker + " PASS ");
+        require(field(summary, "cpus=") == cpus_, "wrong CPU count in " + line);
         return text;
     }
 
