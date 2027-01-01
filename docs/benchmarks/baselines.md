@@ -96,7 +96,11 @@ Use `cloc --vcs=git` for a source inventory.
 The history command works from a clean checkout. Optional artifact
 verification reads local images first. For cold captures it streams
 `checkpoints/*/experiments.tar.zst` with Python 3.14 or newer. It hashes
-the original image and driver bytes without restoring the tree.
+the original image and driver bytes without restoring the tree. Use
+the explicit zstd reader to bound output per read on highly compressible
+image archives. When packaging captures, store every registered image
+and driver as a regular member. Use `tar --sparse --hard-dereference`
+so each path can also be recovered independently.
 To recover one experiment, choose an empty destination and extract the
 member named in the stage registry. For example, from the checkout root
 with `dest` set to that directory, run

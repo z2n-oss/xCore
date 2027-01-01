@@ -110,7 +110,9 @@ def verify_artifacts(stages):
     for archive in sorted((ROOT / base / "checkpoints").glob("*/experiments.tar.zst"), reverse=True):
         if not pending:
             break
-        with tarfile.open(archive, "r|*", bufsize=1024 * 1024, stream=True) as capture:
+        # Let ZstdFile bound decompressed reads. The generic pipe reader
+        # can copy the entire expanded suffix for every small tar member.
+        with tarfile.open(archive, "r:zst", stream=True) as capture:
             for member in capture:
                 path = Path(member.name)
                 if path in pending and member.isfile():
