@@ -575,7 +575,7 @@ void word_waiters() {
         t.process = &peers[owner];
         t.word_va = va;
         t.word_pa = pa;
-        bucket.waiters.push(t);
+        bucket.push(t);
     };
     link(0, 0, 0x3000, 0x8000);
     link(1, 1, 0x1000, 0);
@@ -586,7 +586,7 @@ void word_waiters() {
     unsigned probed = 0;
     unsigned woke = 0;
     const auto deliver = [&](Thread &t) {
-        bucket.waiters.erase(t);
+        bucket.erase(t);
         woke |= 1u << (&t - nodes);
         // Publication can immediately recycle the old links.
         t.links.next = &nodes[3];
@@ -598,8 +598,8 @@ void word_waiters() {
             return probed < 3;
         },
         deliver);
-    require(!result && result.error() == Status::busy && !woke && bucket.waiters.first == nodes &&
-                bucket.waiters.last == nodes + 5,
+    require(!result && result.error() == Status::busy && !woke && !nodes[0].links.previous &&
+                !nodes[5].links.next,
             "partial shared wake");
     result = bucket.wake(
         shared, peers[0], 2,
@@ -612,16 +612,77 @@ void word_waiters() {
     require(result && *result == 2 && woke == 5 && nodes[1].links.next == nodes + 3,
             "wrong shared prefix");
     result = bucket.wake(private_word, peers[0], 3, [](Owner) { return false; }, deliver);
-    require(result && *result == 1 && woke == 37 && bucket.waiters.first == nodes + 1,
+    require(result && *result == 1 && woke == 37 && !nodes[1].links.previous,
             "private collision escaped owner");
     result = bucket.wake(
         shared, peers[0], 1, [&](Owner targets) { return Owner{peers[2]} == targets; }, deliver);
-    require(result && *result == 1 && woke == 53 && bucket.waiters.last == nodes + 3 &&
-                nodes[3].links.previous == nodes + 1 && !nodes[3].links.next,
+    require(result && *result == 1 && woke == 53 && nodes[3].links.previous == nodes + 1 &&
+                !nodes[3].links.next,
             "skipped shared alias or corrupted neighbors");
-    bucket.waiters.erase(nodes[1]);
-    bucket.waiters.erase(nodes[3]);
-    require(!bucket.waiters.first && !bucket.waiters.last, "stale word queue");
+    bucket.erase(nodes[1]);
+    bucket.erase(nodes[3]);
+
+    // Change the head while the caller re-acquires its peer. The old
+    // thread is immediately reused on a different key in the same bucket.
+    woke = 0;
+    link(0, 0, 0x3000, shared.pa);
+    link(1, 1, 0x4000, shared.pa);
+    link(2, 2, 0x5000, shared.pa);
+    link(3, 2, 0x6000, shared.pa);
+    link(4, 0, 0x7000, shared.pa);
+    link(5, 1, 0x8000, shared.pa);
+    Owner held;
+    const auto covered = [&](Owner peer) { return peer == Owner{peers[0]} || peer == held; };
+    unsigned handoffs = 0;
+    result = bucket.wake_ordered(
+        shared, peers[0], 4, covered,
+        [&](Owner peer) {
+            BucketGuard other;
+            require(other.try_acquire(bucket.lock), "waiting for owner under word lock");
+            require(++handoffs <= 2 && peer == Owner{peers[handoffs]}, "stale word handoff");
+            if (handoffs == 1) {
+                bucket.erase(nodes[1]);
+                link(1, 1, 0x9000, 0xa000);
+            }
+            held = peer;
+            return true;
+        },
+        deliver);
+    require(result && *result == 4 && woke == 29 && handoffs == 2 && !nodes[5].links.previous,
+            "wrong ordered wake prefix");
+    bucket.erase(nodes[1]);
+    bucket.erase(nodes[5]);
+
+    // A stream of replacements must not extend the first observation.
+    held = {};
+    woke = handoffs = 0;
+    link(0, 1, 0x3000, shared.pa);
+    result = bucket.wake_ordered(
+        shared, peers[0], ~usize{}, covered,
+        [&](Owner peer) {
+            BucketGuard other(bucket.lock);
+            require(++handoffs == 1, "unbounded owner retries");
+            bucket.erase(nodes[0]);
+            link(0, 2, 0x3000, shared.pa);
+            held = peer;
+            return true;
+        },
+        deliver);
+    require(result && !*result && !woke && handoffs == 1, "woke an uncovered replacement");
+    result =
+        bucket.wake_ordered(shared, peers[0], 1, covered, [](Owner) { return false; }, deliver);
+    require(result == std::unexpected(Status::cancelled) && !woke, "stopped caller woke a peer");
+    result = bucket.wake_ordered(
+        shared, peers[0], ~usize{}, covered,
+        [&](Owner peer) {
+            BucketGuard other(bucket.lock);
+            link(1, 2, 0x4000, shared.pa);
+            held = peer;
+            return true;
+        },
+        deliver);
+    require(result && *result == 1 && woke == 1, "new arrivals enlarged the wake limit");
+    bucket.erase(nodes[1]);
 }
 
 // A blocks in IPC while waking C on this CPU. B was already queued
@@ -719,33 +780,37 @@ void bounded_admission() {
 
 void ordered_bucket() {
     using namespace kernel::sched;
-    static_assert(sizeof(WordLock) <= sizeof(kernel::TicketLock));
-    WordLock lock;
+    WordBucket bucket;
+    auto &lock = bucket.lock;
     BucketGuard first;
     require(first.try_acquire(lock), "initial word claim");
-    std::latch queued(1), resume(1);
+    std::latch queued(1), behind(1), resume(1);
     unsigned sequence{};
-    std::jthread waiter([&] {
+    auto wait = [&](std::latch &ready, unsigned turn) {
         bool announced = false;
         BucketGuard ordered;
         ordered.acquire(lock, [&] {
             if (!announced) {
                 announced = true;
-                queued.count_down();
+                ready.count_down();
                 resume.wait();
             }
         });
-        require(sequence == 1, "word owner lost update");
-        sequence = 2;
-    });
+        require(sequence == turn, "word owner lost its turn");
+        ++sequence;
+    };
+    std::jthread waiter([&] { wait(queued, 1); });
     queued.wait();
+    std::jthread follower([&] { wait(behind, 2); });
+    behind.wait();
     sequence = 1;
     first.reset();
     BucketGuard late;
     require(!late.try_acquire(lock), "late claim passed ordered word waiter");
     resume.count_down();
     waiter.join();
-    require(late.try_acquire(lock) && sequence == 2, "word claim remained closed");
+    follower.join();
+    require(late.try_acquire(lock) && sequence == 3, "word claim remained closed");
 }
 
 void publication() {

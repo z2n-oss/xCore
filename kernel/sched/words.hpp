@@ -7,44 +7,14 @@ struct Cpu;
 class Resume;
 [[nodiscard]] Resume handle_word(arch::Frame &frame, Cpu &local);
 
-// There is at most one blocking contender, holding the task ticket. An
-// admitted caller can try once. Publication of waiting_ bounds the late
-// attempts to one per CPU while the ordered owner waits.
-class WordLock final : private ClaimLock {
-    u32 waiting_{};
-
-  public:
-    constexpr WordLock() : ClaimLock(contention::Group::word) {}
-
-    using ClaimLock::unlock;
-
-    [[nodiscard]] bool try_lock() {
-        if (!__atomic_load_n(&waiting_, __ATOMIC_SEQ_CST))
-            return ClaimLock::try_lock();
-        probe_.missed();
-        return false;
-    }
-
-    template <class F> void lock(F on_wait) {
-        u64 queued = 0;
-        if (!claim()) {
-            queued = probe_.timestamp();
-            __atomic_store_n(&waiting_, 1, __ATOMIC_SEQ_CST);
-            do {
-                on_wait();
-                arch::relax();
-            } while (!claim());
-            __atomic_store_n(&waiting_, 0, __ATOMIC_RELEASE);
-        }
-        probe_.acquired(queued);
-    }
-};
-
-using BucketGuard = HeldLock<WordLock>;
+using BucketGuard = Guard;
 
 struct alignas(64) WordBucket {
-    WordLock lock;
-    Waiters waiters;
+    TicketLock lock{contention::Group::word};
+
+  private:
+    Waiters waiters_;
+    usize count_{};
 
     // While linked, a node's key, owner and links are protected by the bucket.
     // A matching process scope is also required to publish a wake.
@@ -56,41 +26,90 @@ struct alignas(64) WordBucket {
         return t;
     }
 
-    template <class Protect, class Resume>
-    Result<usize> wake(const Word &word, const Process &p, usize limit, Protect protect,
-                       Resume resume) {
-        auto *first = find(waiters.first, word, p);
-        if (!first)
-            return 0;
-        // Private keys only match the caller. For shared aliases preflight
-        // the selected prefix before committing even the first wake.
-        if (word.shared) {
-            auto *peer = first;
-            bool ready = true;
-            for (usize n = 0; peer && n < limit; ++n) {
-                ready &= protect(Owner{*peer->process});
-                if (n + 1 < limit)
-                    peer = find(peer->links.next, word, p);
-            }
-            if (!ready)
-                return std::unexpected(Status::busy);
-        }
+    template <class Visit>
+    static usize prefix(Thread *first, const Word &word, const Process &p, usize limit,
+                        Visit visit) {
         usize count = 0;
         for (auto *t = first; t;) {
             // Publication can let the destination reuse the slot immediately.
             auto *next = t->links.next;
-            resume(*t);
-            if (++count == limit)
+            if (!visit(*t) || ++count == limit)
                 break;
             t = find(next, word, p);
         }
         return count;
     }
+
+  public:
+    void push(Thread &thread) {
+        waiters_.push(thread);
+        ++count_;
+    }
+
+    void erase(Thread &thread) {
+        waiters_.erase(thread);
+        --count_;
+    }
+
+    // Participants must preflight the entire shared prefix. A failed
+    // extension leaves the original operation safe to retry.
+    template <class Protect, class Resume>
+    Result<usize> wake(const Word &word, const Process &p, usize limit, Protect protect,
+                       Resume resume) {
+        auto *first = find(waiters_.first, word, p);
+        if (!first)
+            return 0;
+        if (word.shared) {
+            bool ready = true;
+            prefix(first, word, p, limit, [&](Thread &t) {
+                ready = protect(Owner{*t.process});
+                return ready;
+            });
+            if (!ready)
+                return std::unexpected(Status::busy);
+        }
+        return prefix(first, word, p, limit, [&](Thread &t) {
+            resume(t);
+            return true;
+        });
+    }
+
+    // Hold the caller's VM throughout. Each handoff keeps only a stable
+    // gate and restarts from the current head after covering both owners.
+    template <class Covers, class Acquire, class Resume>
+    Result<usize> wake_ordered(const Word &word, const Process &p, usize requested, Covers covers,
+                               Acquire acquire, Resume resume) {
+        BucketGuard claim(lock);
+        const auto limit = min(requested, count_);
+        usize handoffs = count_, done = 0;
+        while (done < limit) {
+            Owner next;
+            done += prefix(find(waiters_.first, word, p), word, p, limit - done, [&](Thread &t) {
+                const Owner peer{*t.process};
+                if (!covers(peer)) {
+                    next = peer;
+                    return false;
+                }
+                resume(t);
+                return true;
+            });
+            // Each handoff either covers the selected waiter or finds that
+            // it left the FIFO. New arrivals cannot extend either budget.
+            if (!next.gate || !handoffs)
+                break;
+            --handoffs;
+            claim.reset();
+            if (!acquire(next))
+                return std::unexpected(Status::cancelled);
+            claim.acquire(lock);
+        }
+        return done;
+    }
 };
 
 WordBucket &word_bucket(unsigned index);
 
-// The caller holds ordered control for the selected wait's owner.
+// The caller holds exclusive control of the selected wait's owner.
 // Neighboring nodes can belong to other processes even for private keys.
 [[nodiscard]] BucketGuard lock_wait(WaitState::Snapshot wait);
 } // namespace kernel::sched

@@ -379,6 +379,13 @@ the ordinary final drain on every idle path.
 
 ## Verification for coding agents
 
+- Word queues support multiple blocking callers. Shared wakes keep at
+  most a caller and one other gate on the control path, release the
+  bucket before switching claims and check the current head again.
+  A count under the bucket bounds both deliveries and handoffs despite
+  new arrivals. Host alias, changed-head and queued-writer tests, KVM
+  SMP, requests, population and a contention profile passed.
+
 - [Directory ownership](../benchmarks/coordination/ownership/README.md)
   uses a word per group. The directory lock protects growth and changes
   to the extension list. Concurrent writers and readers, reuse, growth

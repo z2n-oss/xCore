@@ -95,6 +95,8 @@
 
 ### Changed
 
+- Shared address wakes recheck the queue after switching owners. A busy bucket can accept multiple queued callers without a system-wide writer.
+
 - Concurrent task allocators can reserve and return independent slots without queueing behind directory growth. A [host comparison](docs/benchmarks/coordination/ownership/README.md) records throughput and fairness.
 
 - Device and port lifetimes use per-object references. Interrupt delivery checks the current lease before publishing an event.

@@ -7,8 +7,7 @@ namespace kernel::sched {
 namespace {
 constinit WordBucket buckets[Word::buckets];
 
-// Comparison, registration and delivery all require the bucket. Ordered
-// callers keep the process covered until the departing frame is saved.
+// Comparison and registration share one bucket critical section.
 struct Operation {
     abi::Call kind;
     u64 address, argument, timeout;
@@ -17,11 +16,8 @@ struct Operation {
 
     bool valid() const { return address % sizeof(u32) == 0 && (waiting() || argument); }
 
-    template <class Capture, class Protect, class Wake>
-    Result<usize> apply(const Word &word, unsigned key, Thread &caller, Capture capture,
-                        Protect protect, Wake wake) const {
-        if (!waiting())
-            return buckets[key].wake(word, *caller.process, argument, protect, wake);
+    template <class Capture>
+    Result<usize> wait(const Word &word, unsigned key, Thread &caller, Capture capture) const {
         if (!word.matches(u32(argument)))
             return std::unexpected(Status::conflict);
         if (!timeout)
@@ -73,10 +69,13 @@ Result<Resume> try_word(const Operation &op, arch::Frame &frame, Cpu &local, Gua
         BucketGuard claim;
         if (!claim.try_acquire(buckets[key].lock))
             return std::unexpected(Status::busy);
-        const auto rc = op.apply(
-            word, key, caller, [&] { save_wait(caller, frame); },
-            [&](Owner peers) { return participant.extend(peers); },
-            [&](Thread &peer) { resume_peer(peer, local, Assignment::additional); });
+        const auto rc =
+            op.waiting()
+                ? op.wait(word, key, caller, [&] { save_wait(caller, frame); })
+                : buckets[key].wake(
+                      word, process, op.argument,
+                      [&](Owner peer) { return participant.extend(peer); },
+                      [&](Thread &peer) { resume_peer(peer, local, Assignment::additional); });
         if (!rc && rc.error() == Status::busy)
             return std::unexpected(participant.full() ? Status::unsupported : Status::busy);
         (resolved ? local.word_resolved : local.word_cached).add();
@@ -125,25 +124,27 @@ Resume handle_word(arch::Frame &frame, Cpu &local) {
         return *done;
 
     local.word_ordered.add();
-    locks.tasks.acquire(scheduler_lock, Owner{process});
+    const Owner self{process};
+    locks.tasks.acquire(scheduler_lock, self);
     if (process.life != Life::running) {
         frame.rax = result(Status::cancelled);
         return finish_call(local, frame, process, locks);
     }
     const auto key = word->bucket(process);
-    for (;;) {
-        Result<usize> rc;
-        locks.tasks.gather([&](auto include) {
-            BucketGuard claim(buckets[key].lock);
-            rc =
-                op.apply(*word, key, caller, [] {}, include, [](Thread &peer) { peer.unblock(0); });
-        });
-        if (rc || rc.error() != Status::busy) {
-            frame.rax = encode(rc);
-            break;
-        }
-        // The complete prefix was marked in a single walk. Recheck
-        // after the drain because the bucket could change meanwhile.
+    auto &bucket = buckets[key];
+    if (op.waiting()) {
+        BucketGuard claim(bucket.lock);
+        frame.rax = encode(op.wait(*word, key, caller, [] {}));
+    } else {
+        const auto acquire_pair = [&](Owner peer) {
+            locks.tasks.reset();
+            locks.tasks.acquire(scheduler_lock, self);
+            locks.tasks.cover(peer);
+            return process.life == Life::running;
+        };
+        frame.rax = encode(bucket.wake_ordered(
+            *word, process, op.argument, [&](Owner peer) { return locks.tasks.contains(peer); },
+            acquire_pair, [](Thread &peer) { peer.unblock(0); }));
     }
     return finish_call(local, frame, process, locks);
 }
