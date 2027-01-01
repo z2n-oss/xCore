@@ -4,6 +4,16 @@
 #include <vector>
 
 namespace checks {
+inline void check_population(Guest &guest) {
+    const auto before = guest.command("stats");
+    guest.expect("population",
+                 "POPULATION PASS children=137 clients=274 local=24 waves=3 transfers=822");
+    const auto idle = guest.command("stats");
+    for (auto metric : {"processes=", "threads=", "regions=", "handles=", "in_flight="})
+        require(field(idle, metric) == field(before, metric),
+                std::string("population leaked ") + metric);
+}
+
 inline auto channel_sample(std::string_view text, uint64_t cpus, bool cross, bool grants = false,
                            bool fan_in = false) {
     const auto clients = fan_in ? cpus - 1 : cpus;

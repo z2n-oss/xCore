@@ -67,6 +67,8 @@ int main(int argc, char **argv) try {
 
     const auto cpus = guest.cpus();
     const auto &scenario = scenario_for(workload);
+    if (std::getenv("XCORE_AFTER_GROWTH"))
+        check_population(guest);
     check_sample(guest, workload);
     const auto before = steady_resources(guest);
     std::array<uint64_t, 9> samples{};

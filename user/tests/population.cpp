@@ -7,7 +7,7 @@ namespace {
 using namespace services;
 
 // A test population, independent of the kernel's slot layout and quotas.
-constexpr u32 families = 40, siblings = 2, local = 24, waves = 3;
+constexpr u32 families = 137, siblings = 2, local = 24, waves = 3;
 constexpr u32 clients = families * siblings;
 constexpr u64 timeout_ms = 5000;
 

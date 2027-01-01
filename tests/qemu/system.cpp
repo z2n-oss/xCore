@@ -398,13 +398,7 @@ void run(const Config &config) {
         require(field(guest.command("stats"), "cpu" + std::to_string(count - 1) + " switches="),
                 "last CPU was never scheduled");
     } else if (config.mode == "population") {
-        const auto before = guest.command("stats");
-        const auto output = guest.expect("population", "POPULATION PASS");
-        contains(output, "children=40 clients=80 local=24 waves=3 transfers=240");
-        const auto idle = guest.command("stats");
-        for (auto metric : {"processes=", "threads=", "regions=", "handles=", "in_flight="})
-            require(field(idle, metric) == field(before, metric),
-                    std::string("population leaked ") + metric);
+        check_population(guest);
     } else if (config.mode == "requests") {
         contains(guest.expect("selftest", "SELFTEST PASS"), "PASS cancellation");
         guest.expect("channels cancel", "CHANNELS CANCEL PASS replied=1 cancelled=15");

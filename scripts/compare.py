@@ -12,7 +12,7 @@ else:
     import holdout
 
 
-def boot(directory, tag, cpus, pins, workload, driver, firmware, cpu):
+def boot(directory, tag, cpus, pins, workload, driver, firmware, cpu, after_growth=False):
     name = f"{tag}-{workload}-{driver}-{cpus}"
     log = directory / "checks" / (name + "-kvm.log")
     image = directory / ("xcore.img" if driver == "scaling" else "locks.img")
@@ -28,10 +28,17 @@ def boot(directory, tag, cpus, pins, workload, driver, firmware, cpu):
     ]
     environment = dict(os.environ, XCORE_VCPU_MAP=",".join(map(str, pins[:cpus])),
                        XCORE_WORKLOAD=workload)
+    environment.pop("XCORE_AFTER_GROWTH", None)
+    if after_growth:
+        environment["XCORE_AFTER_GROWTH"] = "1"
     print(directory.name, name, flush=True)
     with ((directory / (name + ".csv")).open("x") as output,
           (directory / (name + ".stderr")).open("x") as errors):
         subprocess.run(command, env=environment, stdout=output, stderr=errors, check=True)
+    if after_growth:
+        serial = log.with_suffix(".serial.txt").read_text(errors="replace")
+        if "POPULATION PASS " not in serial:
+            raise ValueError(f"{directory} did not run the requested growth step")
 
 
 def main():
@@ -42,6 +49,8 @@ def main():
     parser.add_argument("--tags", nargs="+", default=["a", "b"], help="one tag per boot series")
     parser.add_argument("--mask-fsgsbase", nargs="+", type=Path, default=[], metavar="DIR",
                         help="hide FSGSBASE on the selected archived variants")
+    parser.add_argument("--after-growth", nargs="+", type=Path, default=[], metavar="DIR",
+                        help="run the population check before timing these captures")
     parser.add_argument("--timings", nargs="+", default=[])
     parser.add_argument("--locks", nargs="+", default=[], help="profile once in the first series")
     args = parser.parse_args()
@@ -55,6 +64,8 @@ def main():
         parser.error("assign each vCPU to a different available host CPU")
     if set(args.mask_fsgsbase) - set(args.variants):
         parser.error("--mask-fsgsbase expects a subset of the input directories")
+    if set(args.after_growth) - set(args.variants) or (args.after_growth and not args.timings):
+        parser.error("--after-growth expects timing variants from the input directories")
     if not args.timings and not args.locks:
         parser.error("specify --timings or --locks")
     for values in (args.tags, args.timings, args.locks, args.variants, args.cpus):
@@ -85,7 +96,8 @@ def main():
             for directory in variants:
                 cpu = "host,-fsgsbase" if directory in args.mask_fsgsbase else "host"
                 for work in args.timings:
-                    boot(directory, tag, cpus, args.pin, work, "scaling", firmware, cpu)
+                    boot(directory, tag, cpus, args.pin, work, "scaling", firmware, cpu,
+                         directory in args.after_growth)
                 if i == 0:
                     for work in args.locks:
                         boot(directory, tag, cpus, args.pin, work, "locks", firmware, cpu)

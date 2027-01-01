@@ -4,6 +4,8 @@
 
 ### Added
 
+- The population check holds 137 child processes and 274 client threads. The KVM [comparison driver](scripts/compare.py) can repeat the same measurements after growing both task directories.
+
 - A [kernel review](docs/kernel-review.md) documents CPU ownership, global writer contention and remaining IPC trade-offs.
 
 - `supervisor-bench` measures child tracking and service scheduling at several populations. The [results](docs/benchmarks/coordination/capacity/services.md) include early height termination, dependency fan-out and list costs.

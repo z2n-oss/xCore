@@ -152,9 +152,9 @@ a causal conclusion or accepting the residual costs.
 ## Full task population
 
 Run `xmake test system/population` with `XCORE_ACCEL=kvm`. A parent
-holds 40 children, 80 client threads and 24 additional workers live at
+holds 137 children, 274 client threads and 24 additional workers live at
 once. Each child has two simultaneous clients. Across three waves this
-checks 240 transfers, deadlines, stale process and thread identities,
+checks 822 transfers, deadlines, stale process and thread identities,
 and accounting after reuse. `system/smp` also runs 138 threads in one
 process and keeps 67 direct children live while replacing one. The
 first wave warms pages, including the permanent generation directory.

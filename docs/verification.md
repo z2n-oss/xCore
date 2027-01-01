@@ -51,7 +51,7 @@ and public header in isolation with its freestanding Clang search paths.
 | `index-bench/indexes`, `scheduler-bench/scheduler` | Compare range, ready and timer indexes with reference models |
 | `pages-bench/pages`, `frames-bench/frames` | Validate page storage and frame allocator candidates |
 | `locks/overlap` | Four CPUs, concurrent page-table walks during snapshots, measured after revocation in a dedicated diagnostic boot |
-| `system/population` | Three waves of 40 children and 80 clients, handle transfer, churn and return to idle |
+| `system/population` | Three waves of 137 children and 274 clients, handle transfer, churn and return to idle |
 | `system/requests` | Four CPUs, ring pressure, local and admitted cancellation, grant ownership, foreground ETX, surviving background process and resource return |
 | `system/services` | Cold boot with tmpfs and echo inactive, failed probe, recovery from the same shell, storage retention, jobs, deadlines and repeated failures |
 | `system/volume` | Two CPUs, separate files, shell and tmpfs operations, recovery, preemption, SMP stress, measurement and a second clean boot |

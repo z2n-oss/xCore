@@ -93,6 +93,27 @@ choosing an index or admission mechanism. Record incompatible ABIs
 and compare the same workload source, machine and drivers. Preserve
 older images and raw inputs. Reuse identical test artifacts.
 
+### Final capacity checks
+
+1. Use the four frozen directory implementations with the same release
+   archive and drivers. Compare direct-tier reuse, a smaller gate and
+   their combination with the original. Run the host storage harness on
+   compact and dispersed live sets. Separate directory cost, payload
+   pages and the work of finding a free slot.
+2. Raise the integrated population test to 137 children and 274 client
+   threads. The peak must grow both directories even with the smaller
+   gate. Validate stale identities and three rounds of reclamation.
+   Use the same KVM image in paired fresh boots with and without the
+   growth step. Warm the target workload in both. Compare small IPC
+   batches, grants, thread lifetimes, local dispatch and service work.
+   Check steady resources separately on each side. Permanent identity
+   pages are expected to remain after a peak.
+3. Freeze the selection before independent traffic and check per-lane
+   progress alongside pooled timing. Reject special cases for the
+   benchmark. Separate hardware masks from error status and test both
+   sides of the 64-CPU boundary. Complete the capacity and deletion
+   audit before changing admission for C3.
+
 ## Verification
 
 **P0.1 task identity** The first generation already sets the high word. The initial KVM run caught a 32-bit payload builder in the channels check. Corrected it and reran all three affected cases. The service, foreground, IPC and local host contracts and KVM services, requests, SMP and volume checks passed. The child index test includes 4,096 PIDs sharing low bits and randomized removal and reinsertion against an ordered reference.
