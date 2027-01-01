@@ -146,4 +146,6 @@ other candidates, raw profiles, logs and transcripts under
 `artifacts/benchmarks/capability/` outside the build directory. Verified
 measurement rows are in Git. The stabilization evidence is under
 `artifacts/benchmarks/stabilization/`. Keep the files named by `k6.sha256`
-and `u9.sha256` unchanged. Continue with the [coordination work](concurrency.md#agent-handoff).
+and `u9.sha256` unchanged. See the [test and architecture review](review.md) and the
+[capacity checkpoint](capacity.md#agent-handoff) before continuing the
+[coordination work](concurrency.md#agent-handoff).

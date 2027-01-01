@@ -37,6 +37,8 @@ a change needs a new document.
 Read [AGENTS.md](../AGENTS.md) and the [implementation log](plans/xcore.md#agent-handoff)
 before editing. Keep this map current when directories or workflows change.
 Keep execution logs and agent handoffs separate from reader guides.
+The [test and architecture review](plans/review.md) tracks coverage,
+retained experiments and remaining risks.
 
 ### Working on a change
 
