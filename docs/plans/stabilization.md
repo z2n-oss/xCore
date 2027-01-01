@@ -178,21 +178,27 @@ The concurrency phase measures alternatives to the allocator guard.
 
 ### Follow-through after stabilization
 
-Continue immediately with the [coordination experiments](concurrency.md).
+The [coordination work](concurrency.md) follows the module split.
+The [C3 study](../benchmarks/coordination/ownership/README.md) tracks
+the replacement of the global scheduling writer and its dependencies.
 
-The first priority is replacing the system-wide scheduling coordination
-in [TaskLock](../../kernel/task/lock.hpp). The current exclusive admission
-protocol drains every participating CPU even for disjoint process sets.
-Keep that protocol during the module split so layout and coordination costs
-can be measured separately. Include exit and reclamation in the K6 profiles.
+### Deferred C++26 library and diagnostics review
 
-Before changing coordination, list the publication, stop and reclamation
-invariants that currently rely on a global drain. Compare per-owner control
-messages, per-object admission and deferred reclamation against the same
-boot archive. Verify progress when a target is idle, migrating, waiting
-for a TLB acknowledgement or retiring a task. Stress concurrent stop,
-grant withdrawal, stale generations and partial failures. Require resource
-return, no lost wake and evidence from independent and shared workloads.
+Keep this work separate from the scheduling comparison.
+
+- [ ] Probe the installed headers and linked symbols under the actual
+  kernel and user flags. Audit local algorithms, views, bit operations,
+  numeric conversions and lifetime utilities for available freestanding
+  equivalents. Compare semantics and generated code before deleting helpers.
+- [ ] Review [kernel diagnostics](../../kernel/log.hpp) and
+  [user text output](../../include/xc/text.hpp). Evaluate compile-time
+  format and type checking in the style of `fmt` and `std::format`.
+  Separate formatting into bounded buffers from delivery. Preserve a
+  minimal allocation-free panic path independent of services and locks.
+- [ ] Test rejected formats, limits, truncation, early boot, panic and
+  serial service recovery. Check stack use, image size, output cost and
+  undefined symbols. Keep kernel floating-point registers reserved for
+  user state and avoid implicit hosted runtime dependencies.
 
 ## Ownership and concurrent transitions
 
