@@ -185,6 +185,47 @@ over the selected TCB in C7 and C8.
 
 ### C3 order of experiments
 
+#### Implementation sequence on the growing directories
+
+The release control is `3815470`. Retain the [capacity measurements](../benchmarks/coordination/capacity/README.md#separating-slot-order-from-image-layout)
+and the separate validation workload. The removal criterion is progress
+on disjoint processes while an owner is delayed. A common lock for all
+control operations, a full CPU scan, or a global epoch on the ordinary
+path would still violate it.
+
+1. **Observations.** Each non-preemptible CPU publishes its own counts.
+   Read removals before additions across CPUs. A busy sample can include
+   newly created objects, with exact balances once operations finish.
+   Shutdown can read the immutable prefix of the trace and the CPU-local
+   counters. No sampling operation needs to close a process.
+2. **Leaf ownership.** Make directory reservation independent from binding
+   and publication. Serialize only the necessary extension work. Give
+   device leases and port references independent lifetimes. Keep the
+   mutable control list at the receiving CPU. A change post pins an
+   assignment until the destination has withdrawn the post. Pop the post
+   before entering process control. Validate cancellation and repost.
+3. **Control transactions.** Resolve stable gates without borrowing a
+   payload. Acquire only the caller and the affected gates, then reread
+   publication and identity before any effect. A conflict releases the
+   partial set before waiting. Keep batches bounded by the submission
+   ring. Split unbounded teardown into withdrawals with revalidation.
+   Compare reader admission with direct process ownership. Interrupts
+   stay masked. Waits continue to service address-space revocation.
+4. **Lifetime.** A private draft owns rollback. Retire the public binding
+   before recycling a payload. A live assignment, queue link, supervisor
+   event and parent observation each need an explicit release point.
+   The last departure owns VM cleanup. Do not take a VM lock under a
+   process claim. Do not wait for an owner under a word bucket, timer
+   heap, device or control list lock. Service a cross-owner wake after
+   dropping the leaf lock and checking the selected entry again.
+5. **Cutover and deletion.** Remove the global ticket, closure list and
+   all-owner path together with tests whose only contract was their
+   presence. Retain independent progress, opposing claims, stale
+   generation, fault recovery, migration and exact resource checks.
+   Run sanitizers, lint, KVM system tests, paired performance and lock
+   profiles against the control, then independent validation. Explain
+   remaining limits and remove superseded protocols.
+
 1. Distinguish the cost of reserving an unpublished slot from the cost
    of publishing a runnable thread. Compare a registry-only first ticket,
    staging the mappings before taking a single publication ticket, and
@@ -337,6 +378,13 @@ the ordinary final drain on every idle path.
   run relevant lint, sanitizer and KVM checks and record residual trade-offs.
 
 ## Verification for coding agents
+
+- C3 observations. The aggregate statistics call and shutdown no longer
+  close all processes. Live balances count additions and removals at
+  the issuing CPU. A host stress check samples between 50,000 additions
+  and matching remote debits. Local and IPC contracts, KVM SMP, requests,
+  services, population and a four-CPU lifetime lock profile passed.
+  P0.6 artifact verification covered 343 ledger entries.
 
 | Check | Result |
 | --- | --- |

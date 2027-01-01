@@ -653,6 +653,28 @@ void replacement() {
     require(!Cpu::load_hint(0), "stale replacement credit");
 }
 
+void sample_balances() {
+    struct Row {
+        kernel::LocalBalance live;
+    } rows[2];
+
+    auto sample = [&] { return kernel::LocalBalance::sample(rows, &Row::live); };
+    std::atomic<bool> done{};
+    constexpr unsigned rounds = 50000;
+    std::thread publisher([&] {
+        for (unsigned i = 0; i < rounds; ++i) {
+            rows[0].live.credit();
+            rows[1].live.debit();
+        }
+        done.store(true);
+    });
+    do {
+        require(sample() <= rounds, "remote debit underflowed a live sample");
+    } while (!done.load());
+    publisher.join();
+    require(!sample(), "remote completion lost a credit");
+}
+
 void cpu_samples() {
     using namespace kernel;
     using sched::Cpu;
@@ -861,6 +883,7 @@ int main() {
     bounded_admission();
     ordered_bucket();
     replacement();
+    sample_balances();
     cpu_samples();
     publication();
     reuse();

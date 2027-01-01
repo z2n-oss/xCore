@@ -16,8 +16,11 @@ void configure_scheduler(abi::Clock &clock) {
 void Cpu::sample(abi::Statistics &out) {
     out.cpus = arch::cpu_count();
     out.uptime_ms = now();
+    out.processes = LocalBalance::sample(owners_, &Cpu::processes);
+    out.threads = LocalBalance::sample(owners_, &Cpu::threads);
     for (unsigned i = 0; i < out.cpus; ++i) {
         auto &cpu = owners_[i];
+        out.forks += cpu.forks.read();
         out.context_switches += cpu.switches.read();
         out.preemptions += cpu.preemptions.read();
         out.ipc_local += cpu.local_wakes.read();

@@ -136,8 +136,11 @@ clock is monotonic across migrations and fork. Its resolution is 5 ms.
 Read the fixed online processor count through `cpu_count()` on the same
 page. `cpu_statistics(i)` returns that CPU's switch and timer counters
 through registers. These independent observations can advance between
-calls. The aggregate `statistics()` takes a system snapshot and has a
-fixed result size regardless of the number of processors.
+calls. The aggregate `statistics()` samples the CPUs independently into
+a fixed-size record. A busy sample can include objects created during
+the scan or retired after their CPU was read. Process, thread, handle
+and request balances are exact once the relevant operations are idle.
+Reading the counters does not stop other processes.
 
 The read-only completion page also holds a separate cache line with the
 thread ID, current CPU and low affinity word. The kernel publishes changes on

@@ -18,7 +18,8 @@ struct alignas(64) Cpu {
     Thread *current{};
     // Private to this CPU. Peers use the address space's residency set.
     vm::Residency *active{};
-    LocalCount switches{}, ticks{}, preemptions{};
+    LocalCount switches{}, ticks{}, preemptions{}, forks{};
+    LocalBalance processes, threads;
     LocalCount local_wakes{}, remote_wakes{}, polls{}, hits{}, root_reuses{};
     LocalCount word_cached{}, word_resolved{}, word_ordered{}, word_early{};
 

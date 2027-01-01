@@ -1,4 +1,5 @@
 #include "handles.hpp"
+#include "diag/counter.hpp"
 #include "arch/per_cpu.hpp"
 #include "transfer.hpp"
 #include "device/device.hpp"
@@ -16,10 +17,8 @@ using Ports = vm::MetadataPool<Port>;
 constinit Ports::LocalPool ports;
 
 // The CPU that releases a handle can differ from the installing CPU.
-// Unsigned deltas wrap individually. Their sum is exact under exclusive
-// scheduling ownership, when no local mutation is in progress.
 struct alignas(64) HandleDelta {
-    u64 live;
+    LocalBalance live;
 };
 
 constinit arch::PerCpu<HandleDelta> deltas;
@@ -45,7 +44,7 @@ Result<Handle> install(Process &process, Capability next) {
     auto handle = table.install(table.next, next);
     if (!handle)
         return std::unexpected(handle.error());
-    ++deltas[arch::cpu()].live;
+    deltas[arch::cpu()].live.credit();
     table.next = (table.next + 1) % HandleTable::count;
     if (next.kind == Object::port)
         ++next.port->refs;
@@ -60,7 +59,7 @@ Result<Handle> install(Process &process, Capability next) {
 
 void remove_locked(Process &owner, unsigned index) {
     owner.handles.vacate(index);
-    --deltas[arch::cpu()].live;
+    deltas[arch::cpu()].live.debit();
 }
 } // namespace
 
@@ -69,10 +68,7 @@ void initialize_handles(unsigned cpus) {
 }
 
 u64 count_handles() {
-    u64 total = 0;
-    for (const auto &delta : deltas)
-        total += delta.live;
-    return total;
+    return LocalBalance::sample(deltas, &HandleDelta::live);
 }
 
 Status Process::inherit_handles(const Process &parent) {
@@ -96,7 +92,7 @@ Status Process::inherit_handles(const Process &parent) {
                 cap.rights = Rights::send;
             ++cap.port->refs;
         }
-        ++live;
+        live.credit();
     });
     return Status::ok;
 }
@@ -221,7 +217,7 @@ Result<u32> GrantBatch::transfer(Process &sender, Process &server, const Submiss
     // No remaining operation can reject a submission. The caller has
     // already checked the receiver, mailbox, sequence and reply credits.
     unsigned next = 0;
-    deltas[cpu].live += planned;
+    deltas[cpu].live.credit(planned);
     for (unsigned r = 0; r < used; ++r) {
         const auto [region, first, end] = runs[r];
         region->retain(end - first);
@@ -361,7 +357,7 @@ Result<Handle> Process::memory(usize pages) {
         if (life != Life::running)
             return std::unexpected(Status::cancelled);
         if (auto handle = handles.issue(b, next)) {
-            ++deltas[arch::cpu()].live;
+            deltas[arch::cpu()].live.credit();
             (void)object.release();
             return handle;
         }
@@ -374,7 +370,7 @@ Result<Handle> Process::memory(usize pages) {
     auto handle = handles.install(first, next);
     if (!handle)
         return std::unexpected(handle.error());
-    ++deltas[arch::cpu()].live;
+    deltas[arch::cpu()].live.credit();
     (void)object.release();
     return handle;
 }

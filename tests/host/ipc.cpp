@@ -80,7 +80,6 @@ ThreadCell *thread_cell(u32 i) {
     return i < fixture_threads ? &cells[i] : nullptr;
 }
 
-Statistics stats{};
 constinit TaskLock scheduler_lock;
 
 void task_wait() {

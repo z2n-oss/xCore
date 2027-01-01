@@ -2,7 +2,7 @@
 #include "thread.hpp"
 #include "storage.hpp"
 #include "syscall.hpp"
-#include "diag/stats.hpp"
+#include "sched/cpu.hpp"
 #include "ipc/port.hpp"
 #include "ipc/route.hpp"
 #include "sched/scheduler.hpp"
@@ -15,7 +15,6 @@
 namespace kernel {
 using namespace xc::abi;
 Process *supervisor;
-Statistics stats;
 
 namespace {
 constinit vm::MetadataPool<WordWaits>::LocalPool word_indexes;
@@ -124,7 +123,7 @@ void start_thread(Thread *thread) {
     thread_cell(TaskId{thread->id}.index())->owner.set(p.gate);
     ++p.thread_count;
     ++p.live_threads;
-    ++stats.threads;
+    sched::Cpu::local().threads.credit();
     make_ready(*thread);
 }
 
@@ -204,7 +203,7 @@ Result<u64> prepare(Process &p, Process *parent, const Launch &spec, TaskGuard &
     p.life = Life::running;
     if (p.supervisor)
         supervisor = &p;
-    ++stats.processes;
+    sched::Cpu::local().processes.credit();
     // Publishing a runnable slot lets a remote CPU execute immediately.
     // Finish the process and bind the listener before posting its first slot.
     const auto id = p.id;
@@ -426,8 +425,8 @@ Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
     parent.children.push(child);
     ++parent.child_count;
     lifecycle.push(child.birth);
-    ++stats.processes;
-    ++stats.forks;
+    sched::Cpu::local().processes.credit();
+    sched::Cpu::local().forks.add();
     const auto id = child.id;
     start_thread(t.release());
     process.commit();
@@ -464,7 +463,7 @@ void Thread::retire() {
     thread_cell(TaskId{id}.index())->owner.set(nullptr);
     process->members.erase(*this);
     --process->thread_count;
-    --stats.threads;
+    sched::Cpu::local().threads.debit();
     thread_storage.release(*this);
 }
 
@@ -585,7 +584,7 @@ void Process::reclaim(TaskGuard &state) {
         panic("incomplete thread retirement");
     life = Life::zombie;
     lifecycle.push(exit);
-    --stats.processes;
+    sched::Cpu::local().processes.debit();
     if (auto *joiner = waiter) {
         state.cover(Owner{*joiner->process});
         joiner->unblock(collect(*joiner->process, *this));

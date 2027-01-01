@@ -130,9 +130,13 @@ A stop, device lease change or persistent conflict takes the same
 global writer ticket, even for unrelated processes. The writer closes
 gates for the affected processes, scans every CPU and waits only for
 participating operations on those processes. Other clients can continue
-exchanging messages. Collecting IPC and handle totals and final shutdown
-close all gates. See the [kernel review](kernel-review.md) for the scope
-and cost of these operations.
+exchanging messages. See the [kernel review](kernel-review.md) for the
+original scope and cost of these operations.
+
+Statistics sample CPU-owned counters. The sampler reads all removals
+before additions so a cross-CPU completion cannot appear without its
+corresponding acceptance. Each field can advance independently during
+collection. Shutdown reads published records without stopping admission.
 
 Each address space has its own VM lock. Faults and snapshots in different
 processes can overlap. Submitting requests from an existing thread's

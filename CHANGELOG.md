@@ -95,6 +95,8 @@
 
 ### Changed
 
+- System statistics sample CPU-local counts without stopping unrelated processes. [Reading execution state](docs/specs/runtime.md#reading-execution-state) describes the guarantees for concurrent samples.
+
 - Task allocation reuses free slots in the first directory segment before visiting extended storage. The [growth checks](docs/benchmarks/coordination/capacity/README.md#keeping-small-jobs-local-after-a-peak) include fixed-layout controls and independent wake traffic.
 
 - Kernel range and page indexes no longer include superseded AVL, stepped-search or split-leaf experiments. The packed range index and concurrent sparse page implementation retain their existing behavior.

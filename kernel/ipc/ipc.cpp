@@ -5,6 +5,7 @@
 #include "cap/transfer.hpp"
 #include "device/device.hpp"
 #include "diag/stats.hpp"
+#include "diag/counter.hpp"
 #include "task/process.hpp"
 #include "task/thread.hpp"
 #include <xc/memory.hpp>
@@ -85,10 +86,8 @@ Result<Destination> destination(Process &client, Handle port, RouteClaims *claim
 // Kernel entry is non-preemptible. Each CPU owns one scratch area for the
 // duration of enter(), avoiding per-thread storage and stack clearing.
 struct alignas(64) Batch {
-    // Read only under exclusive scheduler ownership. An acceptance and
-    // its completion may occur on different CPUs.
-    u64 submitted, replied, accepted, completed;
-    u64 routed, ordered, queued, granted;
+    LocalCount submitted, replied, routed, ordered, queued, granted;
+    LocalBalance requests;
     Submission items[depth];
 
     // Only requests to one port and replies to distinct slots of
@@ -238,7 +237,7 @@ void finish(Publication &output, Request &r, Status status, const Message &messa
 
 void complete(Request &r, Status status, const Message &message) {
     auto &origin = *r.origin;
-    ++local().completed;
+    local().requests.debit();
     {
         Publication output(origin.queue);
         finish(output, r, status, message);
@@ -255,7 +254,7 @@ Status reply(Process &server, ReplyToken token, Status status, const Message &me
     if (message.length > max_text)
         return Status::invalid;
     complete(*r, status, message);
-    ++local().replied;
+    local().replied.add();
     return Status::ok;
 }
 
@@ -361,14 +360,14 @@ Status submit(Thread &thread, const Submission &sqe, u64 position, EventWait wai
         attachment = *reserved;
     }
 
-    ++local().accepted;
+    local().requests.credit();
     if (receiver) {
         Publication output(receiver->queue);
         deliver(thread, *route, sqe, position, attachment, &output);
         output.commit();
         receiver->unblock(0);
     } else {
-        ++local().queued;
+        local().queued.add();
         deliver(thread, *route, sqe, position, attachment, nullptr);
     }
     return Status::ok;
@@ -390,15 +389,15 @@ Thread *send_all(Thread &thread, const Destination &route, const Submission *ite
     const auto first = thread.queue.cq->submitted + 1;
     auto *receiver = route.server->endpoint.receivers.first;
     auto &cpu = local();
-    cpu.submitted += count;
-    cpu.accepted += count;
+    cpu.submitted.add(count);
+    cpu.requests.credit(count);
     u32 i = 0;
     if (receiver) {
         Publication output(receiver->queue);
         for (; i < count && output.room(); ++i)
             deliver(thread, route, items[i], first + i, attachment(i), &output);
     }
-    cpu.queued += count - i;
+    cpu.queued.add(count - i);
     for (; i < count; ++i)
         deliver(thread, route, items[i], first + i, attachment(i), nullptr);
     return receiver;
@@ -410,7 +409,7 @@ Result<Thread *> send_grants(Thread &caller, const Destination &route, const Sub
     auto granted = batch.transfer(*caller.process, *route.server, items, count);
     if (!granted)
         return std::unexpected(granted.error());
-    local().granted += *granted;
+    local().granted.add(*granted);
     return send_all(caller, route, items, count, [&](u32 i) { return batch[i]; });
 }
 
@@ -425,8 +424,8 @@ bool can_reply(Process &server, const Queue &queue, const Submission *items, u32
 
 void reply_all(Queue &queue, const Submission *items, u32 count) {
     auto &cpu = local();
-    cpu.replied += count;
-    cpu.completed += count;
+    cpu.replied.add(count);
+    cpu.requests.debit(count);
     Publication output(queue);
     for (u32 i = 0; i < count; ++i) {
         const auto &item = items[i];
@@ -492,16 +491,16 @@ void initialize_ipc(unsigned cpus) {
 }
 
 Statistics collect_stats() {
-    auto result = stats;
+    Statistics result{};
     result.handles = count_handles();
+    result.in_flight = LocalBalance::sample(batches, &Batch::requests);
     for (const auto &cpu : batches) {
-        result.submissions += cpu.submitted;
-        result.replies += cpu.replied;
-        result.in_flight += cpu.accepted - cpu.completed;
-        result.ipc_routed += cpu.routed;
-        result.ipc_ordered += cpu.ordered;
-        result.ipc_queued += cpu.queued;
-        result.ipc_grants += cpu.granted;
+        result.submissions += cpu.submitted.read();
+        result.replies += cpu.replied.read();
+        result.ipc_routed += cpu.routed.read();
+        result.ipc_ordered += cpu.ordered.read();
+        result.ipc_queued += cpu.queued.read();
+        result.ipc_grants += cpu.granted.read();
     }
     return result;
 }
@@ -616,7 +615,7 @@ EventAction PendingBatch::apply(u32 consumed) {
                 });
             continue;
         }
-        ++local().submitted;
+        local().submitted.add();
         const auto position = head_ + consumed;
         const auto status = sqe.action == SubmissionKind::withdrawn
                                 ? Status::cancelled
@@ -669,7 +668,7 @@ Result<Exchange> PendingBatch::try_group(RouteClaims &claims) {
         if (claims.scope.size() != prior && !peers[i].try_acquire(other->endpoint.lock))
             return std::unexpected(Status::busy);
     }
-    ++local().routed;
+    local().routed.add();
     return Exchange{nullptr, apply()};
 }
 
@@ -688,7 +687,7 @@ Result<Exchange> PendingBatch::try_route(RouteClaims &claims) {
         auto peer = route_batch(caller_, items_, count_, kind_, &claims, wait);
         if (!peer)
             return std::unexpected(peer.error());
-        ++local().routed;
+        local().routed.add();
         wake = *peer;
         __atomic_store_n(&q.cq->submitted, head_ + count_, __ATOMIC_RELEASE);
     } else {
@@ -714,7 +713,7 @@ Status PendingBatch::enter(TaskGuard &state) {
     if (thread.process->life != Life::running)
         return Status::cancelled;
     if (count)
-        ++local().ordered;
+        local().ordered.add();
     if (auto status = check_credits(q, wait); status != Status::ok)
         return status;
 
@@ -789,7 +788,7 @@ void abandon(Thread &thread, RetiredRegions &retired, TaskGuard &state) {
         auto &request = q.pending[slot];
         withdraw(request, retired);
         unlink(request);
-        ++local().completed;
+        local().requests.debit();
     });
 
     if (!unread)

@@ -74,6 +74,13 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
     // The executing thread pins its process and owns the VM lock. Acquire
     // scheduler state only for handles, other tasks, delivery or blocking.
     switch (call) {
+    case Call::stats: {
+        auto snapshot = collect_stats();
+        read_cpu_stats(snapshot);
+        snapshot.free_pages = vm::free_count();
+        snapshot.memory_objects = Region::count();
+        return p.space.store(a, snapshot) ? 0 : result(Status::fault);
+    }
     case Call::start:
         return controlled<Launch>(p, state, b, Rights::launch, a,
                                   [&](const Launch &spec) { return launch(&p, spec, state); });
@@ -193,7 +200,6 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
         if (!p.authorized(Handle{a}, Rights::power))
             return result(Status::denied);
         log("xCore: shutdown\n");
-        state.cover(all_owners);
         contention::dump();
         trace::dump();
         arch::shutdown();
@@ -205,16 +211,6 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
         return 0;
     case Call::join:
         return join(t, a, state);
-    case Call::stats: {
-        // Exact per-CPU deltas require a single cut across all owners.
-        state.cover(all_owners);
-        auto snapshot = collect_stats();
-        state.reset();
-        read_cpu_stats(snapshot);
-        snapshot.free_pages = vm::free_count();
-        snapshot.memory_objects = Region::count();
-        return p.space.store(a, snapshot) ? 0 : result(Status::fault);
-    }
     case Call::fork_process:
         return encode(fork_process(t, frame, state));
     case Call::enable_io:
