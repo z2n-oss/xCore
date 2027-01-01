@@ -8,6 +8,28 @@ read the [first boot guide](../guide.md) and [verification guide](../verificatio
 Agree on [observable acceptance criteria](../specs/xcore.md) for a modular microkernel OS, then build
 and verify it with C++26, assembly, Clang/LLVM, xmake and headless QEMU.
 
+## First release integration
+
+The [system specification](../specs/xcore.md) defines the first delivery.
+Finish the [coordination work](concurrency.md) with ownership, asynchronous
+progress and recovery ahead of optional alternatives. Keep a comparison
+short when the actual call frequency or owner population rules out a
+candidate. Compile-time policies can customize a reusable container when
+callers actually differ. Keep locks, lifetime and resource policy at the
+caller. Do not add a generic manager or a second implementation per user.
+
+| Checkpoint | Completion criterion |
+| --- | --- |
+| CPU ownership | P0.6, C3 and placement complete. Close address waits with bounded per-key lookup, cancellation, release and cross-owner progress. |
+| C4–C6 | Review IPC, VM, reclamation, interrupts and time. Eliminate avoidable shared gates and waits, preserve publication and hardware ordering. Verify competing clients and device replacement. |
+| T3–T4 and C7 | Measure native TCB access and thread setup, concurrent allocation, cross-thread release and fork cleanup. |
+| C8 | Exercise bounded stackless tasks, real IPC tickets, cancellation and service failure. Keep direct batch paths available. |
+| C9 and library review | Rehearse the boot and recovery guide, run mixed and failure workloads, check both deliverables and audit public documentation and ADRs. |
+| Release | Verify all selected results against the delivered artifacts. Follow the [approval and publication procedure](../releases.md). |
+
+The [libc roadmap](libc.md) concerns future source compatibility. The
+initial delivery has a native C++ runtime and an evolving private ABI.
+
 ## Steps
 
 - [x] Check the repository, project rules and available host tools.
