@@ -28,7 +28,8 @@ through a native implementation.
 - Keep the kernel independent of libc data structures. Pass the argument,
   submission and completion addresses in RDI, RSI and RDX at thread entry.
   The runtime sets FS.base to its thread pointer. IPC makes no assumptions
-  about the object at that address.
+  about the object at that address. RCX carries the linker context on
+  program entry and an optional storage address on worker entry.
 
 ## Acceptance criteria
 
@@ -107,6 +108,21 @@ seal_range and unmap_range. A range edit checks for holes and preallocates
 split records before changing any page. Access is none, read, read/write or
 read/execute. A seal sets the ceiling of future protections on that mapping.
 Closing an object capability leaves existing mappings alive.
+
+The native `thread_create` call takes entry, argument, affinity word and
+word index in RDI, RSI, RDX and R10. R8 and R9 describe the private storage
+length and alignment in bytes. Use a page multiple for length and a
+power of two of at least one page for alignment. Zero length returns
+a null storage pointer. A worker gets a single reservation in this order.
+
+1. Optional aligned, demand-zero storage.
+2. An inaccessible page, the stack, then a second inaccessible page.
+3. Submission and completion pages.
+
+Thread creation reserves these intervals before publication. User mapping
+operations cannot change or detach them. A normal join releases all of
+them even if the worker used the raw exit call. Process teardown recovers
+unjoined storage. C++ destructors require normal runtime exit.
 
 Snapshot accepts private anonymous ranges. Fork copies the caller's context
 and capabilities. The child sees empty queues and a new thread ID at the
@@ -247,8 +263,9 @@ Symbol versioning, IFUNC, COPY, text relocations and late loading are outside
 the current profile.
 
 The [CRT](../../user/runtime/runtime.cpp) uses x86-64 variant II
-[TLS](https://uclibc.org/docs/tls.pdf). The [thread control block](../../user/runtime/tls.cpp)
-owns its mapping. Static TLS blocks precede the aligned thread pointer.
+[TLS](https://uclibc.org/docs/tls.pdf). The initial [thread control block](../../user/runtime/tls.cpp)
+owns its mapping. Workers build theirs in the storage supplied at entry.
+Static TLS blocks precede the aligned thread pointer.
 Module IDs start at one and include the main executable. The CRT installs
 TLS before preinitializers, then runs initializers in dependency order.
 
@@ -267,7 +284,9 @@ lock. A later `__cxa_atexit` reports failure. Both registration functions
 also report allocation failure. Module finalizers run in reverse order.
 The main thread drains any new TLS callbacks before clearing FS.base and
 releasing its mapping from the stack. Worker return and `exit_thread`
-perform the same thread cleanup. A direct process exit skips these steps.
+drain callbacks and destroy the control block. Worker storage remains
+reserved through kernel exit, so a worker can enter the exit call without
+writing FS again. A direct process exit skips these steps.
 
 The [allocator](../../user/runtime/heap.cpp) uses [page-sized slabs](../../user/runtime/slab.hpp)
 for up to 2,032 bytes at ordinary alignment. It unmaps a slab when the last

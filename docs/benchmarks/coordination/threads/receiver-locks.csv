@@ -1,0 +1,13 @@
+study,workload,cpus,group,variant,acquired,queued,try_busy,wait_tsc,held_tsc,max_wait,max_hold
+split,workers,4,process,separate,3608,295,87,580854,9811354,7388,222072
+split,workers,4,route,separate,7907,0,49801,0,21870552,0,22206
+split,workers,8,process,separate,32768,15320,10087,110060246,101579966,44908,271502
+split,workers,8,route,separate,1291,0,3153,0,2237440,0,16272
+split,workers,4,process,loose,3479,241,61,363266,7941542,12614,224048
+split,workers,4,route,loose,7987,0,50740,0,18657602,0,32178
+split,workers,8,process,loose,32615,15332,10125,98000906,92190316,61304,225192
+split,workers,8,route,loose,1354,0,3615,0,2614104,0,22832
+split,workers,4,process,span,3458,252,76,499828,10188658,13016,271006
+split,workers,4,route,span,8013,0,50634,0,23536138,0,23564
+split,workers,8,process,span,32173,14902,9806,105831326,98253544,94302,272898
+split,workers,8,route,span,1722,0,5896,0,4130030,0,29828

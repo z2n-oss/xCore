@@ -253,17 +253,24 @@ bool install(int limit) {
     budget = limit;
     auto build = [&] {
         Reservation pending(space, user_min);
-        if (!pending.append(page_size, Access::none, Use::guard) ||
-            !pending.append(8 * page_size, Access::read_write, Use::stack) ||
-            !pending.append(2 * page_size, Access::read_write, Use::ring) ||
-            !space.physical(10 * page_size) || !space.physical(11 * page_size))
+        if (!pending.append(3 * page_size, Access::read_write, Use::thread) ||
+            !pending.append(page_size, Access::none, Use::guard) ||
+            !pending.append(8 * page_size, Access::read_write, Use::thread) ||
+            !pending.append(page_size, Access::none, Use::guard))
             return false;
+        const auto sq = pending.cursor();
+        Reservation rings(space, sq);
+        if (!rings.append(page_size, Access::read_write, Use::ring) ||
+            !rings.append(page_size, Access::read, Use::ring) || !space.physical(sq) ||
+            !space.physical(sq + page_size))
+            return false;
+        rings.commit();
         pending.commit();
         return true;
     };
     const auto ok = build();
     require(bool(space.lookup(user_min)) == ok, "partial stack reservation");
-    require(bool(space.lookup(11 * page_size)) == ok, "partial queue reservation");
+    require(bool(space.lookup(user_min + 14 * page_size)) == ok, "partial queue reservation");
     if (!ok)
         require(free_count() == frame_count - 2, "reservation retained a frame");
     return ok;
@@ -332,6 +339,35 @@ void split() {
     require(space.protect(start, 5 * page_size, Access::read_write) == Status::ok &&
                 backing->refs == 2,
             "merged reference");
+}
+
+void detach_run(unsigned count) {
+    Space space;
+    require(space.create(false), "interval removal space");
+    constexpr u64 size = 3 * page_size;
+    const auto end = user_min + size * count;
+    for (u64 base = user_min; base < end; base += size)
+        require(space.insert({base, base + size, Access::read_write, Access::read_write,
+                              Use::anonymous}) == Status::ok,
+                "interval insertion");
+    // Split both ends while retaining earlier and later neighbors.
+    const auto low = user_min + size + page_size, high = end - size - page_size;
+    RetiredAreas removed;
+    require(space.unmap(low, high - low, false, &removed) == Status::ok, "detach middle run");
+    auto cursor = low;
+    for (auto *area = removed.first(); area; area = area->next) {
+        require(area->begin == cursor && area->end <= high && !space.lookup(cursor),
+                "detached interval chain");
+        cursor = area->end;
+    }
+    require(cursor == high && space.lookup(low - 1) && space.lookup(high) &&
+                space.find(high - low) == low,
+            "interval boundaries and gap");
+    require(space.insert({low, high, Access::read_write, Access::read_write, Use::anonymous}) ==
+                    Status::ok &&
+                space.unmap(user_min, end - user_min) == Status::ok && !space.lookup(user_min) &&
+                !space.lookup(end - 1),
+            "detach complete run");
 }
 
 void many_areas() {
@@ -903,6 +939,10 @@ int main() {
     owners();
     empty();
     split();
+    empty();
+    detach_run(8);
+    empty();
+    detach_run(192);
     empty();
     many_areas();
     empty();

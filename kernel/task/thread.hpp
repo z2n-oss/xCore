@@ -41,11 +41,12 @@ struct alignas(64) Thread {
     index::Deadline timer;
     WordIndex::Hook word_hook;
     u64 word_order;
+    u64 reservation_base; // Optional storage, guarded stack and the two rings.
 
     void detach();
     void unblock(i64 value);
     void block(Phase reason, u64 deadline = forever, u8 lane = 0);
-    bool install(u64 entry, u64 arg);
+    bool install(u64 entry, u64 arg, abi::ThreadStorage storage);
     bool install_rings(u64 address);
     void discard(TaskGuard &state);
     void retire();
@@ -56,6 +57,6 @@ static_assert(sizeof(Thread) <= page_size);
 
 Thread *find_thread(Thread &self, u64 id);
 [[nodiscard]] Result<u64> new_thread(Thread &caller, u64 entry, u64 argument, u64 mask, u64 word,
-                                     TaskGuard &state);
+                                     abi::ThreadStorage storage, TaskGuard &state);
 void end_thread(Thread &thread, i32 status, TaskGuard &state);
 } // namespace kernel

@@ -31,6 +31,14 @@ record and both ring addresses in registers. Let the runtime install its own
 thread pointer in FS.base. Provide alignment, load bias and program-header
 information so another runtime can construct its own metadata.
 
+The first thread allocates its storage after the linker has established
+the template size. Subsequent threads can request an opaque, aligned
+region alongside the guarded stack. Reserve and release both in a single
+transaction. The kernel knows the extent and permissions. The runtime
+owns the layout, template copy, FS initialization and destructors. The
+[paired measurements](../benchmarks/coordination/threads/README.md)
+cover the costs of mapping, first entry and reclamation.
+
 Only normal return through the process entry point can close the process
 callback list. Close it together with the last empty check so concurrent
 registration either publishes an entry or observes failure. Keep TLS active

@@ -5,7 +5,8 @@
 
 namespace xc {
 namespace detail {
-[[noreturn]] void run_thread(i32 (*entry)(void *), void *argument, Rings rings);
+i64 create_thread(u64 entry, u64 argument, u64 mask, u32 index);
+[[noreturn]] void run_thread(i32 (*entry)(void *), void *argument, Rings rings, u64 storage);
 void teardown_thread();
 
 inline i64 invoke_registers(abi::Call operation, u64 a, u64 &b, u64 &c) {
@@ -27,6 +28,18 @@ inline i64 invoke(abi::Call operation, u64 a, u64 b, u64 c, u64 d) {
     asm volatile("syscall"
                  : "+a"(number), "+S"(b), "+d"(c)
                  : "D"(a), "r"(fourth)
+                 : "rcx", "r11", "cc", "memory");
+    return i64(number);
+}
+
+inline i64 invoke(abi::Call operation, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    u64 number = u64(operation);
+    register u64 fourth asm("r10") = d;
+    register u64 fifth asm("r8") = e;
+    register u64 sixth asm("r9") = f;
+    asm volatile("syscall"
+                 : "+a"(number), "+S"(b), "+d"(c)
+                 : "D"(a), "r"(fourth), "r"(fifth), "r"(sixth)
                  : "rcx", "r11", "cc", "memory");
     return i64(number);
 }

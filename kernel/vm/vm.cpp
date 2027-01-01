@@ -18,11 +18,6 @@ bool valid_range(u64 base, u64 length) {
            (base | length) % page_size == 0;
 }
 
-bool valid_alignment(u64 alignment, u64 phase) {
-    return alignment >= page_size && alignment <= user_end && !(alignment & (alignment - 1)) &&
-           phase < alignment && phase % page_size == 0;
-}
-
 } // namespace
 
 Reservation::~Reservation() {
@@ -225,23 +220,21 @@ Status Space::change(u64 base, u64 length, Access access, bool erase, bool inter
     // the final area reference. The caller may pin areas across cancellation.
     RetiredAreas local;
     Retirement retired{pages_, base, end, access, erase};
-    for (auto *node = first; node && node->begin < end;) {
-        auto *next = node->next;
-        if (erase) {
+    if (erase) {
+        for (auto *node = first; node != last->next; node = node->next)
             trace::record(trace::Op::erase, root(), node->begin);
-            if (next)
-                next->joins_previous = false;
-            ranges_.erase(node);
-            (removed ? *removed : local).add(node);
-        } else {
+        if (last->next)
+            last->next->joins_previous = false;
+        ranges_.erase(first, last);
+        (removed ? *removed : local).add(first, last);
+    } else {
+        for (auto *node = first; node != last->next; node = node->next) {
             node->access = access;
             if (seal)
                 node->maximum = access;
         }
-        node = next;
-    }
-    if (!erase)
         coalesce(first, end);
+    }
     return Status::ok;
 }
 

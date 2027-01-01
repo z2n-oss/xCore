@@ -19,7 +19,8 @@ static_assert(offsetof(ThreadControl, header) == 0);
 struct ThreadImage {
     const link::Module *modules;
     usize count;
-    u64 offset, length, alignment;
+    u64 offset;
+    abi::ThreadStorage storage;
 };
 
 constinit link::Module executable{};
@@ -48,16 +49,30 @@ Status xc::crt::prepare_tls(const abi::TlsImage &main, const link::Context *grap
     const auto offset = align_up(layout.bytes, layout.alignment);
     if (offset > ~u64{} - sizeof(ThreadControl) - (page_size - 1))
         return Status::too_large;
-    image = {graph ? graph->modules : &executable, graph ? graph->count : 1, offset,
-             align_up(offset + sizeof(ThreadControl)), max(page_size, layout.alignment)};
+    image = {graph ? graph->modules : &executable,
+             graph ? graph->count : 1,
+             offset,
+             {align_up(offset + sizeof(ThreadControl)), max(page_size, layout.alignment)}};
     return Status::ok;
 }
 
-Status xc::crt::install_tls(Rings rings) {
-    auto memory = Mapping::create({.length = image.length, .alignment = image.alignment});
-    if (!memory)
-        return memory.error();
-    const auto tp = memory->address() + image.offset;
+i64 xc::detail::create_thread(u64 entry, u64 argument, u64 mask, u32 index) {
+    return invoke(abi::Call::thread_create, entry, argument, mask, index, image.storage.length,
+                  image.storage.alignment);
+}
+
+Status xc::crt::install_tls(Rings rings, u64 storage) {
+    Mapping allocation;
+    if (!storage) {
+        // The initial thread learns the template size only after linking.
+        auto memory =
+            Mapping::create({.length = image.storage.length, .alignment = image.storage.alignment});
+        if (!memory)
+            return memory.error();
+        storage = memory->address();
+        allocation = std::move(*memory);
+    }
+    const auto tp = storage + image.offset;
     for (usize i = 0; i < image.count; ++i) {
         const auto &m = image.modules[i];
         if (m.tls.initialized)
@@ -65,10 +80,12 @@ Status xc::crt::install_tls(Rings rings) {
                    reinterpret_cast<const void *>(m.tls.address), m.tls.initialized);
         // Anonymous pages already contain zeros, including the TLS BSS.
     }
-    if (auto status = set_thread_pointer(tp); status != Status::ok)
+    if (environment().fsgsbase)
+        asm volatile("wrfsbase %0" ::"r"(tp) : "memory");
+    else if (auto status = set_thread_pointer(tp); status != Status::ok)
         return status;
     auto *control = reinterpret_cast<ThreadControl *>(tp);
-    ::new (control) ThreadControl{{control, rings}, std::move(*memory)};
+    ::new (control) ThreadControl{{control, rings}, std::move(allocation)};
     return Status::ok;
 }
 
@@ -77,7 +94,9 @@ void xc::crt::release_tls() {
     auto *control = static_cast<ThreadControl *>(__builtin_thread_pointer());
     auto allocation = std::move(control->allocation);
     control->~ThreadControl();
-    if (set_thread_pointer(0) != Status::ok)
+    // Worker storage stays mapped until kernel retirement. The only
+    // remaining operation on this thread is its exit syscall.
+    if (allocation && set_thread_pointer(0) != Status::ok)
         __builtin_trap();
 }
 

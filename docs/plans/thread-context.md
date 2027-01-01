@@ -37,7 +37,7 @@ GS for CPU-local kernel entry. Keep the user ABI private.
   clients. Separate the raw kernel getter from the inline user view.
   Check startup, teardown, dynamic TLS, fork and C++ destructors. Measure
   views, empty polls, queued and direct IPC, and real service calls.
-- [ ] **T4 before C7, lifetime.** Compare independent mappings with a
+- [x] **T4 before C7, lifetime.** Compare independent mappings with a
   combined reservation of stack and opaque user storage, first-touch cost
   and the number of required pointer writes. Preserve stack guards, module
   alignment, zeroed TLS BSS and sparse commitment. Test failed creation,
@@ -62,6 +62,11 @@ controls when a result varies by boot. Archive both selected and rejected
 candidates, their inputs, and any unresolved losses.
 
 ## Verification for coding agents
+
+- T4. [Worker lifetime and range removal](../benchmarks/coordination/threads/README.md#worker-storage-and-reclamation)
+  cover the selected reservation, WRFSBASE, masked control, raw exits,
+  join cost, detached ranges, service variation and independent traces.
+  Keep `LifeTLS` and `LifeMix` as references during integration.
 
 - T3. [Prefix measurements](../benchmarks/coordination/threads/README.md)
   isolate the getter, self-pointer view and direct segment loads. Fixed

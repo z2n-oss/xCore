@@ -117,6 +117,32 @@ i32 worker(void *argument) {
     return communicate(id) ? 0 : 6;
 }
 
+bool worker_storage() {
+    // Raw termination skips user destructors. Joining must still reclaim
+    // storage, even when the worker populated both ends of its native TLS.
+    const auto abandon = +[](void *address) -> i32 {
+        const auto page = align_down(thread_pointer());
+        *static_cast<u64 *>(address) = page;
+        if (marker != 0x11223344 || payload[page_size + 72] ||
+            protect_range(page, page_size, Access::read_write) != Status::denied)
+            return 1;
+        payload[page_size + 72] = 1;
+        detail::invoke(abi::Call::thread_exit, 42);
+        __builtin_trap();
+    };
+    auto reject = [&](u64 length, u64 alignment) {
+        return as_status(detail::invoke(abi::Call::thread_create, detail::address(abandon), 0, 0, 0,
+                                        length, alignment)) == Status::invalid;
+    };
+    if (!reject(~u64{page_size - 1}, page_size) || !reject(1, page_size) ||
+        !reject(page_size, 3 * page_size))
+        return false;
+    u64 page{};
+    Thread worker;
+    return worker.start(abandon, &page) == Status::ok && worker.join() == 42 && page &&
+           protect_range(page, page_size, Access::read_write) == Status::missing;
+}
+
 bool run_group(unsigned cpus) {
     Group group{cpus};
     benchmark::Array<Thread> workers(cpus);
@@ -218,14 +244,14 @@ int app_main(const abi::Startup &info) {
         return 1;
     }
     line("PASS preemption on CPU 0 and CPU 1");
-    if (!run_group(cpus)) {
-        line("FAIL pinned workers");
+    if (!run_group(cpus) || !worker_storage()) {
+        line("FAIL pinned workers or storage");
         return 2;
     }
     const unsigned rounds = equal(info.args, "stress") ? 32 : 4;
     const auto before = statistics();
     for (unsigned i = 0; i < rounds; ++i)
-        if (!run_group(cpus)) {
+        if (!run_group(cpus) || !worker_storage()) {
             line("FAIL SMP stress");
             return 3;
         }

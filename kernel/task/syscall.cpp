@@ -217,7 +217,7 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
         arch::shutdown();
         return result(Status::unsupported);
     case Call::thread_create:
-        return encode(new_thread(t, a, b, c, frame.r10, state));
+        return encode(new_thread(t, a, b, c, frame.r10, {frame.r8, frame.r9}, state));
     case Call::thread_exit:
         end_thread(t, i32(a), state);
         return 0;

@@ -114,7 +114,12 @@ class [[nodiscard]] RegionRef {
     Region &operator*() const { return *region_; }
 };
 
-enum class Use : u8 { anonymous, shared, image, borrowed, startup, stack, guard, ring };
+constexpr bool valid_alignment(u64 alignment, u64 phase = 0) {
+    return alignment >= page_size && alignment <= user_end && !(alignment & (alignment - 1)) &&
+           phase < alignment && phase % page_size == 0;
+}
+
+enum class Use : u8 { anonymous, shared, image, borrowed, startup, thread, guard, ring };
 
 struct Area;
 using AreaIndex = index::Packed<Area, 127>;
@@ -154,9 +159,9 @@ class [[nodiscard]] RetiredAreas {
 
     const Area *first() const { return head_; }
 
-    void add(Area *area) {
-        area->next = head_;
-        head_ = area;
+    void add(Area *first, Area *last) {
+        last->next = head_;
+        head_ = first;
     }
 };
 

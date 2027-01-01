@@ -8,7 +8,7 @@ struct Context;
 
 namespace [[gnu::visibility("hidden")]] crt {
 [[nodiscard]] Status prepare_tls(const abi::TlsImage &main, const link::Context *graph);
-[[nodiscard]] Status install_tls(Rings rings);
+[[nodiscard]] Status install_tls(Rings rings, u64 storage = 0);
 void release_tls();
 void drain_thread_callbacks();
 void finish_process_callbacks();

@@ -62,8 +62,9 @@ void xc::detail::teardown_thread() {
     crt::release_tls();
 }
 
-[[noreturn]] void xc::detail::run_thread(i32 (*entry)(void *), void *argument, Rings rings) {
-    if (crt::install_tls(rings) != Status::ok)
+[[noreturn]] void xc::detail::run_thread(i32 (*entry)(void *), void *argument, Rings rings,
+                                         u64 storage) {
+    if (crt::install_tls(rings, storage) != Status::ok)
         exit_process(125);
     exit_thread(entry(argument));
 }

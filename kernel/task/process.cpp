@@ -149,7 +149,8 @@ void start_thread(Thread *thread) {
     make_ready(*thread);
 }
 
-Result<NewThread> build_thread(Process &p, u64 entry, u64 arg, TaskGuard &state) {
+Result<NewThread> build_thread(Process &p, u64 entry, u64 arg, TaskGuard &state,
+                               ThreadStorage storage = {}) {
     if (p.thread_count >= p.limits.threads)
         return std::unexpected(Status::limit);
     auto reserved = reserve_thread(p);
@@ -161,7 +162,7 @@ Result<NewThread> build_thread(Process &p, u64 entry, u64 arg, TaskGuard &state)
     const auto status = state.unlocked(Owner{p}, [&] {
         if (!p.space.physical(entry, Access::execute))
             return Status::invalid;
-        return thread->install(entry, arg) ? Status::ok : Status::no_memory;
+        return thread->install(entry, arg, storage) ? Status::ok : Status::no_memory;
     });
     if (status != Status::ok)
         return std::unexpected(status);
@@ -365,34 +366,42 @@ bool Thread::install_rings(u64 address) {
     return true;
 }
 
-bool Thread::install(u64 entry, u64 arg) {
+bool Thread::install(u64 entry, u64 arg, ThreadStorage storage) {
     auto &space = process->space;
-    const auto stack_base = space.find(process->stack_size + 4 * page_size);
-    if (!stack_base)
+    const auto base =
+        space.find(storage.length + process->stack_size + 4 * page_size, storage.alignment);
+    if (!base)
         return false;
-    vm::Reservation stack(space, stack_base);
-    if (!stack.append(page_size, Access::none, vm::Use::guard) ||
-        !stack.append(process->stack_size, Access::read_write, vm::Use::stack) ||
-        !stack.append(page_size, Access::none, vm::Use::guard) || !install_rings(stack.cursor()))
+    vm::Reservation span(space, base);
+    if ((storage.length && !span.append(storage.length, Access::read_write, vm::Use::thread)) ||
+        !span.append(page_size, Access::none, vm::Use::guard) ||
+        !span.append(process->stack_size, Access::read_write, vm::Use::thread) ||
+        !span.append(page_size, Access::none, vm::Use::guard) || !install_rings(span.cursor()))
         return false;
-    stack.commit();
+    span.commit();
+    reservation_base = base;
     fpu.control = 0x37f;
     fpu.mxcsr = 0x1f80;
     frame.rip = entry;
-    frame.rsp = stack.cursor() - page_size - 8; // System V C++ function entry alignment
+    frame.rsp = queue_base - page_size - 8; // System V C++ function entry alignment
     frame.rdi = arg;
     frame.rsi = queue_base;
     frame.rdx = queue_base + page_size;
+    frame.rcx = storage.length ? base : 0;
     frame.flags = 0x202;
     frame.cs = 35;
     frame.ss = 27;
     return true;
 }
 
-Result<u64> new_thread(Thread &caller, u64 entry, u64 arg, u64 mask, u64 word, TaskGuard &state) {
+Result<u64> new_thread(Thread &caller, u64 entry, u64 arg, u64 mask, u64 word,
+                       ThreadStorage storage, TaskGuard &state) {
+    if (storage.length > vm::user_end || storage.length % page_size ||
+        !vm::valid_alignment(storage.alignment))
+        return std::unexpected(Status::invalid);
     if (mask ? !Affinity::valid(arch::cpu_count(), word, mask) : word != 0)
         return std::unexpected(Status::invalid);
-    auto thread = build_thread(*caller.process, entry, arg, state);
+    auto thread = build_thread(*caller.process, entry, arg, state, storage);
     if (!thread)
         return std::unexpected(thread.error());
     if (mask)
@@ -448,6 +457,7 @@ Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
         return std::unexpected(Status::cancelled);
     if (auto status = child.inherit_handles(parent); status != Status::ok)
         return std::unexpected(status);
+    t->reservation_base = caller.reservation_base;
     t->affinity.inherit(caller.affinity);
     caller.bases.save();
     t->bases = caller.bases;
@@ -502,14 +512,12 @@ void Thread::discard(TaskGuard &state) {
     // still pins the object across VM work and a concurrent stop.
     thread_cell(TaskId{id}.index())->owner.set(nullptr);
     phase = Phase::retiring;
-    // The two ring pages immediately follow the guarded stack. Fork
-    // preserves this layout and the process stack size is immutable.
-    const auto size = process->stack_size + 4 * page_size;
-    const auto stack_base = queue_base + 2 * page_size - size;
-    if (state.unlocked(Owner{*process},
-                       [&] { return process->space.unmap(stack_base, size, true); }) != Status::ok)
+    const auto size = queue_base + 2 * page_size - reservation_base;
+    if (state.unlocked(Owner{*process}, [&] {
+            return process->space.unmap(reservation_base, size, true);
+        }) != Status::ok)
         panic("incomplete thread mapping");
-    process->cancel_waits(stack_base, size);
+    process->cancel_waits(reservation_base, size);
     if (!assigned)
         retire();
 }

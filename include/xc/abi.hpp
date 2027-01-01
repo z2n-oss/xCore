@@ -189,6 +189,13 @@ struct MapRequest {
     Access access{Access::read_write};
 };
 
+// A thread can request private, demand-zero storage beside its guarded
+// stack. The kernel owns the reservation through join. The CRT owns its contents.
+struct ThreadStorage {
+    u64 length{};
+    u64 alignment{page_size};
+};
+
 struct TlsImage {
     u64 address, initialized, size, alignment;
 };

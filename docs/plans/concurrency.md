@@ -356,6 +356,15 @@ parallel tails, shared relays and mixed service traffic in C4.
   entries. Compare contention under same-thread and cross-thread frees,
   affinity changes, bursts, fragmentation and idle reuse. Check fork
   with active siblings, error unwinding, TLS teardown and page return.
+  Begin with a single small-block lock and the current page-return policy.
+  Separate the independent partial lists by size class. Verify homogeneous
+  and mixed sizes plus ring transfers between allocating and freeing
+  threads. Check pressure with no retained allocation and with long-lived
+  objects. Reserve an independent size sequence, migration and fork while
+  allocating for acceptance. Keep shared callbacks ahead of all heap locks.
+  A per-thread list needs ownership that survives thread exit, cross-thread
+  returns and fork. Count any retained pages and the cost of registration
+  before committing to a cache.
 - [ ] **C8. Runtime and service concurrency.** Build a [native C++26
   coroutine runtime](coroutines.md) over the existing per-thread rings.
   Migrate selected clients, foreground control and service continuations.
@@ -375,6 +384,11 @@ parallel tails, shared relays and mixed service traffic in C4.
   run relevant lint, sanitizer and KVM checks and record residual trade-offs.
 
 ## Verification for coding agents
+
+- T4. Combined worker storage and interval retirement passed memory
+  ownership, SMP, volume, population and loader checks. The [paired study](../benchmarks/coordination/threads/README.md#worker-storage-and-reclamation)
+  tracks the shift in join latency, the batch correction, the separate
+  allocation control and outstanding IPC variation. Stop the T4 trials.
 
 - C6 [timing](../benchmarks/coordination/time/README.md) passed
   162 selection boots, 24 precision and fallback boots and 36 independent

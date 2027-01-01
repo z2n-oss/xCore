@@ -140,16 +140,16 @@ class Thread {
             return Status::invalid;
         entry_ = entry;
         argument_ = argument;
-        auto id = detail::invoke(abi::Call::thread_create, detail::address(trampoline),
-                                 detail::address(this), mask, index);
+        auto id =
+            detail::create_thread(detail::address(trampoline), detail::address(this), mask, index);
         if (id > 0)
             id_ = id;
         return as_status(id);
     }
 
     [[noreturn]] static void trampoline(Thread *self, abi::Submissions *sq,
-                                        const abi::Completions *cq) {
-        detail::run_thread(self->entry_, self->argument_, {sq, cq});
+                                        const abi::Completions *cq, u64 storage) {
+        detail::run_thread(self->entry_, self->argument_, {sq, cq}, storage);
     }
 
   public:

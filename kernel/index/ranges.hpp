@@ -30,10 +30,12 @@ template <class T> class Ordered {
         (next ? next->previous : last_) = item;
     }
 
-    void unlink(T *item) {
-        (item->next ? item->next->previous : last_) = item->previous;
-        (item->previous ? item->previous->next : first_) = item->next;
+    void unlink(T *first, T *last) {
+        (last->next ? last->next->previous : last_) = first->previous;
+        (first->previous ? first->previous->next : first_) = last->next;
     }
+
+    void unlink(T *item) { unlink(item, item); }
 
     static u64 before(const T *item) {
         return item->previous ? item->previous->end : minimum_address;

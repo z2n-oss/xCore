@@ -88,18 +88,30 @@ template <class T, unsigned Limit> class Packed : public RedBlack<T> {
         return Tree::insert(item);
     }
 
-    void erase(T *item) {
+    // Detach an inclusive run. The caller owns the nodes and can walk the
+    // original forward links through last. Move an inline suffix only once.
+    void erase(T *first, T *last) {
         if (size_ == indexed) {
-            Tree::erase(item);
+            auto *stop = last->next;
+            for (auto *item = first; item != stop;) {
+                auto *next = item->next;
+                Tree::erase(item);
+                item = next;
+            }
             if (!this->first_)
                 size_ = 0;
         } else {
-            this->unlink(item);
-            const auto i = position(item->begin);
-            if (i < --size_)
-                xc::detail::move_bytes(entries_ + i, entries_ + i + 1, (size_ - i) * sizeof(Entry));
+            this->unlink(first, last);
+            const auto i = position(first->begin);
+            const auto after = first == last ? i + 1 : position(last->end);
+            if (after < size_)
+                xc::detail::move_bytes(entries_ + i, entries_ + after,
+                                       (size_ - after) * sizeof(Entry));
+            size_ -= after - i;
         }
     }
+
+    void erase(T *item) { erase(item, item); }
 
     void resize(T *item, u64 end) {
         if (size_ == indexed)

@@ -4,6 +4,8 @@
 
 ### Added
 
+- Worker threads reserve aligned private storage together with the guarded stack. Join also releases the storage after raw thread exit.
+
 - [Native thread state](docs/benchmarks/coordination/threads/README.md) provides direct user-space reads of the thread pointer and IPC ring addresses.
 
 - A [monotonic clock](docs/specs/runtime.md#reading-execution-state) supports absolute nanosecond deadlines for sleep, address waits and IPC. Each CPU programs its next alarm independently of the scheduling quantum.
