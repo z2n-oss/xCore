@@ -1,6 +1,7 @@
 #include "../../libc/src/io/descriptor.hpp"
 #include "../../libc/src/io/index.hpp"
 #include "client/file_io.hpp"
+#include "client/files.hpp"
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
@@ -40,6 +41,19 @@ void cursors() {
 
 void replies() {
     using namespace services;
+    constexpr auto create_only = fs::create | fs::writable;
+    static_assert(fs::mode(fs::with_mode(create_only, 0), 0644) == 0);
+    static_assert(fs::mode(create_only, 0644) == 0644);
+    static_assert(fs::valid_open(fs::with_mode(create_only, 0600)));
+    static_assert(!fs::valid_open(create_only | (1ull << 16)) &&
+                  !fs::valid_open(fs::with_mode(fs::readable, 0700)) &&
+                  !fs::valid_open(fs::with_mode(create_only, 0700) | (1ull << 63)));
+    Message attributes{};
+    fs::describe(attributes, {.inode = 57, .size = 4097, .uid = 9, .mode = 0100660});
+    auto node = fs::decode_attributes(attributes);
+    check(node && node->uid == 9 && node->mode == 0100660, "metadata roundtrip");
+    ++attributes.args[1];
+    check(!fs::decode_attributes(attributes), "mismatched size");
     char out[2]{};
     fs::TransferCall read(FileOp::read_at, out, 2, 77);
     check(read.encode(Handle{9}) == Status::ok && read.call.args[0] == 9 && read.call.args[1] == 77,

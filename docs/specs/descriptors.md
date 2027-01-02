@@ -5,6 +5,16 @@ same service port and a [lease](../adrs/0018-service-leases.md). Reusing
 a pathname cannot redirect a descriptor. A last close or process death
 allows the service to retire an [unlinked object](tmpfs.md).
 
+## Native file protocol
+
+Creation carries a separate mode-present bit so that mode zero survives
+transport. Servers validate all flags before interpreting the mode.
+[Extended metadata](../../user/protocol/files.hpp) includes file type,
+permissions, links, UID, GID, timestamps, byte length and allocated
+512-byte units. A name query may follow or inspect the final symbolic
+link. An open query uses the existing lease. A compact native query
+continues to return just the type and size needed by the console.
+
 ## C interface
 
 The [file calls](../../libc/src/io/files.cpp) cover `open`, `close`,

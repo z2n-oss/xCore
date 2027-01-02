@@ -6,7 +6,7 @@
 
 namespace services {
 namespace fs {
-inline async::Task<Result<Metadata>> stat_async(auto &exec, const char *path, Deadline until = {}) {
+inline async::Task<Result<Info>> stat_async(auto &exec, const char *path, Deadline until = {}) {
     auto target = resolve(path);
     if (!target)
         co_return std::unexpected(target.error());

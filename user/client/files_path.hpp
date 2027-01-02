@@ -54,7 +54,7 @@ struct PathCall {
 
     Status encode(FileOp op, const Target &target, u64 position = 0, const char *data = "",
                   const Target *other = nullptr, bool output = false) {
-        if ((op == FileOp::rename) != bool(other))
+        if ((op == FileOp::rename || op == FileOp::link || op == FileOp::symlink) != bool(other))
             return Status::invalid;
         if (other && other->port != target.port)
             return Status::unsupported;

@@ -2,7 +2,7 @@
 #include "files_path.hpp"
 
 namespace services::fs {
-struct Metadata {
+struct Info {
     u64 size;
     bool directory;
 };
@@ -47,13 +47,13 @@ inline Result<Entry> decode_entry(const Message &reply) {
     return entry;
 }
 
-inline Result<Metadata> metadata(const Message &reply) {
+inline Result<Info> metadata(const Message &reply) {
     if (reply.length)
         return decode_entry(reply).transform(
-            [](const Entry &e) { return Metadata{e.size, bool(e.directory)}; });
+            [](const Entry &e) { return Info{e.size, bool(e.directory)}; });
     if (reply.args[0] > 1)
         return std::unexpected(Status::invalid);
-    return Metadata{reply.args[1], bool(reply.args[0])};
+    return Info{reply.args[1], bool(reply.args[0])};
 }
 
 inline Result<Listing> decode_listing(const Message &reply, u64 cursor) {
@@ -103,11 +103,46 @@ inline Result<Listing> decode_name(const PathCall &reply, u64 cursor) {
     return result;
 }
 
-inline Result<Metadata> stat(const char *path) {
+inline Result<Info> stat(const char *path) {
     auto target = resolve(path);
     if (!target)
         return std::unexpected(target.error());
     return query(FileOp::stat, *target, 0).and_then(metadata);
+}
+
+inline Result<Metadata> decode_attributes(const Message &reply) {
+    Metadata out;
+    if (reply.length != sizeof(out))
+        return std::unexpected(Status::invalid);
+    memcpy(&out, reply.text, sizeof(out));
+    if (!out.inode || (out.mode & ~0177777u) ||
+        reply.args[0] != ((out.mode & 0170000) == 0040000) || reply.args[1] != out.size)
+        return std::unexpected(Status::invalid);
+    return out;
+}
+
+inline Result<Metadata> attributes(const Target &target, bool follow = true) {
+    return query(follow ? FileOp::attributes : FileOp::lstat, target, 0)
+        .and_then(decode_attributes);
+}
+
+inline Result<Metadata> attributes(Handle port, Handle lease) {
+    auto call = message(FileOp::fstat);
+    call.args[0] = lease.value;
+    const auto result = request(port, call);
+    if (result.status != Status::ok)
+        return std::unexpected(result.status);
+    return decode_attributes(result.message);
+}
+
+inline Status mkdir(const Target &target, u16 permissions) {
+    const auto result = query(FileOp::mkdir, target, with_mode(0, permissions));
+    return result ? Status::ok : result.error();
+}
+
+inline Status chmod(const Target &target, u16 permissions) {
+    const auto result = query(FileOp::chmod, target, permissions);
+    return result ? Status::ok : result.error();
 }
 
 inline Result<Listing> list(const char *path, u64 cursor) {
@@ -171,11 +206,19 @@ inline Status open(const Target &target, Handle lease, u64 flags) {
     return request.send(target);
 }
 
-inline Status rename(const Target &from, const Target &to) {
+inline Status pair(FileOp op, const Target &from, const Target &to) {
     PathCall request;
-    if (const auto rc = request.encode(FileOp::rename, from, 0, "", &to); rc != Status::ok)
+    if (const auto rc = request.encode(op, from, 0, "", &to); rc != Status::ok)
         return rc;
     return request.send(from);
+}
+
+inline Status link(const Target &from, const Target &to) {
+    return pair(FileOp::link, from, to);
+}
+
+inline Status rename(const Target &from, const Target &to) {
+    return pair(FileOp::rename, from, to);
 }
 
 inline Status rename(const char *from, const char *to) {

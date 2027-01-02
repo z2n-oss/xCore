@@ -1,5 +1,6 @@
 #pragma once
 #include "message.hpp"
+#include <xc/memory.hpp>
 
 namespace services {
 enum class FileOp : u32 {
@@ -19,14 +20,22 @@ enum class FileOp : u32 {
     read_at,
     write_at,
     append_at,
-    sync
+    sync,
+    attributes,
+    lstat,
+    fstat,
+    chmod,
+    link,
+    symlink,
+    readlink,
+    home
 };
 
 namespace fs {
 inline constexpr usize path_size = 64;
 inline constexpr usize payload = abi::max_text - path_size;
 inline constexpr usize name_size = 32;
-// A path grant can carry two terminated names for rename. Each name
+// A path grant can carry two terminated names for a namespace edit. Each name
 // occupies at most a page. The FAT component limit is measured in UTF-16.
 inline constexpr usize max_path = page_size;
 inline constexpr usize long_name_size = 255 * 3 + 1;
@@ -45,16 +54,51 @@ enum Open : u64 {
     truncate = 16
 };
 
-constexpr bool valid_open(u64 flags) {
-    return (flags & access_mask) && !(flags & ~(access_mask | create | exclusive | truncate)) &&
-           (!(flags & exclusive) || (flags & create)) &&
-           (!(flags & truncate) || (flags & writable));
+// Presence distinguishes a caller requesting mode 0000 from one that
+// accepts the native default. The server validates the entire input word.
+inline constexpr u64 has_mode = 1ull << 25;
+inline constexpr u64 mode_mask = has_mode | (0777ull << 16);
+
+constexpr u64 with_mode(u64 options, u16 requested) {
+    return options | has_mode | (u64(requested & 0777) << 16);
+}
+
+constexpr u16 mode(u64 options, u16 fallback) {
+    return options & has_mode ? (options >> 16) & 0777 : fallback;
+}
+
+constexpr u64 flags(u64 options) {
+    return options & ~mode_mask;
+}
+
+constexpr bool valid_mode(u64 options) {
+    return !options || (options & has_mode && !(options & ~mode_mask));
+}
+
+constexpr bool valid_open(u64 options) {
+    const auto bits = flags(options);
+    return (bits & access_mask) && !(bits & ~(access_mask | create | exclusive | truncate)) &&
+           (!(bits & exclusive) || (bits & create)) && (!(bits & truncate) || (bits & writable)) &&
+           (options == bits || ((bits & create) && valid_mode(options & mode_mask)));
+}
+
+struct Metadata {
+    u64 inode{}, size{}, blocks{}; // blocks count 512-byte units
+    u32 uid{}, gid{}, mode{}, links{}, atime{}, mtime{}, ctime{}, block_size{};
+};
+
+inline void describe(Message &reply, const Metadata &attributes) {
+    static_assert(sizeof(attributes) <= sizeof(reply.text));
+    reply.args[0] = (attributes.mode & 0170000) == 0040000;
+    reply.args[1] = attributes.size;
+    memcpy(reply.text, &attributes, sizeof(attributes));
+    reply.length = sizeof(attributes);
 }
 
 // Paths within path_size use text, with a second field for the payload or
-// rename target. A FAT request can attach packed NUL-terminated paths with
+// second name. A disk request can attach packed NUL-terminated paths with
 // byte lengths in args[2..3] and carry the payload at the start of text.
-// A FAT listing returns one name, with the next cursor, size, directory bit
+// A disk listing returns one name, with the next cursor, size, directory bit
 // and byte length in args[0..3]. A zero text length with a nonzero name
 // length means the service wrote into the caller's read-write path grant.
 //
