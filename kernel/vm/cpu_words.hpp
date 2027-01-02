@@ -1,5 +1,5 @@
 #pragma once
-#include "frames.hpp"
+#include "pool.hpp"
 
 namespace kernel::vm {
 // One word per 64 logical CPUs. The inline word is enough on small

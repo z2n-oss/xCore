@@ -1,5 +1,5 @@
 #pragma once
-#include "frames.hpp"
+#include "pool.hpp"
 
 namespace kernel::vm {
 // The frame allocator takes only a leaf arena lock, does not enter
@@ -7,12 +7,6 @@ namespace kernel::vm {
 [[nodiscard]] u64 metadata_frame();
 void release_metadata(u64 pa);
 using MetadataFrame = UniqueResource<u64, release_metadata>;
-
-template <class T>
-using MetadataPool = Pool<T, PoolMode::private_space, metadata_frame, release_metadata>;
-
-template <class T>
-using SharedMetadataPool = Pool<T, PoolMode::per_cpu, metadata_frame, release_metadata>;
 
 struct Metadata {
     static constexpr auto allocate = metadata_frame;
@@ -24,4 +18,7 @@ struct Metadata {
         void add(u64 pa) { release_metadata(pa); }
     };
 };
+
+template <class T> using MetadataPool = Pool<T, PoolMode::private_space, Metadata>;
+template <class T> using SharedMetadataPool = Pool<T, PoolMode::per_cpu, Metadata>;
 } // namespace kernel::vm

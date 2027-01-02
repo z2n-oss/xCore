@@ -1,11 +1,8 @@
 #pragma once
 #include "boot.hpp"
-#include "sync.hpp"
-#include "arch/per_cpu.hpp"
-#include "arch/x86_64/platform.hpp"
+#include "log.hpp"
 #include <xc/boot/protocol.hpp>
 #include <xc/ownership.hpp>
-#include <new>
 #include <type_traits>
 
 namespace kernel::vm {
@@ -112,198 +109,13 @@ class [[nodiscard]] FrameBatch {
 usize free_count();
 bool under_pressure();
 
-// Each CPU allocates from its own list of non-full slabs. A remote free
-// returns to the slab's owner. Locks protect only links and occupancy.
-// The last return immediately releases the slab's physical frame.
-// A private pool can instead reuse its owner's lock. Its owner must
-// outlive all slots. Each pool returns pages to its own frame source.
-enum class PoolMode { per_cpu, private_space };
+// Pair allocation and release in one source. Shared page trees also
+// use this source for deferred returns during translation retirement.
+struct DataFrames {
+    using Batch = FrameBatch;
+    static constexpr auto allocate = vm::allocate;
+    static constexpr auto release = vm::release;
 
-template <class T, PoolMode Mode = PoolMode::per_cpu, u64 (*Acquire)() = allocate,
-          void (*Return)(u64) = release>
-class Pool {
-    static constexpr bool private_space = Mode == PoolMode::private_space;
-
-    union Slot {
-        T value;
-        Slot *next;
-
-        Slot() : next{} {}
-
-        ~Slot() {}
-    };
-
-    struct Arena;
-    struct Slab;
-
-    struct Header {
-        Slab *next, *previous;
-        Slot *free;
-        unsigned used;
-        Arena *owner;
-    };
-
-  public:
-    static constexpr usize capacity = (page_size - sizeof(Header)) / sizeof(Slot);
-
-  private:
-    struct Slab : Header {
-        Slot slots[capacity];
-    };
-
-    static_assert(capacity && sizeof(Slab) <= page_size && alignof(Slot) <= sizeof(usize));
-
-    static void discard(Slab *slab) {
-        const auto pa = reinterpret_cast<u64>(slab) - boot::direct_base;
-        slab->~Slab();
-        Return(pa);
-    }
-
-    using OwnedSlab = UniqueResource<Slab *, discard>;
-
-    struct Unlocked {
-        constexpr explicit Unlocked(contention::Group) {}
-    };
-
-    struct alignas(private_space ? alignof(usize) : 64) Arena {
-        [[no_unique_address]] std::conditional_t<private_space, Unlocked, BlockingLock> lock{
-            contention::Group::pool};
-
-        BlockingGuard acquire() {
-            if constexpr (private_space)
-                return BlockingGuard{};
-            else
-                return BlockingGuard{lock};
-        }
-
-        Slab *first{};
-
-        void insert(Slab *slab) {
-            slab->next = first;
-            slab->previous = nullptr;
-            if (first)
-                first->previous = slab;
-            first = slab;
-        }
-
-        void unlink(Slab *slab) {
-            if (slab->previous)
-                slab->previous->next = slab->next;
-            else
-                first = slab->next;
-            if (slab->next)
-                slab->next->previous = slab->previous;
-        }
-
-        Slot *take(OwnedSlab *fresh = nullptr) {
-            auto guard = acquire();
-            if (!first) {
-                if (!fresh)
-                    return nullptr;
-                insert(fresh->release());
-            }
-            auto *slab = first;
-            auto *slot = slab->free;
-            slab->free = slot->next;
-            if (!slab->free)
-                unlink(slab);
-            ++slab->used;
-            return slot;
-        }
-
-        void put(Slab *slab, Slot *slot) {
-            auto guard = acquire();
-            if (!slab->free)
-                insert(slab);
-            slot->next = slab->free;
-            slab->free = slot;
-            if (!--slab->used) {
-                unlink(slab);
-                guard.reset();
-                discard(slab);
-            }
-        }
-    };
-
-    static inline constinit arch::PerCpu<Arena> arenas_;
-
-    static Slab *slab_of(T *value) {
-        return reinterpret_cast<Slab *>(align_down(reinterpret_cast<u64>(value)));
-    }
-
-    [[gnu::noinline]] static Slot *grow(Arena &home) {
-        const auto pa = Acquire();
-        if (!pa) {
-            // Allocation under pressure can borrow an existing slot. Each
-            // probe releases its lock before trying the next arena.
-            if constexpr (!private_space)
-                for (auto &arena : arenas_)
-                    if (auto *slot = arena.take())
-                        return slot;
-            return nullptr;
-        }
-        OwnedSlab slab{::new (direct(pa)) Slab{}};
-        slab->owner = &home;
-        for (auto &slot : slab->slots) {
-            slot.next = slab->free;
-            slab->free = &slot;
-        }
-        // A remote free may have replenished this arena in the meantime.
-        return home.take(&slab);
-    }
-
-  public:
-    static void initialize(unsigned count)
-        requires(!private_space)
-    {
-        arenas_.initialize(count);
-    }
-
-    // A live slot pins its slab and the owner is immutable, even if a
-    // remote CPU borrowed the slot under memory pressure.
-    static unsigned owner(T *value)
-        requires(!private_space)
-    {
-        return unsigned(slab_of(value)->owner - arenas_.begin());
-    }
-
-    static void put(T *value) {
-        value->~T();
-        auto *slot = reinterpret_cast<Slot *>(value);
-        auto *slab = slab_of(value);
-        slab->owner->put(slab, slot);
-    }
-
-    using Item = UniqueResource<T *, put>;
-
-  private:
-    static Item take_from(Arena &home) {
-        auto *slot = home.take();
-        if (!slot)
-            slot = grow(home);
-        return slot ? Item{::new (&slot->value) T{}} : Item{};
-    }
-
-  public:
-    [[nodiscard]] static Item take()
-        requires(!private_space)
-    {
-        return take_from(arenas_[arch::cpu()]);
-    }
-
-    class LocalPool {
-        Arena home_;
-
-      public:
-        LocalPool() = default;
-        LocalPool(const LocalPool &) = delete;
-        LocalPool &operator=(const LocalPool &) = delete;
-
-        [[nodiscard]] Item take()
-            requires private_space
-        {
-            return take_from(home_);
-        }
-    };
+    static u64 *data(u64 pa) { return direct<u64>(pa); }
 };
 } // namespace kernel::vm

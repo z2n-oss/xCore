@@ -29,6 +29,7 @@ constexpr unsigned workers_per_test = 8, fixture_cpus = 257;
 unsigned online = workers_per_test;
 std::mutex frame_guard;
 thread_local unsigned owner_cpu{};
+thread_local Pool<Area>::Item *return_during_growth{};
 bool simulate_remote, pending;
 usize published_count;
 u64 published_base;
@@ -442,6 +443,18 @@ void pools() {
         owner_cpu = 0;
     }
     require(free_count() == before, "return remote slot");
+    {
+        Areas::Item full[Areas::capacity];
+        for (auto &item : full) {
+            item = Areas::take();
+            require(bool(item), "fill a slab");
+        }
+        full[0]->offset = 1;
+        return_during_growth = &full[0];
+        auto item = Areas::take();
+        require(item && !item->offset && !full[0] && free_count() + 1 == before,
+                "missed a concurrent return or kept a redundant frame");
+    }
     constexpr unsigned count = 2 * Areas::capacity + 1;
     Areas::Item items[cpus][count];
     std::barrier sync(cpus);
@@ -879,6 +892,8 @@ usize free_count() {
 }
 
 u64 allocate() {
+    if (auto *item = std::exchange(return_during_growth, nullptr))
+        item->reset();
     std::lock_guard guard(frame_guard);
     if (!budget)
         return 0;

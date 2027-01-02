@@ -1,4 +1,5 @@
 #pragma once
+#include "pool.hpp"
 #include "tables.hpp"
 #include "index/packed.hpp"
 #include "index/shared.hpp"
@@ -13,17 +14,7 @@ void initialize_cpus(unsigned count);
 class RegionRef;
 
 struct Region {
-    struct Backend {
-        using Batch = FrameBatch;
-
-        static u64 allocate() { return vm::allocate(); }
-
-        static u64 *data(u64 pa) { return direct<u64>(pa); }
-
-        static void release(u64 pa) { vm::release(pa); }
-    };
-
-    index::SharedPages<Backend> pages;
+    index::SharedPages<DataFrames> pages;
     u64 length;
     usize refs;
     WordDirectory waits;
