@@ -276,8 +276,8 @@ struct Channel {
             RetiredRegions retired;
             for (auto *process : {&client, &server}) {
                 TaskGuard state(Owner{*process});
-                process->handles.allocated(
-                    [&](unsigned i) { process->handles[i].clear(*process, i, retired); });
+                process->life = Life::stopping;
+                process->retire_handles(retired);
                 process->endpoint.reset();
                 require(process->devices.idle() && !process->endpoint.pending() &&
                             !process->endpoint.notifications && !process->endpoint.listener,
@@ -762,7 +762,7 @@ void table_growth() {
         require(copy.inherit_handles(owner) == Status::ok && copy.lookup(first) &&
                     copy.lookup(first) != stable && copy.lookup(first)->region == object.get(),
                 "multi-segment fork snapshot");
-        copy.handles.allocated([&](u32 i) { copy.handles[i].clear(copy, i, retired); });
+        copy.retire_handles(retired);
         require(object->refs == refs && !retired, "fork release");
     }
 
@@ -784,7 +784,8 @@ void table_growth() {
                     !owner.lookup(high),
                 "high slot reuse");
     }
-    owner.handles.allocated([&](u32 i) { owner.handles[i].clear(owner, i, retired); });
+    owner.life = Life::stopping;
+    owner.retire_handles(retired);
     require(!retired && !count_handles() && object->refs == 1, "tiered table references");
     owner.handles.reset();
     require(metadata_pages.load() == before, "tiered table metadata release");
@@ -895,8 +896,7 @@ void concurrent_handles() {
         require(child.inherit_handles(p) == Status::ok, "concurrent handle snapshot");
         unsigned count = 0;
         RetiredRegions retired;
-        child.handles.allocated([&](unsigned slot) {
-            auto &cap = child.handles[slot];
+        child.handles.allocated([&](unsigned slot, Capability &cap) {
             require(cap.kind == Object::region && cap.region == p.handles[slot].region &&
                         cap.generation == p.handles[slot].generation,
                     "fork observed incomplete slot");

@@ -5,7 +5,7 @@ namespace kernel {
 // The ordered owner is the only grower. Readers pin an existing slot
 // with its bank lock. Publish the new range after initializing every
 // slot, filter and free-list link, including a partial policy segment.
-Status HandleTable::append() {
+Status HandleTable::append(const Segment *snapshot) {
     const auto n = segments_;
     const auto base = u64(n) * per_segment;
     if (n && base >= limits_.slots)
@@ -17,19 +17,26 @@ Status HandleTable::append() {
             return Status::no_memory;
         root_.reset(::new (vm::direct(pa)) Root{});
         page = &root_->first;
+        if (snapshot)
+            *page = *snapshot;
     } else {
         const auto pa = tail_.append(n);
         if (!pa)
             return Status::no_memory;
-        page = ::new (vm::direct(pa)) Segment{};
+        page =
+            snapshot ? ::new (vm::direct(pa)) Segment(*snapshot) : ::new (vm::direct(pa)) Segment{};
     }
     for (unsigned i = 0; i < count; ++i) {
         auto &group = page->groups[i];
-        group.base = u32(base + i * width);
-        if (u64(group.base) + width > limits_.slots)
-            for (unsigned j = 0; j < width; ++j)
-                if (group.base + j >= limits_.slots)
-                    group.vacant.erase(j);
+        if (snapshot) {
+            group.next = nullptr;
+        } else {
+            group.base = u32(base + i * width);
+            if (u64(group.base) + width > limits_.slots)
+                for (unsigned j = 0; j < width; ++j)
+                    if (group.base + j >= limits_.slots)
+                        group.vacant.erase(j);
+        }
         if (group.vacant.first() != width)
             bank(i).include(group);
     }
@@ -57,25 +64,13 @@ Status HandleTable::inherit(const HandleTable &parent) {
     if (!parent.segments_)
         return prepare(parent.limits_);
     limits_ = parent.limits_;
+    // The child is still private. Its copied pointers are borrowed
+    // until every page exists and the caller retains the live objects.
+    // A failed copy only owns raw metadata pages.
     for (u32 n = 0; n < parent.segments_; ++n) {
-        if (auto status = append(); status != Status::ok) {
+        if (auto status = append(&parent.segment(n)); status != Status::ok) {
             reset();
             return status;
-        }
-    }
-    // A failed allocation never copies references. Rebuild the child's
-    // non-full lists from its own pages after the last possible failure.
-    for (unsigned b = 0; b < count; ++b)
-        bank(b).first_ = nullptr;
-    for (u32 n = 0; n < segments_; ++n) {
-        auto &copy = segment(n);
-        const auto &from = parent.segment(n);
-        for (unsigned b = 0; b < count; ++b) {
-            auto &group = copy.groups[b];
-            group = from.groups[b];
-            group.next = nullptr;
-            if (group.vacant.first() != width)
-                bank(b).include(group);
         }
     }
     next = parent.next;

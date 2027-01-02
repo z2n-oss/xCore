@@ -65,6 +65,17 @@ Result<Handle> install_system(Process &owner, Rights rights) {
     return install(owner, cap);
 }
 
+void drop(Process &owner, u32 index, const Capability &cap, RetiredRegions &retired) {
+    if (cap.kind == Object::region)
+        retired.drop(*cap.region);
+    else if (cap.kind == Object::port)
+        cap.port->drop();
+    else if (cap.kind == Object::io_ports || cap.kind == Object::interrupt) {
+        release_device(*cap.device, owner, HandleTable::encode(index, cap.generation));
+        --owner.devices.handles;
+    }
+}
+
 void remove_locked(Process &owner, unsigned index, unsigned cpu) {
     owner.handles.vacate(index);
     deltas[cpu].live.debit();
@@ -84,9 +95,8 @@ u64 count_handles() {
 Status Process::inherit_handles(const Process &parent) {
     if (auto status = handles.inherit(parent.handles); status != Status::ok)
         return status;
-    auto &live = deltas[arch::cpu()].live;
-    handles.allocated([&](unsigned i) {
-        auto &cap = handles[i];
+    u64 acquired = 0;
+    handles.allocated([&](unsigned i, Capability &cap) {
         // Snapshot after clone re-entry. Keep the consumed generation,
         // but never retain a reference owned by the parent's mailbox.
         if (cap.generation & Capability::reserved) {
@@ -102,8 +112,10 @@ Status Process::inherit_handles(const Process &parent) {
                 cap.rights = Rights::send;
             cap.port->retain();
         }
-        live.credit();
+        ++acquired;
     });
+    if (acquired)
+        deltas[arch::cpu()].live.credit(acquired);
     return Status::ok;
 }
 
@@ -115,21 +127,29 @@ void Port::drop() {
 void Capability::clear(Process &owner, u32 index, RetiredRegions &retired) {
     if (kind == Object::none)
         return;
-    const auto previous = kind;
+    const auto previous = *this;
     {
         // Exclusive process control prevents slot reuse until
         // release of any port or device state has completed.
         Guard table(owner.handles.bank(HandleTable::stripe(index)).lock);
         remove_locked(owner, index, arch::cpu());
     }
-    if (previous == Object::region)
-        retired.drop(*region);
-    if (previous == Object::port)
-        port->drop();
-    if (previous == Object::io_ports || previous == Object::interrupt) {
-        release_device(*device, owner, HandleTable::encode(index, generation));
-        --owner.devices.handles;
-    }
+    drop(owner, index, previous, retired);
+}
+
+void Process::retire_handles(RetiredRegions &retired) {
+    // A failed draft was never published. A stopped process has lost
+    // its last assignment and drained all table readers. No slot in
+    // either table will be reused before the backing pages disappear.
+    if ((life != Life::constructing && life != Life::stopping) || departures)
+        panic("retiring an active handle table");
+    u64 released = 0;
+    handles.drain([&](u32 index, const Capability &cap) {
+        drop(*this, index, cap, retired);
+        ++released;
+    });
+    if (released)
+        deltas[arch::cpu()].live.debit(released);
 }
 
 Result<Handle> Process::grant(Device &device) {

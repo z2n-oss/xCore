@@ -134,7 +134,7 @@ class HandleTable {
 
     Group &group(u32 slot) const { return segment(slot / per_segment).groups[stripe(slot)]; }
 
-    [[nodiscard]] Status append();
+    [[nodiscard]] Status append(const Segment *snapshot = nullptr);
 
   public:
     unsigned next{}; // Round-robin long-lived grants under exclusive ownership.
@@ -207,13 +207,23 @@ class HandleTable {
         return cap.generation == generation(handle) ? &cap : nullptr;
     }
 
-    template <class F> void allocated(F fn) const {
+    // Whole-table operations own the process. The visitor can remove
+    // the current slot. Keep its address from the first directory walk.
+    template <class F> void allocated(F fn) {
         for (u32 n = 0; n < segments_; ++n)
-            for (const auto &part : segment(n).groups)
+            for (auto &part : segment(n).groups)
                 part.vacant.allocated([&](unsigned i) {
-                    if (part.entries[i].kind != Object::none)
-                        fn(part.base + i);
+                    auto &cap = part.entries[i];
+                    if (cap.kind != Object::none)
+                        fn(part.base + i, cap);
                 });
+    }
+
+    // The owner has excluded all readers. Retire the namespace as a
+    // unit and leave its pages for reset outside process control.
+    template <class F> void drain(F fn) {
+        allocated(fn);
+        segments_ = 0;
     }
 };
 

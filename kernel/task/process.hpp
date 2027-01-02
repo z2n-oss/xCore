@@ -78,6 +78,7 @@ struct Process {
     Status close(Handle handle, RetiredRegions &retired, TaskGuard &state);
     Status inherit(Process &from, const abi::Grant &grant, Handle &out);
     [[nodiscard]] Status inherit_handles(const Process &parent);
+    void retire_handles(RetiredRegions &retired);
     [[nodiscard]] Result<Handle> memory(usize pages);
     [[nodiscard]] Result<u64> map_into(vm::Space &target, const abi::MapRequest &request);
 

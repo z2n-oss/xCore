@@ -157,7 +157,10 @@ void delegation() {
     drop(manager, capability, state);
     check(driver.use_device(lease, Object::interrupt, state) == Status::ok && routed == (1u << 4),
           "manager exit revoked a live driver lease");
-    drop(driver, lease, state);
+    driver.life = Life::stopping;
+    RetiredRegions retired;
+    driver.retire_handles(retired);
+    check(!driver.lookup(lease) && driver.devices.idle() && !routed, "retired device lease");
     state.acquire(Owner{root});
     drop(root, raw, state);
 }
