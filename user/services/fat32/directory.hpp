@@ -44,7 +44,7 @@ struct Placement {
     ShortName alias;
     u32 parent{}, slot{}, preceding{}, tail{}, extend{};
     usize length{};
-    bool terminate{};
+    bool terminate{}, orphan{};
 };
 
 class Directory {

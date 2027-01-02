@@ -541,7 +541,7 @@ void imported() {
             "prepare imported name");
     auto *slots = device.block(Device::data);
     // An orphaned long entry must not name the following short entry.
-    slots[13] ^= 1;
+    slots[13] = 0xe1; // Checksum of FRESH   TXT, unrelated to the current short name.
     slots[32 + 11] |= 1;
     Volume recovery(device.io);
     u64 cursor{};
@@ -553,6 +553,15 @@ void imported() {
     require(recovery.remove(path.c_str()) == Status::read_only &&
                 recovery.write(path.c_str(), 0, bytes("x")) == std::unexpected(Status::read_only),
             "honor file read-only attribute");
+
+    slots[32 + 11] &= ~1u;
+    require(recovery.remove(path.c_str()) == Status::ok &&
+                recovery.create("/FRESH.TXT") == Status::ok && recovery.sync() == Status::ok,
+            "reuse a short slot after an orphaned long record");
+    Volume reused(device.io);
+    require(reused.mount() == Status::ok && reused.inspect("/FRESH.TXT") &&
+                !reused.inspect("/short.txt"),
+            "an old long name cannot follow a new short record with a matching checksum");
 
     Device invalid;
     auto *file = invalid.block(Device::data);

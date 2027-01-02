@@ -31,6 +31,10 @@
 - Separate initial root authority from delegated rights. Use the same [memory grant checks](docs/specs/capabilities.md) for process launch and IPC.
 - Task and routing guards lend a read-only view of the owners they hold. A batch checks coverage once per distinct process during discovery.
 
+### Fixed
+
+- Reusing a short FAT directory record after an invalid long name cannot attach that stale name to a new file.
+
 ## 0.1.0 - 2027-01-02
 
 This first development release boots to a serial shell on x86-64 QEMU

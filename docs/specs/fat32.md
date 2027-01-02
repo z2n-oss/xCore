@@ -132,7 +132,8 @@ log here. A successful mount does not prove that every file is intact.
 
 Run `xmake test fat32-contracts/volume` for the [host checks](../../tests/host/fat32.cpp).
 They exercise directory growth, names split across entries, sparse offsets,
-replacement, cluster reuse, lease recovery, malformed volumes and failures
+replacement, cluster reuse, lease recovery, an orphaned long name with
+the checksum of a later short record, malformed volumes and failures
 at every write and flush of a sample creation and replacement.
 
 The [guest fixture](../../tests/qemu/storage.hpp) creates a private disk

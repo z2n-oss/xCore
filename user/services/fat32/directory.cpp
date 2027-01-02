@@ -202,13 +202,18 @@ Status Directory::plan(const Path &path, Placement &out) {
             if (const auto rc = page.read(); rc != Status::ok)
                 return rc;
         }
-        const u8 first = page.data[(slot % per_sector) * slot_size];
+        const auto *entry = page.data + (slot % per_sector) * slot_size;
+        const u8 first = entry[0];
         if (!first) {
             out.terminate = start + required < capacity;
             break;
         }
-        if (first != 0xe5)
+        if (first != 0xe5) {
             start = slot + 1;
+            // A malformed imported long-name tail can precede an empty
+            // slot. It must never attach to a newly installed short name.
+            out.orphan = !out.preceding && entry[11] == 0x0f;
+        }
     }
     if (start + required > max_slots)
         return Status::limit;
@@ -278,8 +283,11 @@ Status Directory::install(const Placement &at, Record &record) {
     Slot entries[max_long_slots + 2]{};
     for (u32 i = 0; i < at.preceding; ++i)
         long_slot(entries[i], at.units, at.length, u8(at.preceding - i), sum);
-    memcpy(entries[at.preceding], record.bytes, slot_size);
-    return store(at.parent, at.slot - at.preceding, entries, at.preceding + 1 + at.terminate);
+    const auto prefix = at.preceding + at.orphan;
+    if (at.orphan)
+        entries[0][0] = 0xe5;
+    memcpy(entries[prefix], record.bytes, slot_size);
+    return store(at.parent, at.slot - prefix, entries, prefix + 1 + at.terminate);
 }
 
 Status Directory::erase(const Record &record) {
