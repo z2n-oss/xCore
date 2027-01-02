@@ -66,7 +66,8 @@ enum class Rights : u32 {
     hardware = 1024,
     reserve = 2048,
     launch_for = 4096,
-    issue_subject = 8192
+    issue_subject = 8192,
+    launch_issuer = 16384
 };
 
 constexpr Rights operator|(Rights a, Rights b) {
@@ -155,6 +156,7 @@ enum class Call : u64 {
     pci_map_dma,
     current_subject,
     request_subject,
+    reserve_subject,
     issue_subject,
 };
 

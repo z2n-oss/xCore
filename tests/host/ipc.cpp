@@ -1750,9 +1750,17 @@ void subject_lifetime() {
         TaskGuard state;
         return request_subject(c.server, token, state);
     };
-    const auto issue = [&](ReplyToken token, Subject expected) {
+    const auto prepare_revision = [&] {
         TaskGuard state;
-        return issue_subject(c.server, issuer, token, expected, state);
+        state.acquire(Owner{c.server});
+        return reserve_subject(c.server, issuer);
+    };
+    const auto issue = [&](ReplyToken token, Subject expected) {
+        auto next = prepare_revision();
+        if (!next)
+            return next;
+        TaskGuard state;
+        return issue_subject(c.server, issuer, token, expected, *next, state);
     };
     ThreadRings rx(c.server, 1);
     ReplyToken retired, initial;
@@ -1774,7 +1782,7 @@ void subject_lifetime() {
         {
             TaskGuard state;
             require(request_subject(c.client, first, state) == denied &&
-                        issue_subject(c.server, {}, first, {}, state) == denied &&
+                        issue_subject(c.server, {}, first, {}, {}, state) == denied &&
                         launch_consent(c.server, draft, first, state) == denied,
                     "wrong receiver, issuer or consent");
         }
@@ -2800,6 +2808,21 @@ void construction_grants() {
                     manager.authority_kind == Process::Authority::none,
                 "failed delegation changed process authority");
     }
+    FixtureProcess launcher{}, issuer{}, denied_child{};
+    launcher.life = issuer.life = Life::running;
+    const auto launch =
+        issued(launcher.delegate(root, system, Rights::launch | Rights::launch_issuer));
+    const auto identity = issued(issuer.delegate(launcher, launch, Rights::issue_subject));
+    require(!launcher.authorized(launch, Rights::issue_subject) &&
+                issuer.authorized(identity, Rights::issue_subject) &&
+                !issuer.authorized(identity, Rights::launch_issuer) &&
+                denied_child.delegate(issuer, identity, Rights::issue_subject) == denied &&
+                denied_child.delegate(launcher, launch, Rights::launch_issuer) == denied &&
+                denied_child.delegate(launcher, launch, Rights::issue_subject | Rights::manage) ==
+                    denied,
+            "issuer launch grant escaped its ceiling");
+    require(launcher.close(launch) == Status::ok && issuer.close(identity) == Status::ok,
+            "issuer grant cleanup");
     const auto control = issued(manager.delegate(root, system, Rights::launch | Rights::manage));
     require(!manager.authorized(control, Rights::reserve) &&
                 !manager.authorized(control, Rights::launch_for) &&

@@ -816,25 +816,37 @@ Result<Subject> request_subject(Process &server, ReplyToken token, TaskGuard &st
     });
 }
 
-Result<Subject> issue_subject(Process &server, Handle authority, ReplyToken token, Subject expected,
-                              TaskGuard &state) {
+Result<Subject> reserve_subject(Process &server, Handle authority) {
     static constinit SubjectSequence revisions;
+    auto *grant = server.lookup(authority, Object::system);
+    if (!grant || !has(grant->rights, Rights::issue_subject))
+        return std::unexpected(Status::denied);
+    // The process gate protects the reservation. Replacing a pending
+    // value burns its serial even if the service failed before publication.
+    auto next = revisions.issue();
+    if (next)
+        grant->revision = next->revision;
+    return next;
+}
+
+Result<Subject> issue_subject(Process &server, Handle authority, ReplyToken token, Subject expected,
+                              Subject next, TaskGuard &state) {
     auto delivery = live_request(server, token, state);
     if (!delivery)
         return std::unexpected(delivery.error());
-    if (!server.authorized(authority, Rights::issue_subject))
+    auto *grant = server.lookup(authority, Object::system);
+    if (!grant || !has(grant->rights, Rights::issue_subject))
         return std::unexpected(Status::denied);
     auto &call = **delivery;
     auto &subject = call.origin->process->subject;
     if (auto rc = call.admission.check(Consent::issue, subject); rc != Status::ok)
         return std::unexpected(rc);
-    if (subject != expected)
+    if (subject != expected || (next && next.revision != grant->revision))
         return std::unexpected(Status::conflict);
-    auto next = revisions.issue();
-    if (next) {
-        call.admission.consume();
-        subject = *next;
-    }
+    // An empty subject explicitly drops the identity on logout.
+    grant->revision = 0;
+    call.admission.consume();
+    subject = next;
     return next;
 }
 

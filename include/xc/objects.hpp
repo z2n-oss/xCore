@@ -38,12 +38,17 @@ using UniqueHandle = UniqueResource<Handle, detail::close_handle>;
         .transform([](u64 id) { return Subject{id}; });
 }
 
-// Only the live, consenting sender can change. A successful issue
-// returns the new key for the identity service's immutable snapshot.
+// Publish the immutable record before switching the consenting sender.
+// A later reservation on this authority invalidates the previous one.
+[[nodiscard]] inline Result<Subject> reserve_subject(Handle authority) {
+    return decode_value(detail::invoke(abi::Call::reserve_subject, authority.value))
+        .transform([](u64 id) { return Subject{id}; });
+}
+
 [[nodiscard]] inline Result<Subject> issue_subject(Handle authority, abi::ReplyToken token,
-                                                   Subject expected) {
+                                                   Subject expected, Subject next) {
     return decode_value(detail::invoke(abi::Call::issue_subject, authority.value, token.origin,
-                                       token.value, expected.revision))
+                                       token.value, expected.revision, next.revision, 0))
         .transform([](u64 id) { return Subject{id}; });
 }
 

@@ -6,7 +6,7 @@ using namespace xc;
 
 // Revisions identify immutable user-space records. A boot never recycles a
 // number, even if an issuer dies before it can publish a record. Missing
-// records must fail closed. Only successful issuance touches this counter.
+// records must fail closed. Only an authorized reservation updates this counter.
 class SubjectSequence {
     u64 issued_;
 

@@ -11,7 +11,8 @@ namespace kernel {
 using namespace xc::abi;
 
 namespace {
-constexpr auto delegable = Rights::launch | Rights::manage | Rights::reserve | Rights::launch_for;
+constexpr auto delegable =
+    Rights::launch | Rights::manage | Rights::reserve | Rights::launch_for | Rights::launch_issuer;
 
 constexpr bool can_share(Rights source, Rights requested) {
     return has(requested, Rights::read) && has(source, Rights::transfer | requested);
@@ -61,6 +62,7 @@ Result<Handle> install(Process &process, Capability next) {
 Result<Handle> install_system(Process &owner, Rights rights) {
     Capability cap{};
     cap.kind = Object::system;
+    cap.revision = 0;
     cap.rights = rights;
     return install(owner, cap);
 }
@@ -176,9 +178,13 @@ Result<Handle> Process::root_authority() {
 }
 
 Result<Handle> Process::delegate(Process &from, Handle authority, Rights subset) {
-    if (authority_kind != Authority::none || !from.initial() || subset == Rights::none ||
-        (subset != Rights::issue_subject && !has(delegable, subset)) ||
-        !from.authorized(authority, subset))
+    // Only init can delegate management. An issuer launch transfers no
+    // other system rights, including the right to create another issuer.
+    const bool issuer = subset == Rights::issue_subject;
+    const auto required = issuer && !from.initial() ? Rights::launch_issuer : subset;
+    if (authority_kind != Authority::none || subset == Rights::none ||
+        (!issuer && (!from.initial() || !has(delegable, subset))) ||
+        !from.authorized(authority, required))
         return std::unexpected(Status::denied);
     auto handle = install_system(*this, subset);
     if (handle)

@@ -34,6 +34,7 @@ struct Capability {
         Device *device;
         Port *port;
         ServiceLease *lease;
+        u64 revision; // One uncommitted reservation for an issuer grant.
     };
 
     static Capability reservation(vm::Region &object, Rights rights) {

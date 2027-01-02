@@ -55,7 +55,13 @@ inline bool exercise(Launch spec, Result<u64> submit(const Launch &)) {
     const auto &env = environment();
     if (!loop.post({port->get(), Consent::issue}, 0, {}) || !take(Kind::request, env.pid))
         return false;
-    const auto original = issue_subject(env.authority, event.token(), {});
+    const auto abandoned = reserve_subject(env.authority);
+    const auto reserved = reserve_subject(env.authority);
+    if (!abandoned || !reserved || *abandoned == *reserved ||
+        issue_subject(env.authority, event.token(), {}, *abandoned) !=
+            std::unexpected(Status::conflict))
+        return false;
+    const auto original = issue_subject(env.authority, event.token(), {}, *reserved);
     if (!original || !*original || request_subject(event.token()) != Subject{} ||
         reply(event.token()) != Status::ok || !take(Kind::response, 0) ||
         current_subject() != original)
@@ -65,12 +71,16 @@ inline bool exercise(Launch spec, Result<u64> submit(const Launch &)) {
     spec.context = Input<u8>::from(reinterpret_cast<const u8 *>(&probe), sizeof(probe));
     spec.grants[0] = {port->get(), Rights::send, 17};
     auto client = submit(spec);
+    auto next = reserve_subject(env.authority);
     if (!client || !take(Kind::started, *client) || !take(Kind::request, *client) ||
-        request_subject(event.token()) != original ||
-        issue_subject({}, event.token(), *original) != std::unexpected(Status::denied) ||
-        issue_subject(env.authority, event.token(), {}) != std::unexpected(Status::conflict))
+        request_subject(event.token()) != original || !next ||
+        reserve_subject({}) != std::unexpected(Status::denied) ||
+        issue_subject({}, event.token(), *original, *next) != std::unexpected(Status::denied) ||
+        issue_subject(env.authority, event.token(), *original, *reserved) !=
+            std::unexpected(Status::conflict) ||
+        issue_subject(env.authority, event.token(), {}, *next) != std::unexpected(Status::conflict))
         return false;
-    auto changed = issue_subject(env.authority, event.token(), *original);
+    auto changed = issue_subject(env.authority, event.token(), *original, *next);
     if (!changed || *changed == *original || request_subject(event.token()) != original)
         return false;
     Message answer{};

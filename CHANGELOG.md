@@ -16,6 +16,7 @@
 - C programs can use integer conversion, calendar functions, the C and POSIX locale names, nonlocal jumps, sorting and binary search.
 - [User-space file descriptors](docs/specs/descriptors.md) share open positions across duplication and fork. Replacing or unlinking a file preserves existing leases.
 - A shared mutex releases a matching owner on abrupt thread or process exit and wakes blocked clients.
+- A credential issuer can reserve a unique subject, publish its immutable state and install it on a consenting request. An explicit logout clears the subject.
 - [Protected credential revisions](docs/specs/subjects.md) follow process and fork lifetimes. Listeners can check request provenance and use explicit, single-use launch consent.
 - The optional [GNU Bash cross-build probe](docs/benchmarks/bash-probe.md) checks two pristine upstream configurations and reports missing target interfaces.
 - [Multi-user isolation and application milestones](docs/plans/users-and-shell.md) cover protected credentials, login, GNU Bash and Readline.

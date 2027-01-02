@@ -16,7 +16,8 @@ when an operation must stop. See [ADR-0016](../adrs/0016-capability-lifetime.md)
 | Source | Operation and result |
 | --- | --- |
 | Initial task | Bootstrap installs the full system authority only in this task. |
-| Root system handle | Launch may delegate a nonempty subset of launch, launch_for, manage and reserve. Alternatively the root may delegate issue_subject alone. Neither recipient can delegate system authority again. An empty launch field grants nothing. |
+| Root system handle | Launch may delegate a nonempty subset of launch, launch_for, manage, reserve and launch_issuer. Alternatively the root may delegate issue_subject alone. An empty launch field grants nothing. |
+| Issuer launcher | With launch and launch_issuer the trusted manager can start a leaf with issue_subject alone. The launcher cannot issue and the leaf cannot delegate. |
 | Shared memory | Launch and request attachments require transfer on the source and read in the requested subset. A recipient can pass the region on only if its copy includes transfer. Memory grants have no badge. |
 | Named port | A holder of bind, send and transfer may issue a send handle with a chosen badge at launch. Only the initial task may pass all three rights together with badge zero. |
 | Anonymous port | Only the creator receives. A forked child receives a send handle and cannot mint further grants. |

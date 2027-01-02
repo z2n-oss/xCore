@@ -10,14 +10,23 @@ it to UID zero. Only capabilities authorize the kernel operations below.
 
 The initial process starts unassigned. Its system grant can delegate
 `issue_subject` separately from launch, management, power and devices.
-The normal service manager receives no issuance right. A client permits
-one change by marking an individual request for issuance. An issuer must
-hold the right and present the live delivered token and expected revision.
-Under both process gates the kernel compares the request snapshot and
-current process revision with that expectation, allocates a fresh serial
-and installs it for all threads. The serial never wraps or repeats. Failed
-checks change nothing. Neither a PID nor a supplied number can select a
-process or assign a replacement.
+The trusted manager may receive `launch_issuer` to start a leaf
+with `issue_subject` alone. The manager cannot issue a credential with
+its own grant. Its choice of issuer image belongs to the trust boundary.
+
+An issuer reserves one fresh serial on its own grant, publishes the
+immutable user-space record and then asks to install that exact revision.
+A new reservation abandons the previous one. Neither abandonment, loss
+of the issuer nor a failed installation makes a serial reusable.
+
+The client consents to a single change on a specific request. The issuer
+presents the live delivered token, expected revision and reserved serial.
+Under both process gates the kernel checks the request snapshot, consent,
+current revision and reservation before installing the subject for all
+threads. Installing zero drops the identity under the same checks without
+requiring a fresh serial. Success consumes consent and clears the pending
+reservation. Failed checks change nothing. Neither a PID nor a supplied
+number can select a process or assign a replacement.
 
 A process can read its own current subject. A recipient can query the
 admitted subject of a delivered request until its terminal outcome.
@@ -49,7 +58,7 @@ a dead token, infer a subject from a badge or relaunch during adoption.
 ## Representation and lifetime
 
 A subject occupies one 64-bit word on the process. Only successful
-issuance increments the shared serial. An IPC credit keeps the 62-bit
+reservation increments the shared serial. An IPC credit keeps the 62-bit
 revision and two bits of consent in one word. A transaction carries
 no group array. The existing submission word carries consent without
 enlarging the ring. The origin thread generation and monotonic submission

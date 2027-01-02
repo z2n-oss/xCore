@@ -40,7 +40,7 @@ struct Launch {
     u32 handle_slots{~u32{}};
     u32 inbox{default_inbox};
     Budget budget{};
-    // Only the initial task can issue a non-transitive subset of its authority.
+    // Init chooses the launcher's rights. An issuer-only grant is a leaf.
     Rights delegate{};
     Handle listen{};
     // Absent for ordinary launches. A delivered request may delegate the

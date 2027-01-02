@@ -35,7 +35,9 @@ results as the baseline. Each gate must leave recovery available.
   consent consumption, replay denial, switch races, unassigned callers,
   stale session and handle generations, fork, delegated launch and
   supervisor replacement. Bound retained records by explicit resource
-  policy. No per-operation identity RPC.
+  policy. No per-operation identity RPC. The reservation and consent
+  protocol passed host IPC contracts and the KVM construction, request
+  and adoption suites. The user-space session table is a separate gate.
 - [ ] **V4. Authentication.** Provision only a first-enrollment marker.
   Verify durable account creation, password changes, supplementary
   membership, administrator checks, disabling accounts, rate limits,
