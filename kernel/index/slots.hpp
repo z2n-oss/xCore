@@ -58,6 +58,12 @@ template <unsigned N, bool InitiallyFull = true> class Slots {
         return index < N && (available_[index / 64] & mask(index));
     }
 
+    [[nodiscard]] constexpr bool full() const
+        requires(count == 1)
+    {
+        return available_[0] == tail;
+    }
+
     [[nodiscard]] constexpr unsigned first() const {
         const auto i = lowest_word();
         return i == count ? N : i * 64 + unsigned(__builtin_ctzll(available_[i]));

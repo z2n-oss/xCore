@@ -96,12 +96,14 @@ No new CPU selection or wait index tournament is planned.
   fallback, construction, fork, close and exit. Verify the matrix.
   Decide whether a concrete consumer requires a process, thread or
   address-space grant. Require tests for any new grant.
-- [ ] **H2** Measure dense and sparse tables after a high-water peak.
+- [x] [**H2**](../benchmarks/coordination/handles/README.md) Measure dense and sparse tables after a high-water peak.
   Distinguish ordinary lookup, free-space search, port teardown, fork
   and final release. Count visited groups, live objects, retained bytes,
   lock acquisition and queueing. Compare a general improvement on a
   fresh small table and an independent sparse pattern. Do not change
-  bank selection to fit a CPU topology.
+  bank selection to fit a CPU topology. The integrated IPC and rollback
+  contracts passed along with KVM volume, requests and population.
+  Child tables keep exact history for wholly vacant inherited segments.
 
 ## Acceptance and stop conditions
 

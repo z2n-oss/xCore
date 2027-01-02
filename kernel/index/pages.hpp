@@ -27,14 +27,14 @@ template <class Backend, unsigned Inline> class Pages {
 
     // Build a missing suffix while it is still private. All children and
     // the final data page must exist before attaching it to the old tree.
-    static u64 grow(u64 &entry, u64 page, unsigned height) {
+    static u64 grow(u64 &entry, u64 page, unsigned height, u64 prepared) {
         if (!height)
-            return publish(entry, Backend::allocate());
+            return publish(entry, prepared ? prepared : Backend::allocate());
         UniqueResource<u64, Backend::release> node{Backend::allocate()};
         if (!node)
             return 0;
         const auto digit = (page >> (height - bits)) & (fanout - 1);
-        const auto result = grow(Backend::data(node.get())[digit], page, height - bits);
+        const auto result = grow(Backend::data(node.get())[digit], page, height - bits, prepared);
         if (result)
             publish(entry, node.release());
         return result;
@@ -50,13 +50,13 @@ template <class Backend, unsigned Inline> class Pages {
         batch.add(pa);
     }
 
-    [[gnu::noinline]] u64 initialize(u64 page, u64 capacity) {
+    [[gnu::noinline]] u64 initialize(u64 page, u64 capacity, u64 prepared) {
         if (capacity > ~u64{} / page_size)
             return 0;
         unsigned height = 0;
         for (auto top = capacity - 1; top >= Inline; top >>= bits)
             height += bits;
-        const auto pa = grow(roots_[page >> height], page, height);
+        const auto pa = grow(roots_[page >> height], page, height, prepared);
         if (pa) {
             height_ = height;
             publish(capacity_, capacity);
@@ -64,9 +64,9 @@ template <class Backend, unsigned Inline> class Pages {
         return pa;
     }
 
-    static u64 resident(u64 &entry, bool allocate) {
+    static u64 resident(u64 &entry, bool allocate, u64 prepared) {
         if (!entry && allocate)
-            return publish(entry, Backend::allocate());
+            return publish(entry, prepared ? prepared : Backend::allocate());
         return entry;
     }
 
@@ -101,17 +101,19 @@ template <class Backend, unsigned Inline> class Pages {
                 destroy(root, height_, batch);
     }
 
-    [[nodiscard]] u64 frame(u64 page, u64 capacity, bool allow_allocation) {
+    // If the caller supplies a prepared frame, ownership passes only
+    // when this call returns that same physical address.
+    [[nodiscard]] u64 frame(u64 page, u64 capacity, bool allow_allocation, u64 prepared = 0) {
         if (page >= capacity)
             return 0;
         if (capacity_ != capacity) [[unlikely]]
-            return (!capacity_ && allow_allocation) ? initialize(page, capacity) : 0;
+            return (!capacity_ && allow_allocation) ? initialize(page, capacity, prepared) : 0;
         // The smallest objects are direct. A one-page index has a known
         // resident root once the first successful fault fixed the capacity.
         if (capacity <= Inline)
-            return resident(roots_[page], allow_allocation);
+            return resident(roots_[page], allow_allocation, prepared);
         if (capacity <= fanout)
-            return resident(Backend::data(roots_[0])[page], allow_allocation);
+            return resident(Backend::data(roots_[0])[page], allow_allocation, prepared);
         auto height = height_;
         auto *entry = &roots_[page >> height];
         while (*entry && height) {
@@ -121,7 +123,7 @@ template <class Backend, unsigned Inline> class Pages {
         }
         if (*entry || !allow_allocation)
             return *entry;
-        return grow(*entry, page, height);
+        return grow(*entry, page, height, prepared);
     }
 };
 } // namespace kernel::index

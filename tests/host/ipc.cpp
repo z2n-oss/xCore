@@ -772,6 +772,7 @@ void table_growth() {
     fill_to(boundary);
     rollback(3);
     auto high = issued(grant());
+    Handle replacement{};
     require(HandleTable::index(high) >= boundary && owner.lookup(high)->region == object.get(),
             "second radix tier");
     {
@@ -779,10 +780,68 @@ void table_growth() {
         require(owner.close(high, retired, state) == Status::ok && !owner.lookup(high),
                 "high generation stayed reachable");
         owner.handles.next = HandleTable::stripe(HandleTable::index(high));
-        const auto next = issued(grant());
-        require(HandleTable::index(next) == HandleTable::index(high) && high != next &&
-                    !owner.lookup(high),
+        replacement = issued(grant());
+        require(HandleTable::index(replacement) == HandleTable::index(high) &&
+                    high != replacement && !owner.lookup(high),
                 "high slot reuse");
+    }
+    // Leave a live segment on each side of the gap. The next snapshot
+    // inherits the gap and also retires the peak segment.
+    owner.handles.allocated([&](u32 i, Capability &cap) {
+        if (i >= segment && i < boundary)
+            cap.clear(owner, i, retired);
+    });
+    {
+        FixtureProcess child{}, copy{};
+        const auto storage = metadata_pages.load();
+        {
+            MetadataBudget fail(2);
+            require(child.inherit_handles(owner) == Status::no_memory &&
+                        metadata_pages.load() == storage && object->refs == segment + 2,
+                    "partial sparse copy escaped");
+        }
+        {
+            MetadataBudget compact(owner.handles.segments() - 1);
+            require(child.inherit_handles(owner) == Status::ok && child.lookup(first) &&
+                        child.lookup(replacement) && !child.lookup(HandleTable::encode(segment, 1)),
+                    "lost a live segment around a sparse gap");
+        }
+        child.lookup(replacement)->clear(child, HandleTable::index(replacement), retired);
+        require(copy.inherit_handles(child) == Status::ok && !copy.lookup(replacement),
+                "cold snapshot revived an old generation");
+        child.retire_handles(retired);
+        const auto footprint = metadata_pages.load();
+        for (unsigned n = 0; n < 2; ++n) {
+            MetadataBudget fail(n);
+            require(copy.grant(*object, Rights::read) == std::unexpected(Status::no_memory) &&
+                        !copy.lookup(replacement) && metadata_pages.load() == footprint,
+                    "failed sparse restore lost its history");
+        }
+
+        // A reader with just the bank lock may race page publication.
+        std::latch sampled(1);
+        std::jthread observer([&](std::stop_token stop) {
+            host_cpu = 1;
+            sampled.count_down();
+            while (!stop.stop_requested()) {
+                Guard guard(copy.handles.lock(high));
+                require(!copy.lookup(high) && !copy.lookup(replacement),
+                        "sparse restore exposed an old name");
+            }
+        });
+        sampled.wait();
+        for (unsigned n = segment; n < boundary + segment; ++n) {
+            const auto h = issued(copy.grant(*object, Rights::read));
+            const auto i = HandleTable::index(h);
+            const auto expected = i == HandleTable::index(high) ? 3u : i < boundary ? 2u : 1u;
+            require(i >= segment && i < boundary + segment &&
+                        HandleTable::generation(h) == expected,
+                    "sparse restore lost per-slot generations");
+        }
+        observer.request_stop();
+        observer.join();
+        copy.retire_handles(retired);
+        require(object->refs == segment + 2, "sparse copy leaked references");
     }
     owner.life = Life::stopping;
     owner.retire_handles(retired);

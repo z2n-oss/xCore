@@ -17,9 +17,9 @@ template <class Backend, unsigned Width> class SegmentTail {
     static constexpr u64 capacity(unsigned level) { return 1ull << ((level + 1) * bits); }
 
   public:
-    [[nodiscard]] u64 append(u32 number) {
+    [[nodiscard]] u64 append(u32 number, u64 prepared = 0) {
         const auto level = tier(number);
-        return tree_[level].frame(number, capacity(level), true);
+        return tree_[level].frame(number, capacity(level), true, prepared);
     }
 
     u64 lookup(u32 number) const {

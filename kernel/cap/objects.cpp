@@ -76,8 +76,8 @@ void drop(Process &owner, u32 index, const Capability &cap, RetiredRegions &reti
     }
 }
 
-void remove_locked(Process &owner, unsigned index, unsigned cpu) {
-    owner.handles.vacate(index);
+void remove_locked(Process &owner, unsigned index, Capability &cap, unsigned cpu) {
+    owner.handles.vacate(index, cap);
     deltas[cpu].live.debit();
 }
 } // namespace
@@ -101,7 +101,7 @@ Status Process::inherit_handles(const Process &parent) {
         // but never retain a reference owned by the parent's mailbox.
         if (cap.generation & Capability::reserved) {
             cap.region = nullptr;
-            handles.vacate(i);
+            handles.vacate(i, cap);
             return;
         }
         if (cap.kind == Object::region) {
@@ -132,7 +132,7 @@ void Capability::clear(Process &owner, u32 index, RetiredRegions &retired) {
         // Exclusive process control prevents slot reuse until
         // release of any port or device state has completed.
         Guard table(owner.handles.bank(HandleTable::stripe(index)).lock);
-        remove_locked(owner, index, arch::cpu());
+        remove_locked(owner, index, *this, arch::cpu());
     }
     drop(owner, index, previous, retired);
 }
@@ -289,7 +289,7 @@ Status Process::try_close_memory(Handle handle) {
     if (cap->kind != Object::region)
         return Status::unsupported;
     retired = vm::RegionRef::adopt(cap->region);
-    remove_locked(*this, HandleTable::index(handle), cpu);
+    remove_locked(*this, HandleTable::index(handle), *cap, cpu);
     return Status::ok;
 }
 

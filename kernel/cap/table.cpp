@@ -15,10 +15,9 @@ Status HandleTable::append(const Segment *snapshot) {
         const auto pa = vm::metadata_frame();
         if (!pa)
             return Status::no_memory;
-        root_.reset(::new (vm::direct(pa)) Root{});
+        root_.reset(snapshot ? ::new (vm::direct(pa)) Root{.banks = {}, .first = *snapshot}
+                             : ::new (vm::direct(pa)) Root{});
         page = &root_->first;
-        if (snapshot)
-            *page = *snapshot;
     } else {
         const auto pa = tail_.append(n);
         if (!pa)
@@ -51,6 +50,40 @@ Status HandleTable::prepare(HandleLimits limits) {
     return append();
 }
 
+void HandleTable::pop() {
+    auto *entry = cold_;
+    cold_ = entry->next;
+    Histories::put(entry);
+}
+
+HandleTable::~HandleTable() {
+    while (cold_)
+        pop();
+}
+
+Status HandleTable::restore() {
+    vm::MetadataFrame frame{vm::metadata_frame()};
+    if (!frame)
+        return Status::no_memory;
+    auto *page = ::new (vm::direct(frame.get())) Segment{};
+    const auto n = cold_->number;
+    for (unsigned b = 0; b < count; ++b) {
+        auto &group = page->groups[b];
+        group.base = n * per_segment + b * width;
+        for (unsigned i = 0; i < width; ++i)
+            group.entries[i].generation = cold_->versions[b * width + i];
+    }
+    // The slot numbers were already in range. A bank reader may see
+    // the page as soon as it is linked, so publish complete entries.
+    if (tail_.append(n, frame.get()) != frame.get())
+        return Status::no_memory;
+    (void)frame.release();
+    for (unsigned b = 0; b < count; ++b)
+        bank(b).include(page->groups[b]);
+    pop();
+    return Status::ok;
+}
+
 void HandleTable::reset() {
     // No assignment or reference can use this process any longer.
     // Destruction returns the tier pages and then the first segment.
@@ -66,13 +99,35 @@ Status HandleTable::inherit(const HandleTable &parent) {
     limits_ = parent.limits_;
     // The child is still private. Its copied pointers are borrowed
     // until every page exists and the caller retains the live objects.
-    // A failed copy only owns raw metadata pages.
+    ScopeExit rollback{[&] { reset(); }};
+    for (auto *old = parent.cold_; old; old = old->next) {
+        auto entry = histories_.take();
+        if (!entry)
+            return Status::no_memory;
+        *entry = *old;
+        entry->next = cold_;
+        cold_ = entry.release();
+    }
     for (u32 n = 0; n < parent.segments_; ++n) {
-        if (auto status = append(&parent.segment(n)); status != Status::ok) {
-            reset();
+        const auto *from = parent.segment(n);
+        if (!from) {
+            ++segments_;
+        } else if (n && from->vacant()) {
+            auto entry = histories_.take();
+            if (!entry)
+                return Status::no_memory;
+            entry->number = n;
+            for (unsigned b = 0; b < count; ++b)
+                for (unsigned i = 0; i < width; ++i)
+                    entry->versions[b * width + i] = from->groups[b].entries[i].generation;
+            entry->next = cold_;
+            cold_ = entry.release();
+            ++segments_;
+        } else if (auto status = append(from); status != Status::ok) {
             return status;
         }
     }
+    rollback.release();
     next = parent.next;
     return Status::ok;
 }
@@ -111,15 +166,20 @@ Result<Handle> HandleTable::install(unsigned first, Capability value) {
                 return issue(b, value);
             }
         }
-        if (auto status = append(); status != Status::ok)
+        if (auto status = cold_ ? restore() : append(); status != Status::ok)
             return std::unexpected(status);
     }
 }
 
-void HandleTable::vacate(u32 index) {
-    auto &part = group(index);
+void HandleTable::vacate(u32 index, Capability &cap) {
+    // The checked slot already pins its metadata page. Only the root
+    // shares its page with the bank headers. Tail segments start at
+    // the page boundary, so close needs no second directory lookup.
+    auto &page = index < per_segment
+                     ? root_->first
+                     : *reinterpret_cast<Segment *>(align_down(reinterpret_cast<u64>(&cap)));
+    auto &part = page.groups[stripe(index)];
     const auto offset = index % width;
-    auto &cap = part.entries[offset];
     if (cap.kind == Object::port && !part.ports.erase(offset))
         panic("missing port slot");
     cap.kind = Object::none;

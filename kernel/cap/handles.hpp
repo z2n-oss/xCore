@@ -76,7 +76,24 @@ class HandleTable {
 
     struct Segment {
         Group groups[count];
+
+        bool vacant() const {
+            for (const auto &group : groups)
+                if (!group.vacant.full())
+                    return false;
+            return true;
+        }
     };
+
+    // An empty inherited segment needs only its consumed generations.
+    // Keep exact per-slot history without pinning a capability page.
+    struct History {
+        History *next;
+        u32 number;
+        u32 versions[per_segment];
+    };
+
+    using Histories = vm::MetadataPool<History>;
 
   public:
     struct alignas(64) Bank {
@@ -124,22 +141,31 @@ class HandleTable {
     HandleLimits limits_;
     UniqueResource<Root *, dispose> root_;
     index::SegmentTail<vm::Metadata, per_segment> tail_;
+    Histories::LocalPool histories_;
+    History *cold_{};
     u32 segments_{};
 
-    Segment &segment(u32 number) const {
+    Segment *segment(u32 number) const {
         if (!number)
-            return root_->first;
-        return *vm::direct<Segment>(tail_.lookup(number));
+            return &root_->first;
+        const auto pa = tail_.lookup(number);
+        return pa ? vm::direct<Segment>(pa) : nullptr;
     }
 
-    Group &group(u32 slot) const { return segment(slot / per_segment).groups[stripe(slot)]; }
+    Group *group(u32 slot) const {
+        auto *page = segment(slot / per_segment);
+        return page ? &page->groups[stripe(slot)] : nullptr;
+    }
 
     [[nodiscard]] Status append(const Segment *snapshot = nullptr);
+    [[nodiscard]] Status restore();
+    void pop();
 
   public:
     unsigned next{}; // Round-robin long-lived grants under exclusive ownership.
 
     HandleTable() = default;
+    ~HandleTable();
     HandleTable(const HandleTable &) = delete;
     HandleTable &operator=(const HandleTable &) = delete;
 
@@ -160,16 +186,25 @@ class HandleTable {
 
     TicketLock &lock(Handle handle) { return bank(stripe(index(handle))).lock; }
 
-    Capability &operator[](u32 i) { return group(i).entries[i % width]; }
+    Capability &operator[](u32 i) {
+        auto *part = group(i);
+        if (!part)
+            panic("missing active handle segment");
+        return part->entries[i % width];
+    }
 
     [[nodiscard]] Handle issue(unsigned b, Capability next);
     [[nodiscard]] Result<Handle> install(unsigned first, Capability next);
-    void vacate(u32 index);
+    void vacate(u32 index, Capability &cap);
 
     Capability *lookup(Handle handle, Object type) {
         if (!valid(handle))
             return nullptr;
-        auto &cap = (*this)[index(handle)];
+        const auto i = index(handle);
+        auto *part = group(i);
+        if (!part)
+            return nullptr;
+        auto &cap = part->entries[i % width];
         if (__atomic_load_n(&cap.generation, __ATOMIC_ACQUIRE) != generation(handle) ||
             cap.kind == Object::none)
             return nullptr;
@@ -200,10 +235,10 @@ class HandleTable {
         if (!valid(handle))
             return nullptr;
         const auto i = index(handle);
-        const auto &part = group(i);
-        if (!part.ports.contains(i % width))
+        const auto *part = group(i);
+        if (!part || !part->ports.contains(i % width))
             return nullptr;
-        const auto &cap = part.entries[i % width];
+        const auto &cap = part->entries[i % width];
         return cap.generation == generation(handle) ? &cap : nullptr;
     }
 
@@ -211,12 +246,13 @@ class HandleTable {
     // the current slot. Keep its address from the first directory walk.
     template <class F> void allocated(F fn) {
         for (u32 n = 0; n < segments_; ++n)
-            for (auto &part : segment(n).groups)
-                part.vacant.allocated([&](unsigned i) {
-                    auto &cap = part.entries[i];
-                    if (cap.kind != Object::none)
-                        fn(part.base + i, cap);
-                });
+            if (auto *page = segment(n))
+                for (auto &part : page->groups)
+                    part.vacant.allocated([&](unsigned i) {
+                        auto &cap = part.entries[i];
+                        if (cap.kind != Object::none)
+                            fn(part.base + i, cap);
+                    });
     }
 
     // The owner has excluded all readers. Retire the namespace as a
