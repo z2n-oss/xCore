@@ -30,6 +30,7 @@ Use an ADR to explain a choice that affects future work, such as a public interf
 | [ADR-0022 — Use unmodified GNU Bash to test the native source interface](0022-applications.md) | Unreleased | |
 | [ADR-0023 — Mount an ext2 root through user-space capabilities](0023-root-volume.md) | Unreleased | |
 | [ADR-0024 — Verify local passwords and issue protected sessions](0024-local-sessions.md) | Unreleased | |
+| [ADR-0025 — Launch native utilities independently of the shell](0025-coreutils.md) | Unreleased | |
 
 ## Recording a decision
 

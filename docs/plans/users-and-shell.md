@@ -79,6 +79,27 @@ a controlling terminal or a working Unix shell.
   budgets and service crashes. Check fairness, latency, denial scope,
   exact recovery, absence of stale cross-session state and console progress.
 
+## Native Coreutils before Bash
+
+Follow [ADR-0025](../adrs/0025-coreutils.md). Use the native C++26
+interfaces directly. Keep command images usable from any authorized
+launcher. Preserve the completed dependency probes below.
+
+- [ ] **N1. Launch text.** Share a checked inline and extended command
+  contract for foreground and background jobs. Check CWD and umask,
+  immutable arguments, quoting, length boundaries, cancellation,
+  delegated launch, manager replacement, dynamic startup and fork.
+- [ ] **N2. Native programs.** Package separate ELF utilities for file
+  listing, reading, inspection and edits, copying, links, synchronization,
+  user and group queries, volume information and text output. Reuse
+  native clients and one error convention. Keep privileged session and
+  recovery operations in the shell.
+- [ ] **N3. Integration.** Check direct execution, `run`, `bg`, long
+  and relative names, unusual path components, unassigned access, both
+  authenticated users, lease cleanup and the diskless recovery path.
+  Measure archive growth and command cost. Preserve independent tests
+  of service performance without coupling them to command launch time.
+
 ## Bash, Readline and utilities
 
 - [x] **B0. Upstream probe now.** Verify and pin a pristine GNU release.
