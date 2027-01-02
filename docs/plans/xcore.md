@@ -164,6 +164,9 @@ results at each layer.
 
 ## Agent handoff
 
+Continue after 0.1.0 with [runtime foundations](foundations.md) and the
+[six native runtime stages](libc.md). Retain the evidence below.
+
 The [coordination review](concurrency.md#agent-handoff) closes C9.
 The [construction record](construction.md) covers root authority,
 transactional launch and manager recovery. See the

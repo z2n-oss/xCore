@@ -9,7 +9,9 @@
 - Isolate each cache, predictor, synchronization primitive and special path. Preserve proven general gains. Require evidence for removals too. Prefer simpler designs at comparable performance. Validate independently and review coupling and redundant work at each stage.
 - Prefer CPU-local ownership and asynchronous handoff. Avoid global locks. Use lock-free publication or narrow object locks with explicit progress and reclamation rules.
 - Keep object storage, lifetime, identity, synchronization and quotas independent. Bound local operations explicitly. Avoid [system-wide capacity assumptions](docs/plans/capacity.md).
-- Prefer RAII for ownership and rollback. Keep explicit transfers at resource boundaries.
+- Prefer RAII, composition and typed errors. Separate storage and authority from algorithms. Keep string contents and unrelated capacities out of template arguments. Measure specialization costs and gains under [ADR-0013](docs/adrs/0013-cpp-boundaries.md).
+- Keep ordinary kernel C++ general-register-only and panic independent of logging. Preserve the [extended-state contract](docs/adrs/0014-extended-state.md).
+- Build C and hosted C++ over one [native runtime](docs/adrs/0015-libc.md). Record the origin, version and license of third-party code. Ask before installing persistent tools.
 - Start with the [documentation map](docs/README.md). Save decisions, progress, and check results as you work so others can resume without the chat.
 - Track evidence used by documentation and baselines in Git. Keep [active work and recovery archives](docs/benchmarks/baselines.md#local-storage) under ignored `artifacts/benchmarks/`. Remove obsolete exports and scratch trees. Before each handoff check volatile `/tmp` and verify needed copies on persistent storage.
 - Keep reader guides separate from agent instructions. Label agent-only sections and handoff notes explicitly.

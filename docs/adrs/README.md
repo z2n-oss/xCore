@@ -18,6 +18,10 @@ Use an ADR to explain a choice that affects future work, such as a public interf
 | [ADR-0010 — Drive user services from a boot manifest and events](0010-supervision.md) | 0.1.0 | |
 | [ADR-0011 — Keep performance changes simple and general](0011-simplicity.md) | 0.1.0 | |
 | [ADR-0012 — Keep recovery resources independent of the service manager](0012-root-recovery.md) | 0.1.0 | |
+| [ADR-0013 — Limit specialization and share bounded formatting](0013-cpp-boundaries.md) | Unreleased | |
+| [ADR-0014 — Keep the kernel integer-only and own extended state explicitly](0014-extended-state.md) | Unreleased | |
+| [ADR-0015 — Build one native user runtime for C and hosted C++](0015-libc.md) | Unreleased | |
+| [ADR-0016 — Separate handle lifetime, authority and revocation](0016-capability-lifetime.md) | Unreleased | |
 
 ## Recording a decision
 

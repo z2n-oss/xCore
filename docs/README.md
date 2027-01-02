@@ -20,7 +20,8 @@
 - [Architecture decisions](adrs/README.md) explain the design choices and trade-offs.
 - [Simplicity and performance](adrs/0011-simplicity.md) explains how xCore evaluates and removes optional mechanisms.
 - [Thread context experiments](plans/thread-context.md) cover live register reuse, hardware costs, the native TCB and thread lifetime.
-- [Native libc roadmap](plans/libc.md) tracks C and POSIX source compatibility.
+- [Runtime foundations](plans/foundations.md) ties C++ specialization, diagnostics, CPU state and capability lifetime to acceptance tests.
+- [Native libc roadmap](plans/libc.md) tracks the sysroot, C and POSIX source compatibility and hosted C++.
 - [Architecture stabilization plan](plans/stabilization.md) describes module boundaries, ownership and the verification sequence.
 - [Capacity and ownership](plans/capacity.md) tracks the removal of system-wide storage limits and identity coupling.
 - [Coordination experiments](plans/concurrency.md) track CPU ownership, shared operations and service concurrency.

@@ -9,6 +9,10 @@ private client and checks progress through manager and service faults.
 See the [comparison](benchmarks/coordination/integration/README.md#release-comparison)
 for the paired KVM results and the remaining performance risks.
 
+For work after 0.1.0 use the [architecture acceptance plan](plans/foundations.md#acceptance-and-stop-conditions)
+and [runtime compatibility tests](plans/libc.md#verification). Record the
+build mode, sysroot and actual compiler and linker inputs for each result.
+
 ## Run the suite
 
 ```sh

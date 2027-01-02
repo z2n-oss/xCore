@@ -25,36 +25,60 @@ bindings in TLS like other C++ objects. They never reserve the segment
 register for transport. A different libc does not remove the compiler's
 need for a per-thread base.
 
-## Steps
+## Implementation stages
 
-- [ ] Define a versioned list of supported C and POSIX source interfaces.
-      Start with freestanding C programs and compare observable behavior
-      with a reference implementation. Test C and C++ inclusion separately.
-- [ ] Provide a target triple, sysroot, C-compatible declarations, errno
-      translation and CRT entry objects. Convert startup data to argc, argv,
-      envp and auxiliary entries such as page size, program headers, interpreter
-      base and entry address. Keep dynamic linker metadata process-local.
-- [ ] Adapt the TCB, TLS module directory, errno and pthread keys. Keep the
-      thread pointer in FS.base and carry event-ring pointers through the
-      thread entry contract. Verify initialization, destructor ordering and
-      thread-specific values on multiple processors.
-- [ ] Build malloc, mmap, mprotect and munmap on the VM API. Define file
-      mappings with a pager protocol. Test shared offsets, truncation, short
-      reads, permission transitions and allocation failure.
-- [ ] Provide a user-space descriptor table with open file descriptions,
-      dup/close semantics, close-on-exec, pipes and terminal sessions.
-      Translate poll/select waits into service events and deadline handling.
-- [ ] Complete exec, wait status, signal delivery, cancellation and atfork
-      handling. Reinitialize per-thread event state in the child. Specify the
-      behavior of inherited locks and vanished threads.
-- [ ] Integrate unwind support and a hosted C++ standard library. Exercise
-      exceptions, TLS across DSOs, allocator pressure and C linkage.
-- [ ] Gate the first shell port on tests for process groups, terminal control,
-      child collection, pipelines, redirection and signals.
+Follow [ADR-0015](../adrs/0015-libc.md). Keep targets, dependencies,
+flags, installation layout and sample programs in xmake. Initially use
+the unmodified Clang driver and the existing x86-64 ELF target. Package
+the SDK and propose a dedicated target triple after testing the ABI.
+
+- [ ] **L1. Native sysroot.** Export headers, archive and startup objects
+  through an explicit xmake target. Support standard C and C++ main,
+  argc, writable null-terminated argv and envp, per-thread errno, C
+  allocation and process termination. Translate the existing native
+  launch data in the CRT. Leave stack, rings, hooks, heap and TLS with
+  their existing owners. Keep a path for program headers, entry,
+  page size and interpreter metadata without teaching the kernel libc.
+- [ ] **L2. Core C.** Add memory and string operations, character
+  classification, integer and numeric conversion, bounded formatted
+  output, stream primitives and time. Share memory primitives and
+  service requests. Check termination, range and errno, partial I/O,
+  unexpected EOF, interrupted operations and allocator failures.
+- [ ] **L3. Hosted C++ library.** Make target headers sufficient for
+  libc++ strings, containers, algorithms, ranges and formatting. Probe
+  the resulting objects and link them for the guest. Start with features
+  independent of exceptions. Route allocation, time and output through
+  libc. Prefer standard formatting in hosted programs. Keep small system
+  programs freestanding where appropriate.
+- [ ] **L4. Threading and descriptions.** Adapt pthread operations,
+  keys, synchronization and standard C++ threads to native threads,
+  TLS, mutexes, waits and absolute clocks. Provide user-space descriptors,
+  shared open descriptions, duplicate and close semantics, terminal and
+  file operations, VM protection, anonymous and file mappings. Specify
+  file offsets, truncation, writeback, lifetime and error handling.
+- [ ] **L5. Complete runtime.** Bring up target compiler-rt builtins,
+  libunwind, libc++abi and the remaining libc++ runtime. Gate exceptions
+  and RTTI on unwind tables, TLS and destructor tests within and across
+  native DSOs. Integrate dynamic loading, filesystem and stream support,
+  preserving module and allocation ownership. Review imported source,
+  keep notices and licenses and document the chosen upstream revisions.
+- [ ] **L6. POSIX applications.** Add signals, pipes, child collection,
+  exec, process groups, terminal sessions and control. Check atfork,
+  inheritance, close-on-exec, interruption, async signal safety and the
+  child's thread state. Verify pipelines, redirection, foreground
+  control and group shutdown before attempting Bash or another shell.
+  Preserve the native recovery console.
 
 ## Verification
 
-The current milestone covers native prerequisites. Publish conformance
-results per supported interface before claiming C or POSIX compatibility.
-Build the same smoke-test sources against the target sysroot and run the
-resulting xCore programs in KVM.
+Maintain a versioned source contract as interfaces land. Distinguish
+compile-only support, linkable functions, runtime coverage and unsupported
+operations. Test plain C and C++ separately against the staged headers.
+Use reference builds for defined behavior only. Verify that no host C
+headers, startup objects, Linux libraries or Linux interpreter enter
+the guest link. Inspect the actual program headers, DSO dependencies,
+relocations, unresolved imports and instruction set. Exercise programs
+under KVM including startup failure, thread and process cleanup,
+allocation errors and service loss. Compare allocations and system
+transitions with native equivalents. Claim compatibility only for the
+tested subset. Keep the [architecture checks](foundations.md) current.
