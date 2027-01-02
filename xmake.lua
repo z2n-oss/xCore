@@ -180,6 +180,14 @@ host_tool("account-contracts", "tests/host/accounts.cpp")
     add_tests("accounts")
 target_end()
 
+-- File enumeration can depend on checkout order. Keep the link and
+-- archive member order stable when a target draws from a directory.
+local function ordered_sources(pattern)
+    local sources = os.files(pattern)
+    table.sort(sources)
+    return sources
+end
+
 local ext2_volume = {"user/services/ext2/blocks.cpp", "user/services/ext2/directory.cpp",
                       "user/services/ext2/disk.cpp", "user/services/ext2/disk_alloc.cpp",
                       "user/services/ext2/inode.cpp"}
@@ -199,14 +207,16 @@ target_end()
 host_tool("ext2-namespace", "tests/host/ext2_namespace.cpp")
     add_includedirs("user")
     add_files(table.unpack(ext2_volume))
-    add_files("user/services/ext2/catalog.cpp", "user/services/ext2/namespace*.cpp", "tests/host/sparse.cpp")
+    add_files("user/services/ext2/catalog.cpp", "tests/host/sparse.cpp")
+    add_files(table.unpack(ordered_sources("user/services/ext2/namespace*.cpp")))
     add_tests("paths")
 target_end()
 
-local fat_engine = "user/services/fat32/*.cpp|fat32.cpp"
+local fat_engine = ordered_sources("user/services/fat32/*.cpp|fat32.cpp")
 host_tool("fat32-contracts", "tests/host/fat32.cpp")
     add_includedirs("user")
-    add_files(fat_engine, "tests/host/sparse.cpp")
+    add_files(table.unpack(fat_engine))
+    add_files("tests/host/sparse.cpp")
     add_tests("volume")
 target_end()
 
@@ -380,10 +390,13 @@ native("libc", "x86_64-unknown-none-elf")
     end
     add_files("libc/src/errno.cpp", "libc/src/allocation.cpp", "libc/src/integer.cpp",
               "libc/src/process.cpp", "libc/src/time.cpp", "libc/src/assert.cpp",
-              "libc/src/getenv.cpp", "libc/src/environment.cpp",
-              "libc/src/thread/*.cpp", "libc/src/io/*.cpp", "libc/src/stdio/*.cpp",
-              "libc/src/ceil.cpp", "libc/src/sysconf.cpp", "libc/src/string.cpp",
-              "libc/src/convert/*.cpp", "libc/src/link.cpp", "libc/src/calendar.cpp",
+              "libc/src/getenv.cpp", "libc/src/environment.cpp")
+    for _, group in ipairs({"thread", "io", "stdio"}) do
+        add_files(table.unpack(ordered_sources("libc/src/" .. group .. "/*.cpp")))
+    end
+    add_files("libc/src/ceil.cpp", "libc/src/sysconf.cpp", "libc/src/string.cpp")
+    add_files(table.unpack(ordered_sources("libc/src/convert/*.cpp")))
+    add_files("libc/src/link.cpp", "libc/src/calendar.cpp",
               "libc/src/search.cpp", "libc/src/locale.cpp", "libc/src/x86_64/jump.S")
     add_includedirs("user")
     add_cxxflags("-idirafterlibc/include", {force = true})
@@ -628,8 +641,10 @@ local backing = "user/services/files/backing.cpp"
 program("services/tmpfs/tmpfs", "pie", backing)
 program("services/block/block", "pie")
 local transport = "user/services/files/transport.cpp"
-executable("fat32", "pie", "user/services/fat32/fat32.cpp", backing, transport, fat_engine)
-program("services/ext2/ext2", "pie", backing, transport, "user/services/ext2/*.cpp|ext2.cpp")
+executable("fat32", "pie", "user/services/fat32/fat32.cpp", backing, transport,
+           table.unpack(fat_engine))
+program("services/ext2/ext2", "pie", backing, transport,
+        table.unpack(ordered_sources("user/services/ext2/*.cpp|ext2.cpp")))
 local account_store = "user/services/identity/store.cpp"
 program("services/identity/identity", "pie", account_store)
 target("identity")
@@ -649,9 +664,7 @@ executable("echod", "static", "user/services/echo.cpp")
 table.insert(programs, "echod")
 program("services/rtc/rtc")
 program("shell/shell")
-local utilities = os.files("user/coreutils/**.cpp")
-table.sort(utilities)
-for _, source in ipairs(utilities) do
+for _, source in ipairs(ordered_sources("user/coreutils/**.cpp")) do
     local name = path.basename(source)
     executable(name, "pie", source)
     table.insert(programs, name)
