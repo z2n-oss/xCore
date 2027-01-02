@@ -1,5 +1,6 @@
 #pragma once
 #include "catalog.hpp"
+#include "services/files/canonical.hpp"
 #include "protocol/credentials.hpp"
 #include "protocol/files.hpp"
 
@@ -28,7 +29,7 @@ class Namespace {
         bool trailing{};
     };
 
-    Result<Place> resolve(const char *path, Final final);
+    Result<Place> resolve(const char *path, Final final, fs::Canonical *directory = nullptr);
     Status editable(const Place &place) const;
     Result<Inode> create(Place &place, u16 mode, u32 uid, u32 gid, Bytes target = {});
     Status detachable(const Place &place);
@@ -41,6 +42,7 @@ class Namespace {
         : disk_(disk), catalog_(catalog), actor_(actor), maintenance_(maintenance), dir_(disk) {}
 
     Result<Inode> lookup(const char *absolute, bool follow = true);
+    Status enter(const char *absolute, fs::Canonical &directory);
     Result<Opened> open(const char *path, u64 options);
     Status mkdir(const char *path, u16 requested = 0755);
     Status chmod(const char *path, u64 requested);

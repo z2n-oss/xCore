@@ -31,10 +31,14 @@ struct Name {
         const auto size = usize(end - start);
         if (size >= name_size)
             return std::unexpected(Status::too_large);
-        if (!size || (start[0] == '.' && (size == 1 || (size == 2 && start[1] == '.'))))
+        if (!size)
             return std::unexpected(Status::invalid);
         return Name{start, size};
     }
+
+    bool self() const { return size == 1 && data[0] == '.'; }
+
+    bool up() const { return size == 2 && data[0] == '.' && data[1] == '.'; }
 
     std::strong_ordering operator<=>(Name other) const {
         const auto cmp = memcmp(data, other.data, min(size, other.size));

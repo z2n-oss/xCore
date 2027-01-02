@@ -57,37 +57,13 @@ class Shell {
     }
 
     bool absolute(const char *path, char *out) const {
-        if (!copy_string(out, fs::max_path, path[0] == '/' ? "/" : cwd_))
-            return false;
-        usize n = length(out);
-        while (*path) {
-            if (*path == '/') {
-                ++path;
-                continue;
-            }
-            const char *part = path;
-            while (*path && *path != '/')
-                ++path;
-            auto size = usize(path - part);
-            if (size == 1 && part[0] == '.')
-                continue;
-            if (size == 2 && part[0] == '.' && part[1] == '.') {
-                while (n > 1 && out[n - 1] != '/')
-                    --n;
-                if (n > 1)
-                    --n;
-                out[n] = 0;
-                continue;
-            }
-            if (n + (n > 1) + size >= fs::max_path)
-                return false;
-            if (n > 1)
-                out[n++] = '/';
-            memcpy(out + n, part, size);
-            n += size;
-            out[n] = 0;
-        }
-        return true;
+        if (*path == '/' || !*path)
+            return copy_string(out, fs::max_path, *path ? path : cwd_);
+        TextWriter full(out, fs::max_path);
+        full.append(cwd_);
+        if (full.size() > 1)
+            full.append('/');
+        return !full.append(path).truncated();
     }
 
     static void list(const char *path) {
@@ -191,16 +167,8 @@ class Shell {
             return list(path);
         if (op == FileOp::read)
             return cat(path);
-        if (op == FileOp::stat) {
-            auto info = fs::stat(path, true);
-            if (!info)
-                report(info.error());
-            else if (!info->directory)
-                report(Status::not_directory);
-            else
-                copy_string(cwd_, sizeof(cwd_), path);
-            return;
-        }
+        if (op == FileOp::enter)
+            return report(fs::enter(path, cwd_));
         const auto target = fs::resolve(path);
         if (!target)
             return report(target.error());
@@ -502,7 +470,7 @@ class Shell {
         } else if (equal(cmd, "pwd"))
             line(cwd_);
         else if (equal(cmd, "cd"))
-            file_command(FileOp::stat, args);
+            file_command(FileOp::enter, args);
         else if (equal(cmd, "stat"))
             file_command(FileOp::attributes, args);
         else if (equal(cmd, "chmod"))

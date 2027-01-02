@@ -112,12 +112,24 @@ void paths() {
     for (auto path : {"/boot/notice", "/boot/new"})
         client.send(FileOp::remove, path, Status::read_only);
     check(client.read("/boot/notice") == "boot", "archive changed");
-    for (auto path : {"", "path", "//", "/.", "/tmp/..", "/tmp//abc", "/tmp/"})
+    for (auto path : {"", "path"})
         client.send(FileOp::create, path, Status::invalid);
+    for (auto path : {"//", "/.", "/tmp/..", "/tmp//.", "/tmp/"})
+        client.send(FileOp::create, path, Status::read_only);
+    client.send(FileOp::create, "/tmp/absent/", Status::not_directory);
+    client.send(FileOp::write, "/tmp/absent/", Status::not_directory);
+    client.send(FileOp::stat, "/tmp/absent", Status::missing);
     client.send(FileOp::write, "/unknown/leaf", Status::missing);
     client.send(FileOp::write, "/boot/notice/new", Status::not_directory);
     client.send(FileOp::mkdir, "/tmp/x", Status::invalid, "data");
-    client.send(FileOp::mkdir, "/tmp/x");
+    client.send(FileOp::mkdir, "/tmp//x/");
+    const auto cwd = client.send(FileOp::enter, "//tmp/x/.././x/");
+    check(cwd.length == 6 && equal(cwd.text, "/tmp/x"), "checked directory walk");
+    client.send(FileOp::rmdir, "/tmp/x/.", Status::read_only);
+    client.send(FileOp::create, "/tmp//x/./check");
+    client.send(FileOp::remove, "/tmp/x/check/", Status::not_directory);
+    client.send(FileOp::stat, "/tmp/x/check/..", Status::not_directory);
+    client.send(FileOp::remove, "/tmp/x/../x/check");
     client.send(FileOp::mkdir, "/tmp/x", Status::conflict);
     client.send(FileOp::write, "/tmp/x", Status::is_directory);
     client.send(FileOp::read, "/tmp/x", Status::is_directory);
@@ -305,6 +317,8 @@ void permissions() {
     request.op = u32(FileOp::read);
     copy_string(request.text, path_size, "/booted");
     check(!public_archive(request), "boot prefix escaped");
+    copy_string(request.text, path_size, "/boot/./..//tmp/user");
+    check(!public_archive(request), "boot parent escaped");
     copy_string(request.text, path_size, "/tmp/user");
     check(!public_archive(request), "anonymous tmpfs access with active sessions");
     check(alice.attributes("/")->links == 4 && alice.attributes("/tmp")->mode == 0041777 &&
@@ -316,7 +330,8 @@ void permissions() {
     copy_string(request.text, path_size, "/tmp/group");
     request.args[0] = with_mode(0, 0700);
     check(handle(alice, request) && alice.attributes("/tmp/group")->mode == 0040700 &&
-              bob.inspect("/tmp/group/hidden") == std::unexpected(Status::denied),
+              bob.inspect("/tmp/group/hidden") == std::unexpected(Status::denied) &&
+              bob.inspect("/tmp/group/../") == std::unexpected(Status::denied),
           "search permission before lookup");
     request.op = u32(FileOp::chmod);
     request.args[0] = 03770;

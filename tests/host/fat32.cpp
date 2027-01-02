@@ -210,7 +210,9 @@ void paths() {
     require(root && root->port.value == 2 && child && child->port.value == 2 &&
                 equal(child->path, "data/file") && temporary && temporary->port.value == 1 &&
                 equal(temporary->path, "/tmp") && archive && archive->port.value == 1 &&
-                fs::route("/tmp-other", {}, {2})->port.value == 2 &&
+                fs::route("/./tmp-other", {}, {2})->port.value == 2 &&
+                fs::route(".//../tmp/./a", {1}, {2})->port.value == 1 &&
+                fs::route("/./boot", {}, {2}) == std::unexpected(Status::denied) &&
                 fs::route("/boot", {}, {2}) == std::unexpected(Status::denied) &&
                 fs::route("/tmp", {}, {2}) == std::unexpected(Status::denied) &&
                 fs::route("/", {1}, {})->port.value == 1,

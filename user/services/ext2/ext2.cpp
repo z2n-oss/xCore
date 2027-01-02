@@ -132,6 +132,13 @@ class Files {
         switch (op) {
         case FileOp::open:
             return open(space, event, path);
+        case FileOp::enter: {
+            // A single path leaves the second slot free for the result.
+            fs::Canonical directory(paths.copy + fs::max_path, fs::max_path);
+            if (const auto rc = space.enter(path, directory); rc != Status::ok)
+                return std::unexpected(rc);
+            return fs::listed(directory.path(), 0, 0, true, buffer);
+        }
         case FileOp::home:
             if (!maintenance || call.args[0] > UINT32_MAX || call.args[1] > UINT32_MAX)
                 return std::unexpected(Status::denied);
@@ -180,9 +187,6 @@ class Files {
             return std::unexpected(node.error());
         switch (op) {
         case FileOp::stat: {
-            if (call.args[0] && node->directory() &&
-                !fs::permits(actor, node->uid, node->gid, node->mode, 1))
-                return std::unexpected(Status::denied);
             Message reply{};
             reply.args[0] = node->directory();
             reply.args[1] = node->size;

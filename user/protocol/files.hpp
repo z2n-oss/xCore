@@ -4,7 +4,7 @@
 
 namespace services {
 enum class FileOp : u32 {
-    stat = 6, // args[0] requests a search check on the final directory.
+    stat = 6,
     list = 7,
     create = 8,
     mkdir = 9,
@@ -29,7 +29,8 @@ enum class FileOp : u32 {
     symlink,
     readlink,
     home,
-    volume
+    volume,
+    enter // Check search and return the resolved directory name.
 };
 
 namespace fs {
@@ -70,6 +71,12 @@ constexpr u16 mode(u64 options, u16 fallback) {
 
 constexpr u64 flags(u64 options) {
     return options & ~mode_mask;
+}
+
+// These operations can return a name longer than inline IPC text.
+// An attached path grant doubles as the output buffer after snapshot.
+constexpr bool returns_path(FileOp op) {
+    return op == FileOp::list || op == FileOp::readlink || op == FileOp::enter;
 }
 
 constexpr bool valid_mode(u64 options) {

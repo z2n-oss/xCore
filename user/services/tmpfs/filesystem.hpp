@@ -1,5 +1,6 @@
 #pragma once
 #include "store.hpp"
+#include "services/files/canonical.hpp"
 #include "services/files/permissions.hpp"
 #include <xc/boot/archive.hpp>
 #include <optional>
@@ -38,12 +39,15 @@ class FileSystem {
         Inode *parent, *item;
         Name name;
         i64 index{-1};
+        bool trailing{};
 
         bool archived() const { return parent->id() == boot_directory; }
 
         bool exists() const { return archived() ? index >= 0 : item != nullptr; }
 
-        bool protected_entry() const { return archived() || (item && item->id() <= temporary); }
+        bool protected_entry() const {
+            return !name.size || archived() || (item && item->id() <= temporary);
+        }
     };
 
     bool may_change(const Location &at) const {
@@ -52,33 +56,61 @@ class FileSystem {
                (!at.item || removable(caller_, parent.uid, parent.mode, at.item->record.owner.uid));
     }
 
-    Result<Location> resolve(const char *path) const {
+    Result<Location> resolve(const char *path, Canonical *directory = nullptr) const {
         if (path[0] != '/')
             return std::unexpected(Status::invalid);
         auto *parent = &tree_.top();
-        if (!path[1])
-            return Location{parent, parent, {}};
-        for (auto *start = path + 1;;) {
+        auto *start = path;
+        while (*start == '/')
+            ++start;
+        while (*start) {
             if (!allows(*parent, search))
                 return std::unexpected(Status::denied);
             const auto name = Name::component(start);
             if (!name)
                 return std::unexpected(name.error());
+            start += name->size;
+            const bool slash = *start == '/';
+            while (*start == '/')
+                ++start;
+            if (name->self())
+                continue;
+            if (name->up()) {
+                parent = tree_.find(parent->record.parent);
+                if (!parent || !parent->directory())
+                    return std::unexpected(Status::bad_image);
+                if (directory)
+                    directory->up();
+                continue;
+            }
             Location at{parent, nullptr, *name};
             if (at.archived())
                 at.index = archive_.find(name->data, name->size);
             else
                 at.item = tree_.child(*parent, *name);
-            start += name->size;
-            if (!*start)
+            if (slash && at.exists() && (at.archived() || !at.item->directory()))
+                return std::unexpected(Status::not_directory);
+            if (directory && !directory->append(name->data, name->size))
+                return std::unexpected(Status::too_large);
+            if (!*start) {
+                at.trailing = slash;
                 return at;
+            }
             if (!at.exists())
                 return std::unexpected(Status::missing);
-            if (at.archived() || !at.item->directory())
-                return std::unexpected(Status::not_directory);
             parent = at.item;
-            ++start;
         }
+        // Root and terminal dot components resolve to existing directories.
+        // They never name an editable child in their parent.
+        return Location{&tree_.top(), parent, {}};
+    }
+
+    Status may_add(const Location &at, Type type) const {
+        if (at.archived())
+            return Status::read_only;
+        if (at.trailing && type != Type::directory)
+            return Status::not_directory;
+        return allows(*at.parent, modify) ? Status::ok : Status::denied;
     }
 
     Result<Location> editable(const char *path) const {
@@ -154,10 +186,8 @@ class FileSystem {
         if (!at->exists()) {
             if (!(flags & Open::create))
                 return Status::missing;
-            if (at->archived())
-                return Status::read_only;
-            if (!allows(*at->parent, modify))
-                return Status::denied;
+            if (const auto rc = may_add(*at, Type::file); rc != Status::ok)
+                return rc;
             const auto owner = inherit(*at->parent, Type::file, mode(options, 0644));
             return tree_.create(*at->parent, at->name, Type::file, owner, {},
                                 [&](u64 id) { return bind(FileKey::ram(id, access)); });
@@ -258,7 +288,18 @@ class FileSystem {
         return tree_.read(*at->item, offset, out, count);
     }
 
-    Result<View> inspect(const char *path, bool enter = false) const {
+    Status enter(const char *path, Canonical &directory) const {
+        const auto at = resolve(path, &directory);
+        if (!at)
+            return at.error();
+        if (!at->exists())
+            return Status::missing;
+        if (at->archived() || !at->item->directory())
+            return Status::not_directory;
+        return allows(*at->item, search) ? Status::ok : Status::denied;
+    }
+
+    Result<View> inspect(const char *path) const {
         const auto at = resolve(path);
         if (!at)
             return std::unexpected(at.error());
@@ -266,8 +307,6 @@ class FileSystem {
             return std::unexpected(Status::missing);
         if (at->archived())
             return boot_view(at->index);
-        if (enter && at->item->directory() && !allows(*at->item, search))
-            return std::unexpected(Status::denied);
         return view(*at->item);
     }
 
@@ -322,6 +361,8 @@ class FileSystem {
         const auto target = editable(to);
         if (!target)
             return target.error();
+        if (target->trailing && !source->item->directory())
+            return Status::not_directory;
         if (!may_change(*source) || !may_change(*target) ||
             (source->item->directory() && source->parent != target->parent &&
              !allows(*source->item, modify)))
@@ -337,8 +378,8 @@ class FileSystem {
         if (!at)
             return at.error();
         if (!at->item) {
-            if (!allows(*at->parent, modify))
-                return Status::denied;
+            if (const auto rc = may_add(*at, type); rc != Status::ok)
+                return rc;
             const auto bits = mode(options, type == Type::directory ? 0755 : 0644);
             return tree_.create(*at->parent, at->name, type, inherit(*at->parent, type, bits), {});
         }
@@ -356,8 +397,8 @@ class FileSystem {
         if (!at)
             return at.error();
         if (!at->item) {
-            if (!allows(*at->parent, modify))
-                return Status::denied;
+            if (const auto rc = may_add(*at, Type::file); rc != Status::ok)
+                return rc;
             const auto owner = inherit(*at->parent, Type::file, mode(options, 0644));
             return tree_.create(*at->parent, at->name, Type::file, owner, data);
         }

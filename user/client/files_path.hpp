@@ -32,8 +32,21 @@ inline Result<Target> route(const char *path, Handle temporary, Handle root) {
         return std::unexpected(Status::fault);
     if (!*path)
         return std::unexpected(Status::missing);
-    while (path[0] == '/' && path[1] == '/')
-        ++path;
+    // Only the namespace root is an unconditional fixed point for both
+    // dot components. Keep all other components for the owner's walk.
+    for (;;) {
+        while (path[0] == '/' && path[1] == '/')
+            ++path;
+        const auto *p = path + (*path == '/');
+        if (*p != '.')
+            break;
+        ++p;
+        if (*p == '.')
+            ++p;
+        if (*p != '/')
+            break;
+        path = p;
+    }
     const auto mount = [&](const char *component) {
         const auto *p = path + (*path == '/');
         while (*component)
@@ -103,7 +116,7 @@ struct PathCall {
                 return view.error();
             handle = std::move(*memory);
             mapping = std::move(*view);
-            if (op == FileOp::list || op == FileOp::readlink)
+            if (returns_path(op))
                 rights = Rights::read | Rights::write;
             names = mapping.data<char>();
             call.args[2] = first;
@@ -131,7 +144,7 @@ struct PathCall {
 
     // Only read-only operations may retry with a larger output grant.
     Status fetch(FileOp op, const Target &target, u64 position = 0) {
-        if (op != FileOp::list && op != FileOp::readlink)
+        if (!returns_path(op))
             return Status::invalid;
         if (const auto rc = encode(op, target, position); rc != Status::ok)
             return rc;
@@ -143,7 +156,7 @@ struct PathCall {
         return send(target);
     }
 
-    // Neither a directory entry nor a link target includes a terminator.
+    // Reply names and link targets omit the terminator.
     // Borrow the bytes only until this request releases its mapping.
     Result<const char *> text(usize count) const {
         const auto *data = call.text;

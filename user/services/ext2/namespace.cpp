@@ -30,7 +30,8 @@ bool owned_directory(const Inode &node, u16 mode) {
 }
 } // namespace
 
-Result<Namespace::Place> Namespace::resolve(const char *path, Final final) {
+Result<Namespace::Place> Namespace::resolve(const char *path, Final final,
+                                            fs::Canonical *directory) {
     if (!path || *path != '/')
         return std::unexpected(Status::invalid);
     if (maintenance_) {
@@ -148,10 +149,19 @@ Result<Namespace::Place> Namespace::resolve(const char *path, Final final) {
                 return std::unexpected(bytes.error());
             if (*bytes != node.size || length(work) < node.size)
                 return std::unexpected(disk_.fail());
-            if (*work == '/')
+            if (*work == '/') {
                 parent = *root;
+                if (directory)
+                    directory->reset();
+            }
             next = work;
             continue;
+        }
+        if (directory && !self) {
+            if (up)
+                directory->up();
+            else if (!directory->append(out.name, n))
+                return std::unexpected(Status::too_large);
         }
         if (last) {
             if (out.trailing && !node.directory())
@@ -169,6 +179,18 @@ Result<Inode> Namespace::lookup(const char *absolute, bool follow) {
     if (!found->node.number)
         return std::unexpected(Status::missing);
     return found->node;
+}
+
+Status Namespace::enter(const char *path, fs::Canonical &directory) {
+    const auto place = resolve(path, Final::follow, &directory);
+    if (!place)
+        return place.error();
+    const auto &node = place->node;
+    if (!node.number)
+        return Status::missing;
+    if (!node.directory())
+        return Status::not_directory;
+    return fs::permits(actor_, node.uid, node.gid, node.mode, 1) ? Status::ok : Status::denied;
 }
 
 Status Namespace::editable(const Place &p) const {

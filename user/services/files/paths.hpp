@@ -22,8 +22,7 @@ inline Result<Mapping> map_names(const Event &event) {
     if (!packed_paths(call))
         return std::unexpected(Status::invalid);
     const auto op = FileOp(call.op);
-    const auto access =
-        op == FileOp::list || op == FileOp::readlink ? Access::read_write : Access::read;
+    const auto access = returns_path(op) ? Access::read_write : Access::read;
     return Mapping::create({.length = align_up(call.args[2] + call.args[3]),
                             .memory = event.memory,
                             .access = access});

@@ -1,5 +1,6 @@
 #pragma once
 #include "services/files/transfer.hpp"
+#include "services/files/paths.hpp"
 #include "filesystem.hpp"
 
 namespace services::fs {
@@ -11,6 +12,16 @@ inline bool public_archive(const Message &request) {
     const auto *path = request.text;
     if (path[path_size - 1] || memcmp(path, "/boot", 5) || (path[5] && path[5] != '/'))
         return false;
+    for (auto *p = path + 5; *p;) {
+        while (*p == '/')
+            ++p;
+        if (!*p)
+            break;
+        const auto name = Name::component(p);
+        if (!name || name->up())
+            return false;
+        p += name->size;
+    }
     switch (FileOp(request.op)) {
     case FileOp::open:
         return request.args[1] == readable;
@@ -38,11 +49,6 @@ inline Result<Message> attributes(const Result<Metadata> &info) {
     const auto *path = request.text;
     if (path[path_size - 1] || (request.length && op != FileOp::write && op != FileOp::append))
         return std::unexpected(Status::invalid);
-    const auto edited = [](Status rc) -> Result<Message> {
-        if (rc != Status::ok)
-            return std::unexpected(rc);
-        return {};
-    };
     switch (op) {
     case FileOp::sync:
         return Message{};
@@ -88,6 +94,13 @@ inline Result<Message> attributes(const Result<Metadata> &info) {
             return std::unexpected(status);
         return page;
     }
+    case FileOp::enter: {
+        char storage[path_size];
+        Canonical directory(storage, sizeof(storage));
+        if (const auto rc = files.enter(path, directory); rc != Status::ok)
+            return std::unexpected(rc);
+        return listed(directory.path(), 0, 0, true, {});
+    }
     case FileOp::stat:
     case FileOp::read:
         break;
@@ -104,7 +117,7 @@ inline Result<Message> attributes(const Result<Metadata> &info) {
         out->length = *size;
         return out;
     }
-    const auto item = files.inspect(path, request.args[0]);
+    const auto item = files.inspect(path);
     if (!item)
         return std::unexpected(item.error());
     out->args[0] = item->type == Type::directory;

@@ -96,11 +96,27 @@ inline Result<Listing> decode_name(const PathCall &reply, u64 cursor) {
     return result;
 }
 
-inline Result<Info> stat(const char *path, bool enter = false) {
+inline Result<Info> stat(const char *path) {
     auto target = resolve(path);
     if (!target)
         return std::unexpected(target.error());
-    return query(FileOp::stat, *target, enter).and_then(metadata);
+    return query(FileOp::stat, *target, 0).and_then(metadata);
+}
+
+inline Status enter(const char *path, char (&directory)[max_path]) {
+    const auto target = resolve(path);
+    if (!target)
+        return target.error();
+    PathCall reply;
+    if (const auto rc = reply.fetch(FileOp::enter, *target); rc != Status::ok)
+        return rc;
+    const auto count = reply.call.args[3];
+    const auto text = reply.text(count);
+    if (!text || count >= max_path || **text != '/')
+        return Status::invalid;
+    memcpy(directory, *text, count);
+    directory[count] = 0;
+    return Status::ok;
 }
 
 inline Result<Metadata> decode_attributes(const Message &reply) {

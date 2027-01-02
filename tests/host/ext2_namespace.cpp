@@ -152,6 +152,17 @@ struct Fixture {
                 user.lookup("/absolute//relative")->number == user.lookup("/new/leaf")->number &&
                 user.lookup("/absolute/", false)->directory(),
             "dangling and intermediate links");
+        char result[fs::max_path];
+        const auto enter = [&](const char *path) {
+            fs::Canonical directory(result, sizeof(result));
+            return user.enter(path, directory);
+        };
+        require(enter("/new/../absolute//./") == Status::ok && equal(result, "/new") &&
+                    user.symlink("/home/alice", "/new/home") == Status::ok &&
+                    enter("/absolute/home/..") == Status::ok && equal(result, "/home") &&
+                    enter("/new/relative") == Status::not_directory &&
+                    user.remove("/new/home", FileOp::remove) == Status::ok,
+                "checked physical working directory");
         require(user.symlink(".", "/hop") == Status::ok, "relative directory link");
         std::string hops;
         for (unsigned i = 0; i < 40; ++i)

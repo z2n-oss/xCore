@@ -71,6 +71,14 @@ inline void setup(Guest &guest, const std::string &alice, const std::string &bob
     guest.expect("umask", "0077");
     guest.quiet("write /home/alice/test durable");
     guest.quiet("write /tmp/secret volatile");
+    for (const auto *path : {"/home/alice/test", "/tmp/secret"}) {
+        guest.expect(std::string("rm ") + path + "/", "error: not a directory");
+        guest.expect(std::string("cd ") + path + "/..", "error: not a directory");
+    }
+    guest.quiet("cd /./tmp/../tmp//");
+    guest.expect("pwd", "/tmp");
+    guest.quiet("cd ..");
+    guest.expect("pwd", "/\n");
     guest.expect("stat /home/alice/test", "uid=1 gid=1 mode=0600");
     guest.expect("stat /tmp/secret", "uid=1 gid=1 mode=0600");
     guest.quiet("mkdir /projects");
@@ -136,9 +144,10 @@ inline void switch_user(Guest &guest, const std::string &alice, const std::strin
     guest.expect("idtest session", "exit=62");
     guest.expect("umask", "0022");
     for (const auto *line :
-         {"cd /home/alice", "cat /home/alice/test", "cat /tmp/secret", "rm /tmp/secret",
-          "rm /projects/shared", "chmod 0777 /projects", "write /public denied", "groupadd forged",
-          "useradd eve", "disable alice", "svc stop identity", "crash manager"})
+         {"cd /home/alice", "cat /home/alice/../../public", "cat /home/alice/test",
+          "cat /tmp/secret", "rm /tmp/secret", "rm /projects/shared", "chmod 0777 /projects",
+          "write /public denied", "groupadd forged", "useradd eve", "disable alice",
+          "svc stop identity", "crash manager"})
         guest.expect(line, "error: permission denied");
     guest.expect("cat /public", "read-me");
     guest.quiet("write /home/bob/test personal");

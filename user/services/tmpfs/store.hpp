@@ -47,7 +47,7 @@ class Tree {
         if (r.id == root)
             return r.size == 1 && r.name[0] == '/';
         const auto name = Name::component(r.name);
-        if (!name || name->size != r.size)
+        if (!name || name->size != r.size || name->self() || name->up())
             return false;
         if (r.id == boot_directory)
             return equal(r.name, "boot");
