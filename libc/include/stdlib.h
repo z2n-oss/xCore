@@ -57,6 +57,10 @@ __XC_NORETURN void exit(int status) __XC_NOEXCEPT;
 __XC_NORETURN void _Exit(int status) __XC_NOEXCEPT;
 __XC_NORETURN void abort(void) __XC_NOEXCEPT;
 char *getenv(const char *name) __XC_NOEXCEPT;
+int setenv(const char *name, const char *value, int overwrite) __XC_NOEXCEPT;
+int unsetenv(const char *name) __XC_NOEXCEPT;
+int putenv(char *entry) __XC_NOEXCEPT;
+int clearenv(void) __XC_NOEXCEPT; // xCore extension
 __XC_END_DECLS
 
 #if !defined(__cplusplus) && __STDC_VERSION__ >= 202311L

@@ -614,6 +614,7 @@ void run(const Config &config) {
         guest.expect("cppmain", "exit=43");
         guest.expect("calendar", "exit=47");
         guest.expect("convert", "exit=46");
+        guest.expect("environment", "exit=50");
         guest.expect("locale", "exit=48");
         guest.expect("jump", "exit=49");
         guest.expect("stdio", "STDIO PASS");

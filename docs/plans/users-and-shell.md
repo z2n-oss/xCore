@@ -97,7 +97,7 @@ a controlling terminal or a working Unix shell.
   target execution for every claimed feature. Keep full and reduced
   feature evidence separate. The first target slices supply a real
   C/POSIX locale, integer conversion, byte classification, nonlocal
-  jumps, calendar functions and file descriptors. KVM verified the
+  jumps, calendar functions, mutable environment and file descriptors. KVM verified the
   contracts independently of Bash. Filesystem metadata and signal
   delivery still need implementations.
 - [ ] **B2. Files and programs.** After R7, validate directory enumeration,

@@ -124,6 +124,32 @@ C callbacks share the native registration list and run in reverse order.
 - `_Exit` and `_exit` bypass normal cleanup. `abort` triggers an
   abnormal user fault. There is no signal delivery at this stage.
 
+## Process environment
+
+`environ` names the current null-terminated vector. The `envp` argument
+passed to `main` only describes the initial environment. [The environment
+test](../../tests/libc/environment.c) illustrates the ownership rules.
+
+- `getenv` reads the live vector without allocating. Treat its return
+  value as borrowed and read-only. Copy it before changing the environment.
+- `setenv` copies the name and value. A zero overwrite flag preserves an
+  existing entry. `unsetenv` removes all matches. Missing names succeed.
+- `putenv` borrows the caller's writable `name=value` string. Its edits
+  are visible until replacement or removal. Keep that storage alive.
+  A bare name, an empty name or an equals sign in a separate name fails
+  with `EINVAL`. Use `unsetenv` for deletion.
+- A failed allocation leaves the old vector and bindings intact and
+  sets `ENOMEM`. The xCore extension `clearenv` releases libc's storage
+  in one pass and publishes a non-null empty vector.
+
+Concurrent readers may share the environment. Exclude all other users,
+including readers and `fork_process`, when changing a binding, editing a
+borrowed string or replacing `environ`. Replace the entire vector if
+needed. Avoid editing individual pointers. The next mutation can replace
+the vector again. Fork inherits the ordinary private mappings through
+copy-on-write. Applications control the lifetime and sharing of any
+buffers they supply.
+
 ## Source coverage
 
 The published [headers](../../libc/include) define the available

@@ -330,6 +330,7 @@ native("libc", "x86_64-unknown-none-elf")
     end
     add_files("libc/src/errno.cpp", "libc/src/allocation.cpp", "libc/src/integer.cpp",
               "libc/src/process.cpp", "libc/src/time.cpp", "libc/src/assert.cpp",
+              "libc/src/getenv.cpp", "libc/src/environment.cpp",
               "libc/src/thread/*.cpp", "libc/src/io/*.cpp", "libc/src/stdio/*.cpp",
               "libc/src/ceil.cpp", "libc/src/sysconf.cpp", "libc/src/string.cpp",
               "libc/src/convert/*.cpp", "libc/src/link.cpp", "libc/src/calendar.cpp",
@@ -514,7 +515,7 @@ end
 hosted_program("cmain", "tests/libc/main.c")
 hosted_program("cppmain", "tests/libc/main.cpp")
 hosted_program("fdtest", "tests/libc/files.cpp")
-for _, name in ipairs({"calendar", "convert", "locale", "jump", "stdio", "threads"}) do
+for _, name in ipairs({"calendar", "convert", "environment", "locale", "jump", "stdio", "threads"}) do
     hosted_program(name, "tests/libc/" .. name .. ".c")
 end
 
@@ -717,7 +718,8 @@ target_end()
 
 host_tool("system", "tests/qemu/system.cpp")
     add_deps("image", "efi", "construction", "adoption", "mixed", "tmpcheck", "cmain", "cppmain",
-             "blocktest", "storage", "ownercheck", "fdtest", "calendar", "convert", "locale", "jump", "stdio", "threads",
+             "blocktest", "storage", "ownercheck", "fdtest", "calendar", "convert",
+             "environment", "locale", "jump", "stdio", "threads",
              {inherit = false})
     if with_llvm then
         add_defines("XCORE_LLVM_RUNTIMES")
