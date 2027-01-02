@@ -274,10 +274,11 @@ struct Channel {
         disconnect(server);
         {
             RetiredRegions retired;
+            LeaseReleases leases;
             for (auto *process : {&client, &server}) {
                 TaskGuard state(Owner{*process});
                 process->life = Life::stopping;
-                process->retire_handles(retired);
+                process->retire_handles(retired, leases);
                 process->endpoint.reset();
                 require(process->devices.idle() && !process->endpoint.pending() &&
                             !process->endpoint.notifications && !process->endpoint.listener,
@@ -697,6 +698,123 @@ struct MetadataBudget {
     MetadataBudget &operator=(const MetadataBudget &) = delete;
 };
 
+void service_leases() {
+    Channel c;
+    auto &port = *c.server.endpoint.listener;
+    ThreadRings tx(c.client, 0), rx(c.server, 1);
+    constexpr u64 key = ~u64{};
+    const auto first = issued(c.client.create_lease(c.port));
+    const auto second = issued(c.client.create_lease(c.port));
+    const auto unrelated =
+        issued(c.client.create_lease(issued(make_port(c.client, PortMode::detached))));
+    require(c.client.create_lease(c.memory) == std::unexpected(Status::denied),
+            "created a lease on a non-port");
+    tx.post(c, 1);
+    tx.flush();
+    rx.flush();
+    const auto token = rx.receive(c, 1).token();
+    const auto check = [&](Handle handle, u64 value = 0) {
+        TaskGuard state;
+        return lease_key(c.server, token, handle, value, state);
+    };
+    constexpr auto denied = std::unexpected(Status::denied);
+    require(check(first) == denied && check(c.memory, key) == denied &&
+                check(unrelated, key) == denied && check(c.port, key) == denied,
+            "wrong lease authority");
+    {
+        MetadataBudget fail(0);
+        require(check(first, key) == std::unexpected(Status::no_memory) &&
+                    !port.leases.watch(key, c.server.id),
+                "allocation failure published a lease");
+    }
+    require(check(first, key) == key && check(second, key) == key && check(first) == key &&
+                check(first, key) == denied && check(first, 1) == denied,
+            "immutable full-width lease key");
+    require(respond(c.server, token, Status::ok, {}) == Status::ok && check(first) == denied,
+            "retired request resolved a handle");
+    tx.response(1, Status::ok);
+
+    FixtureProcess child{};
+    require(child.inherit_handles(c.client) == Status::ok && port.leases.watch(key, c.server.id),
+            "inherited lease");
+    require(c.client.close(first) == Status::ok && c.client.close(second) == Status::ok &&
+                port.leases.watch(key, c.server.id),
+            "parent closed an inherited lease");
+    rx.wait();
+    {
+        RetiredRegions retired;
+        LeaseReleases leases;
+        TaskGuard state(Owner{child});
+        child.retire_handles(retired, leases);
+        require(leases && !port.leases.watch(key, c.server.id) && rx.thread.phase == Phase::event,
+                "last drop not detached from delivery");
+    }
+    (void)rx.pop(Kind::lease_expired);
+    rx.empty();
+
+    // Distinct keys released before a receive produce one recheck hint.
+    tx.post(c, 2);
+    tx.flush();
+    rx.flush();
+    const auto fresh = rx.receive(c, 2).token();
+    for (unsigned i = 0; i < 2; ++i) {
+        const auto handle = issued(c.client.create_lease(c.port));
+        TaskGuard state;
+        require(lease_key(c.server, fresh, first, 0, state) == denied &&
+                    lease_key(c.server, fresh, handle, key - i, state) == key - i &&
+                    port.leases.watch(key - i, c.server.id),
+                "slot reuse or key collision");
+        state.reset();
+        require(c.client.close(handle) == Status::ok, "last close");
+    }
+    rx.flush();
+    (void)rx.pop(Kind::lease_expired);
+    rx.empty();
+    require(respond(c.server, fresh, Status::ok, {}) == Status::ok, "fresh token rejected");
+    tx.response(2, Status::ok);
+
+    const auto ticket = tx.loop.post(c.port, cookie(3), payload(3));
+    require(ticket.has_value(), "post live lease request");
+    tx.flush();
+    rx.flush();
+    const auto live = rx.receive(c, 3).token();
+    // The last drop races with the listener's decision to retain storage.
+    // A positive watch must always have a matching expiry, including when
+    // the hint is posted before the listener enters its receive loop.
+    constexpr unsigned races = 128;
+    Handle racing;
+    std::barrier phase(2);
+    std::jthread closer([&] {
+        host_cpu = 1;
+        for (unsigned i = 0; i < races; ++i) {
+            phase.arrive_and_wait();
+            require(c.client.close(racing) == Status::ok, "concurrent last close");
+            phase.arrive_and_wait();
+        }
+    });
+    for (unsigned i = 0; i < races; ++i) {
+        racing = issued(c.client.create_lease(c.port));
+        TaskGuard state;
+        require(lease_key(c.server, live, racing, key, state) == key, "new group failed");
+        state.reset();
+        phase.arrive_and_wait();
+        const bool armed = port.leases.watch(key, c.server.id);
+        phase.arrive_and_wait();
+        rx.flush();
+        if (armed)
+            (void)rx.pop(Kind::lease_expired);
+        rx.empty();
+        require(!port.leases.watch(key, c.server.id), "released key remained indexed");
+    }
+    const auto final = issued(c.client.create_lease(c.port));
+    TaskGuard state;
+    require(cancel_request(tx.thread, *ticket) == Status::ok &&
+                lease_key(c.server, live, final, key, state) == denied,
+            "cancelled token rebound a lease");
+    state.reset();
+    tx.response(3, Status::cancelled);
+}
+
 void table_growth() {
     const auto before = metadata_pages.load();
     FixtureProcess owner{};
@@ -717,6 +835,7 @@ void table_growth() {
     auto object = Region::create(page_size);
     require(bool(object), "shared test object");
     RetiredRegions retired;
+    LeaseReleases leases;
     TaskGuard state(Owner{owner});
     const auto grant = [&] { return owner.grant(*object, Rights::read); };
     const auto first = issued(grant());
@@ -762,7 +881,7 @@ void table_growth() {
         require(copy.inherit_handles(owner) == Status::ok && copy.lookup(first) &&
                     copy.lookup(first) != stable && copy.lookup(first)->region == object.get(),
                 "multi-segment fork snapshot");
-        copy.retire_handles(retired);
+        copy.retire_handles(retired, leases);
         require(object->refs == refs && !retired, "fork release");
     }
 
@@ -789,7 +908,7 @@ void table_growth() {
     // inherits the gap and also retires the peak segment.
     owner.handles.allocated([&](u32 i, Capability &cap) {
         if (i >= segment && i < boundary)
-            cap.clear(owner, i, retired);
+            cap.clear(owner, i, retired, leases);
     });
     {
         FixtureProcess child{}, copy{};
@@ -806,10 +925,10 @@ void table_growth() {
                         child.lookup(replacement) && !child.lookup(HandleTable::encode(segment, 1)),
                     "lost a live segment around a sparse gap");
         }
-        child.lookup(replacement)->clear(child, HandleTable::index(replacement), retired);
+        child.lookup(replacement)->clear(child, HandleTable::index(replacement), retired, leases);
         require(copy.inherit_handles(child) == Status::ok && !copy.lookup(replacement),
                 "cold snapshot revived an old generation");
-        child.retire_handles(retired);
+        child.retire_handles(retired, leases);
         const auto footprint = metadata_pages.load();
         for (unsigned n = 0; n < 2; ++n) {
             MetadataBudget fail(n);
@@ -840,11 +959,11 @@ void table_growth() {
         }
         observer.request_stop();
         observer.join();
-        copy.retire_handles(retired);
+        copy.retire_handles(retired, leases);
         require(object->refs == segment + 2, "sparse copy leaked references");
     }
     owner.life = Life::stopping;
-    owner.retire_handles(retired);
+    owner.retire_handles(retired, leases);
     require(!retired && !count_handles() && object->refs == 1, "tiered table references");
     owner.handles.reset();
     require(metadata_pages.load() == before, "tiered table metadata release");
@@ -955,12 +1074,13 @@ void concurrent_handles() {
         require(child.inherit_handles(p) == Status::ok, "concurrent handle snapshot");
         unsigned count = 0;
         RetiredRegions retired;
+        LeaseReleases leases;
         child.handles.allocated([&](unsigned slot, Capability &cap) {
             require(cap.kind == Object::region && cap.region == p.handles[slot].region &&
                         cap.generation == p.handles[slot].generation,
                     "fork observed incomplete slot");
             ++count;
-            cap.clear(child, slot, retired);
+            cap.clear(child, slot, retired, leases);
         });
         require(count_handles() == count && !retired, "inconsistent handle accounting");
     };
@@ -3023,6 +3143,7 @@ int main() {
     cancellation();
     mapping_pin();
     handle_limits();
+    service_leases();
     table_growth();
     competing_growth();
     concurrent_handles();

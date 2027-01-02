@@ -16,6 +16,8 @@ class RetiredRegions;
 struct Device;
 struct Port;
 struct Process;
+struct ServiceLease;
+class LeaseReleases;
 
 struct Capability {
     // A private top bit keeps a queued grant hidden even from a caller
@@ -31,6 +33,7 @@ struct Capability {
         vm::Region *region;
         Device *device;
         Port *port;
+        ServiceLease *lease;
     };
 
     static Capability reservation(vm::Region &object, Rights rights) {
@@ -38,7 +41,7 @@ struct Capability {
             .generation = reserved, .kind = Object::region, .rights = rights, .region = &object};
     }
 
-    void clear(Process &owner, u32 index, vm::RetiredRegions &retired);
+    void clear(Process &owner, u32 index, vm::RetiredRegions &retired, LeaseReleases &leases);
 };
 
 // A policy counts addressable slots, including permanently exhausted

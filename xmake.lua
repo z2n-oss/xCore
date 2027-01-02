@@ -140,6 +140,7 @@ target_end()
 host_tool("ipc-contracts", "tests/host/ipc.cpp")
     add_includedirs("kernel")
     add_files("kernel/ipc/ipc.cpp", "kernel/cap/objects.cpp", "kernel/cap/table.cpp",
+              "kernel/cap/leases.cpp",
               "kernel/vm/region.cpp", "kernel/device/devices.cpp", "tests/host/devices.cpp")
     add_files("tests/host/boot.cpp")
     add_tests("ipc")
@@ -187,7 +188,7 @@ for _, name in ipairs({"kernel", "profile-kernel", "locks-kernel"}) do
                   "kernel/sched/words.cpp", "kernel/sched/handoff.cpp", "kernel/sched/trap.cpp",
                   "kernel/vm/tables.cpp",
                   "kernel/task/syscall.cpp", "kernel/vm/region.cpp", "kernel/cap/objects.cpp",
-                  "kernel/cap/table.cpp",
+                  "kernel/cap/table.cpp", "kernel/cap/leases.cpp",
                   "kernel/ipc/ipc.cpp", "kernel/arch/x86_64/acpi.cpp",
                   "kernel/arch/x86_64/platform.cpp", "kernel/arch/x86_64/log.cpp",
                   "kernel/arch/x86_64/entry.S", "kernel/arch/x86_64/trampoline.S",

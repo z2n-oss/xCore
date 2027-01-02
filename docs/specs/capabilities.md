@@ -75,6 +75,34 @@ commit. A send followed by close has two separately visible operations.
   and handle before delivery. The last device reference returns the
   reservation. See [device authority](../adrs/0009-device-authority.md).
 
+## Service leases
+
+A client calls `create_lease(port)` on a send grant. The returned slot
+cannot send or access data by itself. The listener can bind it once with
+`lease_key(token, handle, key)`, using a nonzero 64-bit key. Pass zero
+to query a binding. Both forms require a delivered request for the
+current server, the original sender's live handle and the same port.
+The reply token still needs its own completion. Cancel and reply end
+authorization to use it. Neither operation undoes an existing binding.
+
+Under the sender and receiver gates, the service can add a group to
+[its port's index](../../kernel/cap/leases.cpp). The bank protects
+publication to an inspecting thread. A provisional slot owns a port
+reference. A bound group needs only one port reference across all its
+handles. Fork retains each group. No service key is a capability.
+Grants at launch and in ordinary IPC cannot transfer leases.
+
+The listener asks `leased(key)` before reclaiming a detached object.
+A positive result arms a final-release event for that listener generation
+under the same lock that protects group deletion. A negative result
+permits reclamation if the service has stopped issuing new leases.
+Close and process retirement detach the last reference under the port
+lock. The retired entry holds its port through notification. Delivery
+acquires the destination gate after releasing the sender and index.
+An old listener's watch cannot notify its replacement. On startup
+recheck all detached objects after announcing readiness. Repeat on the
+coalesced `lease_expired` event. See [ADR-0018](../adrs/0018-service-leases.md).
+
 ## Current authority boundaries
 
 Management is deliberately broad. A manager may notify a live PID and

@@ -22,7 +22,7 @@ inline i64 invoke(abi::Call operation, u64 a = 0, u64 b = 0, u64 c = 0) {
     return invoke_registers(operation, a, b, c);
 }
 
-inline i64 invoke(abi::Call operation, u64 a, u64 b, u64 c, u64 d) {
+inline i64 invoke_registers(abi::Call operation, u64 a, u64 &b, u64 &c, u64 d) {
     u64 number = u64(operation);
     register u64 fourth asm("r10") = d;
     asm volatile("syscall"
@@ -30,6 +30,10 @@ inline i64 invoke(abi::Call operation, u64 a, u64 b, u64 c, u64 d) {
                  : "D"(a), "r"(fourth)
                  : "rcx", "r11", "cc", "memory");
     return i64(number);
+}
+
+inline i64 invoke(abi::Call operation, u64 a, u64 b, u64 c, u64 d) {
+    return invoke_registers(operation, a, b, c, d);
 }
 
 inline i64 invoke(abi::Call operation, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {

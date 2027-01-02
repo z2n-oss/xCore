@@ -33,7 +33,7 @@ struct Handle {
 
     constexpr bool operator==(const Handle &) const = default;
 };
-enum class Object : u32 { none, port, region, system, io_ports, interrupt };
+enum class Object : u32 { none, port, region, system, io_ports, interrupt, lease_slot, lease };
 
 enum class Rights : u32 {
     none = 0,
@@ -127,6 +127,9 @@ enum class Call : u64 {
     task_limits,
     cpu_stats,
     thread_detach,
+    create_lease,
+    lease_key,
+    leased,
 };
 
 // Inline grants describe a single launch. They do not limit a handle table.
@@ -253,7 +256,8 @@ enum class Kind : u32 {
     forked,
     exited,
     notification,
-    rejected_reply
+    rejected_reply,
+    lease_expired
 };
 
 // The submitting thread owns the sequence. A fork gets a fresh origin.

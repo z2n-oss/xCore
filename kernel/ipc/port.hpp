@@ -1,5 +1,6 @@
 #pragma once
 #include "log.hpp"
+#include "cap/leases.hpp"
 #include "task/owners.hpp"
 #include <xc/abi.hpp>
 #include <xc/result.hpp>
@@ -11,6 +12,7 @@ enum class PortMode { detached, bound, anonymous };
 
 struct Port {
     bool anonymous{};
+    LeaseBook leases;
 
   private:
     usize refs_{};

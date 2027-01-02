@@ -159,7 +159,8 @@ void delegation() {
           "manager exit revoked a live driver lease");
     driver.life = Life::stopping;
     RetiredRegions retired;
-    driver.retire_handles(retired);
+    LeaseReleases leases;
+    driver.retire_handles(retired, leases);
     check(!driver.lookup(lease) && driver.devices.idle() && !routed, "retired device lease");
     state.acquire(Owner{root});
     drop(root, raw, state);

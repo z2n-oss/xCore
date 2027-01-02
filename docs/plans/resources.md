@@ -20,10 +20,14 @@ The review at `7288d30` found these gaps.
 
 ## Dependency order and gates
 
-- [ ] **R1. Lifetime.** Bind, query and retire leases using delivered
+- [x] **R1. Lifetime mechanism.** Bind, query and retire leases using delivered
   requests, the original stable port and full generations. Verify stale
   tokens, wrong authority, allocation rollback, duplicate opens, fork,
   death, concurrent watch and close, rebinding and event pressure.
+  Host IPC ran the actual lease code under ASan, LeakSanitizer and
+  UBSan. It covers failed allocation, cancellation, generation reuse,
+  fork, coalescing, delayed notification and 128 arm/close races.
+  KVM coverage with real detached files remains part of R7.
 - [ ] **R2. Volatile storage.** Give the store a sparse retained memory
   object. Check populate and discard at an exclusive mapping, revoke
   translations before release and enumerate backed pages on restart.

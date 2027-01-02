@@ -47,7 +47,7 @@ Result<Handle> install(Process &process, Capability next) {
         return std::unexpected(handle.error());
     deltas[arch::cpu()].live.credit();
     table.next = (table.next + 1) % HandleTable::count;
-    if (next.kind == Object::port)
+    if (next.kind == Object::port || next.kind == Object::lease_slot)
         next.port->retain();
     else if (next.kind == Object::region)
         next.region->retain();
@@ -65,11 +65,14 @@ Result<Handle> install_system(Process &owner, Rights rights) {
     return install(owner, cap);
 }
 
-void drop(Process &owner, u32 index, const Capability &cap, RetiredRegions &retired) {
+void drop(Process &owner, u32 index, const Capability &cap, RetiredRegions &retired,
+          LeaseReleases &leases) {
     if (cap.kind == Object::region)
         retired.drop(*cap.region);
-    else if (cap.kind == Object::port)
+    else if (cap.kind == Object::port || cap.kind == Object::lease_slot)
         cap.port->drop();
+    else if (cap.kind == Object::lease)
+        leases.drop(*cap.lease);
     else if (cap.kind == Object::io_ports || cap.kind == Object::interrupt) {
         release_device(*cap.device, owner, HandleTable::encode(index, cap.generation));
         --owner.devices.handles;
@@ -84,6 +87,7 @@ void remove_locked(Process &owner, unsigned index, Capability &cap, unsigned cpu
 
 void initialize_handles(unsigned cpus) {
     Ports::initialize(cpus);
+    LeaseBook::initialize(cpus);
     initialize_devices(cpus);
     deltas.initialize(cpus);
 }
@@ -106,12 +110,17 @@ Status Process::inherit_handles(const Process &parent) {
         }
         if (cap.kind == Object::region) {
             cap.region->retain();
-        } else {
+        } else if (cap.kind == Object::lease) {
+            LeaseBook::retain(*cap.lease);
+        } else if (cap.kind == Object::lease_slot) {
+            cap.port->retain();
+        } else if (cap.kind == Object::port) {
             // Only the creator can receive on its anonymous endpoint.
             if (cap.port->anonymous)
                 cap.rights = Rights::send;
             cap.port->retain();
-        }
+        } else
+            panic("unexpected capability during fork");
         ++acquired;
     });
     if (acquired)
@@ -124,7 +133,7 @@ void Port::drop() {
         Ports::put(this);
 }
 
-void Capability::clear(Process &owner, u32 index, RetiredRegions &retired) {
+void Capability::clear(Process &owner, u32 index, RetiredRegions &retired, LeaseReleases &leases) {
     if (kind == Object::none)
         return;
     const auto previous = *this;
@@ -134,10 +143,10 @@ void Capability::clear(Process &owner, u32 index, RetiredRegions &retired) {
         Guard table(owner.handles.bank(HandleTable::stripe(index)).lock);
         remove_locked(owner, index, *this, arch::cpu());
     }
-    drop(owner, index, previous, retired);
+    drop(owner, index, previous, retired, leases);
 }
 
-void Process::retire_handles(RetiredRegions &retired) {
+void Process::retire_handles(RetiredRegions &retired, LeaseReleases &leases) {
     // A failed draft was never published. A stopped process has lost
     // its last assignment and drained all table readers. No slot in
     // either table will be reused before the backing pages disappear.
@@ -145,7 +154,7 @@ void Process::retire_handles(RetiredRegions &retired) {
         panic("retiring an active handle table");
     u64 released = 0;
     handles.drain([&](u32 index, const Capability &cap) {
-        drop(*this, index, cap, retired);
+        drop(*this, index, cap, retired, leases);
         ++released;
     });
     if (released)
@@ -193,7 +202,8 @@ Result<Handle> Process::reserve_grant(Region &region, Rights rights) {
 }
 
 void Process::withdraw_grant(Handle handle, RetiredRegions &retired) {
-    handles.reservation(handle).clear(*this, HandleTable::index(handle), retired);
+    LeaseReleases leases;
+    handles.reservation(handle).clear(*this, HandleTable::index(handle), retired, leases);
 }
 
 Region *Process::export_region(Handle handle, Rights rights) {
@@ -321,7 +331,10 @@ Status Process::close(Handle handle, RetiredRegions &retired, TaskGuard &state) 
         if (!cap)
             return Status::denied;
     }
-    cap->clear(*this, HandleTable::index(handle), retired);
+    LeaseReleases leases;
+    cap->clear(*this, HandleTable::index(handle), retired, leases);
+    if (leases)
+        state.unlocked(Owner{*this}, [&] { leases.drain(); });
     return Status::ok;
 }
 
@@ -384,6 +397,14 @@ Result<Handle> make_port(Process &process, PortMode mode) {
         port.publish(true);
     }
     return handle;
+}
+
+Result<Handle> Process::create_lease(Handle handle) {
+    const auto *source = lookup(handle, Object::port);
+    if (!source || !has(source->rights, Rights::send))
+        return std::unexpected(Status::denied);
+    return install(*this,
+                   {.kind = Object::lease_slot, .rights = Rights::none, .port = source->port});
 }
 
 Result<Handle> Process::memory(usize pages) {

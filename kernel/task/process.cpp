@@ -620,8 +620,10 @@ void Process::stop(TaskGuard &state, i32 code, const arch::Frame *fault, u64 add
 void Process::reset(TaskGuard &state, RetiredRegions &retired) {
     // Failed launches still own their unpublished reservation.
     endpoint.unbind(*this);
-    retire_handles(retired);
+    LeaseReleases leases;
+    retire_handles(retired, leases);
     state.unlocked(Owner{*this}, [&] {
+        leases.drain();
         retired.drain();
         handles.reset();
         space.destroy();

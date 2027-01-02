@@ -27,6 +27,30 @@ using UniqueHandle = UniqueResource<Handle, detail::close_handle>;
         .transform([](u64 value) { return UniqueHandle{Handle{value}}; });
 }
 
+// A private slot may be bound once by the listener of the chosen port.
+[[nodiscard]] inline Result<UniqueHandle> create_lease(Handle port) {
+    return decode_value(detail::invoke(abi::Call::create_lease, port.value))
+        .transform([](u64 value) { return UniqueHandle{Handle{value}}; });
+}
+
+// Resolve the sender's handle while the request is live. The key uses the
+// entire result register. A nonzero bind_key requests the initial binding.
+[[nodiscard]] inline Result<u64> lease_key(abi::ReplyToken token, Handle handle, u64 bind_key = 0) {
+    auto key = token.value;
+    const auto status =
+        detail::invoke_registers(abi::Call::lease_key, token.origin, key, handle.value, bind_key);
+    if (status < 0)
+        return std::unexpected(Status(status));
+    return key;
+}
+
+// A positive answer arms a coalesced lease_expired hint. Recheck on wake.
+[[nodiscard]] inline Result<bool> leased(u64 key) {
+    return decode_value(detail::invoke(abi::Call::leased, key)).transform([](u64 present) {
+        return present != 0;
+    });
+}
+
 [[nodiscard]] inline Result<UniqueHandle> create_memory(usize pages) {
     return decode_value(detail::invoke(abi::Call::create_memory, pages)).transform([](u64 value) {
         return UniqueHandle{Handle{value}};

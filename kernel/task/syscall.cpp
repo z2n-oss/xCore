@@ -140,6 +140,13 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
     }
     case Call::snapshot:
         return encode(p.space.snapshot(a, b));
+    case Call::lease_key: {
+        auto key = lease_key(p, {a, b}, Handle{c}, frame.r10, state);
+        if (!key)
+            return result(key.error());
+        frame.rsi = *key;
+        return 0;
+    }
     case Call::reply: {
         Message message{};
         if (c && !p.space.fetch(c, message))
@@ -211,6 +218,12 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
             return 0;
         }
         return result(Status::missing);
+    case Call::create_lease:
+        return encode(p.create_lease(Handle{a}));
+    case Call::leased:
+        if (!p.endpoint.listener || !a)
+            return result(Status::denied);
+        return p.endpoint.listener->leases.watch(a, p.id);
     case Call::make_port:
         if (a == 1 && !b)
             return encode(make_port(p, PortMode::anonymous));

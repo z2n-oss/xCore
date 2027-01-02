@@ -10,6 +10,7 @@ struct Endpoint {
     alignas(64) index::List<Thread> receivers;
     Mailbox mailbox;
     u64 notifications{};
+    bool lease_expired{};
 
   private:
     // An unclaimed poll may read the hint, never the mailbox links.
@@ -27,6 +28,7 @@ struct Endpoint {
         if (listener) {
             listener->unbind(owner);
             listener = nullptr;
+            lease_expired = false;
         }
     }
 
@@ -35,6 +37,7 @@ struct Endpoint {
             mailbox.waiting)
             panic("retiring a live endpoint");
         notifications = 0;
+        lease_expired = false;
         incoming_ = false;
     }
 };

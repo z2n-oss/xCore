@@ -273,6 +273,12 @@ bool take(Process &process, Event &event) {
         process.endpoint.notifications = 0;
         return true;
     }
+    if (process.endpoint.lease_expired) {
+        event = {};
+        event.kind = Kind::lease_expired;
+        process.endpoint.lease_expired = false;
+        return true;
+    }
     if (take_interrupt(process, event))
         return true;
     if (process.initial() && take_lifecycle(event))
@@ -674,7 +680,7 @@ Result<Exchange> PendingBatch::try_route(Participation &claims) {
     // Device and lifecycle delivery need process control. Other mailboxes
     // can accept and drain queued requests under their process claims.
     if (p.life != Life::running || p.initial() || p.devices.handles || p.devices.interrupts ||
-        p.endpoint.notifications)
+        p.endpoint.notifications || p.endpoint.lease_expired)
         return std::unexpected(Status::unsupported);
     if (count_ && kind_ == BatchKind::individual)
         return try_group(claims);
@@ -752,6 +758,21 @@ Status cancel_request(Thread &caller, Ticket ticket) {
     withdraw(*match, retired);
     complete(*match, Status::cancelled, {});
     return Status::ok;
+}
+
+Result<u64> lease_key(Process &server, ReplyToken token, Handle handle, u64 bind_key,
+                      TaskGuard &state) {
+    state.acquire(Owner{server}, ReplyKey{token}.owners());
+    if (server.life != Life::running)
+        return std::unexpected(Status::cancelled);
+    auto *delivery = request(server, token, state.owners());
+    auto *listener = server.endpoint.listener;
+    if (!delivery || !listener)
+        return std::unexpected(Status::denied);
+    auto &client = *delivery->origin->process;
+    if (client.life != Life::running)
+        return std::unexpected(Status::cancelled);
+    return LeaseBook::resolve(*listener, client, handle, bind_key);
 }
 
 Status respond(Process &server, ReplyToken token, Status status, const Message &message,
