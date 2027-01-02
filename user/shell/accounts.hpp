@@ -1,6 +1,6 @@
 #pragma once
 #include "client/console.hpp"
-#include "client/credentials.hpp"
+#include "client/account_display.hpp"
 #include "client/manager.hpp"
 #include "protocol/identity.hpp"
 
@@ -85,16 +85,6 @@ class Session {
         return send(issuer, message(Op::state));
     }
 
-    void show() const {
-        const auto actor = sessions_.current();
-        if (!actor)
-            return line("no active session");
-        print("{} uid={} gid={} groups={}", actor->name, actor->uid, actor->gid, actor->gid);
-        for (usize i = 0; i < actor->count; ++i)
-            print(",{}", actor->groups[i]);
-        line(actor->administrator ? " administrator" : "");
-    }
-
     static Result<Message> arguments(Op op, char *args) {
         auto call = message(op);
         if (op == Op::login || op == Op::enroll || op == Op::add_user || op == Op::add_group ||
@@ -177,7 +167,7 @@ class Session {
             println("account saved, login required to retry activation ({})",
                     describe(Status(-i32(response->args[0]))));
         } else if (start) {
-            show();
+            report(identity::show_account(sessions_));
         } else
             line(op == Op::logout ? "logged out" : "account data saved");
     }
@@ -217,14 +207,6 @@ class Session {
     }
 
     bool command(const char *name, char *args, bool detached) {
-        if (equal(name, "id")) {
-            if (*args)
-                report(Status::invalid);
-            else
-                show();
-            return true;
-        }
-
         static constexpr struct {
             const char *name;
             Op op;

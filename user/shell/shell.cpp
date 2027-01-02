@@ -1,6 +1,8 @@
 #include "foreground.hpp"
 #include "accounts.hpp"
 #include "client/console.hpp"
+#include "client/command.hpp"
+#include "client/command_line.hpp"
 #include "client/lifecycle.hpp"
 #include "client/files.hpp"
 #include "client/civil_time.hpp"
@@ -24,171 +26,22 @@ class Shell {
     JobId last_job_{};
     shell::Session session_;
 
-    static Result<u16> mode(char *&args, u16 allowed) {
-        const auto *start = word(args);
-        const auto *end = start + length(start);
-        u16 value;
-        const auto [next, error] = std::from_chars(start, end, value, 8);
-        if (error != std::errc{} || next != end || (value & ~allowed))
-            return std::unexpected(Status::invalid);
-        return value;
-    }
-
     void umask(char *args) {
         if (!*args) {
             println("{:04o}", file_creation_mask());
             return;
         }
-        const auto requested = mode(args, 0777);
+        const auto requested = cli::mode(word(args), 0777);
         if (!requested || *args)
             return report(Status::invalid);
         set_file_creation_mask(*requested);
     }
 
-    static void volume() {
-        if (!shell::Session::required())
-            return report(Status::unavailable);
-        const auto response = request(service(Slot::root), message(FileOp::volume));
-        if (response.status != Status::ok)
-            return report(response.status);
-        const auto &info = response.message.args;
-        println("/ ext2 {} {} free_blocks={} free_inodes={}", info[0] ? "read-only" : "writable",
-                info[1] ? "dirty" : "clean", info[2], info[3]);
-    }
-
-    bool absolute(const char *path, char *out) const {
-        if (*path == '/' || !*path)
-            return copy_string(out, fs::max_path, *path ? path : cwd_);
-        TextWriter full(out, fs::max_path);
-        full.append(cwd_);
-        if (full.size() > 1)
-            full.append('/');
-        return !full.append(path).truncated();
-    }
-
-    static void list(const char *path) {
-        u64 cursor = 0;
-        do {
-            auto page = fs::list(path, cursor);
-            if (!page)
-                return report(page.error());
-            // A row fits the name, uint64 size and the fixed suffix.
-            Text<1 + fs::entries_per_reply *(fs::long_name_size + 29)> out;
-            for (usize i = 0; i < page->count; ++i) {
-                const auto &entry = page->rows[i];
-                out.append(entry.name);
-                if (entry.directory)
-                    out.append('/');
-                else
-                    out.append("  ").decimal(entry.size).append(" bytes");
-                out.append('\n');
-            }
-            if (print_bytes(out.c_str(), out.size()) != Status::ok)
-                return;
-            cursor = page->next;
-        } while (cursor);
-    }
-
-    static void cat(const char *path) {
-        bool newline = false;
-        for (u64 offset = 0;;) {
-            auto part = fs::read(path, offset);
-            if (!part) {
-                report(part.error());
-                return;
-            }
-            if (!offset && part->length >= 4 && memcmp(part->text, "\177ELF", 4) == 0) {
-                line("ELF64 executable");
-                return;
-            }
-            if (part->length) {
-                if (print_bytes(part->text, part->length) != Status::ok)
-                    return;
-                newline = part->text[part->length - 1] == '\n';
-            }
-            if (part->length < abi::max_text) {
-                if (!newline)
-                    print("\n");
-                return;
-            }
-            offset += part->length;
-        }
-    }
-
-    static const char *filename(char *&args) {
-        if (*args != '"')
-            return word(args);
-        auto *start = ++args;
-        while (*args && *args != '"')
-            ++args;
-        if (!*args || (args[1] && args[1] != ' ' && args[1] != '\t'))
-            return nullptr;
-        *args++ = 0;
-        args = skip_spaces(args);
-        return start;
-    }
-
-    void file_command(FileOp op, char *args) {
-        u16 bits{};
-        if (op == FileOp::chmod) {
-            const auto requested = mode(args, 03777);
-            if (!requested)
-                return report(requested.error());
-            bits = *requested;
-        }
-        const auto *name = filename(args);
-        if (!name)
+    void cd(char *args) {
+        const auto name = cli::next_word(args);
+        if (!name || *args)
             return report(Status::invalid);
-        if (op == FileOp::sync && !*name)
-            return report(fs::sync());
-        if (!*name && op != FileOp::list) {
-            line("error: path required");
-            return;
-        }
-        char path[fs::max_path];
-        if (!absolute(name, path)) {
-            report(Status::too_large);
-            return;
-        }
-        if (op == FileOp::rename) {
-            const auto *target = filename(args);
-            if (!target || !*target || *args)
-                return line("usage: mv SOURCE DESTINATION");
-            char to[fs::max_path];
-            return report(absolute(target, to) ? fs::rename(path, to) : Status::too_large);
-        }
-        if (*args && op != FileOp::write && op != FileOp::append) {
-            report(Status::invalid);
-            return;
-        }
-        if (op == FileOp::sync)
-            return report(fs::sync(path));
-        if (op == FileOp::list)
-            return list(path);
-        if (op == FileOp::read)
-            return cat(path);
-        if (op == FileOp::enter)
-            return report(fs::enter(path, cwd_));
-        const auto target = fs::resolve(path);
-        if (!target)
-            return report(target.error());
-        if (op == FileOp::chmod)
-            return report(fs::chmod(*target, bits));
-        if (op == FileOp::attributes) {
-            const auto node = fs::attributes(*target);
-            if (!node)
-                return report(node.error());
-            println("inode={} uid={} gid={} mode={:04o} links={} size={}", node->inode, node->uid,
-                    node->gid, node->mode & 07777, node->links, node->size);
-            return;
-        }
-        u64 options{};
-        if (op == FileOp::create || op == FileOp::write || op == FileOp::append ||
-            op == FileOp::mkdir)
-            options = fs::with_mode(0, (op == FileOp::mkdir ? 0777 : 0666) & ~file_creation_mask());
-        const auto result = fs::query(op, *target, options, args);
-        if (!result)
-            report(result.error());
+        report(fs::enter(*name, cwd_));
     }
 
     static void tasks() {
@@ -208,19 +61,35 @@ class Shell {
         }
     }
 
-    void run(const char *command, bool background) {
-        if (!session_.active())
-            return report(Status::denied);
-        auto m = message(ManagerOp::run);
-        m.args[2] = file_creation_mask();
-        if (!*command || !copy_string(m.text, sizeof(m.text), command)) {
-            report(Status::invalid);
-            return;
+    // Before login only diagnostics of the unassigned subject are
+    // available. The file owners enforce the public archive boundary.
+    static bool recovery_tool(const char *line) {
+        if (xc::detail::bounded_length(line, 6) == 6 && !memcmp(line, "/boot/", 6))
+            line += 6;
+        constexpr const char *tools[]{"ls", "cat", "stat", "pwd", "df", "id"};
+        for (const auto *tool : tools) {
+            auto *end = line;
+            while (*tool && *tool == *end) {
+                ++tool;
+                ++end;
+            }
+            if (!*tool && (!*end || cli::space(*end)))
+                return true;
         }
-        m.length = length(command);
+        return false;
+    }
+
+    void run(const char *command, bool background) {
+        if (!session_.active() && (background || !recovery_tool(command)))
+            return report(Status::denied);
+        Message m;
+        auto grant = encode_command(m, command, cwd_);
+        if (!grant)
+            return report(grant.error());
         if (background) {
             m.args[0] = 1;
-            const auto response = request({service(Slot::manager), abi::Consent::launch}, m);
+            const auto response = request({service(Slot::manager), abi::Consent::launch}, m,
+                                          grant->get(), Rights::read);
             if (response.status == Status::ok)
                 println("started pid={}", response.message.args[0]);
             else
@@ -232,13 +101,14 @@ class Shell {
         if (last_job_.value == ~u64{})
             return report(Status::limit);
         ++last_job_.value;
-        observe(m);
+        observe(m, grant->get());
     }
 
-    void observe(Message &m) {
+    void observe(Message &m, Handle memory = {}) {
         m.args[1] = last_job_.value;
         EventLoop loop;
-        auto job = shell::foreground(loop, service(Slot::manager), service(Slot::terminal), m);
+        auto job =
+            shell::foreground(loop, service(Slot::manager), service(Slot::terminal), m, memory);
         if (!job && job.error() == Status::cancelled) {
             quitting_ = true;
             return;
@@ -453,7 +323,8 @@ class Shell {
             return report(Status::denied);
         if (equal(cmd, "help")) {
             static constexpr char help[] =
-                "Files    pwd  cd  ls  mkdir  touch  write  append  cat  mv  rm  rmdir  sync\n"
+                "Files    pwd  cd  ls  mkdir  touch  write  append  cat  cp  mv  rm  rmdir  sync\n"
+                "Tools    ln [-s]  readlink  echo [-n]  true  false  whoami  groups\n"
                 "Access   stat PATH  chmod MODE PATH  umask [MASK]  df\n"
                 "Session  accounts  enroll USER  login USER  logout  id  passwd\n"
                 "Admin    useradd USER [admin]  groupadd GROUP  join USER GROUP  disable USER\n"
@@ -467,38 +338,10 @@ class Shell {
                 "Checks   selftest  vmtest  forktest  dynamic  smp [stress]  bench\n"
                 "Try      hello xCore  |  ls /boot  |  run fault page\n";
             print_bytes(help, sizeof(help) - 1);
-        } else if (equal(cmd, "pwd"))
-            line(cwd_);
-        else if (equal(cmd, "cd"))
-            file_command(FileOp::enter, args);
-        else if (equal(cmd, "stat"))
-            file_command(FileOp::attributes, args);
-        else if (equal(cmd, "chmod"))
-            file_command(FileOp::chmod, args);
+        } else if (equal(cmd, "cd"))
+            cd(args);
         else if (equal(cmd, "umask"))
             umask(args);
-        else if (equal(cmd, "df"))
-            volume();
-        else if (equal(cmd, "ls"))
-            file_command(FileOp::list, args);
-        else if (equal(cmd, "mkdir"))
-            file_command(FileOp::mkdir, args);
-        else if (equal(cmd, "touch"))
-            file_command(FileOp::create, args);
-        else if (equal(cmd, "write"))
-            file_command(FileOp::write, args);
-        else if (equal(cmd, "append"))
-            file_command(FileOp::append, args);
-        else if (equal(cmd, "cat"))
-            file_command(FileOp::read, args);
-        else if (equal(cmd, "mv"))
-            file_command(FileOp::rename, args);
-        else if (equal(cmd, "sync"))
-            file_command(FileOp::sync, args);
-        else if (equal(cmd, "rm"))
-            file_command(FileOp::remove, args);
-        else if (equal(cmd, "rmdir"))
-            file_command(FileOp::rmdir, args);
         else if (equal(cmd, "ps"))
             tasks();
         else if (equal(cmd, "clock"))
@@ -533,11 +376,11 @@ class Shell {
             quitting_ = status == Status::ok;
             report(status);
         } else {
-            Text<abi::max_text> command;
-            command.append(cmd);
+            // Undo the delimiter consumed by word(). Keep the original
+            // bytes, including quoted paths and the unparsed text tail.
             if (*args)
-                command.append(' ').append(args);
-            run(command.c_str(), false);
+                cmd[length(cmd)] = ' ';
+            run(cmd, false);
         }
     }
 

@@ -3,6 +3,13 @@
 #include <array>
 
 namespace checks {
+inline void relative_metadata(Guest &guest) {
+    guest.quiet("cd /tmp");
+    // Exercise a split context and the directory pointer in a fork.
+    guest.expect("fdtest metadata " + std::string(4000, 'y'), "exit=48");
+    guest.quiet("cd /");
+}
+
 namespace storage_test {
 inline fs::path directory(const Config &config) {
     auto name = config.path("-disk-XXXXXX").string();

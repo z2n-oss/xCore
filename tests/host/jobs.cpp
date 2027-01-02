@@ -1,5 +1,7 @@
 #include "async.hpp"
 #include "shell/foreground.hpp"
+#include "protocol/command.hpp"
+#include "client/command_line.hpp"
 #include <initializer_list>
 #include <iostream>
 #include <stdexcept>
@@ -25,9 +27,13 @@ struct Transport {
 
     unsigned attachments{}, job_ticket{1};
 
-    Result<Ticket> post(RequestTarget target, u64, const Message &m, Handle, Rights) {
+    Handle grant{};
+
+    Result<Ticket> post(RequestTarget target, u64, const Message &m, Handle memory, Rights rights) {
         const auto [port, consent] = target;
         const bool launching = port == manager && m.op == u32(ManagerOp::run);
+        check(memory == (launching ? grant : Handle{}) && (!memory || rights == Rights::read),
+              "replayed or escalated the command grant");
         check(consent == (launching ? abi::Consent::launch : abi::Consent::none),
               "wrong launch consent");
         if (port == terminal) {
@@ -87,6 +93,24 @@ struct Transport {
     }
 };
 
+void commands() {
+    char good[] = "cat \"my file\"\0/tmp";
+    auto packet = RunPayload::decode(good, sizeof(good));
+    check(packet && equal(packet->directory, "/tmp"), "packed launch");
+    auto *cursor = packet->line;
+    check(equal(word(cursor), "cat") && equal(*cli::next_word(cursor), "my file") && !*cursor,
+          "quoted path");
+    char data[] = "ls\0/tmp";
+    for (usize i = 0; i < sizeof(data); ++i)
+        check(!RunPayload::decode(data, i), "truncated launch");
+    data[3] = 'x';
+    check(!RunPayload::decode(data, sizeof(data)), "relative launch directory");
+    data[3] = '/';
+    data[5] = 0;
+    check(!RunPayload::decode(data, sizeof(data)), "trailing directory bytes");
+    check(!RunPayload::decode(data, RunPayload::capacity + 1), "oversized launch");
+}
+
 void prolonged_outage() {
     const Reply lost[]{{1, Status::peer_closed},
                        {0, Status::timeout},
@@ -95,7 +119,9 @@ void prolonged_outage() {
     Transport first{std::begin(lost), std::end(lost)};
     auto job = message(ManagerOp::run);
     job.args[1] = Transport::job;
-    auto result = shell::foreground(first, Transport::manager, Transport::terminal, job);
+    first.grant = Handle{89};
+    auto result =
+        shell::foreground(first, Transport::manager, Transport::terminal, job, first.grant);
     check(result && result->status == Status::interrupted && first.attachments == 1 &&
               !first.active && first.cursor == first.end,
           "outage did not drain the watch");
@@ -127,6 +153,7 @@ void scenario(std::initializer_list<Reply> script, shell::Stop expected, unsigne
 
 int main() try {
     using shell::Stop;
+    commands();
     prolonged_outage();
     scenario({{1}, {2, Status::cancelled}}, Stop::none, 1);
     scenario({{1}, {2}}, Stop::none, 1);

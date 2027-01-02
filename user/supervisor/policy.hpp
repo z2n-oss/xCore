@@ -59,7 +59,8 @@ class Policy {
 
     [[nodiscard]] static Result<u64> start(const boot::Archive &archive, u32 image,
                                            const char *args, const Unit *unit, u64 label,
-                                           ReplyToken on_behalf, bool accounts, u16 mask) {
+                                           ReplyToken on_behalf, bool accounts, u16 mask,
+                                           const char *directory) {
         if ((!unit) != bool(on_behalf))
             return std::unexpected(Status::denied);
         Launch spec{};
@@ -127,7 +128,7 @@ class Policy {
             clients(spec, role == Profile::shell, sessions);
             break;
         }
-        return loader::start(archive, image, args, spec, mask);
+        return loader::start(archive, image, args, spec, mask, directory);
     }
 
     [[nodiscard]] static Status publish(const Unit &unit, u64 pid, bool enabled) {

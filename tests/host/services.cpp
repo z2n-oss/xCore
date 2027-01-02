@@ -86,7 +86,7 @@ burst=2
 backoff_ms=10
 window_ms=1000
 [echo]
-image=echo
+image=echod
 restart=on-failure
 after=once
 [recurring]
@@ -101,7 +101,7 @@ autostart=no
 
 boot::Archive archive() {
     static const auto files = packing::encode(
-        {{"shell", {}}, {"serial", {}}, {"tmpfs", {}}, {"echo", {}}, {"probe", {}}});
+        {{"shell", {}}, {"serial", {}}, {"tmpfs", {}}, {"echo", {}}, {"echod", {}}, {"probe", {}}});
     return boot::Archive::view({files.data(), files.size()});
 }
 
@@ -172,6 +172,9 @@ void parsing() {
             std::memcpy(at, &unit, sizeof(unit));
         });
     };
+    static_assert(!reserved("echo") && reserved("echod"));
+    change("echo", [](Unit &s) { copy_string(s.image, sizeof(s.image), "echo"); });
+    change("once", [](Unit &s) { copy_string(s.image, sizeof(s.image), "echod"); });
     change("shell", [](Unit &s) { s.rank = ~u32{}; });
     change("serial", [](Unit &s) { s.end = 0; });
     change("echo", [](Unit &s) { s.end = ~u32{}; });

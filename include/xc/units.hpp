@@ -179,9 +179,9 @@ inline const char *check_policy(const Manifest &manifest, const boot::Archive &a
         if (image < 0)
             return "service image missing from boot archive";
         index(i, u32(image));
-        if (profile(unit.name) != Profile::regular) {
+        if (const auto *binding = bootstrap_unit(unit.name)) {
             const auto *argument = raw && equal(unit.name, "block") ? "raw" : "";
-            if (!equal(unit.image, unit.name) || unit.type != Type::daemon ||
+            if (!equal(unit.image, binding->image) || unit.type != Type::daemon ||
                 !equal(unit.args, argument))
                 return "incompatible bootstrap service";
         } else if (reserved(unit.image))

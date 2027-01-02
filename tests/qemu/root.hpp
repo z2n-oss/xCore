@@ -31,6 +31,30 @@ inline void wait_for_retry(Guest &guest) {
     }
 }
 
+inline void file_tools(Guest &guest) {
+    guest.quiet("cd /home/alice");
+    guest.expect("run /boot/pwd", "/home/alice\n");
+    guest.quiet("ln test hard");
+    guest.quiet("ln -s ./test symbolic");
+    guest.expect("stat hard", "links=2 size=7");
+    require(guest.command("readlink symbolic") == "./test\n", "relative link target changed");
+    for (const auto *line : {"cp test hard", "cp test symbolic"})
+        guest.expect(line, "error: already exists or state changed\nexit=1\n");
+    guest.expect("cat test hard symbolic", "durabledurabledurable\n");
+
+    // Replace a longer file, then use the background child's directory
+    // and credentials to copy it across mounts. Check the exact extent.
+    guest.quiet("write \"copy target\" old-trailing-bytes");
+    guest.quiet("cp hard \"copy target\"");
+    guest.expect("bg cp \"copy target\" /tmp/progress", "started pid=");
+    require(progress(guest, "durable") == "durable\n", "copy retained stale bytes");
+    guest.quiet("rm /tmp/progress");
+    guest.quiet("rm \"copy target\"");
+    guest.quiet("rm symbolic");
+    guest.quiet("rm hard");
+    guest.quiet("cd /");
+}
+
 inline void setup(Guest &guest, const std::string &alice, const std::string &bob) {
     guest.expect("accounts", "enrollment required");
     guest.expect("cat /boot/welcome.txt", "Welcome to xCore");
@@ -54,10 +78,11 @@ inline void setup(Guest &guest, const std::string &alice, const std::string &bob
     guest.expect("accounts", "enrollment required");
     enroll(guest, alice);
     guest.expect("id", "alice uid=1 gid=1 groups=1 administrator");
+    guest.expect("whoami", "alice\n");
     guest.expect("idtest session", "exit=62");
     guest.expect("accesscheck", "exit=66");
     guest.expect("symlinks", "exit=53");
-    guest.expect("fdtest metadata", "exit=48");
+    relative_metadata(guest);
     guest.expect("fdtest data", "exit=47");
     guest.expect("disable alice", "error: permission denied");
     guest.challenge("useradd bob", {{"New password: ", bob}, {"Confirm password: ", bob}},
@@ -66,7 +91,8 @@ inline void setup(Guest &guest, const std::string &alice, const std::string &bob
     guest.expect("join bob alice", "account data saved");
     guest.expect("join bob team", "account data saved");
     guest.expect("join alice team", "account data saved");
-    guest.expect("id", "groups=1 administrator"); // Membership changes at the next login.
+    // Directory edits do not alter the active credential snapshot.
+    require(guest.command("groups") == "alice\n", "membership changed before login");
     for (const auto *line : {"cat /etc/accounts", "write /etc/accounts invalid", "ls /.orphans",
                              "cat /home/bob/private", "mv /home /renamed", "run identity"})
         guest.expect(line, "error: permission denied");
@@ -90,6 +116,7 @@ inline void setup(Guest &guest, const std::string &alice, const std::string &bob
     guest.expect("pwd", "/\n");
     guest.expect("stat /home/alice/test", "uid=1 gid=1 mode=0600");
     guest.expect("stat /tmp/secret", "uid=1 gid=1 mode=0600");
+    file_tools(guest);
     guest.quiet("mkdir /projects");
     guest.quiet("chmod 3770 /projects");
     guest.quiet("write /projects/shared group");
@@ -150,6 +177,9 @@ inline void switch_user(Guest &guest, const std::string &alice, const std::strin
     guest.expect("enroll eve", "already enrolled");
     login(guest, "bob", bob, "bob uid=2 gid=2 groups=2,1,3");
     progress(guest, "revoked");
+    guest.expect("whoami", "bob\n");
+    guest.expect("id", "bob uid=2 gid=2 groups=2,1,3\n");
+    guest.expect("groups", "bob alice team\n");
     guest.expect("idtest session", "exit=62");
     guest.expect("accesscheck", "exit=66");
     guest.expect("umask", "0022");
@@ -360,6 +390,7 @@ inline void root_volume(const Config &config) {
         guest.expect("login alice", "authentication throttled");
         wait_for_retry(guest);
         login(guest, "alice", next, "alice uid=1 gid=1 groups=1,3 administrator");
+        guest.expect("groups", "alice team\n");
         guest.expect("cat /home/alice/test", "durable");
         guest.expect("cat /tmp/secret", "error: not found");
         guest.expect("cat /projects/shared", "group-edited");

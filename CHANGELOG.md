@@ -4,6 +4,7 @@
 
 ### Added
 
+- [Native Coreutils](docs/adrs/0025-coreutils.md) run as independent C++26 programs. File operations, text output and identity queries use direct service grants. `echo` runs an application and `svc status echo` still names the echo service.
 - Native launch records carry variable-length arguments and the working directory across process startup and fork. The kernel copies a bounded opaque context across page boundaries.
 - File clients resolve relative names against the inherited directory. A writable lease can clear its own tmpfs or ext2 file after an identity check, even if the name has changed.
 - A replaceable identity service handles password authentication, enrollment, rotation, disabled accounts and persistent group membership. The C library provides reentrant user and group lookups.

@@ -1,4 +1,5 @@
 #include "children.hpp"
+#include "command.hpp"
 #include "protocol/fault.hpp"
 #include "controls.hpp"
 #include "recovery.hpp"
@@ -22,7 +23,8 @@ class Supervisor {
     enum class Origin : u32 { application, foreground, unit };
 
     Result<u64> start(u32 image, const char *args, u32 unit = Child::application,
-                      bool foreground = false, ReplyToken on_behalf = {}, u16 mask = 0022) {
+                      bool foreground = false, ReplyToken on_behalf = {}, u16 mask = 0022,
+                      const char *directory = "/") {
         const auto *definition = unit == Child::application ? nullptr : &services_.unit(unit);
         const auto origin = definition   ? Origin::unit
                             : foreground ? Origin::foreground
@@ -30,7 +32,7 @@ class Supervisor {
         const auto label = (u64(origin) << 32) | (definition ? unit : image);
         return children_.launch(image, unit, [&] {
             return Policy::start(archive_, image, args, definition, label, on_behalf,
-                                 services_.catalog.accounts(), mask);
+                                 services_.catalog.accounts(), mask, directory);
         });
     }
 
@@ -204,7 +206,8 @@ class Supervisor {
             response.args[1] = child->pid;
             response.args[2] = child->ordinary() ? 0 : services_.instance(child->unit).restarts;
             response.args[3] = child->ordinary();
-            name = archive_.entry(child->image).name;
+            name = child->ordinary() ? archive_.entry(child->image).name
+                                     : services_.unit(child->unit).name;
             if (!name)
                 return {};
         }
@@ -216,13 +219,18 @@ class Supervisor {
     void run_application(Event &event, JobOwner owner) {
         const auto &args = event.message.args;
         auto launch = [&]() -> Result<u64> {
-            char *cursor = event.message.text;
+            char payload[RunPayload::capacity];
+            const auto command = decode_command(event, payload);
+            if (!command)
+                return std::unexpected(command.error());
+            char *cursor = command->line;
             const auto image = Policy::application(archive_, word(cursor));
             if (!image)
                 return std::unexpected(image.error());
             if (args[2] > 0777)
                 return std::unexpected(Status::invalid);
-            return start(*image, cursor, Child::application, !args[0], event.token(), args[2]);
+            return start(*image, cursor, Child::application, !args[0], event.token(), args[2],
+                         command->directory);
         };
         if (!args[0]) {
             const auto rc = foreground_.run(owner, JobId{args[1]}, event.token(), launch);
@@ -242,7 +250,8 @@ class Supervisor {
     void handle(Event &event) {
         UniqueHandle attachment(event.memory);
         auto &m = event.message;
-        m.text[max_text - 1] = 0;
+        if (ManagerOp(m.op) != ManagerOp::run)
+            m.text[max_text - 1] = 0;
         if (ManagerOp(m.op) == ManagerOp::ready) {
             ready(event);
             return;

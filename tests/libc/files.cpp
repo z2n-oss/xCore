@@ -248,13 +248,16 @@ int metadata() {
     if (!pid)
         return 23;
     if (!*pid)
-        _exit(umask(0077) == 0027 ? 0 : 1);
+        _exit(umask(0077) == 0027 && !stat(".", &entry) && !stat("/tmp", &other) &&
+                      entry.st_dev == other.st_dev && entry.st_ino == other.st_ino
+                  ? 0
+                  : 1);
     const auto child = xc::wait_process(*pid);
     if (!child || child->vector >= 0 || child->code)
         return 24;
 
     constexpr auto dir = "/tmp/modes";
-    constexpr auto path = "/tmp/modes/live";
+    constexpr auto path = "modes/live";
     if (mkdir(dir, 0777) || stat(dir, &entry) || !S_ISDIR(entry.st_mode) ||
         (entry.st_mode & 0777) != 0750 || mkdir(dir, 0777) != -1 || errno != EEXIST)
         return 25;
@@ -333,7 +336,7 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[1], "mask"))
             return umask(0) == 0077 ? 49 : 14;
         if (!strcmp(argv[1], "metadata"))
-            return metadata();
+            return argc == 3 && strlen(argv[2]) == 4000 && argv[2][3999] == 'y' ? metadata() : 15;
         if (*argv[1] == 'd')
             return disk() ? 47 : 13;
         if (*argv[1] == 'r')

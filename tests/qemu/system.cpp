@@ -27,11 +27,28 @@ void idle_resources(Guest &guest, const std::string &stats) {
 }
 
 void files(Guest &guest, const Config &config) {
+    guest.quiet("true");
+    guest.expect("run /boot/false", "exit=1");
+    require(guest.command("echo -n \"two  words\" tail") == "two  words tail",
+            "quoted echo lost an argument or added a newline");
+    guest.expect("echo \"unfinished", "error: invalid argument");
+    guest.expect("ls \"/tmp\"junk", "error: invalid argument");
+    guest.expect("run /boot/echo profile", "profile\n");
+    const auto long_line = std::string(256, 'x');
+    require(guest.command("echo " + long_line) == long_line + "\n", "truncated mapped launch");
+    guest.expect("id", "no active session");
     guest.expect("cat /boot/welcome.txt", "Welcome to xCore");
     guest.expect("cat /boot/NOTICE", "Z2N Open Source");
-    const auto [license, queued] = guest.pipeline("cat /boot/LICENSE", "hello queued");
+    guest.quiet("write \"/tmp/old copy\" short");
+    guest.quiet("cp /boot/LICENSE \"/tmp/old copy\"");
+    const auto [license, queued] = guest.pipeline("cat \"/tmp/old copy\"", "hello queued");
     require(license == Fixtures{}.text(config, "LICENSE"), "truncated or reordered serial output");
     contains(queued, "Hello, queued!");
+    guest.quiet("touch /tmp/empty");
+    guest.quiet("cp /tmp/empty \"/tmp/old copy\"");
+    guest.expect("stat \"/tmp/old copy\"", "size=0");
+    guest.quiet("rm /tmp/empty");
+    guest.quiet("rm \"/tmp/old copy\"");
     guest.expect("write /boot/welcome.txt bad", "error: read-only");
     guest.expect("rm /boot/hello", "error: read-only");
     guest.expect("mkdir /boot/new", "error: read-only");
@@ -103,6 +120,7 @@ void recovery(Guest &guest) {
     guest.quiet("kill " + std::to_string(spin));
     guest.expect("svc start echo", "service  running");
     guest.expect("run init", "error: permission denied");
+    guest.expect("run /boot/echod", "error: permission denied");
     guest.expect("run /boot/manager", "error: permission denied");
     guest.expect("run welcome.txt", "error: invalid executable");
     guest.expect("run missing", "error: not found");
@@ -306,7 +324,7 @@ std::string retired_files(Guest &guest) {
 }
 
 void descriptors(Guest &guest) {
-    guest.expect("fdtest metadata", "exit=48");
+    relative_metadata(guest);
     const auto cycle = [&] {
         guest.expect("fdtest", "exit=44");
         guest.expect("fdtest fault", "fault vector=6");

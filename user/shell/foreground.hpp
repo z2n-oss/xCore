@@ -23,6 +23,7 @@ using async::Task;
 struct Foreground {
     Handle manager, terminal;
     JobId id;
+    Handle command;
 
     Task<Result<>> manage(auto &exec, Message &packet, ManagerOp op) const {
         Reconnect reconnect;
@@ -37,7 +38,8 @@ struct Foreground {
                 else
                     packet.args[1] = id.value;
             }
-            auto rc = co_await exec.exchange({manager, consent}, packet);
+            auto rc = co_await exec.exchange({manager, consent}, packet, {},
+                                             consent == abi::Consent::launch ? command : Handle{});
             if (rc == Status::ok)
                 co_return Result<>{};
             if (rc != Status::peer_closed)
@@ -87,10 +89,10 @@ struct Foreground {
     }
 };
 
-[[nodiscard]] Result<Outcome> foreground(auto &loop, Handle manager, Handle terminal,
-                                         Message &job) {
+[[nodiscard]] Result<Outcome> foreground(auto &loop, Handle manager, Handle terminal, Message &job,
+                                         Handle memory = {}) {
     async::Executor exec(loop);
-    const Foreground command{manager, terminal, JobId{job.args[1]}};
+    const Foreground command{manager, terminal, JobId{job.args[1]}, memory};
     return exec.template run<4, 768>([&] { return command.control(exec, job); }, ClientEvents{});
 }
 } // namespace shell

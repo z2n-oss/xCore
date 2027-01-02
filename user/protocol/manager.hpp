@@ -10,6 +10,7 @@ enum class ManagerOp : u32 {
     // Argument 0 selects foreground (0) or background (1). Argument 1
     // holds a monotonically increasing nonzero foreground job number.
     // Argument 2 carries the caller's nine-bit creation mask.
+    // Argument 3 counts the packed command and directory bytes.
     run = 2,
     list_tasks = 3,
     kill = 4,
