@@ -43,7 +43,9 @@ results as the baseline. Each gate must leave recovery available.
   supervisor replacement. Bound retained records by explicit resource
   policy. No per-operation identity RPC. The reservation and consent
   protocol passed host IPC contracts and the KVM construction, request
-  and adoption suites. The user-space session table is a separate gate.
+  and adoption suites. Host tests also exercised 4,096 concurrent
+  publications, revocation, budget exhaustion, group lookup and retained
+  backoff. The integrated issuer and guest isolation remain in V4 and V5.
 - [ ] **V4. Authentication.** Provision only a first-enrollment marker.
   Verify durable account creation, password changes, supplementary
   membership, administrator checks, disabling accounts, rate limits,
@@ -66,7 +68,10 @@ results as the baseline. Each gate must leave recovery available.
   enumeration, names, credential lookup, offsets and error translation
   against real operations. Verify storage, login and the recovery console
   under KVM, then repeat the [upstream Bash probe](../benchmarks/bash-probe.md)
-  when the header and link inputs have changed.
+  when the header and link inputs have changed. KVM verified the new
+  `sys/stat.h` operations on tmpfs, shared umask, fork isolation and
+  metadata after unlink. Directory unlink still returns `EISDIR`
+  before mount protection, including for the sticky temporary mount.
 - [ ] **V7. Removable media.** After the root gates, consider an isolated
   xHCI driver and USB storage. Exercise one GPT and one MBR FAT32 disk
   concurrently, including removal and replacement. Neither the USB

@@ -1,5 +1,6 @@
 #pragma once
 #include "store.hpp"
+#include "services/files/permissions.hpp"
 #include <xc/boot/archive.hpp>
 #include <optional>
 
@@ -17,6 +18,21 @@ struct View {
 class FileSystem {
     Tree &tree_;
     const boot::Archive &archive_;
+    const identity::Credentials &caller_;
+
+    static constexpr unsigned search = 1, modify = 2, read_data = 4;
+
+    bool allows(const Inode &item, unsigned access) const {
+        const auto &owner = item.record.owner;
+        return permits(caller_, owner.uid, owner.gid, owner.mode, access);
+    }
+
+    Owner inherit(const Inode &parent, Type type, u16 mode) const {
+        const auto &owner = parent.record.owner;
+        if (!(owner.mode & 02000))
+            return {caller_.uid, caller_.gid, mode};
+        return {caller_.uid, owner.gid, u16(mode | (type == Type::directory ? 02000 : 0))};
+    }
 
     struct Location {
         Inode *parent, *item;
@@ -27,10 +43,14 @@ class FileSystem {
 
         bool exists() const { return archived() ? index >= 0 : item != nullptr; }
 
-        bool protected_entry() const {
-            return archived() || (item && item->id() <= boot_directory);
-        }
+        bool protected_entry() const { return archived() || (item && item->id() <= temporary); }
     };
+
+    bool may_change(const Location &at) const {
+        const auto &parent = at.parent->record.owner;
+        return allows(*at.parent, modify) &&
+               (!at.item || removable(caller_, parent.uid, parent.mode, at.item->record.owner.uid));
+    }
 
     Result<Location> resolve(const char *path) const {
         if (path[0] != '/')
@@ -39,6 +59,8 @@ class FileSystem {
         if (!path[1])
             return Location{parent, parent, {}};
         for (auto *start = path + 1;;) {
+            if (!allows(*parent, search))
+                return std::unexpected(Status::denied);
             const auto name = Name::component(start);
             if (!name)
                 return std::unexpected(name.error());
@@ -75,6 +97,35 @@ class FileSystem {
         return View{{item.name, item.length}, Type::file, item.bytes.size};
     }
 
+    Result<Metadata> attributes(const Inode &item) const {
+        const auto &row = item.record;
+        const auto directory = item.directory();
+        const u64 links = directory ? 2 + item.directories : u64(row.type != Type::detached);
+        if (links > ~u32{})
+            return std::unexpected(Status::too_large);
+        return Metadata{.inode = item.id(),
+                        .size = row.length,
+                        .blocks = directory ? 0 : tree_.allocated(item) * (page_size / 512),
+                        .uid = row.owner.uid,
+                        .gid = row.owner.gid,
+                        .mode = u32((directory ? 0040000 : 0100000) | row.owner.mode),
+                        .links = u32(links),
+                        .block_size = block_size};
+    }
+
+    Result<Metadata> boot_attributes(u32 index) const {
+        const auto entry = boot_view(index);
+        if (!entry)
+            return std::unexpected(entry.error());
+        // Archive IDs live above all possible retained RAM identities.
+        return Metadata{.inode = FileKey::last + 1 + index,
+                        .size = entry->length,
+                        .blocks = align_up(entry->length, 512) / 512,
+                        .mode = 0100444,
+                        .links = 1,
+                        .block_size = page_size};
+    }
+
     Result<usize> read_boot(u32 index, usize offset, u8 *out, usize size) const {
         const auto item = archive_.entry(index);
         if (!item.name)
@@ -87,11 +138,15 @@ class FileSystem {
     }
 
   public:
-    FileSystem(Tree &tree, const boot::Archive &archive) : tree_(tree), archive_(archive) {}
+    // A request borrows its immutable admission snapshot. A lease already
+    // conveys its access rights and never performs another path check.
+    FileSystem(Tree &tree, const boot::Archive &archive, const identity::Credentials &caller)
+        : tree_(tree), archive_(archive), caller_(caller) {}
 
-    Status open(const char *path, u64 flags, auto bind) {
-        if (!valid_open(flags))
+    Status open(const char *path, u64 options, auto bind) {
+        if (!valid_open(options))
             return Status::invalid;
+        const auto flags = fs::flags(options);
         const auto at = resolve(path);
         if (!at)
             return at.error();
@@ -101,7 +156,10 @@ class FileSystem {
                 return Status::missing;
             if (at->archived())
                 return Status::read_only;
-            return tree_.create(*at->parent, at->name, Type::file, {},
+            if (!allows(*at->parent, modify))
+                return Status::denied;
+            const auto owner = inherit(*at->parent, Type::file, mode(options, 0644));
+            return tree_.create(*at->parent, at->name, Type::file, owner, {},
                                 [&](u64 id) { return bind(FileKey::ram(id, access)); });
         }
         if (flags & exclusive)
@@ -110,11 +168,48 @@ class FileSystem {
             return flags & writable ? Status::read_only : bind(FileKey::boot(at->index));
         if (at->item->directory())
             return Status::is_directory;
+        const auto requested =
+            (access & readable ? read_data : 0) | (access & writable ? modify : 0);
+        if (!allows(*at->item, requested))
+            return Status::denied;
         const auto rc = bind(FileKey::ram(at->item->id(), access));
         if (rc != Status::ok || !(flags & Open::truncate))
             return rc;
         auto result = tree_.write(*at->item, 0, {}, Write::replace);
         return result ? Status::ok : result.error();
+    }
+
+    Result<Metadata> attributes(const char *path) const {
+        const auto at = resolve(path);
+        if (!at)
+            return std::unexpected(at.error());
+        if (!at->exists())
+            return std::unexpected(Status::missing);
+        return at->archived() ? boot_attributes(at->index) : attributes(*at->item);
+    }
+
+    Result<Metadata> attributes(FileKey key) const {
+        if (key.archived()) {
+            if (key.id() && key.id() <= archive_.count())
+                return boot_attributes(key.id() - 1);
+        } else if (const auto *item = tree_.find(key.id()); item && !item->directory()) {
+            return attributes(*item);
+        }
+        return std::unexpected(Status::missing);
+    }
+
+    Status chmod(const char *path, u64 mode) {
+        const auto at = editable(path);
+        if (!at)
+            return at.error();
+        if (!at->item)
+            return Status::missing;
+        const auto &owner = at->item->record.owner;
+        if (const auto rc = change_mode(caller_, owner.uid, owner.gid, at->item->directory(), mode);
+            rc != Status::ok)
+            return rc;
+        tree_.chmod(*at->item, mode);
+        return Status::ok;
     }
 
     Result<usize> extent(FileKey key) const {
@@ -158,6 +253,8 @@ class FileSystem {
             return read_boot(at->index, offset, out, count);
         if (at->item->directory())
             return std::unexpected(Status::is_directory);
+        if (!allows(*at->item, read_data))
+            return std::unexpected(Status::denied);
         return tree_.read(*at->item, offset, out, count);
     }
 
@@ -180,6 +277,8 @@ class FileSystem {
             return Status::missing;
         if (at->archived() || !at->item->directory())
             return Status::not_directory;
+        if (!allows(*at->item, read_data | search))
+            return Status::denied;
         if (at->item->id() == boot_directory) {
             while (cursor < archive_.count()) {
                 const auto item = boot_view(cursor);
@@ -197,11 +296,18 @@ class FileSystem {
     }
 
     Status remove(const char *path, std::optional<Type> type = {}) {
-        const auto at = editable(path);
+        const auto at = resolve(path);
         if (!at)
             return at.error();
+        // unlink never removes a directory, including a mount point.
+        if (type == Type::file && at->item && at->item->directory())
+            return Status::is_directory;
+        if (at->protected_entry())
+            return Status::read_only;
         if (!at->item)
             return Status::missing;
+        if (!may_change(*at))
+            return Status::denied;
         return tree_.erase(*at->parent, *at->item, type.value_or(at->item->record.type));
     }
 
@@ -214,29 +320,45 @@ class FileSystem {
         const auto target = editable(to);
         if (!target)
             return target.error();
+        if (!may_change(*source) || !may_change(*target) ||
+            (source->item->directory() && source->parent != target->parent &&
+             !allows(*source->item, modify)))
+            return Status::denied;
         return tree_.rename(*source->parent, *source->item, *target->parent, target->name,
                             target->item);
     }
 
-    Status create(const char *path, Type type) {
-        if (type != Type::file && type != Type::directory)
+    Status create(const char *path, Type type, u64 options = 0) {
+        if (!valid_mode(options) || (type != Type::file && type != Type::directory))
             return Status::invalid;
         const auto at = editable(path);
         if (!at)
             return at.error();
-        if (!at->item)
-            return tree_.create(*at->parent, at->name, type, {});
+        if (!at->item) {
+            if (!allows(*at->parent, modify))
+                return Status::denied;
+            const auto bits = mode(options, type == Type::directory ? 0755 : 0644);
+            return tree_.create(*at->parent, at->name, type, inherit(*at->parent, type, bits), {});
+        }
         if (type == Type::directory)
             return Status::conflict;
-        return at->item->directory() ? Status::is_directory : Status::ok;
+        if (at->item->directory())
+            return Status::is_directory;
+        return allows(*at->item, modify) ? Status::ok : Status::denied;
     }
 
     Status write(const char *path, Bytes data, Write mode) {
         const auto at = editable(path);
         if (!at)
             return at.error();
-        if (!at->item)
-            return tree_.create(*at->parent, at->name, Type::file, data);
+        if (!at->item) {
+            if (!allows(*at->parent, modify))
+                return Status::denied;
+            const auto owner = inherit(*at->parent, Type::file, 0644);
+            return tree_.create(*at->parent, at->name, Type::file, owner, data);
+        }
+        if (!allows(*at->item, modify))
+            return Status::denied;
         const auto result = tree_.write(*at->item, 0, data, mode);
         return result ? Status::ok : result.error();
     }

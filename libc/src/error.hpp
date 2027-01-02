@@ -48,6 +48,8 @@ constexpr int error(Status status) {
         return EINTR;
     case Status::unavailable:
         return ENODEV;
+    case Status::loop:
+        return ELOOP;
     }
     return EIO;
 }

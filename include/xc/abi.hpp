@@ -24,6 +24,7 @@ enum class Status : i32 {
     unsupported = -18,
     interrupted = -19,
     unavailable = -20,
+    loop = -21,
 };
 
 struct Handle {
@@ -164,7 +165,7 @@ enum class MemoryMode : u64 { shared, exclusive };
 enum class PageOp : u64 { populate, discard, next };
 
 // Inline grants describe a single launch. They do not limit a handle table.
-inline constexpr usize grant_count = 16;
+inline constexpr usize grant_count = 18;
 inline constexpr usize depth = 16;
 inline constexpr usize max_text = 152;
 inline constexpr usize max_args = 160;

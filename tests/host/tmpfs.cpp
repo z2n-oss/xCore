@@ -24,12 +24,14 @@ const auto bytes = [] {
 }();
 const auto archive = boot::Archive::view({bytes.data(), bytes.size()});
 
+constexpr identity::Credentials author{.uid = 101, .gid = 15};
+
 class Client {
     fs::Tree &tree_;
     fs::FileSystem files_;
 
   public:
-    explicit Client(fs::Tree &tree) : tree_(tree), files_(tree, archive) {}
+    explicit Client(fs::Tree &tree) : tree_(tree), files_(tree, archive, author) {}
 
     Message send(FileOp op, const std::string &path, Status expected = Status::ok,
                  std::string_view data = {}, u64 offset = 0) {
@@ -102,10 +104,13 @@ void paths() {
     memset(packet.text, 1, packet.length);
     check(!fs::decode_listing(packet, 0), "unterminated name");
     check(!client.send(FileOp::list, "/boot", Status::ok, {}, forever).length, "archive end");
-    for (auto op : {FileOp::append, FileOp::write, FileOp::create, FileOp::mkdir, FileOp::rmdir,
-                    FileOp::remove})
-        for (auto path : {"/", "/boot", "/boot/notice", "/boot/new"})
+    for (auto op : {FileOp::append, FileOp::write, FileOp::create, FileOp::mkdir, FileOp::rmdir})
+        for (auto path : {"/", "/boot", "/tmp", "/boot/notice", "/boot/new"})
             client.send(op, path, Status::read_only);
+    for (auto path : {"/", "/boot", "/tmp"})
+        client.send(FileOp::remove, path, Status::is_directory);
+    for (auto path : {"/boot/notice", "/boot/new"})
+        client.send(FileOp::remove, path, Status::read_only);
     check(client.read("/boot/notice") == "boot", "archive changed");
     for (auto path : {"", "path", "//", "/.", "/tmp/..", "/tmp//abc", "/tmp/"})
         client.send(FileOp::create, path, Status::invalid);
@@ -139,7 +144,7 @@ void paths() {
     client.send(FileOp::remove, "/tmp/x/a");
     client.send(FileOp::rmdir, "/tmp/x");
 
-    fs::FileSystem files(tree, archive);
+    fs::FileSystem files(tree, archive, author);
     auto request = message(FileOp::write);
     copy_string(request.text, fs::path_size, "/tmp/short");
     request.length = fs::payload + 1;
@@ -216,7 +221,7 @@ void objects() {
     using namespace fs;
     Volume store;
     auto tree = mount(store);
-    FileSystem files(tree, archive);
+    FileSystem files(tree, archive, author);
     FileKey old{}, other{}, fresh{};
     auto refused = [](FileKey) { return Status::denied; };
     check(files.open("/boot/z1256", readable, save(old)) == Status::ok && old.archived() &&
@@ -251,7 +256,7 @@ void objects() {
     check(files.write_at(fresh, 0, {value, 4}, false) == std::unexpected(Status::denied),
           "read-only lease");
     auto recovered = mount(store);
-    FileSystem active(recovered, archive);
+    FileSystem active(recovered, archive, author);
     unsigned seen = 0;
     recovered.collect([&](u64 id) {
         ++seen;
@@ -271,15 +276,124 @@ void objects() {
               active.rename("/tmp/a", "/tmp/new") == Status::not_directory &&
               active.rename("/tmp/new", "/tmp/a") == Status::is_directory &&
               active.rename("/tmp/a/child", "/tmp/a") == Status::not_empty &&
-              active.rename("/tmp/a", "/moved") == Status::ok && active.inspect("/moved/child"),
+              active.rename("/tmp/a", "/moved") == Status::denied &&
+              active.create("/tmp/new-parent", Type::directory) == Status::ok &&
+              active.rename("/tmp/a", "/tmp/new-parent/moved") == Status::ok &&
+              active.inspect("/tmp/new-parent/moved/child") &&
+              active.attributes("/tmp/new-parent")->links == 3 &&
+              active.attributes("/tmp")->links == 3,
           "directory moves");
+}
+
+void permissions() {
+    using namespace fs;
+    constexpr u32 groups[]{author.gid};
+    const identity::Credentials member{.uid = 202, .gid = 27, .groups = groups, .count = 1};
+    const identity::Credentials outsider{.uid = 303, .gid = 31, .administrator = true};
+    const identity::Credentials zero{.uid = 0, .gid = 0};
+    Volume store;
+    auto tree = mount(store);
+    FileSystem alice(tree, archive, author), bob(tree, archive, member),
+        other(tree, archive, outsider), system(tree, archive, zero);
+
+    auto request = message(FileOp::open);
+    request.args[1] = readable;
+    copy_string(request.text, path_size, "/boot/notice");
+    check(public_archive(request), "unassigned boot read");
+    request.args[1] |= writable;
+    check(!public_archive(request), "unassigned boot write");
+    request.op = u32(FileOp::read);
+    copy_string(request.text, path_size, "/booted");
+    check(!public_archive(request), "boot prefix escaped");
+    copy_string(request.text, path_size, "/tmp/user");
+    check(!public_archive(request), "anonymous tmpfs access with active sessions");
+    check(alice.attributes("/")->links == 4 && alice.attributes("/tmp")->mode == 0041777 &&
+              alice.attributes("/boot/notice")->mode == 0100444 &&
+              alice.chmod("/boot/notice", 0777) == Status::read_only,
+          "immutable roots");
+
+    request = message(FileOp::mkdir);
+    copy_string(request.text, path_size, "/tmp/group");
+    request.args[0] = with_mode(0, 0700);
+    check(handle(alice, request) && alice.attributes("/tmp/group")->mode == 0040700 &&
+              bob.inspect("/tmp/group/hidden") == std::unexpected(Status::denied),
+          "search permission before lookup");
+    request.op = u32(FileOp::chmod);
+    request.args[0] = 03770;
+    check(handle(bob, request) == std::unexpected(Status::denied) && handle(alice, request),
+          "owner controls permissions");
+    request.op = u32(FileOp::lstat);
+    request.args[0] = 0;
+    const auto stat = handle(alice, request);
+    Metadata record{};
+    check(stat && stat->length == sizeof(record), "metadata reply size");
+    memcpy(&record, stat->text, sizeof(record));
+    check(record.uid == author.uid && record.gid == author.gid && record.mode == 0043770,
+          "wire ownership");
+
+    FileKey key{}, denied{};
+    constexpr auto options = access_mask | Open::create;
+    constexpr auto name = "/tmp/group/data";
+    check(alice.open("/tmp/zero", with_mode(options, 0), save(key)) == Status::ok &&
+              alice.attributes(key)->mode == 0100000 &&
+              alice.open("/tmp/zero", readable, save(denied)) == Status::denied &&
+              alice.chmod("/tmp/zero", 04000) == Status::unsupported &&
+              alice.create("/tmp/bad", Type::directory, 0777) == Status::invalid &&
+              !alice.inspect("/tmp/bad"),
+          "explicit mode zero and invalid mode inputs");
+    check(alice.open(name, with_mode(options, 0640), save(key)) == Status::ok &&
+              bob.open(name, readable, save(denied)) == Status::ok,
+          "supplementary group read");
+    denied = {};
+    const u8 byte = 'x';
+    check(alice.write_at(key, block_size * 7, {&byte, 1}, false).has_value() &&
+              bob.open(name, writable | Open::truncate, save(denied)) == Status::denied &&
+              !denied.value && alice.extent(key) == block_size * 7 + 1 &&
+              bob.write(name, {&byte, 1}, Write::replace) == Status::denied &&
+              bob.remove(name) == Status::denied &&
+              other.inspect(name) == std::unexpected(Status::denied) &&
+              system.inspect(name) == std::unexpected(Status::denied),
+          "denial before truncation, binding or modification");
+    check(alice.chmod(name, 0060) == Status::ok &&
+              alice.open(name, readable, save(denied)) == Status::denied &&
+              alice.chmod(name, 0) == Status::ok &&
+              bob.open(name, readable, save(denied)) == Status::denied,
+          "owner permissions take precedence over group");
+    check(bob.create("/tmp/group/nested", Type::directory) == Status::ok &&
+              bob.attributes("/tmp/group/nested")->gid == author.gid &&
+              bob.attributes("/tmp/group/nested")->mode == 0042755 &&
+              bob.create("/tmp/group/nested/a", Type::file) == Status::ok &&
+              bob.attributes("/tmp/group/nested/a")->gid == author.gid,
+          "directory group inheritance");
+    check(alice.chmod("/tmp/group", 03170) == Status::ok &&
+              alice.list("/tmp/group", 0, [](View, u64) { return true; }) == Status::denied &&
+              alice.create("/tmp/group/new", Type::file) == Status::denied &&
+              alice.chmod("/tmp/group", 03770) == Status::ok,
+          "directory read and write independent of search");
+    check(bob.create("/tmp/other", Type::file) == Status::ok &&
+              bob.rename("/tmp/other", name) == Status::denied && bob.inspect("/tmp/other") &&
+              alice.rename("/tmp/other", "/tmp/moved") == Status::denied &&
+              alice.remove("/tmp/other") == Status::denied,
+          "sticky checks at both ends");
+    check(alice.remove(name) == Status::ok && !alice.inspect(name), "owner unlink");
+    auto restored = mount(store);
+    FileSystem after(restored, archive, outsider);
+    const auto metadata = after.attributes(key);
+    check(metadata && metadata->inode == key.id() && metadata->uid == author.uid &&
+              metadata->mode == 0100000 && metadata->links == 0 &&
+              metadata->blocks == page_size / 512 && slice(after, key, block_size * 7, 1) == "x" &&
+              after.write_at(key, 0, {&byte, 1}, false).has_value() &&
+              after.inspect("/tmp/group/nested") == std::unexpected(Status::denied),
+          "open description survives chmod, switch, unlink and restart");
+    restored.collect([](u64) { return false; });
+    check(after.attributes(key) == std::unexpected(Status::missing), "retired descriptor metadata");
 }
 
 void sparse() {
     using namespace fs;
     Volume store;
     auto tree = mount(store);
-    FileSystem files(tree, archive);
+    FileSystem files(tree, archive, author);
     FileKey key{};
     check(files.open("/tmp/file", access_mask | create, save(key)) == Status::ok, "large file");
     std::string model(7 * page_size + 257, 0);
@@ -308,7 +422,7 @@ void sparse() {
     check(!files.write_at(key, INT64_MAX, {patch, 1}, false), "signed file position overflow");
     Volume copy(store);
     auto restored = mount(copy);
-    FileSystem active(restored, archive);
+    FileSystem active(restored, archive, author);
     const auto tail = slice(active, key, far - 100, 120);
     check(tail.size() == 105 && tail.substr(0, 100) == std::string(100, 0) &&
               !memcmp(tail.data() + 100, patch, sizeof(patch)) &&
@@ -329,7 +443,7 @@ void rollback() {
     auto tree = mount(store);
     Client client(tree);
     client.send(FileOp::write, "/tmp/original", Status::ok, "preserved");
-    FileSystem files(tree, archive);
+    FileSystem files(tree, archive, author);
     FileKey key{};
     check(files.open("/tmp/original", access_mask, save(key)) == Status::ok, "open original");
     const auto before = store.pages;
@@ -357,7 +471,7 @@ void replay() {
     using namespace fs;
     Volume base;
     auto original = mount(base);
-    FileSystem files(original, archive);
+    FileSystem files(original, archive, author);
     FileKey source{}, victim{};
     check(files.open("/tmp/first", access_mask | create, save(source)) == Status::ok &&
               files.open("/tmp/next", access_mask | create, save(victim)) == Status::ok,
@@ -365,6 +479,23 @@ void replay() {
     Client(original).send(FileOp::write, "/tmp/first", Status::ok, "old data");
     const auto from = base.ref(original.find(source.id()));
     const auto to = base.ref(original.find(victim.id()));
+    for (const auto published : {false, true}) {
+        Volume copy(base);
+        auto &edit = copy.at<fs::Super>(0).edit;
+        auto &record = copy.at<Inode>(from).record;
+        edit.record = record;
+        edit.record.owner.mode = 0600;
+        edit.victim = 0;
+        if (published) {
+            copy.at<fs::Super>(0).publish(from);
+            record.owner = {};
+        }
+        auto tree = mount(copy);
+        const auto info = FileSystem(tree, archive, author).attributes(source);
+        check(info && info->uid == author.uid && info->gid == author.gid &&
+                  info->mode == (published ? 0100600u : 0100644u) && !edit.source,
+              "interrupted chmod replay");
+    }
     for (unsigned stage = 0; stage < 4; ++stage) {
         Volume copy(base);
         auto &edit = copy.at<fs::Super>(0).edit;
@@ -383,7 +514,7 @@ void replay() {
             record = edit.record;
         for (int repeat = 0; repeat < 2; ++repeat) {
             auto tree = mount(copy);
-            FileSystem active(tree, archive);
+            FileSystem active(tree, archive, author);
             check(active.inspect(stage ? "/tmp/next" : "/tmp/first")->length == 8 &&
                       active.extent(victim) == 0 && !edit.source,
                   "rename replay");
@@ -420,7 +551,7 @@ void validation() {
     check(!Tree::attach({base.memory.base, page_size}), "short volume");
     check(!Tree::attach({base.memory.base + 1, base.memory.bytes}), "unaligned volume");
     auto tree = mount(base);
-    FileSystem files(tree, archive);
+    FileSystem files(tree, archive, author);
     check(files.create("/tmp/d", Type::directory) == Status::ok &&
               files.create("/tmp/d/a", Type::file) == Status::ok,
           "validation setup");
@@ -446,6 +577,8 @@ void validation() {
     reject([](Super &, Record &, Record &b) { b.parent = boot_directory; });
     reject([](Super &, Record &, Record &b) { b.floor = b.revision + 1; });
     reject([](Super &, Record &a, Record &b) { a.id = b.id; });
+    reject([](Super &, Record &a, Record &) { a.owner.mode |= 04000; });
+    reject([](Super &, Record &, Record &b) { b.owner.mode |= 02000; });
 }
 } // namespace
 
@@ -454,6 +587,7 @@ int main() try {
     paths();
     growth();
     objects();
+    permissions();
     sparse();
     rollback();
     replay();

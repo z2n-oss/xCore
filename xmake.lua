@@ -170,6 +170,11 @@ local function account_engine(guest)
     add_files("user/services/identity/accounts.cpp", "user/services/identity/password.cpp")
 end
 
+host_tool("session-contracts", "tests/host/sessions.cpp")
+    add_includedirs("user")
+    add_tests("sessions")
+target_end()
+
 host_tool("account-contracts", "tests/host/accounts.cpp")
     account_engine(false)
     add_tests("accounts")

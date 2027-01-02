@@ -24,11 +24,15 @@ and `rename`. Use `isatty`, `dup`, `dup2` and `fcntl` with `F_GETFD`,
 cover access mode, creation, exclusive creation, truncation, append and
 close-on-exec. Exec remains a separate gate.
 
-This is a single-user capability namespace. The starting directory is
-the root. The file services authorize the endpoint and lease. Creation
-mode, umask, ownership and per-user checks are pending
-[M3](../plans/users-and-shell.md#identity-and-isolation). Do not rely on
-the mode argument to isolate one client from another. A rename across
+The starting directory is the root. Use `stat`, `lstat` and `fstat`
+for extended attributes. File creation and `mkdir` accept permission
+bits through `0777`. The process-wide `umask` starts at `0022`,
+is shared between threads and follows the private snapshot across fork.
+The file service checks `chmod` against the owner and the actual object
+type. It accepts sticky and set-group directory bits. `rmdir` removes
+only an empty directory. A server may reject unsupported operations
+such as hard links on tmpfs. Unknown tmpfs timestamps are zero.
+The anonymous terminal reports a character device with no numeric owner. A rename across
 mounts fails with `EXDEV`. The opening service must be present.
 Replacing a server interrupts pending calls. The application can use its
 live description again after the service reattaches the same object.

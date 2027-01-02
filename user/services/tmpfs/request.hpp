@@ -5,6 +5,34 @@
 namespace services::fs {
 static_assert(sizeof(boot::Entry::name) <= name_size && name_size <= abi::max_text);
 
+// The recovery console can read the public boot archive without an
+// assigned session. Reject every other operation before namespace lookup.
+inline bool public_archive(const Message &request) {
+    const auto *path = request.text;
+    if (path[path_size - 1] || memcmp(path, "/boot", 5) || (path[5] && path[5] != '/'))
+        return false;
+    switch (FileOp(request.op)) {
+    case FileOp::open:
+        return request.args[1] == readable;
+    case FileOp::stat:
+    case FileOp::attributes:
+    case FileOp::lstat:
+    case FileOp::list:
+    case FileOp::read:
+        return true;
+    default:
+        return false;
+    }
+}
+
+inline Result<Message> attributes(const Result<Metadata> &info) {
+    if (!info)
+        return std::unexpected(info.error());
+    Message reply{};
+    describe(reply, *info);
+    return reply;
+}
+
 [[nodiscard]] inline Result<Message> handle(FileSystem &files, const Message &request) {
     const auto op = FileOp(request.op);
     const auto *path = request.text;
@@ -27,9 +55,15 @@ static_assert(sizeof(boot::Entry::name) <= name_size && name_size <= abi::max_te
     case FileOp::remove:
     case FileOp::rmdir:
         return edited(files.remove(path, op == FileOp::rmdir ? Type::directory : Type::file));
+    case FileOp::attributes:
+    case FileOp::lstat:
+        return attributes(files.attributes(path));
+    case FileOp::chmod:
+        return edited(files.chmod(path, request.args[0]));
     case FileOp::create:
+        return edited(files.create(path, Type::file));
     case FileOp::mkdir:
-        return edited(files.create(path, op == FileOp::mkdir ? Type::directory : Type::file));
+        return edited(files.create(path, Type::directory, request.args[0]));
     case FileOp::write:
     case FileOp::append:
         if (request.length > payload)

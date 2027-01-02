@@ -44,4 +44,5 @@ __XC_END_DECLS
 #define ENOTTY 35
 #define ESTALE 36
 #define EXDEV 37
+#define ELOOP 38
 #define EWOULDBLOCK EAGAIN

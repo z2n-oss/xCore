@@ -318,6 +318,7 @@ std::string retired_files(Guest &guest) {
 }
 
 void descriptors(Guest &guest) {
+    guest.expect("fdtest metadata", "exit=48");
     const auto cycle = [&] {
         guest.expect("fdtest", "exit=44");
         guest.expect("fdtest fault", "fault vector=6");

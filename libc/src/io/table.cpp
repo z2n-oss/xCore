@@ -20,9 +20,12 @@ constinit Console initial;
 constinit Console *console = &initial;
 [[clang::no_destroy]] constinit Mapping shared_console;
 constinit unsigned terminals = 3;
-[[clang::no_destroy]] constinit Description input{O_RDONLY, &initial.streams[0]};
-[[clang::no_destroy]] constinit Description output{O_WRONLY, &initial.streams[1]};
-[[clang::no_destroy]] constinit Description diagnostic{O_WRONLY, &initial.streams[2]};
+[[clang::no_destroy]] constinit Description input{.access = O_RDONLY,
+                                                  .cursor = &initial.streams[0]};
+[[clang::no_destroy]] constinit Description output{.access = O_WRONLY,
+                                                   .cursor = &initial.streams[1]};
+[[clang::no_destroy]] constinit Description diagnostic{.access = O_WRONLY,
+                                                       .cursor = &initial.streams[2]};
 constinit Index table{&input, &output, &diagnostic};
 constinit CursorPool cursors;
 constinit Mutex entries;
@@ -141,7 +144,7 @@ void abandon(Pending reservation) {
     drop(reservation.file);
 }
 
-Result<Reservation> reserve(int flags, Handle port) {
+Result<Reservation> reserve(int flags, Handle port, u32 device) {
     LockGuard lock(entries);
     const auto fd = table.available();
     if (fd < 0)
@@ -158,7 +161,8 @@ Result<Reservation> reserve(int flags, Handle port) {
         return std::unexpected(slot.error());
     auto &cursor = slot->get();
     cursor.set(0, flags & O_APPEND);
-    auto *file = ::new (storage.release()) Description{flags & O_ACCMODE, &cursor, port, *slot};
+    auto *file =
+        ::new (storage.release()) Description{flags & O_ACCMODE, device, &cursor, port, *slot};
     ++pending;
     cancel.release();
     return Reservation{{fd, file}};

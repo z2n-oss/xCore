@@ -20,7 +20,8 @@ enum class Slot : xc::u32 {
     custody,
     device,
     volume_state,
-    recovery
+    recovery,
+    sessions
 };
 
 constexpr xc::u32 index(Slot slot) {
@@ -28,7 +29,7 @@ constexpr xc::u32 index(Slot slot) {
 }
 
 inline constexpr auto port_count = index(Slot::data) + 1;
-static_assert(index(Slot::recovery) < xc::abi::grant_count);
+static_assert(index(Slot::sessions) < xc::abi::grant_count);
 
 struct Binding {
     xc::units::Profile profile;

@@ -4,7 +4,9 @@
 #include "client/files.hpp"
 #include "protocol/terminal.hpp"
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace xc::libc::io {
@@ -27,13 +29,78 @@ int path_error(Status status) {
     return fail(status);
 }
 
-int erase(const char *name, bool directory) {
+// Ordinary process memory follows fork's private snapshot. A creator
+// observes one whole mask, independently of unrelated descriptor locks.
+constinit mode_t creation_mask = 0022;
+
+u16 permissions(mode_t mode) {
+    return u16(mode & ~__atomic_load_n(&creation_mask, __ATOMIC_RELAXED));
+}
+
+int erase(const char *name, FileOp op) {
     auto target = fs::resolve(name);
     if (!target)
         return path_error(target.error());
     NameOperation active;
-    const auto status = fs::remove(*target, directory);
+    const auto result = fs::query(op, *target, 0);
+    return result ? 0 : path_error(result.error());
+}
+
+int change_mode(const char *name, mode_t mode, FileOp op) {
+    const bool create = op == FileOp::mkdir;
+    if (mode & ~(create ? 0777u : 03777u))
+        return fail(ENOTSUP);
+    auto target = fs::resolve(name);
+    if (!target)
+        return path_error(target.error());
+    NameOperation active;
+    const auto status =
+        create ? fs::mkdir(*target, permissions(mode)) : fs::chmod(*target, u16(mode));
     return status == Status::ok ? 0 : path_error(status);
+}
+
+int pair_paths(const char *from, const char *to, FileOp op) {
+    auto source = fs::resolve(from);
+    if (!source)
+        return path_error(source.error());
+    auto target = fs::resolve(to);
+    if (!target)
+        return path_error(target.error());
+    if (source->port != target->port)
+        return fail(EXDEV);
+    NameOperation active;
+    const auto status = fs::pair(op, *source, *target);
+    return status == Status::ok ? 0 : path_error(status);
+}
+
+int describe(struct stat *out, dev_t device, const fs::Metadata &info) {
+    if (info.size > INT64_MAX || info.blocks > INT64_MAX)
+        return fail(EOVERFLOW);
+    *out = {.st_dev = device,
+            .st_ino = info.inode,
+            .st_mode = info.mode,
+            .st_nlink = info.links,
+            .st_uid = info.uid,
+            .st_gid = info.gid,
+            .st_rdev = 0,
+            .st_size = off_t(info.size),
+            .st_atim = {info.atime, 0},
+            .st_mtim = {info.mtime, 0},
+            .st_ctim = {info.ctime, 0},
+            .st_blksize = info.block_size,
+            .st_blocks = blkcnt_t(info.blocks)};
+    return 0;
+}
+
+int attributes(const char *name, struct stat *out, bool follow) {
+    if (!out)
+        return fail(EFAULT);
+    const auto target = fs::resolve(name);
+    if (!target)
+        return path_error(target.error());
+    NameOperation active;
+    auto info = fs::attributes(*target, follow);
+    return info ? describe(out, index(target->mount), *info) : path_error(info.error());
 }
 
 // Right-align an input event. Updating the remaining byte count publishes
@@ -115,46 +182,99 @@ int open(const char *name, int flags, ...) {
     const auto access = flags & O_ACCMODE;
     if ((flags & ~supported) || access == O_ACCMODE)
         return fail(EINVAL);
-    const u64 mode = (access != O_WRONLY ? fs::readable : 0) |
-                     (access != O_RDONLY ? fs::writable : 0) | (flags & O_CREAT ? fs::create : 0) |
-                     (flags & O_EXCL ? fs::exclusive : 0) | (flags & O_TRUNC ? fs::truncate : 0);
-    if (!fs::valid_open(mode))
+    u64 options = (access != O_WRONLY ? fs::readable : 0) |
+                  (access != O_RDONLY ? fs::writable : 0) | (flags & O_CREAT ? fs::create : 0) |
+                  (flags & O_EXCL ? fs::exclusive : 0) | (flags & O_TRUNC ? fs::truncate : 0);
+    if (!fs::valid_open(options))
         return fail(EINVAL);
+    if (flags & O_CREAT) {
+        va_list arguments;
+        va_start(arguments, flags);
+        const auto mode = va_arg(arguments, mode_t);
+        va_end(arguments);
+        if (mode & ~0777u)
+            return fail(ENOTSUP);
+        options = fs::with_mode(options, permissions(mode));
+    }
     auto target = fs::resolve(name);
     if (!target)
         return path_error(target.error());
-    auto slot = reserve(flags, target->port);
+    auto slot = reserve(flags, target->port, index(target->mount));
     if (!slot)
         return fail(slot.error() == Status::limit ? EMFILE : error(slot.error()));
     auto lease = create_lease(target->port);
     if (!lease)
         return fail(lease.error() == Status::limit ? EMFILE : error(lease.error()));
-    if (auto status = fs::open(*target, lease->get(), mode); status != Status::ok)
+    if (auto status = fs::open(*target, lease->get(), options); status != Status::ok)
         return path_error(status);
     slot->get().file->lease = std::move(*lease);
     return publish(std::move(*slot));
 }
 
+int creat(const char *name, mode_t mode) {
+    return open(name, O_CREAT | O_WRONLY | O_TRUNC, mode);
+}
+
+mode_t umask(mode_t mask) {
+    return __atomic_exchange_n(&creation_mask, mask & 0777u, __ATOMIC_RELAXED);
+}
+
+int stat(const char *name, struct stat *out) {
+    return attributes(name, out, true);
+}
+
+int lstat(const char *name, struct stat *out) {
+    return attributes(name, out, false);
+}
+
+int fstat(int fd, struct stat *out) {
+    auto file = acquire(fd);
+    if (!file)
+        return fail(EBADF);
+    if (!out)
+        return fail(EFAULT);
+    if (file->terminal()) {
+        if (!service(Slot::terminal))
+            return fail(ENODEV);
+        // The single console has no directory entry or Unix owner.
+        constexpr dev_t console = index(Slot::terminal);
+        *out = {};
+        out->st_dev = out->st_rdev = console;
+        out->st_ino = 1;
+        out->st_mode = S_IFCHR;
+        out->st_uid = out->st_gid = UINT32_MAX;
+        return 0;
+    }
+    const auto info = fs::attributes(file->port, file->lease.get());
+    return info ? describe(out, file->device, *info) : file_error(info.error());
+}
+
+int mkdir(const char *name, mode_t mode) {
+    return change_mode(name, mode, FileOp::mkdir);
+}
+
+int chmod(const char *name, mode_t mode) {
+    return change_mode(name, mode, FileOp::chmod);
+}
+
 int unlink(const char *name) {
-    return erase(name, false);
+    return erase(name, FileOp::remove);
+}
+
+int rmdir(const char *name) {
+    return erase(name, FileOp::rmdir);
 }
 
 int remove(const char *name) {
-    return erase(name, true);
+    return erase(name, FileOp::remove_any);
 }
 
 int rename(const char *from, const char *to) {
-    auto source = fs::resolve(from);
-    if (!source)
-        return path_error(source.error());
-    auto target = fs::resolve(to);
-    if (!target)
-        return path_error(target.error());
-    if (source->port != target->port)
-        return fail(EXDEV);
-    NameOperation active;
-    const auto status = fs::rename(*source, *target);
-    return status == Status::ok ? 0 : path_error(status);
+    return pair_paths(from, to, FileOp::rename);
+}
+
+int link(const char *from, const char *to) {
+    return pair_paths(from, to, FileOp::link);
 }
 
 int fsync(int fd) {

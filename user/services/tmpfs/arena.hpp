@@ -21,17 +21,18 @@ class Arena {
             return status;
         auto &first = at<Page>(page_size);
         auto *slab = ::new (&first.slab) Slab{};
-        for (u64 id = 1; id <= 3; ++id) {
+        for (u64 id = 1; id <= temporary; ++id) {
             auto &r = slab->slots[id - 1].record;
             r.id = id;
             r.parent = root;
             r.type = Type::directory;
+            r.owner = builtin(id);
             const auto *name = id == root ? "/" : id == boot_directory ? "boot" : "tmp";
             r.size = length(name);
             memcpy(r.name, name, r.size + 1);
         }
         first.header.publish(Header::slab);
-        meta.serial = 3;
+        meta.serial = temporary;
         meta.edit = {};
         __atomic_store_n(&meta.magic, Super::signature, __ATOMIC_RELEASE);
         return Status::ok;
@@ -107,7 +108,7 @@ class Arena {
                 return status;
         } else if (magic != Super::signature)
             return Status::invalid;
-        if (super().serial < 3 || super().serial > FileKey::last)
+        if (super().serial < temporary || super().serial > FileKey::last)
             return Status::invalid;
         for (u64 cursor = page_size; cursor < memory_.bytes;) {
             const auto location = memory_.next(cursor);
@@ -205,6 +206,7 @@ class Arena {
             unlink(page);
         auto &slot = slab.slots[index];
         slot = {};
+        slot.directories = 0;
         return &slot;
     }
 

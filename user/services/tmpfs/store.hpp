@@ -18,22 +18,40 @@ class Tree {
                                             offsetof(Inode, sibling));
     }
 
+    bool insert(Inode &parent, Inode &item) {
+        if (!children(parent).insert(item))
+            return false;
+        if (item.directory())
+            ++parent.directories;
+        return true;
+    }
+
+    void unlink(Inode &parent, Inode &item) {
+        children(parent).erase(item);
+        if (item.directory())
+            --parent.directories;
+    }
+
     bool valid(const Inode &item) const {
         const auto &r = item.record;
-        if (r.id > arena_.super().serial || r.size >= name_size || r.name[r.size])
+        if (r.id > arena_.super().serial || r.size >= name_size || r.name[r.size] ||
+            r.owner.mode > (item.directory() ? 03777 : 0777) ||
+            (r.id <= temporary && (r.parent != root || r.owner != builtin(r.id))))
             return false;
         if (item.directory()) {
             if (r.length || r.revision || r.floor)
                 return false;
         } else if ((r.type != Type::file && r.type != Type::detached) || r.length > INT64_MAX ||
-                   !r.floor || r.floor > r.revision || r.id <= boot_directory)
+                   !r.floor || r.floor > r.revision || r.id <= temporary)
             return false;
         if (r.id == root)
-            return r.parent == root && r.size == 1 && r.name[0] == '/';
+            return r.size == 1 && r.name[0] == '/';
         const auto name = Name::component(r.name);
         if (!name || name->size != r.size)
             return false;
-        return r.id != boot_directory || (r.parent == root && equal(r.name, "boot"));
+        if (r.id == boot_directory)
+            return equal(r.name, "boot");
+        return r.id != temporary || equal(r.name, "tmp");
     }
 
     void retire(Inode &slot) {
@@ -68,7 +86,7 @@ class Tree {
             cursor->visit = Inode::Visit::reached;
             cursor = entries().find(cursor->record.parent);
         }
-        return children(*entries().find(item.record.parent)).insert(item);
+        return insert(*entries().find(item.record.parent), item);
     }
 
     bool restore(PageList &obsolete) {
@@ -84,6 +102,7 @@ class Tree {
                 if (!item.id())
                     continue;
                 item.contents = 0;
+                item.directories = 0;
                 item.visit = Inode::Visit::fresh;
                 if (!valid(item) || !entries().insert(item)) {
                     ok = false;
@@ -97,7 +116,7 @@ class Tree {
                 obsolete.add(page);
         });
         root_ = entries().find(root);
-        if (!ok || !root_ || !entries().find(boot_directory))
+        if (!ok || !root_ || !entries().find(boot_directory) || !entries().find(temporary))
             return false;
         root_->visit = Inode::Visit::reached;
         entries().visit([&](Inode &item) { ok = ok && link(item); });
@@ -122,7 +141,7 @@ class Tree {
     // lifetimes. A directory can be retired immediately. A file keeps
     // identity and blocks until no client holds its lease.
     void withdraw(Inode &parent, Inode &item) {
-        children(parent).erase(item);
+        unlink(parent, item);
         if (item.directory())
             entries().erase(item);
     }
@@ -156,6 +175,16 @@ class Tree {
 
     u64 detached() const { return orphans_; }
 
+    u64 allocated(const Inode &file) const {
+        return file.contents ? arena_.at<Page>(file.contents).data.block.order.count : 0;
+    }
+
+    void chmod(Inode &item, u16 mode) {
+        auto next = item.record;
+        next.owner.mode = mode;
+        arena_.commit(item, next);
+    }
+
     void collect(auto in_use, u64 stop = 0) {
         auto *position = &orphans_;
         while (*position && *position != stop) {
@@ -172,7 +201,7 @@ class Tree {
         }
     }
 
-    Status create(Inode &parent, Name name, Type type, Bytes bytes, auto bind) {
+    Status create(Inode &parent, Name name, Type type, Owner owner, Bytes bytes, auto bind) {
         auto &serial = arena_.super().serial;
         if (serial == FileKey::last)
             return Status::limit;
@@ -185,7 +214,7 @@ class Tree {
         // record commit must not let this handle designate a later file.
         const auto id = serial + 1;
         __atomic_store_n(&serial, id, __ATOMIC_RELEASE);
-        Record candidate{id, parent.id(), 0, 0, 0, type, u8(name.size), {}};
+        Record candidate{id, parent.id(), 0, 0, 0, owner, type, u8(name.size), {}};
         memcpy(candidate.name, name.data, name.size);
         if (const auto rc = bind(id); rc != Status::ok)
             return rc;
@@ -197,13 +226,13 @@ class Tree {
             arena_.commit(slot, candidate);
         }
         rollback.release();
-        if (!entries().insert(slot) || !children(parent).insert(slot))
+        if (!entries().insert(slot) || !insert(parent, slot))
             __builtin_trap();
         return Status::ok;
     }
 
-    Status create(Inode &parent, Name name, Type type, Bytes bytes) {
-        return create(parent, name, type, bytes, [](u64) { return Status::ok; });
+    Status create(Inode &parent, Name name, Type type, Owner owner, Bytes bytes) {
+        return create(parent, name, type, owner, bytes, [](u64) { return Status::ok; });
     }
 
     Status erase(Inode &parent, Inode &item, Type type) {
@@ -232,14 +261,14 @@ class Tree {
                 return Status::not_empty;
             withdraw(parent, *victim);
         }
-        children(from).erase(item);
+        unlink(from, item);
         auto next = item.record;
         next.parent = parent.id();
         next.size = name.size;
         memcpy(next.name, name.data, name.size);
         next.name[name.size] = 0;
         arena_.commit(item, next, victim);
-        if (!children(parent).insert(item))
+        if (!insert(parent, item))
             __builtin_trap();
         if (victim)
             retire(*victim);

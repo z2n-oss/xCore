@@ -177,6 +177,8 @@ const char *message(int error) {
         return "Stale handle";
     case EXDEV:
         return "Cross-device link";
+    case ELOOP:
+        return "Too many symbolic links";
     default:
         return nullptr;
     }

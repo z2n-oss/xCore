@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace {
@@ -228,6 +229,62 @@ bool pages() {
     return true;
 }
 
+int metadata() {
+    struct stat entry{}, other{};
+    if (fstat(-1, &entry) != -1 || errno != EBADF || fstat(1, &entry) || !S_ISCHR(entry.st_mode) ||
+        !entry.st_rdev || entry.st_uid != UINT32_MAX || stat("", &entry) != -1 || errno != ENOENT ||
+        stat("/tmp", nullptr) != -1 || errno != EFAULT)
+        return 20;
+
+    // Threads share the entire process mask. Fork gives each side its own copy.
+    xc::Thread peer;
+    auto change = [](void *) { return umask(0027) == 0777 ? 0 : 1; };
+    if (umask(0777) != 0022 || peer.start(change, nullptr) != xc::Status::ok)
+        return 21;
+    const auto joined = peer.join();
+    if (!joined || *joined)
+        return 22;
+    const auto pid = xc::fork_process();
+    if (!pid)
+        return 23;
+    if (!*pid)
+        _exit(umask(0077) == 0027 ? 0 : 1);
+    const auto child = xc::wait_process(*pid);
+    if (!child || child->vector >= 0 || child->code)
+        return 24;
+
+    constexpr auto dir = "/tmp/modes";
+    constexpr auto path = "/tmp/modes/live";
+    if (mkdir(dir, 0777) || stat(dir, &entry) || !S_ISDIR(entry.st_mode) ||
+        (entry.st_mode & 0777) != 0750 || mkdir(dir, 0777) != -1 || errno != EEXIST)
+        return 25;
+    const auto fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0666);
+    if (fd < 0 || write(fd, "abc", 3) != 3 || lstat(path, &entry) || !S_ISREG(entry.st_mode) ||
+        (entry.st_mode & 0777) != 0640 || entry.st_size != 3 || entry.st_nlink != 1 ||
+        !entry.st_ino || entry.st_blocks <= 0 || entry.st_blksize <= 0 || entry.st_mtim.tv_nsec)
+        return 26;
+    if (rmdir(path) != -1 || errno != ENOTDIR || rmdir(dir) != -1 || errno != ENOTEMPTY ||
+        link(path, "/tmp/modes/copy") != -1 || errno != ENOTSUP ||
+        chmod(path, S_ISUID | 0600) != -1 || errno != ENOTSUP || chmod(path, 0601))
+        return 27;
+    const int alias = dup(fd);
+    if (alias < 0 || close(fd) || fstat(alias, &other) || entry.st_dev != other.st_dev ||
+        entry.st_ino != other.st_ino || entry.st_uid != other.st_uid ||
+        entry.st_gid != other.st_gid || (other.st_mode & 0777) != 0601 ||
+        lseek(alias, 0, SEEK_CUR) != 3)
+        return 28;
+
+    // Reusing a name must not redirect the open description's attributes.
+    if (unlink(path) || stat(path, &other) != -1 || errno != ENOENT || fstat(alias, &other) ||
+        other.st_ino != entry.st_ino || other.st_nlink || other.st_size != 3)
+        return 29;
+    const int fresh = creat(path, 0);
+    if (fresh < 0 || fstat(fresh, &other) || other.st_ino == entry.st_ino ||
+        (other.st_mode & 0777) || close(fresh) || close(alias) || unlink(path) || rmdir(dir))
+        return 30;
+    return 48;
+}
+
 // Only a test image with a disposable data volume runs this mode.
 bool disk() {
     constexpr auto source =
@@ -273,6 +330,8 @@ int survive() {
 
 int main(int argc, char **argv) {
     if (argc > 1) {
+        if (!strcmp(argv[1], "metadata"))
+            return metadata();
         if (*argv[1] == 'd')
             return disk() ? 47 : 13;
         if (*argv[1] == 'r')

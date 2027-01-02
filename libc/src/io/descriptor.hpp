@@ -4,6 +4,7 @@
 namespace xc::libc::io {
 struct Description {
     const int access;
+    const u32 device{}; // Stable mount identity shared by stat and fstat.
     Cursor *cursor{};
     Handle port{};
     CursorPool::Slot slot{};
@@ -46,6 +47,6 @@ struct Pending {
 
 void abandon(Pending pending);
 using Reservation = UniqueResource<Pending, abandon>;
-[[nodiscard]] Result<Reservation> reserve(int flags, Handle port);
+[[nodiscard]] Result<Reservation> reserve(int flags, Handle port, u32 device);
 int publish(Reservation reservation);
 } // namespace xc::libc::io

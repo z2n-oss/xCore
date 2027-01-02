@@ -1,4 +1,5 @@
 #include "client/lifecycle.hpp"
+#include "client/credentials.hpp"
 #include "protocol/fault.hpp"
 #include "services/service_loop.hpp"
 #include "request.hpp"
@@ -22,10 +23,21 @@ void collect(fs::Tree &tree, u64 stop = 0) {
         stop);
 }
 
-Result<Message> serve(fs::FileSystem &files, const Event &event) {
+Result<Message> serve(fs::Tree &tree, const boot::Archive &archive,
+                      const identity::Sessions &sessions, const Event &event) {
     const auto &call = event.message;
     const auto op = FileOp(call.op);
     const auto handle = Handle{call.args[0]};
+    const auto by_handle = fs::by_handle(op) || op == FileOp::fstat;
+    identity::Credentials caller;
+    if (!by_handle && op != FileOp::sync) {
+        const auto actor = sessions.resolve(event.token());
+        if (actor)
+            caller = *actor;
+        else if (actor.error() != Status::denied || !fs::public_archive(call))
+            return std::unexpected(actor.error());
+    }
+    fs::FileSystem files(tree, archive, caller);
     if (op == FileOp::open) {
         if (event.memory || call.length || call.text[fs::path_size - 1])
             return std::unexpected(Status::invalid);
@@ -37,12 +49,17 @@ Result<Message> serve(fs::FileSystem &files, const Event &event) {
             return std::unexpected(status);
         return Message{};
     }
-    if (!fs::by_handle(op))
+    if (!by_handle)
         return fs::handle(files, call);
 
     const auto key = lease_key(event.token(), handle);
     if (!key)
         return std::unexpected(key.error());
+    if (op == FileOp::fstat) {
+        if (event.memory || call.length || call.args[1] || call.args[2] || call.args[3])
+            return std::unexpected(Status::invalid);
+        return fs::attributes(files.attributes(fs::FileKey{*key}));
+    }
     return fs::transfer_request(files, fs::FileKey{*key}, event);
 }
 } // namespace
@@ -58,7 +75,9 @@ int app_main(const abi::Startup &) {
     auto tree = fs::Tree::attach({memory->data(), memory->size()});
     if (!tree)
         return 1;
-    fs::FileSystem files(*tree, archive);
+    identity::Sessions sessions;
+    if (sessions.open() != Status::ok)
+        return 1;
     ServiceLoop loop;
     if (!announce_ready())
         return 1;
@@ -79,7 +98,7 @@ int app_main(const abi::Startup &) {
         if (FaultOp(e.message.op) == FaultOp::crash && e.badge == u32(Badge::control))
             __builtin_trap();
         const auto prior = tree->detached();
-        if (auto response = serve(files, e)) {
+        if (auto response = serve(*tree, archive, sessions, e)) {
             if (tree->detached() != prior)
                 collect(*tree, prior);
             loop.respond(e.token(), Status::ok, *response);

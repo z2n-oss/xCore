@@ -38,6 +38,27 @@ token. Account names, group vectors, transitions and their durable
 records belong to the identity service. A missing or unavailable record
 must deny discretionary access. No user database lookup runs in IPC.
 
+## Session projection
+
+The identity service owns the writer mapping. Consumers hold read-only
+views. The [projection](../../user/protocol/sessions.hpp) stores sorted
+64-byte records at the front and immutable supplementary group lists at
+the back. A release store on the published count commits both together.
+Holes in the reservation sequence carry no meaning. Lookups use binary
+search on subjects and group membership. No password, verifier or disk
+offset appears in the projection.
+
+An owner can retire an admission atomically. Readers that already acquired
+a view can finish without holding a lock or a pointer into another
+process's heap. Retired bytes stay reserved until reboot. Exhaustion
+fails a new login and never reassigns a subject. The serial login
+backoff survives issuer replacement. The holder of a bound file lease
+can finish using it after a mode change or revocation.
+
+The startup record has space for the identity endpoint and the public
+projection in addition to the existing grants. This bound applies to
+one inline launch. Each process has its own growable handle table.
+
 ## Launch and supervision
 
 Ordinary launches and forks take the parent's subject under process

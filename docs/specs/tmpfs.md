@@ -12,6 +12,23 @@ xcore> cat /tmp/demo
 first-second
 ```
 
+## Access checks
+
+Each path operation resolves the subject captured at request admission.
+Walking a directory requires search permission. Creation and deletion
+require write and search on the parent. A sticky directory also checks
+the directory and target owners. A set-group directory passes its group
+to children and its set-group bit to child directories. Only the owner
+can change a mode. Group membership is required to request set-group.
+An administrator receives no implicit filesystem bypass.
+
+The synthetic root and archive are read-only. The sticky `/tmp` has
+mode `01777`. With an active session store, unassigned callers can
+only read `/boot`. A diskless boot uses an anonymous ID outside the
+space of normal accounts. This mode has no user separation. The retained
+metadata format now stores UID, GID and mode. Reattach rejects older
+formats. Leased I/O keeps its originally granted rights.
+
 ## Ownership and capacity
 
 [Init](../../user/init/init.cpp) retains one exclusive sparse memory

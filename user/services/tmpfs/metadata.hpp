@@ -7,7 +7,18 @@
 #include <compare>
 
 namespace services::fs {
-inline constexpr u64 root = 1, boot_directory = 2;
+inline constexpr u64 root = 1, boot_directory = 2, temporary = 3;
+
+struct Owner {
+    u32 uid, gid;
+    u16 mode;
+
+    bool operator==(const Owner &) const = default;
+};
+
+constexpr Owner builtin(u64 id) {
+    return {0, 0, u16(id == temporary ? 01777 : 0555)};
+}
 
 struct Name {
     const char *data;
@@ -55,6 +66,7 @@ enum class Type : u8 { file, directory, detached };
 struct Record {
     u64 id, parent;
     u64 length, revision, floor;
+    Owner owner;
     Type type;
     u8 size;
     char name[name_size];
@@ -77,7 +89,14 @@ struct Inode {
     // Transient state, rebuilt on every attach. Directories index names,
     // files index populated blocks. Detached slots form one sparse list.
     Links identity, sibling;
-    u64 contents, orphan;
+    u64 contents;
+
+    // Only directories count subdirectories and only detached files
+    // participate in last-close reclamation. Neither value is durable.
+    union {
+        u64 directories;
+        u64 orphan;
+    };
     enum class Visit : u8 { fresh, pending, reached } visit;
 
     u64 id() const { return record.id; }
@@ -137,7 +156,7 @@ static_assert(sizeof(Page) == page_size);
 // One owner serializes namespace edits. Publishing a source offset commits
 // the entire record and optional removal of a victim. Replay is idempotent.
 struct Super {
-    static constexpr u64 signature = 0x0353464d545843;
+    static constexpr u64 signature = 0x0453464d545843;
     static constexpr u64 formatting = ~signature;
     u64 magic, serial;
 
