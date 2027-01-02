@@ -192,8 +192,19 @@ void retention(const std::vector<u8> &image, const std::string &path) {
     Server owner(original);
     auto node = owner.file();
     const auto a = owner.bind(1, node, fs::readable), b = owner.bind(2, node, fs::writable);
-    require(owner.catalog.preserve(node) == Status::ok && owner.catalog.undo(node) == Status::ok &&
-                node.links == 1 && owner.catalog.visible_links(node) == 1,
+    require(owner.catalog.preserve(node) == Status::ok && node.links == 2,
+            "stage a provisional orphan");
+    {
+        // The private link and the public name coexist until removal
+        // commits. An interrupted owner cannot guess which one to drop.
+        State partial(original.bytes);
+        Server recovery(partial, false);
+        require(recovery.disk.read_only() && recovery.catalog.attach() == Status::bad_image &&
+                    partial.bytes == original.bytes,
+                "refuse an ambiguous interrupted unlink without writing");
+    }
+    require(owner.catalog.undo(node) == Status::ok && node.links == 1 &&
+                owner.catalog.visible_links(node) == 1,
             "undo staged name");
     owner.hide(node);
     check(original, path);

@@ -77,6 +77,12 @@ results as the baseline. Each gate must leave recovery available.
   fault check passed six boots on both firmware layouts, including
   unsynchronized power loss, damaged and absent account records. All
   three recovery images remained byte-identical after inspection.
+  KVM also verified that a 129-byte password and an interrupted
+  confirmation cannot enroll an account. Unknown and disabled names
+  and a superseded password all received the same rejection. An ordinary
+  application and its fork could read their session but could not change
+  its projection, manage users, read the terminal or issue home operations,
+  including when launched by the account administrator.
   Both healthy boots ended clean and passed independent e2fsck.
 - [ ] **V5. Namespace and permissions.** Mount ext2 at `/` and retain
   `/tmp` and `/boot`. Check actual traversal including search, symlinks
@@ -91,6 +97,10 @@ results as the baseline. Each gate must leave recovery available.
   expansions, private aliases, full-volume rollback, group inheritance,
   directory replacement and open victims. The integrated guest reclaimed
   all blocks and inodes after a fault with 73 open, unlinked files.
+  ASan, UBSan and LSan passed on the checked walks, lease catalog and
+  tmpfs. An interrupted unlink with two links still visible to the
+  catalog refused attachment without any writes. Both owners check
+  search before parent traversal and reject a trailing slash on files.
 - [ ] **V6. Native and libc clients.** Check file metadata, directory
   enumeration, names, credential lookup, offsets and error translation
   against real operations. Verify storage, login and the recovery console

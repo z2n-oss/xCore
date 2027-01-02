@@ -617,6 +617,7 @@ executable("adoption", "static", "user/shell/shell.cpp", "tests/qemu/adoption.cp
 executable("mixed", "pie", "tests/qemu/mixed.cpp")
 executable("tmpcheck", "pie", "tests/qemu/tmpcheck.cpp")
 executable("ownercheck", "pie", "tests/qemu/ownercheck.cpp")
+executable("accesscheck", "pie", "tests/qemu/accesscheck.cpp")
 executable("blocktest", "static", "tests/qemu/blocktest.cpp")
 executable("storage", "static", "tests/qemu/storage.cpp")
 table.insert(programs, "init")
@@ -775,7 +776,7 @@ target_end()
 
 host_tool("system", "tests/qemu/system.cpp")
     add_deps("image", "efi", "construction", "adoption", "mixed", "tmpcheck", "cmain", "cppmain",
-             "blocktest", "storage", "fat32", "ownercheck", "fdtest", "idtest", "symlinks", "calendar", "convert",
+             "blocktest", "storage", "fat32", "ownercheck", "accesscheck", "fdtest", "idtest", "symlinks", "calendar", "convert",
              "environment", "locale", "jump", "stdio", "threads",
              {inherit = false})
     if with_llvm then

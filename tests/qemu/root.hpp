@@ -37,6 +37,14 @@ inline void setup(Guest &guest, const std::string &alice, const std::string &bob
     for (const auto *line : {"write /forbidden denied", "write /tmp/forbidden denied", "hello test",
                              "crash identity", "svc stop ext2", "clock set 0"})
         guest.expect(line, "error: permission denied");
+    auto oversized = alice;
+    while (oversized.size() < 129)
+        oversized += bob;
+    oversized.resize(129);
+    guest.challenge("enroll alice", {{"New password: ", oversized}}, "error: too large");
+    guest.challenge("enroll alice",
+                    {{"New password: ", alice}, {"Confirm password: ", bob + '\003'}},
+                    "error: cancelled");
     const auto short_input = alice.substr(0, 14);
     guest.challenge("enroll alice",
                     {{"New password: ", short_input}, {"Confirm password: ", short_input}},
@@ -47,6 +55,7 @@ inline void setup(Guest &guest, const std::string &alice, const std::string &bob
     enroll(guest, alice);
     guest.expect("id", "alice uid=1 gid=1 groups=1 administrator");
     guest.expect("idtest session", "exit=62");
+    guest.expect("accesscheck", "exit=66");
     guest.expect("symlinks", "exit=53");
     guest.expect("fdtest metadata", "exit=48");
     guest.expect("fdtest data", "exit=47");
@@ -142,6 +151,7 @@ inline void switch_user(Guest &guest, const std::string &alice, const std::strin
     login(guest, "bob", bob, "bob uid=2 gid=2 groups=2,1,3");
     progress(guest, "revoked");
     guest.expect("idtest session", "exit=62");
+    guest.expect("accesscheck", "exit=66");
     guest.expect("umask", "0022");
     for (const auto *line :
          {"cd /home/alice", "cat /home/alice/../../public", "cat /home/alice/test",
@@ -256,6 +266,9 @@ inline void root_volume(const Config &config) {
         guest.boot();
         storage_test::running(guest, "identity");
         guest.expect("accounts", "accounts initialized");
+        login(guest, "absent", alice, "error: permission denied");
+        guest.expect("login alice", "authentication throttled");
+        wait_for_retry(guest);
         login(guest, "alice", alice, "error: permission denied");
         guest.expect("login alice", "authentication throttled");
         wait_for_retry(guest);

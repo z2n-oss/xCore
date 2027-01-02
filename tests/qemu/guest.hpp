@@ -254,8 +254,7 @@ class Guest {
     bool confidential_{};
     Child child_;
 
-    void send(std::string line) {
-        line += '\r';
+    void transmit(std::string_view line) {
         for (size_t offset = 0; offset < line.size();) {
             const auto count = write(input_.write_fd(), line.data() + offset, line.size() - offset);
             if (count < 0 && errno == EINTR)
@@ -264,6 +263,11 @@ class Guest {
                 system_error("write serial");
             offset += count;
         }
+    }
+
+    void send(std::string line) {
+        line += '\r';
+        transmit(line);
     }
 
     std::string until(std::string_view marker, std::chrono::seconds timeout) {
@@ -373,7 +377,10 @@ class Guest {
             require(prefix == (first ? line + "\n" : "\n"), "unexpected password echo for " + line);
             first = false;
             confidential_ = true;
-            send(std::string(answer));
+            if (answer.ends_with('\003'))
+                transmit(answer); // Ctrl-C completes the read without a terminator.
+            else
+                send(std::string(answer));
         }
         const auto result = until(prompt, 15s);
         require(result.starts_with("\n") && result.substr(1).starts_with(outcome),

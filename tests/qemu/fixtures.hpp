@@ -219,7 +219,7 @@ stop_ms=30
             files_.emplace("storage", alternate("storage"));
             files_.emplace("fdtest", alternate("fdtest"));
         } else if (config.mode == "root") {
-            for (const auto *name : {"idtest", "symlinks", "fdtest"})
+            for (const auto *name : {"accesscheck", "idtest", "symlinks", "fdtest"})
                 files_.emplace(name, alternate(name));
         } else if (config.mode == "libc") {
             for (const auto *name :
