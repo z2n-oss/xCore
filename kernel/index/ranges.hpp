@@ -17,10 +17,18 @@ struct Fit {
     }
 };
 
+// The index borrows the records. A detached run retains its forward
+// links so its owner can defer destruction until retirement completes.
 template <class T> class Ordered {
-  protected:
     T *first_{};
     T *last_{};
+
+  public:
+    Ordered() = default;
+    Ordered(const Ordered &) = delete;
+    Ordered &operator=(const Ordered &) = delete;
+
+    void reset() { first_ = last_ = nullptr; }
 
     void link(T *item, T *next) {
         auto *previous = next ? next->previous : last_;
@@ -45,7 +53,6 @@ template <class T> class Ordered {
         return fit.between(last_ ? last_->end : minimum_address, end_address);
     }
 
-  public:
     T *first() const { return first_; }
 
     T *last() const { return last_; }

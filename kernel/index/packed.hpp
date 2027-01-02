@@ -6,7 +6,7 @@ namespace kernel::index {
 
 // Bounded inline leaf. The records already carry the links needed to bulk
 // promote to an intrusive tree. Split and merge need no secondary allocation.
-template <class T, unsigned Limit> class Packed : public RedBlack<T> {
+template <class T, unsigned Limit> class Packed {
     using Tree = RedBlack<T>;
 
     struct Entry {
@@ -15,6 +15,7 @@ template <class T, unsigned Limit> class Packed : public RedBlack<T> {
     };
 
     static constexpr unsigned indexed = ~0u;
+    Tree tree_;
     unsigned size_{};
     Entry entries_[Limit];
 
@@ -36,29 +37,33 @@ template <class T, unsigned Limit> class Packed : public RedBlack<T> {
     }
 
   public:
+    using Hook = typename Tree::Hook;
+
+    T *first() const { return tree_.first(); }
+
     // All records belong to the caller. Forget stale entries in O(1).
     void reset() {
-        Tree::reset();
+        tree_.reset();
         size_ = 0;
     }
 
     T *lower(u64 va) const {
         if (size_ == indexed)
-            return Tree::lower(va);
+            return tree_.lower(va);
         auto i = position(va);
         return i < size_ ? entries_[i].node : nullptr;
     }
 
     T *lookup(u64 va) const {
         if (size_ == indexed)
-            return Tree::lookup(va);
+            return tree_.lookup(va);
         auto i = position(va);
         return i < size_ && entries_[i].begin <= va ? entries_[i].node : nullptr;
     }
 
     u64 find(Fit fit) const {
         if (size_ == indexed)
-            return Tree::find(fit);
+            return tree_.find(fit);
         auto start = minimum_address;
         for (unsigned i = 0; i < size_; ++i) {
             if (auto found = fit.between(start, entries_[i].begin))
@@ -73,19 +78,24 @@ template <class T, unsigned Limit> class Packed : public RedBlack<T> {
             const auto i = position(item->begin);
             if (i < size_ && entries_[i].begin < item->end)
                 return false;
-            this->link(item, i < size_ ? entries_[i].node : nullptr);
+            tree_.order.link(item, i < size_ ? entries_[i].node : nullptr);
             if (i < size_)
                 xc::detail::move_bytes(entries_ + i + 1, entries_ + i, (size_ - i) * sizeof(Entry));
             entries_[i] = {item->begin, item->end, item};
             ++size_;
             return true;
         }
+        // Check the insertion point before promotion. A rejected edit
+        // leaves both the inline representation and every hook untouched.
+        auto *next = lower(item->begin);
+        if (next && next->begin < item->end)
+            return false;
         if (size_ == Limit) {
-            if (!this->template promote<Limit>())
-                return false;
+            tree_.template promote<Limit>();
             size_ = indexed;
         }
-        return Tree::insert(item);
+        tree_.insert_before(item, next);
+        return true;
     }
 
     // Detach an inclusive run. The caller owns the nodes and can walk the
@@ -95,13 +105,13 @@ template <class T, unsigned Limit> class Packed : public RedBlack<T> {
             auto *stop = last->next;
             for (auto *item = first; item != stop;) {
                 auto *next = item->next;
-                Tree::erase(item);
+                tree_.erase(item);
                 item = next;
             }
-            if (!this->first_)
+            if (!tree_.first())
                 size_ = 0;
         } else {
-            this->unlink(first, last);
+            tree_.order.unlink(first, last);
             const auto i = position(first->begin);
             const auto after = first == last ? i + 1 : position(last->end);
             if (after < size_)
@@ -115,7 +125,7 @@ template <class T, unsigned Limit> class Packed : public RedBlack<T> {
 
     void resize(T *item, u64 end) {
         if (size_ == indexed)
-            Tree::resize(item, end);
+            tree_.resize(item, end);
         else {
             entries_[position(item->begin)].end = end;
             item->end = end;
@@ -124,10 +134,10 @@ template <class T, unsigned Limit> class Packed : public RedBlack<T> {
 
     bool valid() const {
         if (size_ == indexed)
-            return Tree::valid();
+            return tree_.valid();
         unsigned n = 0;
         T *previous = nullptr;
-        for (auto *node = this->first_; node; node = node->next) {
+        for (auto *node = first(); node; node = node->next) {
             if (previous != node->previous || node->begin < Ordered<T>::before(node) ||
                 n >= size_ || entries_[n].node != node || entries_[n].begin != node->begin ||
                 entries_[n].end != node->end)
@@ -135,7 +145,7 @@ template <class T, unsigned Limit> class Packed : public RedBlack<T> {
             previous = node;
             ++n;
         }
-        return n == size_ && previous == this->last_;
+        return n == size_ && previous == tree_.order.last();
     }
 };
 } // namespace kernel::index

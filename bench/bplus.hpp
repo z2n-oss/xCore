@@ -8,7 +8,13 @@ using namespace kernel::index;
 // Store contiguous arrays of high bounds and largest preceding holes. An
 // ordinary lookup reads only bounds and one pointer per tree level.
 template <class T, unsigned N, bool BinarySearch, template <class> class Pool, bool Chunked = false>
-class BPlus : public Ordered<T> {
+class BPlus {
+  public:
+    Ordered<T> order;
+
+    T *first() const { return order.first(); }
+
+  private:
     static_assert(N >= 4 && N % 2 == 0);
 
     struct Block {
@@ -280,7 +286,7 @@ class BPlus : public Ordered<T> {
         b->level = 0;
         b->parent = nullptr;
         unsigned pos = 0;
-        for (auto *node = this->first_; node; node = node->next) {
+        for (auto *node = order.first(); node; node = node->next) {
             b->items[pos] = node;
             b->high[pos] = node->end;
             b->holes[pos] = node->begin - Ordered<T>::before(node);
@@ -294,7 +300,7 @@ class BPlus : public Ordered<T> {
 
     bool valid() const {
         T *previous = nullptr;
-        return (!root_ || verify(root_, nullptr, previous)) && previous == this->last_;
+        return (!root_ || verify(root_, nullptr, previous)) && previous == order.last();
     }
 
     T *lower(u64 va) const {
@@ -315,7 +321,7 @@ class BPlus : public Ordered<T> {
         if (root_ && root_->largest >= fit.bytes)
             if (auto result = search(root_, fit))
                 return result;
-        return this->tail(fit);
+        return order.tail(fit);
     }
 
     bool insert(T *item) {
@@ -329,7 +335,7 @@ class BPlus : public Ordered<T> {
             b->parent = nullptr;
             root_ = b;
         } else if (item->begin >= b->end()) {
-            b = this->last_->hook.block;
+            b = order.last()->hook.block;
             pos = b->size;
         } else {
             while (b->level)
@@ -349,7 +355,7 @@ class BPlus : public Ordered<T> {
             }
         }
         auto *next = pos == b->size ? nullptr : b->value(pos);
-        this->link(item, next);
+        order.link(item, next);
         b->open(pos);
         b->items[pos] = item;
         b->high[pos] = item->end;
@@ -364,7 +370,7 @@ class BPlus : public Ordered<T> {
     void erase(T *item) {
         auto *b = item->hook.block;
         const auto pos = b->position(item->begin);
-        this->unlink(item);
+        order.unlink(item);
         b->erase(pos);
         if (pos < b->size)
             b->holes[pos] = item->next->begin - Ordered<T>::before(item->next);

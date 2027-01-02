@@ -8,12 +8,16 @@ using namespace kernel::index;
 
 // Both controls keep ordered neighbors, the same object payload and a
 // constant-time append shortcut. The vector additionally packs the bounds.
-template <class T> struct List : Ordered<T> {
+template <class T> struct List {
+    Ordered<T> order;
+
+    T *first() const { return order.first(); }
+
     struct Hook {};
 
     T *lower(u64 va) const {
-        auto *item = this->first_;
-        if (this->last_ && this->last_->end <= va)
+        auto *item = order.first();
+        if (order.last() && order.last()->end <= va)
             return nullptr;
         while (item && item->end <= va)
             item = item->next;
@@ -27,7 +31,7 @@ template <class T> struct List : Ordered<T> {
 
     u64 find(Fit fit) const {
         auto start = minimum_address;
-        for (auto *node = this->first_; node; node = node->next) {
+        for (auto *node = order.first(); node; node = node->next) {
             if (auto result = fit.between(start, node->begin))
                 return result;
             start = node->end;
@@ -39,20 +43,20 @@ template <class T> struct List : Ordered<T> {
         auto *next = lower(item->begin);
         if (next && next->begin < item->end)
             return false;
-        this->link(item, next);
+        order.link(item, next);
         return true;
     }
 
-    void erase(T *item) { this->unlink(item); }
+    void erase(T *item) { order.unlink(item); }
 
     void resize(T *item, u64 end) { item->end = end; }
 
     bool valid() const { return true; }
-
-    usize storage() const { return 0; }
 };
 
-template <class T> class Flat : public Ordered<T> {
+template <class T> class Flat {
+    Ordered<T> order;
+
     struct Entry {
         u64 begin, end;
         T *item;
@@ -69,6 +73,8 @@ template <class T> class Flat : public Ordered<T> {
     }
 
   public:
+    T *first() const { return order.first(); }
+
     struct Hook {};
 
     T *lower(u64 va) const {
@@ -97,13 +103,13 @@ template <class T> class Flat : public Ordered<T> {
         if (next && next->begin < item->end)
             return false;
         items_.insert(items_.begin() + i, {item->begin, item->end, item});
-        this->link(item, next);
+        order.link(item, next);
         return true;
     }
 
     void erase(T *item) {
         items_.erase(items_.begin() + position(item->begin));
-        this->unlink(item);
+        order.unlink(item);
     }
 
     void resize(T *item, u64 end) {

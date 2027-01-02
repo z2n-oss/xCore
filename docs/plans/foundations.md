@@ -49,7 +49,7 @@ Retain prepared candidates outside release targets until their gates pass.
   seven levels through xmake. Verify release and debug defaults,
   side effects and literal removal in discarded calls, positive output,
   early fault reports, driver recovery and panic with logs disabled.
-- [ ] **A1** Audit `Pool`, `Registry`, `TaskStorage` and
+- [x] [**A1**](../benchmarks/templates/README.md#a1) Audit `Pool`, `Registry`, `TaskStorage` and
   `TaskGuard::gather`. Separate storage geometry, permanent identity,
   ownership, gate coverage and scalar operations. Keep a static callback
   where removing it would force dispatch or defeat inlining of a short
@@ -60,11 +60,14 @@ Retain prepared candidates outside release targets until their gates pass.
   `TaskStorage` now derives the payload type from its cell. The vacancy
   word is independent of registry geometry. Growth and registry contracts
   pass. Keep the short cell lookup inline after measuring retirement.
-- [ ] **A2** Review the ordered VMA operations, intrusive balancing,
+- [x] [**A2**](../benchmarks/templates/README.md#a2) Review the ordered VMA operations, intrusive balancing,
   inline storage and promotion. Prefer composition. Check split,
   merge, gap queries, promotion and failed edits against reference
   models. Review service state, coroutine promises and host utilities
   under the same criteria. Preserve existing range selection evidence.
+  The ordered links, red-black tree and inline leaf now compose. Check
+  overlap before promoting a full leaf. Host ownership and rollback
+  passed with the exclusive storage changes as well.
 
 ## Register state and library headers
 

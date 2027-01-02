@@ -5,16 +5,21 @@
 namespace kernel::index {
 
 // Page alignment leaves room for the red bit in the subtree gap summary.
-template <class T> class RedBlack : public Ordered<T> {
+template <class T> class RedBlack {
   public:
     struct Hook {
         T *parent, *child[2];
         u64 summary;
     };
 
+    // Before promotion the enclosing index edits this chain directly.
+    // Once indexed, every edit updates both the ordering and tree links.
+    Ordered<T> order;
+
   private:
     friend class RbLinks<T, RedBlack>;
-    RbLinks<T, RedBlack> tree_;
+    using Links = RbLinks<T, RedBlack>;
+    Links tree_;
 
     static Hook &data(T *p) { return p->hook; }
 
@@ -74,39 +79,43 @@ template <class T> class RedBlack : public Ordered<T> {
         return adjacent || a != b ? -1 : a + !tag(node);
     }
 
+    // A perfect all-black tree can consume an ordered chain in one pass.
+    static T *build(T *&cursor, unsigned count) {
+        if (!count)
+            return nullptr;
+        auto *left = build(cursor, count / 2);
+        auto *node = cursor;
+        cursor = cursor->next;
+        data(node) = {};
+        Links::connect(node, 0, left);
+        Links::connect(node, 1, build(cursor, count / 2));
+        refresh(node);
+        return node;
+    }
+
   public:
+    T *first() const { return order.first(); }
+
     void reset() {
-        this->first_ = this->last_ = nullptr;
+        order.reset();
         tree_.install(nullptr);
     }
 
     template <unsigned Count> bool promote() {
-        static_assert((Count & (Count + 1)) == 0);
-        auto *cursor = this->first_;
-        const auto build = [&](this auto &&self, unsigned count) -> T * {
-            if (!count)
-                return nullptr;
-            auto *left = self(count / 2);
-            auto *node = cursor;
-            cursor = cursor->next;
-            data(node) = {};
-            tree_.connect(node, 0, left);
-            tree_.connect(node, 1, self(count / 2));
-            refresh(node);
-            return node;
-        };
-        tree_.install(build(Count));
+        static_assert(Count && (Count & (Count + 1)) == 0);
+        auto *cursor = order.first();
+        tree_.install(build(cursor, Count));
         return true;
     }
 
     bool valid() const {
         T *previous = nullptr;
         return !tag(tree_.root()) && verify(tree_.root(), nullptr, previous) >= 0 &&
-               previous == this->last_;
+               previous == order.last();
     }
 
     T *lower(u64 va) const {
-        if (this->last_ && this->last_->end <= va)
+        if (order.last() && order.last()->end <= va)
             return nullptr;
         T *next = nullptr;
         for (auto *p = tree_.root(); p;) {
@@ -135,14 +144,21 @@ template <class T> class RedBlack : public Ordered<T> {
     u64 find(Fit fit) const {
         if (const auto found = search(tree_.root(), fit))
             return found;
-        return this->tail(fit);
+        return order.tail(fit);
     }
 
     bool insert(T *item) {
         auto *next = lower(item->begin);
         if (next && next->begin < item->end)
             return false;
-        this->link(item, next);
+        insert_before(item, next);
+        return true;
+    }
+
+    // The caller has checked the gap and supplies the same successor
+    // across promotion. The ordering stays intact while the tree is built.
+    void insert_before(T *item, T *next) {
+        order.link(item, next);
         data(item) = {nullptr, {}, 1};
         refresh(item);
         if (!tree_.root())
@@ -154,7 +170,6 @@ template <class T> class RedBlack : public Ordered<T> {
         gaps(next);
         gaps(parent(item));
         tree_.insert_color(item);
-        return true;
     }
 
     void resize(T *item, u64 end) {
@@ -164,11 +179,9 @@ template <class T> class RedBlack : public Ordered<T> {
 
     void erase(T *item) {
         auto *next = item->next;
-        this->unlink(item);
+        order.unlink(item);
         gaps(next);
         tree_.erase(item, [next](T *) { return next; });
     }
-
-    usize storage() const { return 0; }
 };
 } // namespace kernel::index

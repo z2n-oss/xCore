@@ -102,8 +102,8 @@ template <template <class> class Index, unsigned Cache = 1> class Trial {
             if constexpr (Check) {
                 if (ok && ++count_ > peak_count_) {
                     peak_count_ = count_;
-                    peak_bytes_ =
-                        sizeof(table_) + sizeof(cache_) + count_ * sizeof(Area) + table_.storage();
+                    peak_bytes_ = sizeof(table_) + sizeof(cache_) + count_ * sizeof(Area) +
+                                  extra_storage(table_);
                 }
             }
             return ok;
@@ -154,6 +154,34 @@ template <template <class> class Index, unsigned Cache = 1> class Trial {
         }
         require(trial.table_.valid(), "invalid final table");
         return trial.peak_bytes_;
+    }
+
+    static void check_promotion(unsigned limit) {
+        Table table;
+        auto nodes = std::make_unique<Area[]>(limit + 1);
+        for (unsigned i = 0; i < limit; ++i) {
+            nodes[i].begin = (4 * i + 1) * page_size;
+            nodes[i].end = nodes[i].begin + page_size;
+            require(table.insert(&nodes[i]), "cannot prepare promotion");
+        }
+        auto &edit = nodes[limit];
+        edit.begin = nodes[1].begin;
+        edit.end = nodes[1].end;
+        require(!table.insert(&edit) && table.valid(), "overlap at the promotion boundary");
+        for (unsigned i = 0; i <= limit; ++i) {
+            const auto &hook = nodes[i].hook;
+            require(!hook.parent && !hook.child[0] && !hook.child[1] && !hook.summary,
+                    "failed edit touched tree links");
+        }
+        edit.begin = 3 * page_size;
+        edit.end = edit.begin + page_size;
+        require(table.insert(&edit) && table.valid() && edit.previous == &nodes[0] &&
+                    edit.next == &nodes[1],
+                "lost insertion point during promotion");
+        table.erase(&nodes[0], &nodes[1]);
+        require(table.valid() && table.first() == &nodes[2] && nodes[0].next == &edit &&
+                    edit.next == &nodes[1],
+                "lost detached range");
     }
 
     static double measure(const Workload &work, unsigned duration) {
@@ -242,6 +270,7 @@ const Candidate candidates[] = {
 };
 
 void validate() {
+    Trial<Leaf<127>::Index>::check_promotion(127);
     check_allocation_failure();
     auto sample = churn(0x5a29);
     for (const auto &c : candidates) {
