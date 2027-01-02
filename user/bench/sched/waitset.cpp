@@ -308,7 +308,7 @@ bool exercise(Run run) {
 
 int app_main(const abi::Startup &startup) {
     for (const auto &run : runs)
-        if (equal(startup.args, run.name) && exercise(run))
+        if (equal(startup.arguments(), run.name) && exercise(run))
             return 0;
     line("WAITSET FAIL");
     return 1;

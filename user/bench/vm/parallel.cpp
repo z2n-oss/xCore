@@ -519,15 +519,15 @@ template <class Group, class Work, class Report> int run(Work work, Report summa
 } // namespace
 
 int app_main(const abi::Startup &startup) {
-    if (equal(startup.args, "handles"))
+    if (equal(startup.arguments(), "handles"))
         return run<Handles>(handles<abi::depth>, [](Handles &team, u32 cpus, u64 elapsed) {
             report_handles(team, cpus, elapsed, false);
         });
-    if (equal(startup.args, "siblings"))
+    if (equal(startup.arguments(), "siblings"))
         return siblings();
-    if (equal(startup.args, "reclaim"))
+    if (equal(startup.arguments(), "reclaim"))
         return run<Returns>(reclaim, report_returns);
-    if (startup.args[0]) {
+    if (startup.arguments()[0]) {
         line("usage: parallel [reclaim|handles|siblings]");
         return 1;
     }

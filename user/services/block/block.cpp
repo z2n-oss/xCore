@@ -236,7 +236,7 @@ class Driver {
 } // namespace
 
 int app_main(const abi::Startup &startup) {
-    const auto mode = partitions::mode(startup.args);
+    const auto mode = partitions::mode(startup.arguments());
     if (!mode)
         return 1;
     const auto handle = service(Slot::device);

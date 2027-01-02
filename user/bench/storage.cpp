@@ -217,8 +217,8 @@ bool run(Plan plan, bool warm, u32 seed) {
 int app_main(const xc::abi::Startup &program) {
     if (service(Slot::block) || service(Slot::device) || !service(Slot::root))
         return 2;
-    bool warm = equal(program.args, "warm");
-    bool reverse = equal(program.args, "second");
+    bool warm = equal(program.arguments(), "warm");
+    bool reverse = equal(program.arguments(), "second");
     const u32 seed = reverse ? 0x75213693 : 0x8c0deb77;
     for (unsigned run_index = 0; run_index < 2; ++run_index) {
         bool disk = bool(run_index) ^ reverse;

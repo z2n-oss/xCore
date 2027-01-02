@@ -262,8 +262,8 @@ bool report(Team &team, u64 elapsed) {
 } // namespace
 
 int app_main(const abi::Startup &startup) {
-    const bool stride = equal(startup.args, "stride");
-    if (startup.args[0] && !stride) {
+    const bool stride = equal(startup.arguments(), "stride");
+    if (startup.arguments()[0] && !stride) {
         line("usage: sparse [stride]");
         return 1;
     }

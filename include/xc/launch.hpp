@@ -35,6 +35,10 @@ struct Seal {
 
 enum class Budget : u32 { ordinary, reserve };
 
+// Limit the synchronous copy in a single construction request. Larger
+// immutable inputs belong in a view or a separately mapped object.
+inline constexpr usize max_context_bytes = 16 * page_size;
+
 struct Launch {
     TaskLimits tasks{};
     u32 handle_slots{~u32{}};

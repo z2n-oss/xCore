@@ -168,7 +168,7 @@ int app_main(const abi::Startup &startup) {
                               {"pages", Load::pages},
                               {"shifted", Load::shifted}};
     for (const auto &[name, mode] : cases)
-        if (equal(name, startup.args))
+        if (equal(name, startup.arguments()))
             return sample(mode, cpus) ? 0 : 1;
     return 1;
 }

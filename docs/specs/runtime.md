@@ -184,7 +184,7 @@ a page has no link to a live list in the child.
 
 ### Reading execution state
 
-The clock address in `Startup` maps a single read-only physical page into
+The clock address in `Initial` maps a single read-only physical page into
 every process. `clock_ns()` reads elapsed monotonic time without entering
 the kernel. A validated shared TSC uses the same origin and unsigned Q32
 nanoseconds-per-tick scale on every CPU. The fallback reads a counter
@@ -336,10 +336,24 @@ free of simultaneous write and execute permission. Entry must name file-backed
 executable bytes. A library can omit the entry. The UEFI adapter has a
 separate aligned high-half ET_EXEC profile.
 
-The process entry receives a read-only page and queue pointers. The
-kernel supplies the [system prefix](../../include/xc/abi.hpp) and copies
-opaque context bytes. The [native startup record](../../include/xc/program.hpp)
-describes program headers, entry, load bias, arguments and PT_TLS.
+The process entry receives a read-only startup mapping and queue pointers.
+The kernel supplies the [system prefix](../../include/xc/abi.hpp) and copies
+only the requested opaque context. The [launch request](../../include/xc/launch.hpp)
+limits the synchronous copy to 64 KiB. Larger inputs use a separate mapped
+object. Each destination page can have an independent physical frame.
+A fault on any source page abandons the unpublished process. Fork copies
+the same bytes at the same address and replaces the system prefix.
+
+The [native record](../../include/xc/program.hpp) describes program
+headers, entry, load bias, creation mask and PT_TLS. A command tail and
+physical working directory follow as optional terminated strings, each
+bounded to one page including its terminator. Empty arguments and the
+root directory cost no extra bytes. Both the interpreter and CRT check
+the total length, individual bounds, terminators and leading slash.
+The CRT installs the directory and mask before module initializers run.
+An inherited directory is a name snapshot. Its use still requires a file
+grant and a successful search at the owner.
+
 The initial root uses its own linker headers to bootstrap TLS and RELRO. The
 interpreter receives a read-only boot archive and follows DT_NEEDED by file
 name or absolute path under /boot. It passes a process-local link context in

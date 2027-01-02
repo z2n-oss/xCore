@@ -27,7 +27,7 @@ constinit index::Inbox<Lifecycle> pending;
 constinit index::LocalQueue<Lifecycle> lifecycle;
 [[clang::no_destroy]] constinit vm::OwnedFrame clock_page;
 
-// Prepare the private startup page. Binding and publication happen later.
+// Prepare the private startup record. Binding and publication happen later.
 Status prepare_startup(Process &process, Initial &start, vm::Space *source = nullptr,
                        u64 context = 0) {
     start.pid = process.id;
@@ -42,23 +42,32 @@ Status prepare_startup(Process &process, Initial &start, vm::Space *source = nul
     // The fork path inherits the mapping at its original virtual address.
     if (space.physical(start.clock_address) != clock_page.get())
         return Status::no_memory;
+    const auto size = align_up(sizeof(start) + start.context_bytes);
     if (!process.startup)
-        process.startup = space.find(page_size);
+        process.startup = space.find(size);
     const auto base = process.startup;
     if (!base)
         return Status::no_memory;
-    if (auto rc =
-            space.insert({base, base + page_size, Access::read, Access::read, vm::Use::startup});
+    if (auto rc = space.insert({base, base + size, Access::read, Access::read, vm::Use::startup});
         rc != Status::ok)
         return rc;
-    const auto pa = space.physical(base);
-    if (!pa)
-        return Status::no_memory;
-    auto *page = vm::direct(pa);
-    memcpy(page, &start, sizeof(start));
-    if (start.context_bytes &&
-        (!source || !source->copy_from(page + sizeof(start), context, start.context_bytes)))
-        return Status::fault;
+
+    // The payload is opaque. Frames need not be physically adjacent.
+    // The unpublished process owns all pages on a short or bad copy.
+    usize copied = 0;
+    for (usize offset = 0; offset < size; offset += page_size) {
+        const auto pa = space.physical(base + offset);
+        if (!pa)
+            return Status::no_memory;
+        auto *page = vm::direct(pa);
+        const auto prefix = offset ? 0 : sizeof(start);
+        if (prefix)
+            memcpy(page, &start, prefix);
+        const auto n = min(page_size - prefix, start.context_bytes - copied);
+        if (n && (!source || !source->copy_from(page + prefix, context + copied, n)))
+            return Status::fault;
+        copied += n;
+    }
     return Status::ok;
 }
 
@@ -317,8 +326,8 @@ void bootstrap(const boot::Info &info) {
 
 Result<u64> launch(Process &creator, Handle authority, const Launch &spec, TaskGuard &state) {
     if (!spec.tasks.threads || !spec.stack_size || spec.stack_size % page_size ||
-        spec.stack_size > vm::user_end - 4 * page_size ||
-        spec.context.count > page_size - sizeof(Initial) || spec.budget > Budget::reserve)
+        spec.stack_size > vm::user_end - 4 * page_size || spec.context.count > max_context_bytes ||
+        spec.budget > Budget::reserve)
         return std::unexpected(Status::invalid);
     const bool delegated = spec.on_behalf != ReplyToken{};
     auto required = Rights::launch;

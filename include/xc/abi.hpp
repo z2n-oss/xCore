@@ -168,7 +168,6 @@ enum class PageOp : u64 { populate, discard, next };
 inline constexpr usize grant_count = 18;
 inline constexpr usize depth = 16;
 inline constexpr usize max_text = 152;
-inline constexpr usize max_args = 160;
 
 struct Resource {
     Object kind;
@@ -239,7 +238,7 @@ struct Clock {
     u64 origin, scale;
 };
 
-// The first argument to a new process is a read-only page containing
+// The first argument to a new process is a read-only record containing
 // these system values followed by context_bytes opaque caller bytes.
 struct Initial {
     u64 pid, clock_address;

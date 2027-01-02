@@ -377,8 +377,8 @@ bool exercise(Trace trace, TextWriter &summary) {
 int app_main(const abi::Startup &startup) {
     const auto cpus = cpu_count();
     const benchmark::Affinity mask;
-    const auto name = startup.args[0];
-    if (cpus < 2 || name < 'a' || name > 'f' || startup.args[1] || !mask || !pin(0))
+    const auto name = startup.arguments()[0];
+    if (cpus < 2 || name < 'a' || name > 'f' || startup.arguments()[1] || !mask || !pin(0))
         return 1;
     ScopeExit restore{[&] { (void)mask.apply(); }};
     Text<448> summary;

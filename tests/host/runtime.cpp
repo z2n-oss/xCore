@@ -188,6 +188,26 @@ struct Fixture {
 };
 
 void construction() {
+    ProgramRecord record;
+    check(record.pack("command line", "/tmp/demo") == Status::ok &&
+              record.program.valid(record.input().count) &&
+              equal(record.program.arguments(), "command line") &&
+              equal(record.program.directory(), "/tmp/demo"),
+          "packed startup strings");
+    check(!record.program.valid(record.input().count - 1), "partial startup");
+    record.strings[1] = 0;
+    check(!record.program.valid(record.input().count), "hidden startup suffix");
+    check(record.pack("a", "relative") == Status::invalid, "relative directory");
+    char large[abi::max_args + 1];
+    std::memset(large, 'a', sizeof(large));
+    large[abi::max_args] = 0;
+    check(record.pack(large, "/") == Status::too_large, "long command");
+    large[abi::max_args - 1] = 0;
+    check(record.pack(large, "/tmp") == Status::ok && record.program.valid(record.input().count),
+          "multi-page startup");
+    check(record.pack("", "/") == Status::ok && record.program.valid(sizeof(abi::Startup)) &&
+              equal(record.program.directory(), "/") && !*record.program.arguments(),
+          "default startup has no tail");
     Fixture input;
     auto missing = [](const char *) -> Result<Bytes> { return std::unexpected(Status::missing); };
     unsigned submissions{};
@@ -218,7 +238,8 @@ void construction() {
         }
         return 42;
     };
-    check(prepare({}, {}, input.file(), {}, missing, submit) == std::unexpected(Status::missing),
+    check(prepare({}, record, input.file(), {}, missing, submit) ==
+              std::unexpected(Status::missing),
           "missing interpreter");
     Fixture interpreter;
     interpreter.segments()[0].type = interpreter.segments()[4].type = 0;
@@ -227,7 +248,7 @@ void construction() {
         check(equal(name, "/boot/ld-xcore"), "caller resolves interpreter");
         return interpreter.file();
     };
-    check(prepare({}, {}, input.file(), {page_size, page_size}, resolve, submit) == 42 &&
+    check(prepare({}, record, input.file(), {page_size, page_size}, resolve, submit) == 42 &&
               submissions == 1 && !allocations,
           "interpreted submission");
     for (bool fixed_program : {false, true}) {
@@ -248,7 +269,7 @@ void construction() {
                   "place the relocatable image below a fixed one");
             return 43;
         };
-        check(prepare({}, {}, program.file(), {page_size, page_size}, link, inspect) == 43,
+        check(prepare({}, record, program.file(), {page_size, page_size}, link, inspect) == 43,
               "fixed image at the top of the user range");
     }
     input.segments()[0].type = 0;
@@ -261,16 +282,16 @@ void construction() {
     input.at<u64>(0xb40)[1] = 0xffffffff;
     *input.at<u32>(0xdf8) = 0x23;
     exhaust = true;
-    check(prepare({}, {}, input.file(), {}, missing, submit) ==
+    check(prepare({}, record, input.file(), {}, missing, submit) ==
                   std::unexpected(Status::no_memory) &&
               submissions == 1,
           "no submission on exhausted plan storage");
     exhaust = false;
-    check(prepare({}, {}, input.file(), {}, missing, submit) == 42 && submissions == 2 &&
+    check(prepare({}, record, input.file(), {}, missing, submit) == 42 && submissions == 2 &&
               !allocations,
           "growth and cleanup");
     input.at<Rela>(0xb00)->offset = 0x1610;
-    check(prepare({}, {}, input.file(), {}, missing, submit) ==
+    check(prepare({}, record, input.file(), {}, missing, submit) ==
                   std::unexpected(Status::bad_image) &&
               submissions == 2 && !allocations,
           "immutable patch rollback");

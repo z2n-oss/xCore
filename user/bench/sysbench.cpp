@@ -216,9 +216,9 @@ bool pinned(const benchmark::Affinity &previous) {
 } // namespace
 
 int app_main(const abi::Startup &startup) {
-    if (equal(startup.args, "threadlife") || equal(startup.args, "thread_remote"))
-        return benchmark::threadlife::measure(equal(startup.args, "thread_remote"));
-    if (equal(startup.args, "base"))
+    if (equal(startup.arguments(), "threadlife") || equal(startup.arguments(), "thread_remote"))
+        return benchmark::threadlife::measure(equal(startup.arguments(), "thread_remote"));
+    if (equal(startup.arguments(), "base"))
         return benchmark::bases::run();
     const benchmark::Affinity original;
     if (!pinned(original) || !original.current()) {

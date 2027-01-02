@@ -107,9 +107,9 @@ bool drain() {
 } // namespace
 
 int app_main(const xc::abi::Startup &program) {
-    const auto cycle = equal(program.args, "cycle");
-    const auto grow = equal(program.args, "fill");
-    const auto clean = equal(program.args, "drain");
+    const auto cycle = equal(program.arguments(), "cycle");
+    const auto grow = equal(program.arguments(), "fill");
+    const auto clean = equal(program.arguments(), "drain");
     if ((cycle || grow) && !fill()) {
         line("TMPFS FILL FAIL");
         return 1;

@@ -17,10 +17,8 @@ char *argv[2 + sizeof(arguments) / 2];
 } // namespace
 
 int app_main(const xc::abi::Startup &program) {
-    if (program.name[sizeof(name) - 1] || program.args[sizeof(arguments) - 1])
-        return 126;
     memcpy(name, program.name, sizeof(name));
-    memcpy(arguments, program.args, sizeof(arguments));
+    xc::copy_string(arguments, sizeof(arguments), program.arguments());
     argv[0] = name;
     int argc = 1;
     auto *cursor = xc::skip_spaces(arguments);

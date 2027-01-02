@@ -348,9 +348,9 @@ bool exercise(Team &team) {
 int app_main(const abi::Startup &startup) {
     const auto cpus = cpu_count();
     const benchmark::Affinity original;
-    const auto scenario = equal(startup.args, "move")       ? Scenario::move
-                          : equal(startup.args, "transfer") ? Scenario::transfer
-                                                            : Scenario::alternate;
+    const auto scenario = equal(startup.arguments(), "move")       ? Scenario::move
+                          : equal(startup.arguments(), "transfer") ? Scenario::transfer
+                                                                   : Scenario::alternate;
     Team team{cpus, scenario};
     if (!original || cpus < 2 || set_affinity(1) != Status::ok) {
         line("DISPATCH FAIL stage=setup");

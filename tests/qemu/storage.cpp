@@ -97,13 +97,13 @@ int app_main(const xc::abi::Startup &program) {
     if (service(Slot::block) || service(Slot::volume_state) || service(Slot::device) ||
         !service(Slot::root))
         return 1;
-    if (equal(program.args, "hold")) {
+    if (equal(program.arguments(), "hold")) {
         const bool ok = hold();
         return fs::edit(FileOp::write, progress, ok ? "done" : "failed") == Status::ok && ok ? 0
                                                                                              : 2;
     }
-    const bool create = equal(program.args, "create");
-    if ((!create && !equal(program.args, "verify")) || !binary(create))
+    const bool create = equal(program.arguments(), "create");
+    if ((!create && !equal(program.arguments(), "verify")) || !binary(create))
         return 3;
     line("STORAGE PASS");
     return 0;

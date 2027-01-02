@@ -25,7 +25,16 @@ bool completed() {
     return true;
 }
 
+constexpr usize payload_size = 2 * page_size + 27;
+
 int child() {
+    const auto &start = environment();
+    if (start.context_bytes != payload_size)
+        return 6;
+    const auto *bytes = reinterpret_cast<const u8 *>(&start + 1);
+    for (usize i = 0; i < payload_size; ++i)
+        if (bytes[i] != u8(i * 17 + 3))
+            return 6;
     if (detail::invoke(Call::start, 0, 0) != i64(Status::denied))
         return 1;
     if (const auto authority = environment().authority) {
@@ -116,7 +125,24 @@ Result<u64> exercise(Launch spec) {
     spec.context = {~u64{}, 1};
     if (submit(spec) != std::unexpected(Status::fault))
         return std::unexpected(Status::conflict);
-    spec.context = {};
+    spec.context = {source->address(), max_context_bytes + 1};
+    if (submit(spec) != std::unexpected(Status::invalid))
+        return std::unexpected(Status::conflict);
+    {
+        // The second copy fails after the first frame has been filled.
+        auto split = Mapping::allocate(2);
+        if (!split ||
+            protect_range(split->address() + page_size, page_size, Access::none) != Status::ok)
+            return std::unexpected(Status::no_memory);
+        *split->data<u8>() = 3;
+        spec.context = {split->address(), page_size + 1};
+        if (submit(spec) != std::unexpected(Status::fault))
+            return std::unexpected(Status::conflict);
+    }
+    u8 payload[payload_size];
+    for (usize i = 0; i < payload_size; ++i)
+        payload[i] = u8(i * 17 + 3);
+    spec.context = Input<u8>::from(payload, sizeof(payload));
     spec.delegate = Rights::power | Rights::hardware;
     if (submit(spec) != std::unexpected(Status::denied))
         return std::unexpected(Status::conflict);
@@ -171,7 +197,8 @@ int app_main(const xc::abi::Startup &) {
     auto missing = [](const char *) -> xc::Result<xc::Bytes> {
         return std::unexpected(xc::Status::missing);
     };
-    if (file >= 0 && xc::elf::prepare({}, {}, archive.file(file), {}, missing, exercise) &&
+    xc::elf::ProgramRecord record;
+    if (file >= 0 && xc::elf::prepare({}, record, archive.file(file), {}, missing, exercise) &&
         completed())
         xc::detail::invoke(xc::abi::Call::shutdown, env.authority.value);
     return 1;

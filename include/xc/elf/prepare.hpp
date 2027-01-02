@@ -110,9 +110,39 @@ struct Plan {
 };
 } // namespace planning
 
+// Storage belongs to the builder. Only initialized bytes are submitted.
+struct ProgramRecord {
+    abi::Startup program{};
+    char strings[abi::max_args + abi::max_directory];
+
+    [[nodiscard]] Status pack(const char *args, const char *directory) {
+        if (*directory != '/')
+            return Status::invalid;
+        const auto n = *args ? detail::bounded_length(args, abi::max_args) + 1 : 0;
+        const auto m =
+            equal(directory, "/") ? 0 : detail::bounded_length(directory, abi::max_directory) + 1;
+        if (n > abi::max_args || m > abi::max_directory)
+            return Status::too_large;
+        memcpy(strings, args, n);
+        memcpy(strings + n, directory, m);
+        program.argument_bytes = n;
+        program.directory_bytes = m;
+        return Status::ok;
+    }
+
+    [[nodiscard]] abi::Input<u8> input() const {
+        return abi::Input<u8>::from(reinterpret_cast<const u8 *>(this),
+                                    sizeof(program) + program.argument_bytes +
+                                        program.directory_bytes);
+    }
+};
+
+static_assert(offsetof(ProgramRecord, strings) == sizeof(abi::Startup));
+static_assert(sizeof(ProgramRecord) <= abi::max_context_bytes);
+
 // Files and module lookup belong to the caller. The submit operation
 // borrows all descriptors only for the duration of this call.
-[[nodiscard]] inline Result<u64> prepare(abi::Launch spec, abi::Startup start, Bytes file,
+[[nodiscard]] inline Result<u64> prepare(abi::Launch spec, ProgramRecord &record, Bytes file,
                                          abi::Input<u8> modules, auto resolve, auto submit) {
     Image image, interpreter;
     if (!image.parse_user(file))
@@ -133,6 +163,8 @@ struct Plan {
         return std::unexpected(bias.error());
     if (const auto rc = plan.add(image, *bias); rc != Status::ok)
         return std::unexpected(rc);
+    auto &start = record.program;
+    start.interpreter_bias = 0;
     start.load_bias = *bias;
     start.entry = *bias + image.entry();
     start.phdr = image.phdr(*bias);
@@ -155,7 +187,7 @@ struct Plan {
     spec.placements = plan.ranges.input();
     spec.writes = plan.patches.input();
     spec.seals = abi::Input<abi::Seal>::from(plan.seals, plan.seal_count);
-    spec.context = abi::Input<u8>::from(reinterpret_cast<const u8 *>(&start), sizeof(start));
+    spec.context = record.input();
     return submit(spec);
 }
 } // namespace xc::elf

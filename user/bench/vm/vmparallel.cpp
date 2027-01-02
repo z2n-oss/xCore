@@ -775,21 +775,21 @@ int app_main(const abi::Startup &startup) {
         return 1;
     }
     ScopeExit restore{[&] { (void)mask.apply(); }};
-    if (equal(startup.args, "holes")) {
+    if (equal(startup.arguments(), "holes")) {
         if (shoot::holes(cpus))
             return 0;
         line("HOLES FAIL");
         return 1;
     }
-    if (equal(startup.args, "unchanged")) {
+    if (equal(startup.arguments(), "unchanged")) {
         if (shoot::unchanged(cpus))
             return 0;
         line("UNCHANGED FAIL");
         return 1;
     }
-    if (equal(startup.args, "sweep"))
+    if (equal(startup.arguments(), "sweep"))
         return shoot::sweep(cpus);
-    if (equal(startup.args, "shoot"))
+    if (equal(startup.arguments(), "shoot"))
         return shoot::run(cpus);
     if (!exercise(cpus))
         return 1;

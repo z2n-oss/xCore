@@ -254,13 +254,13 @@ bool idle() {
 } // namespace
 
 int app_main(const abi::Startup &startup) {
-    if (equal(startup.args, "fine")) {
+    if (equal(startup.arguments(), "fine")) {
         if (fine())
             return 0;
         line("FINE FAIL");
         return 1;
     }
-    if (equal(startup.args, "idle")) {
+    if (equal(startup.arguments(), "idle")) {
         if (idle())
             return 0;
         line("TIMERS FAIL");

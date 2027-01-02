@@ -214,7 +214,7 @@ void report(const abi::Initial &startup, Rings rings, LoadError error) {
 
 extern "C" [[noreturn]] void _start(const xc::abi::EntryPage *info, xc::abi::Submissions *sq,
                                     const xc::abi::Completions *cq) {
-    if (!info->system.view || info->system.context_bytes != sizeof(xc::abi::Startup) ||
+    if (!info->system.view || !info->program.valid(info->system.context_bytes) ||
         !info->program.entry)
         xc::exit_process(126);
     const auto archive = xc::boot::Archive::view(info->system.view, info->system.view_bytes);

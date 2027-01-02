@@ -316,7 +316,7 @@ bool preemption() {
 } // namespace
 
 int app_main(const abi::Startup &info) {
-    if (equal(info.args, "affinity"))
+    if (equal(info.arguments(), "affinity"))
         return affinity_test::run();
     const auto cpus = cpu_count();
     if (cpus < 2 || !preemption()) {
@@ -328,7 +328,7 @@ int app_main(const abi::Startup &info) {
         line("FAIL thread results, pinned workers or storage");
         return 2;
     }
-    const unsigned rounds = equal(info.args, "stress") ? 32 : 4;
+    const unsigned rounds = equal(info.arguments(), "stress") ? 32 : 4;
     const auto before = statistics();
     for (unsigned i = 0; i < rounds; ++i)
         if (!run_group(cpus) || !worker_storage()) {

@@ -419,9 +419,9 @@ int app_main(const abi::Startup &startup) {
     if (!startup.load_bias || !startup.phdr || !startup.phnum || !startup.entry)
         return 1;
 
-    if (equal(startup.args, "tables"))
+    if (equal(startup.arguments(), "tables"))
         return tables() ? 0 : 4;
-    if (equal(startup.args, "frames")) {
+    if (equal(startup.arguments(), "frames")) {
         const auto mask = affinity();
         if (!mask || set_affinity(1) != Status::ok)
             return 5;
@@ -448,11 +448,11 @@ int app_main(const abi::Startup &startup) {
         if (!ok)
             return 2;
     }
-    if (equal(startup.args, "stress") && !scattered()) {
+    if (equal(startup.arguments(), "stress") && !scattered()) {
         line("FAIL scattered shared pages");
         return 3;
     }
-    if (equal(startup.args, "stress") && !fragmented()) {
+    if (equal(startup.arguments(), "stress") && !fragmented()) {
         line("FAIL fragmented ranges");
         return 3;
     }

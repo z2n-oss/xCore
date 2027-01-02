@@ -800,15 +800,15 @@ bool stress(Team &team, u32 cpus) {
 
 int app_main(const abi::Startup &startup) {
     const auto cpus = cpu_count();
-    const auto shared = equal(startup.args, "fanin grants");
-    const auto workers = equal(startup.args, "workers");
-    const auto fan = workers || shared || equal(startup.args, "fanin");
-    const auto grants = shared || equal(startup.args, "grants");
-    const auto subjects = equal(startup.args, "subjects");
-    const auto cross = fan || grants || subjects || equal(startup.args, "cross");
-    const auto cancel = equal(startup.args, "cancel");
-    const auto stressing = equal(startup.args, "stress");
-    if ((startup.args[0] && !cross && !cancel && !stressing) || cpus < 2) {
+    const auto shared = equal(startup.arguments(), "fanin grants");
+    const auto workers = equal(startup.arguments(), "workers");
+    const auto fan = workers || shared || equal(startup.arguments(), "fanin");
+    const auto grants = shared || equal(startup.arguments(), "grants");
+    const auto subjects = equal(startup.arguments(), "subjects");
+    const auto cross = fan || grants || subjects || equal(startup.arguments(), "cross");
+    const auto cancel = equal(startup.arguments(), "cancel");
+    const auto stressing = equal(startup.arguments(), "stress");
+    if ((startup.arguments()[0] && !cross && !cancel && !stressing) || cpus < 2) {
         line("CHANNELS FAIL stage=configuration");
         return 1;
     }

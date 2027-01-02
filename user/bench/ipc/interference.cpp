@@ -279,8 +279,8 @@ bool run(Trial &trial, u64 &elapsed) {
 int app_main(const abi::Startup &startup) {
     const auto cpus = cpu_count();
     const benchmark::Affinity mask;
-    const auto solo = equal(startup.args, "solo");
-    if (!mask || cpus < 2 || (!solo && *startup.args) || !pin(0)) {
+    const auto solo = equal(startup.arguments(), "solo");
+    if (!mask || cpus < 2 || (!solo && *startup.arguments()) || !pin(0)) {
         line("INTERFERENCE FAIL stage=configuration");
         return 1;
     }

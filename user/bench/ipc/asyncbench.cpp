@@ -205,7 +205,7 @@ int app_main(const abi::Startup &startup) {
         return 1;
     ScopeExit restore{[&] { (void)mask.apply(); }};
 
-    if (equal(startup.args, "drain"))
+    if (equal(startup.arguments(), "drain"))
         return benchmark::drain::check() ? 0 : 1;
 
     struct Case {
@@ -221,7 +221,7 @@ int app_main(const abi::Startup &startup) {
         {"ring4", Interface::ring, Load::crowd},    {"scope4", Interface::scope, Load::crowd},
         {"ringmix", Interface::ring, Load::varied}, {"scopemix", Interface::scope, Load::varied}};
     for (auto &[name, api, load] : cases)
-        if (equal(startup.args, name))
+        if (equal(startup.arguments(), name))
             return measure(api, load) ? 0 : 1;
     return 1;
 }

@@ -12,6 +12,7 @@ extern "C" Callback __fini_array_start[], __fini_array_end[];
 
 constinit const abi::Initial *startup{};
 constinit u16 creation_mask{};
+constinit const char *directory{"/"};
 constinit const link::Context *modules{};
 
 void initialize(const link::Context *graph) {
@@ -46,6 +47,10 @@ void finalize(const link::Context *graph) {
     }
 }
 } // namespace
+
+const char *xc::working_directory() {
+    return directory;
+}
 
 xc::u16 xc::file_creation_mask() {
     return __atomic_load_n(&creation_mask, __ATOMIC_RELAXED);
@@ -97,7 +102,7 @@ int app_main(const xc::abi::Startup &);
 
 extern "C" [[noreturn]] void _start(const xc::abi::EntryPage *info, abi::Submissions *sq,
                                     const abi::Completions *cq, const link::Context *context) {
-    if (info->system.context_bytes != sizeof(abi::Startup))
+    if (!info->program.valid(info->system.context_bytes))
         exit_process(126);
     crt::enter(info->system, info->program, {sq, cq}, context);
 }
@@ -105,6 +110,7 @@ extern "C" [[noreturn]] void _start(const xc::abi::EntryPage *info, abi::Submiss
 [[noreturn]] void xc::crt::enter(const abi::Initial &system, const abi::Startup &program,
                                  Rings rings, const link::Context *context) {
     startup = &system;
+    directory = program.directory();
     creation_mask = program.creation_mask & 0777;
     const auto status = prepare_modules(program, context);
     if (status == Status::bad_image)
