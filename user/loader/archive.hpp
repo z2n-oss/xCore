@@ -10,9 +10,10 @@ inline abi::Input<u8> payload() {
 }
 
 [[nodiscard]] inline Result<u64> start(const boot::Archive &archive, u32 image, const char *args,
-                                       const abi::Launch &spec) {
+                                       const abi::Launch &spec, u16 mask = 0022) {
     abi::Startup startup{};
     startup.image = image;
+    startup.creation_mask = mask;
     const auto item = archive.entry(image);
     if (!item.name)
         return std::unexpected(Status::bad_image);

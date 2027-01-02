@@ -29,12 +29,8 @@ int path_error(Status status) {
     return fail(status);
 }
 
-// Ordinary process memory follows fork's private snapshot. A creator
-// observes one whole mask, independently of unrelated descriptor locks.
-constinit mode_t creation_mask = 0022;
-
 u16 permissions(mode_t mode) {
-    return u16(mode & ~__atomic_load_n(&creation_mask, __ATOMIC_RELAXED));
+    return u16(mode & ~file_creation_mask());
 }
 
 int erase(const char *name, FileOp op) {
@@ -216,7 +212,7 @@ int creat(const char *name, mode_t mode) {
 }
 
 mode_t umask(mode_t mask) {
-    return __atomic_exchange_n(&creation_mask, mask & 0777u, __ATOMIC_RELAXED);
+    return xc::set_file_creation_mask(mask);
 }
 
 int stat(const char *name, struct stat *out) {

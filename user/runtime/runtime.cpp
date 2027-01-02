@@ -11,6 +11,7 @@ extern "C" Callback __init_array_start[], __init_array_end[];
 extern "C" Callback __fini_array_start[], __fini_array_end[];
 
 constinit const abi::Initial *startup{};
+constinit u16 creation_mask{};
 constinit const link::Context *modules{};
 
 void initialize(const link::Context *graph) {
@@ -45,6 +46,14 @@ void finalize(const link::Context *graph) {
     }
 }
 } // namespace
+
+xc::u16 xc::file_creation_mask() {
+    return __atomic_load_n(&creation_mask, __ATOMIC_RELAXED);
+}
+
+xc::u16 xc::set_file_creation_mask(u16 mask) {
+    return __atomic_exchange_n(&creation_mask, mask & 0777, __ATOMIC_RELAXED);
+}
 
 const abi::Initial &xc::environment() {
     return *startup;
@@ -96,6 +105,7 @@ extern "C" [[noreturn]] void _start(const xc::abi::EntryPage *info, abi::Submiss
 [[noreturn]] void xc::crt::enter(const abi::Initial &system, const abi::Startup &program,
                                  Rings rings, const link::Context *context) {
     startup = &system;
+    creation_mask = program.creation_mask & 0777;
     const auto status = prepare_modules(program, context);
     if (status == Status::bad_image)
         exit_process(126);

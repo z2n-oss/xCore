@@ -12,6 +12,7 @@ struct Startup {
     u64 load_bias, entry, phdr;
     u64 interpreter_bias;
     u32 phnum, phentsize, image;
+    u16 creation_mask{0022};
     TlsImage tls;
     char name[32];
     char args[max_args];
@@ -24,3 +25,10 @@ struct EntryPage {
 
 static_assert(offsetof(EntryPage, program) == sizeof(Initial) && sizeof(EntryPage) <= page_size);
 } // namespace xc::abi
+
+namespace xc {
+// Process-local storage initialized before any module constructors.
+// Threads share the mask. Fork inherits a private snapshot.
+[[nodiscard]] u16 file_creation_mask();
+u16 set_file_creation_mask(u16 mask);
+} // namespace xc
