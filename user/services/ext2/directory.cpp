@@ -103,6 +103,18 @@ struct Block {
         memcpy(p + 8, name, len);
     }
 
+    void erase(u32 offset, u32 previous) {
+        auto *entry = data + offset;
+        const auto span = load16(entry + 4);
+        memset(entry, 0, span);
+        if (offset) {
+            auto *before = data + previous;
+            store16(before + 4, u16(load16(before + 4) + span));
+        } else {
+            store16(entry + 4, span);
+        }
+    }
+
     Status store(Disk &disk, Inode &node, u64 base) {
         const auto count = disk.write(node, base, {data, disk.block_size()});
         if (!count)
@@ -268,14 +280,7 @@ Status Directory::change(Inode &parent, const char *name, const Inode *child) {
         store32(entry, child->number);
         entry[7] = type(*child);
     } else {
-        const auto span = load16(entry + 4);
-        memset(entry, 0, span);
-        if (slot->offset) {
-            auto *previous = block.data + slot->previous;
-            store16(previous + 4, u16(load16(previous + 4) + span));
-        } else {
-            store16(entry + 4, span);
-        }
+        block.erase(slot->offset, slot->previous);
     }
     return block.store(disk_, parent, slot->base);
 }
@@ -286,5 +291,31 @@ Status Directory::replace(Inode &parent, const char *name, const Inode &child) {
 
 Status Directory::erase(Inode &parent, const char *name) {
     return change(parent, name, nullptr);
+}
+
+Status Directory::erase_at(Inode &parent, u64 cursor, const char *name, u32 expected) {
+    const auto len = length(name);
+    if (!len)
+        return len.error();
+    if (auto rc = readable(disk_, parent); rc != Status::ok)
+        return rc;
+    if (!cursor || cursor > parent.size || !disk_.valid_inode(expected) || dot(name) ||
+        parent_name(name))
+        return Status::invalid;
+    const auto base = align_down(cursor - 1, disk_.block_size());
+    Block block;
+    if (auto rc = block.load(disk_, parent, base); rc != Status::ok)
+        return rc;
+    u32 offset = 0, previous = 0;
+    while (offset + load16(block.data + offset + 4) < cursor - base) {
+        previous = offset;
+        offset += load16(block.data + offset + 4);
+    }
+    const auto *p = block.data + offset;
+    if (offset + load16(p + 4) != cursor - base || load32(p) != expected || p[6] != *len ||
+        memcmp(p + 8, name, *len))
+        return Status::interrupted;
+    block.erase(offset, previous);
+    return block.store(disk_, parent, base);
 }
 } // namespace services::ext2

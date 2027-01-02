@@ -23,5 +23,8 @@ class Directory {
     Status insert(Inode &parent, const char *name, const Inode &child);
     Status replace(Inode &parent, const char *name, const Inode &child);
     Status erase(Inode &parent, const char *name);
+    // Revalidate the record ending at the cursor from next(). Deletion
+    // preserves this boundary, so a sweep can continue without restarting.
+    Status erase_at(Inode &parent, u64 cursor, const char *name, u32 expected);
 };
 } // namespace services::ext2

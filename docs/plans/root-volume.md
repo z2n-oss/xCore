@@ -30,6 +30,12 @@ results as the baseline. Each gate must leave recovery available.
   reads, offline consistency checks and sanitizers. Run
   `xmake test ext2-volume/volume`. Full cross-linked inode detection
   still belongs to an offline checker.
+- [x] **V2a. Open inode retention.** The sparse catalog tracks grants
+  independently of names. A hidden physical link retains the last
+  unlinked open inode. Host tests cover interruption, 257 simultaneous
+  grants, replacement, cold cleanup, denied dirty writes and offline
+  consistency. Run `xmake test ext2-catalog/leases`. Guest lifetime
+  and namespace checks remain in V5.
 - [ ] **V3. Credential publication.** Keep the issuer separate from
   ordinary management requests. Check publication before installation,
   consent consumption, replay denial, switch races, unassigned callers,

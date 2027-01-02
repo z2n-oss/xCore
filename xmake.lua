@@ -154,6 +154,13 @@ host_tool("ext2-volume", "tests/host/ext2_volume.cpp")
     add_tests("volume")
 target_end()
 
+host_tool("ext2-catalog", "tests/host/ext2_catalog.cpp")
+    add_includedirs("user")
+    add_files(table.unpack(ext2_volume))
+    add_files("user/services/ext2/catalog.cpp", "tests/host/sparse.cpp")
+    add_tests("leases")
+target_end()
+
 local fat_engine = "user/services/fat32/*.cpp|fat32.cpp"
 host_tool("fat32-contracts", "tests/host/fat32.cpp")
     add_includedirs("user")
