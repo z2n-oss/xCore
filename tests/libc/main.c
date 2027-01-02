@@ -11,6 +11,29 @@
 
 static char **saved;
 
+static int strings(const char *input) {
+    static_assert(_Generic(strchr(input, 'a'), const char *: 1, default: 0));
+    static_assert(_Generic(memchr(input, 0, 1), const void *: 1, default: 0));
+    char buf[32];
+    static_assert(_Generic(strstr(buf, "a"), char *: 1, default: 0));
+    if (memccpy(buf, input, 'p', 5) != buf + 3 || memcmp(buf, "alp", 3))
+        return 1;
+    memset_explicit(buf, 0xff, sizeof(buf));
+    strncpy(buf, input, 8);
+    if (buf[7] || !buf[8] || strnlen(buf, 3) != 3 || strcmp("\xff", "z") <= 0)
+        return 2;
+    strncat(buf, ",alphabet", 6);
+    if (strstr(buf, "ha,al") != buf + 3 || strrchr(buf, 'a') != buf + 10 ||
+        strspn(buf, "phal") != 5 || strpbrk(buf, ",:") != buf + 5)
+        return 3;
+    char *copy = strndup(buf, 9);
+    if (!copy || strcmp(strtok(copy, ","), input) || strcmp(strtok(nullptr, ","), "alp") ||
+        strtok(nullptr, ","))
+        return 4;
+    free(copy);
+    return strcmp(strerror(ENOMEM), "Cannot allocate memory") != 0;
+}
+
 static void final(void) {
     if (saved[1][0] == 'A')
         _Exit(42);
@@ -38,6 +61,8 @@ int main(int argc, char *argv[], char *envp[]) {
         (after.tv_sec - before.tv_sec) * 1000000000 + after.tv_nsec - before.tv_nsec <
             delay.tv_nsec)
         return 13;
+    if (strings(argv[1]))
+        return 14;
     errno = 0;
     saved = argv;
     argv[1][0] = 'A';

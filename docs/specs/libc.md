@@ -88,7 +88,17 @@ The published [headers](../../libc/include) define the available
 subset. Clang supplies the fundamental types, integer limits and
 variadic builtins. The initial archive includes allocation, process
 termination, `atexit`, `getenv`, integer absolute value and division,
-and the existing memory primitives. C++ uses the same allocator and
+and the existing memory primitives.
+
+`<string.h>` adds C-locale comparisons and transformations, search, copy,
+tokenization, error messages and allocation through `strdup` and
+`strndup`. The C23 search macros preserve constness. C++ consumes
+the corresponding libc++ overloads. `strtok` keeps its position in
+thread-local storage. Use `strtok_r` to interleave parses in one thread.
+`<uchar.h>` currently supplies character types and `mbstate_t`. Multibyte
+conversion remains separate.
+
+C++ uses the same allocator and
 TLS. No Linux startup file, distribution C library or host interpreter
 participates in the link.
 

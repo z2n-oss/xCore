@@ -56,6 +56,12 @@ the SDK and propose a dedicated target triple after testing the ABI.
   output, stream primitives and time. Share memory primitives and
   service requests. Check termination, range and errno, partial I/O,
   unexpected EOF, interrupted operations and allocator failures.
+- [x] **L2 byte strings.** A host ASan and UBSan build matched
+  `strstr`, `strspn` and `strcspn` on 1,194,226 pairs. The set included
+  exhaustive binary strings through lengths 11 and 7, 150,000 seeded
+  pairs with varied alphabets and one long periodic match. KVM
+  `system/libc` passed C23 and C++26 qualifier checks, bounded copies,
+  tokenization, duplication and error messages on four CPUs.
 - [x] **L2 time.** Use [a replaceable user RTC service](../adrs/0017-civil-time.md)
   with stable UTC publication and administrative adjustment. Verify a
   missing or stale hardware sample, service replacement, forward and

@@ -4,6 +4,7 @@
 
 ### Added
 
+- The native C library adds byte string operations, C-locale comparisons and thread-local tokenization.
 - [Pinned LLVM runtime inputs](docs/specs/libc.md#llvm-runtime-inputs) can be staged from a local archive or the upstream release.
 - [Exclusive sparse memory](docs/specs/runtime.md#exclusive-sparse-memory) supports checked allocation, enumeration and discard across service replacement.
 - [Service leases](docs/specs/capabilities.md#service-leases) let a listener track live client references across fork and process death.

@@ -1,5 +1,10 @@
+#include <cstring>
 #include <errno.h>
 #include <stdlib.h>
+#include <type_traits>
+
+static_assert(std::is_same_v<decltype(std::strchr("ab", 'a')), const char *>);
+static_assert(std::is_same_v<decltype(std::memchr(static_cast<void *>(nullptr), 0, 0)), void *>);
 
 #if !__STDC_HOSTED__
 #error Hosted C++ required
