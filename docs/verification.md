@@ -74,7 +74,8 @@ and public header in isolation with its freestanding Clang search paths.
 | `system/population` | Two complete runs of three waves with 137 children and 274 clients, stale handles, grant transfer and page return after supervisor collection |
 | `system/mixed` | [Live clients across manager and service failure](benchmarks/coordination/integration/README.md), concurrent grants, snapshots, launches and exact return to the warm resource counts |
 | `system/requests` | Four CPUs, ring pressure, local and admitted cancellation, grant ownership, foreground ETX, surviving background process and resource return |
-| `system/services` | Cold boot with tmpfs and echo inactive, failed probe, recovery from the same shell, storage retention, jobs, deadlines and repeated failures |
+| `system/libc` | Hosted C and C++ entry, allocation failure, callbacks, thread errno, UTC permissions and monotonic sleep |
+| `system/services` | Cold boot with tmpfs, RTC and echo inactive, clock adjustment and recovery, failed probe, recovery from the same shell, storage retention, jobs, deadlines and repeated failures |
 | `system/construction` | Alternate root, mapping and grant rollback, denied delegation, shared pages, snapshots and seals |
 | `system/adoption` | Manager death with a live foreground process and a pending control, interrupted tickets, PID continuity, Ctrl+C and a queued command |
 | `system/volume` | Two CPUs, separate files, shell and tmpfs operations, recovery, preemption, SMP stress, measurement and a second clean boot |

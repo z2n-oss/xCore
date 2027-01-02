@@ -2,7 +2,7 @@
 
 The first user process, [init](../../user/init/init.cpp), holds root
 authority and starts a [service manager](../../user/supervisor/manager.cpp).
-The manager supervises the serial driver, file system, echo server and
+The manager supervises the serial driver, file system, clock, echo server and
 shell. It also runs finite jobs. Try these commands at the
 [serial prompt](../guide.md).
 
@@ -215,6 +215,23 @@ anything. Each page sees one committed state. A multi-page scan can see
 edits made between calls. A write, append or removal still has one
 publication point. The file owner never suspends with an outstanding view
 of mutable data.
+
+## Civil time
+
+The [RTC service](../../user/services/rtc/rtc.cpp) reads the q35 clock
+in UTC. The shell starts independently. Before the first valid sample,
+`clock` reports that time is unavailable. Use `clock sync` to try again.
+`clock set SECONDS` changes software UTC until the next successful sample
+or reboot. It leaves the hardware and pending monotonic waits alone.
+
+Init owns the stable port, device reservation and one shared page.
+The manager gives the driver the I/O lease and write access. Only the
+shell receives the control handle. Applications map the page read-only
+on first use. One atomic word combines a signed offset with a reserved
+unpublished value. Readers add current uptime locally. Failed samples,
+driver replacement and manager recovery preserve the last valid offset.
+The native launch record now has twelve inline grant positions, including
+the clock and device grants. This bounds one construction transaction.
 
 ## Terminal input
 

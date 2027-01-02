@@ -287,6 +287,27 @@ void measurements(Guest &guest) {
     std::cout << output;
 }
 
+void civil_clock(Guest &guest) {
+    guest.expect("svc start rtc", "rtc  service  running");
+    const auto sampled = field(guest.command("clock"), "unix=");
+    guest.expect("run rtc", "error: permission denied");
+    guest.expect("clock set 9223372037", "error: invalid argument");
+    guest.expect("clock set 4102444800", "2100-01-01T00:00:");
+    const auto before = field(guest.command("stats"), "uptime_ms=");
+    guest.expect("clock set 951782400", "2000-02-29T00:00:");
+    guest.expect("crash rtc", "rtc disconnected, replacement ready");
+    guest.expect("clock", "2000-02-29T00:00:");
+    guest.expect("crash manager", "manager disconnected, replacement ready");
+    guest.expect("clock", "2000-02-29T00:00:");
+    const auto fresh = field(guest.command("clock sync"), "unix=");
+    const auto after = field(guest.command("stats"), "uptime_ms=");
+    require(after >= before && fresh >= sampled && fresh - sampled <= (after - before) / 1000 + 2,
+            "RTC resampling or monotonic timeline changed unexpectedly");
+    guest.expect("svc stop rtc", "inactive  last=stopped");
+    guest.expect("clock sync", "error: service disconnected");
+    contains(guest.command("clock"), "unix=");
+}
+
 void services(Guest &guest) {
     const auto list = guest.expect("svc list", "boot-check  oneshot  failed");
     contains(list, "serial  service  running");
@@ -296,8 +317,10 @@ void services(Guest &guest) {
     contains(list, "sample  periodic  inactive");
     contains(list, "manual96  oneshot  inactive");
     const auto cold = guest.command("stats");
-    require(field(cold, "processes=") == 4 && field(cold, "regions=") == 2,
+    require(field(cold, "processes=") == 4 && field(cold, "regions=") == 3,
             "unexpected cold processes, checkpoint or sparse backing\n" + cold);
+    guest.expect("clock", "error: service unavailable");
+    civil_clock(guest);
     guest.expect("cat /boot/welcome.txt", "error: service disconnected");
     guest.expect("run /boot/tmpfs", "error: permission denied");
     guest.expect("svc start tmpfs", "tmpfs  service  running");
@@ -316,14 +339,16 @@ void services(Guest &guest) {
     const auto before = guest.command("svc status tmpfs");
     const auto stopped = guest.expect("svc stop tmpfs", "inactive  last=stopped");
     contains(stopped, "kills=0");
-    guest.expect("stats", "regions=2 ");
+    require(field(guest.command("stats"), "regions=") == field(cold, "regions="),
+            "stopping tmpfs lost its backing or left another object");
     guest.expect("cat /tmp/note", "error: service disconnected");
     guest.expect("hello independent", "Hello, independent!");
     auto resumed = guest.expect("svc start tmpfs", "tmpfs  service  running");
     require(field(resumed, "pid=") != field(before, "pid="), "same instance after stop and start");
     guest.expect("cat /tmp/note", "durable-for-one-boot");
     guest.expect("svc restart tmpfs", "restarts=2 failures=0 kills=0");
-    const auto warm = guest.expect("stats", "regions=2 ");
+    const auto warm = guest.command("stats");
+    require(field(warm, "regions=") == field(cold, "regions="), "extra replacement backing");
     require(field(warm, "handles=") == handles, "tmpfs replacement leaked handles");
     guest.expect("svc restart serial", "running  last=stopped");
     for (unsigned i = 0; i < 3; ++i) {
@@ -525,6 +550,7 @@ void run(const Config &config) {
     else
         guest.boot();
     if (config.mode == "libc") {
+        guest.expect("svc start rtc", "rtc  service  running");
         guest.expect("cmain alpha  beta", "exit=42");
         guest.expect("cppmain", "exit=43");
     } else if (config.mode == "mixed") {

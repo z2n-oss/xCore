@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #if !__STDC_HOSTED__
@@ -21,6 +22,23 @@ int main(int argc, char *argv[], char *envp[]) {
         return 1;
     if (!envp || envp != environ || *envp || getenv("PATH") || errno)
         return 2;
+    struct timespec now, before, after;
+    const struct timespec invalid = {0, 1000000000};
+    const struct timespec delay = {0, 1000000};
+    if (clock_gettime(CLOCK_MONOTONIC, &before) || timespec_get(&now, TIME_UTC) != TIME_UTC ||
+        now.tv_sec <= 0 || now.tv_nsec < 0 || now.tv_nsec >= 1000000000 ||
+        time(nullptr) < now.tv_sec)
+        return 11;
+    if (clock_settime(CLOCK_REALTIME, &now) != -1 || errno != EPERM ||
+        nanosleep(&invalid, nullptr) != -1 || errno != EINVAL || clock_gettime(-1, &now) != -1 ||
+        errno != EINVAL)
+        return 12;
+    if (timespec_getres(&now, TIME_UTC) != TIME_UTC || (!now.tv_sec && !now.tv_nsec) ||
+        nanosleep(&delay, nullptr) || clock_gettime(CLOCK_MONOTONIC, &after) ||
+        (after.tv_sec - before.tv_sec) * 1000000000 + after.tv_nsec - before.tv_nsec <
+            delay.tv_nsec)
+        return 13;
+    errno = 0;
     saved = argv;
     argv[1][0] = 'A';
     if (atexit(final))

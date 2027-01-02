@@ -2,6 +2,8 @@
 #include "client/console.hpp"
 #include "client/lifecycle.hpp"
 #include "client/files.hpp"
+#include "client/civil_time.hpp"
+#include <xc/calendar.hpp>
 #include "client/manager.hpp"
 #include "protocol/fault.hpp"
 #include <charconv>
@@ -274,7 +276,7 @@ class Shell {
             name = "tmpfs";
         const auto *entry = binding(units::profile(name));
         if (!entry) {
-            line("usage: crash manager|tmpfs|serial [revoke]|echo|shell");
+            line("usage: crash manager|tmpfs|serial [revoke]|echo|rtc|shell");
             return;
         }
         auto old = manager::unit(ManagerOp::unit_status, name);
@@ -293,6 +295,31 @@ class Shell {
             println("{} {}, replacement ready", name, revoke ? "lease probe" : "disconnected");
         } else
             report(ready.error());
+    }
+
+    static void civil_time(char *args) {
+        auto *action = word(args);
+        Status status = Status::ok;
+        if (equal(action, "sync") && !*args) {
+            status = civil::adjust(civil::Op::synchronize);
+        } else if (equal(action, "set")) {
+            u64 seconds;
+            const auto *end = args + length(args);
+            const auto [next, error] = std::from_chars(args, end, seconds);
+            if (error != std::errc{} || next != end || seconds > INT64_MAX / calendar::nanoseconds)
+                return report(Status::invalid);
+            status = civil::adjust(civil::Op::set, seconds * calendar::nanoseconds);
+        } else if (*action)
+            return line("usage: clock [sync|set UNIX_SECONDS]");
+        if (status != Status::ok)
+            return report(status);
+        const auto utc = civil::now();
+        if (!utc)
+            return report(utc.error());
+        const auto seconds = *utc / calendar::nanoseconds;
+        const auto t = calendar::split(seconds);
+        println("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z unix={}", t.year, t.month, t.day, t.hour,
+                t.minute, t.second, seconds);
     }
 
     static void show_stats() {
@@ -346,7 +373,8 @@ class Shell {
                 "Tasks    ps  run NAME [ARGS]  fg  bg NAME [ARGS]  kill PID  Ctrl+C to stop "
                 "foreground\n"
                 "Services svc [list|status [NAME]|start NAME|stop NAME|restart NAME]\n"
-                "System   stats  crash manager|tmpfs|serial [revoke]|echo|shell  shutdown\n"
+                "Time     clock [sync|set UNIX_SECONDS]\n"
+                "System   stats  crash manager|tmpfs|serial [revoke]|echo|rtc|shell  shutdown\n"
                 "Checks   selftest  vmtest  forktest  dynamic  smp [stress]  bench\n"
                 "Try      hello xCore  |  ls /boot  |  run fault page\n";
             print_bytes(help, sizeof(help) - 1);
@@ -372,6 +400,8 @@ class Shell {
             file_command(FileOp::rmdir, args);
         else if (equal(cmd, "ps"))
             tasks();
+        else if (equal(cmd, "clock"))
+            civil_time(args);
         else if (equal(cmd, "stats"))
             show_stats();
         else if (equal(cmd, "svc"))

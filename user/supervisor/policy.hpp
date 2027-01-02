@@ -21,8 +21,12 @@ class Policy {
     }
 
     static void clients(Launch &spec, bool privileged) {
-        for (const auto &entry : listeners)
+        for (const auto &entry : listeners) {
+            if (entry.port == Slot::rtc && !privileged)
+                continue;
             grant_port(spec, entry.port, privileged ? u32(Badge::control) : 0u);
+        }
+        spec.grants[index(Slot::civil_clock)] = {service(Slot::civil_clock), Rights::read, 0};
     }
 
     static Handle listener(Profile profile) {
@@ -67,6 +71,13 @@ class Policy {
             spec.view = loader::payload();
             spec.grants[index(Slot::storage)] = {service(Slot::storage),
                                                  Rights::read | Rights::write, 0};
+            break;
+        case Profile::rtc:
+            if (!service(Slot::rtc_ports) || !service(Slot::civil_clock))
+                return std::unexpected(Status::unavailable);
+            spec.grants[index(Slot::io_ports)] = {service(Slot::rtc_ports), Rights::use, 0};
+            spec.grants[index(Slot::civil_clock)] = {service(Slot::civil_clock),
+                                                     Rights::read | Rights::write, 0};
             break;
         case Profile::echo:
             break;

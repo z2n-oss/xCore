@@ -47,7 +47,7 @@ class Fixtures {
         }
         // Force the real probe to fail once on a cold boot. The operator
         // must be able to bring up both services from the same shell.
-        for (const auto *name : {"tmpfs", "echo"}) {
+        for (const auto *name : {"tmpfs", "echo", "rtc"}) {
             const auto i = manifest.find(name);
             require(i < manifest.header.count, "missing optional test service");
             source.records[i].unit.autostart = 0;

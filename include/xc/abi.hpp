@@ -129,7 +129,7 @@ enum class Call : u64 {
 };
 
 // Inline grants describe a single launch. They do not limit a handle table.
-inline constexpr usize grant_count = 9;
+inline constexpr usize grant_count = 12;
 inline constexpr usize depth = 16;
 inline constexpr usize max_text = 152;
 inline constexpr usize max_args = 160;

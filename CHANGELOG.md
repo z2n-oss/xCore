@@ -4,6 +4,7 @@
 
 ### Added
 
+- An independent [RTC service](docs/specs/services.md#civil-time), shell clock controls and native C clocks. Operator changes preserve monotonic deadlines.
 - Select diagnostic severity with `xmake f --log_level=...`. Disabled calls skip evaluation. Panic retains its own emergency output.
 - A [native sysroot](docs/specs/libc.md) for C23 and C++26 programs, with a standard main entry, writable arguments, per-thread errno and the existing CRT and heap.
 - [Clang and LLVM cost replay](docs/benchmarks/foundations/README.md) for xmake targets.

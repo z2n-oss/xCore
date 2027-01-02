@@ -9,18 +9,21 @@ enum class Slot : xc::u32 {
     terminal = 1,
     filesystem = 2,
     echo = 3,
-    storage = 4,
-    io_ports = 5,
-    irq = 6,
-    custody = 7,
-    recovery = 8
+    rtc = 4,
+    storage = 5,
+    io_ports = 6,
+    irq = 7,
+    rtc_ports = 8,
+    civil_clock = 9,
+    custody = 10,
+    recovery = 11
 };
 
 constexpr xc::u32 index(Slot slot) {
     return xc::u32(slot);
 }
 
-inline constexpr auto port_count = index(Slot::echo) + 1;
+inline constexpr auto port_count = index(Slot::rtc) + 1;
 inline constexpr xc::usize tmpfs_backing_pages = 129;
 static_assert(index(Slot::recovery) < xc::abi::grant_count);
 
@@ -35,6 +38,7 @@ inline constexpr Binding listeners[] = {
     {xc::units::Profile::terminal, Slot::terminal},
     {xc::units::Profile::filesystem, Slot::filesystem},
     {xc::units::Profile::echo, Slot::echo},
+    {xc::units::Profile::rtc, Slot::rtc},
 };
 
 constexpr const Binding *binding(xc::units::Profile role) {

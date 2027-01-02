@@ -14,6 +14,7 @@ class Root {
     const boot::Archive &archive_;
     u32 image_;
     UniqueHandle ports_[port_count], control_, io_, irq_, storage_, checkpoint_;
+    UniqueHandle rtc_, clock_;
     custody::Ledger ledger_;
     u64 manager_{};
     Mapping delivery_;
@@ -38,6 +39,16 @@ class Root {
             if (auto store = create_memory(tmpfs_backing_pages))
                 storage_ = std::move(*store);
         }
+        if (!rtc_) {
+            if (auto rtc = claim({Object::io_ports, 0x70, 2}))
+                rtc_ = std::move(*rtc);
+        }
+        if (!clock_) {
+            if (auto clock = create_memory(1))
+                clock_ = std::move(*clock);
+        }
+        spec.grants[index(Slot::rtc_ports)] = {rtc_.get(), Rights::transfer, 0};
+        spec.grants[index(Slot::civil_clock)] = {clock_.get(), Rights::memory_all, 0};
         spec.grants[index(Slot::storage)] = {storage_.get(), Rights::memory_all, 0};
         spec.grants[index(Slot::recovery)] = {checkpoint_.get(), Rights::read | Rights::write, 0};
         return loader::start(archive_, image_, "", spec);

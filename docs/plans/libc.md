@@ -48,11 +48,15 @@ the SDK and propose a dedicated target triple after testing the ABI.
   output, stream primitives and time. Share memory primitives and
   service requests. Check termination, range and errno, partial I/O,
   unexpected EOF, interrupted operations and allocator failures.
-- [ ] **L2 time.** Use [a replaceable user RTC service](../adrs/0017-civil-time.md)
+- [x] **L2 time.** Use [a replaceable user RTC service](../adrs/0017-civil-time.md)
   with stable UTC publication and administrative adjustment. Verify a
   missing or stale hardware sample, service replacement, forward and
   backward clock changes and independent monotonic waits. Defer NTP
-  until a network stack is available.
+  until a network stack is available. Host checks cover malformed samples,
+  encoding modes and a complete Gregorian cycle. KVM covered service and
+  manager replacement and reads after stopping the driver on two CPUs.
+  Four CPUs passed local reads, denied application adjustment and a
+  monotonic sleep in the C client.
 - [ ] **L3. Hosted C++ library.** Make target headers sufficient for
   libc++ strings, containers, algorithms, ranges and formatting. Probe
   the resulting objects and link them for the guest. Start with features

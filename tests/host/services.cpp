@@ -4,6 +4,8 @@
 #include "supervisor/controls.hpp"
 #include "supervisor/foreground.hpp"
 #include "supervisor/policy.hpp"
+#include "services/rtc/device.hpp"
+#include "protocol/civil_time.hpp"
 #include <cstring>
 #include <iostream>
 #include <cstdlib>
@@ -46,6 +48,7 @@ using namespace services;
 static_assert(binding(profile("serial"))->port == Slot::terminal);
 static_assert(binding(profile("tmpfs"))->port == Slot::filesystem);
 static_assert(binding(profile("echo"))->port == Slot::echo);
+static_assert(binding(profile("rtc"))->port == Slot::rtc && reserved("rtc"));
 static_assert(!binding(profile("shell")) && !binding(profile("unbound")));
 
 void invalid(const std::string &text) {
@@ -856,7 +859,47 @@ void stop() {
 }
 } // namespace
 
+static void civil_time() {
+    using namespace xc;
+    const rtc::Sample midnight{0, 0x20, 0, 0x02, 0x29, 0x12, 0, 0};
+    auto noon = midnight;
+    noon.hour = 0x92;
+    const auto epoch = 951782400ull * calendar::nanoseconds;
+    check(midnight.decode() == epoch && noon.decode() == epoch + 43200 * calendar::nanoseconds,
+          "12-hour leap date");
+    const rtc::Sample binary{6, 20, 0, 2, 29, 0, 0, 0};
+    check(binary.decode() == epoch, "binary RTC");
+    auto broken = midnight;
+    broken.century = 0x21;
+    check(!broken.decode(), "invalid leap date");
+    broken = midnight;
+    broken.minute = 0x2f;
+    check(!broken.decode(), "invalid BCD");
+    unsigned reads{};
+    auto sample = rtc::sample([&](unsigned reg) -> u8 {
+        if (reg == 0x0d)
+            return 0x80;
+        return reg == 0x00 ? ++reads : 0;
+    });
+    check(sample == std::unexpected(Status::busy), "sample crossed an RTC update");
+    check(rtc::sample([](unsigned) -> u8 { return 0x80; }) == std::unexpected(Status::busy),
+          "accepted an updating RTC");
+    services::civil::Clock clock{};
+    auto now = [] { return 101ull; };
+    check(!clock.ready() && !clock.read(now) && clock.publish(0, 100) == Status::ok &&
+              clock.read(now) == 1 && clock.publish(UINT64_MAX, 100) == Status::too_large &&
+              clock.read(now) == 1,
+          "torn or lost civil time after a rejected step");
+    // Exercise a complete Gregorian cycle on both sides of the Unix epoch.
+    for (i64 day = -73048; day < 73049; ++day) {
+        const auto instant = day * calendar::seconds_per_day + 85263;
+        const auto date = calendar::split(instant);
+        check(date.valid() && date.seconds() == instant, "Gregorian date did not round trip");
+    }
+}
+
 int main() try {
+    civil_time();
     parsing();
     readiness();
     children();

@@ -66,3 +66,17 @@ termination, `atexit`, `getenv`, integer absolute value and division,
 and the existing memory primitives. C++ uses the same allocator and
 TLS. No Linux startup file, distribution C library or host interpreter
 participates in the link.
+
+## Time
+
+Use `clock_gettime(CLOCK_MONOTONIC, ...)` to measure elapsed time.
+`nanosleep` uses a monotonic deadline. UTC comes from the
+[RTC service](services.md#civil-time) via `time`, `timespec_get` and
+`clock_gettime(CLOCK_REALTIME, ...)`. Until a valid sample arrives,
+a UTC read fails with `ENODEV`. The current publication covers
+nonnegative Unix nanoseconds through `INT64_MAX`. `clock_getres`
+describes local counter granularity. The RTC samples whole seconds.
+
+Ordinary applications cannot adjust the clock. `clock_settime`
+requires a control grant and otherwise fails with `EPERM`. A successful
+adjustment may move UTC in either direction.

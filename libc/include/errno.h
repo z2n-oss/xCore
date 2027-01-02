@@ -34,3 +34,13 @@ __XC_END_DECLS
 #define ENOSYS 26
 #define E2BIG 27
 #define ENOSPC 28
+
+#define ESRCH 29
+#define EDEADLK 30
+#define EPERM 31
+#define EMFILE 32
+#define ESPIPE 33
+#define ENAMETOOLONG 34
+#define ENOTTY 35
+#define ESTALE 36
+#define EWOULDBLOCK EAGAIN

@@ -112,6 +112,7 @@ commands at spaces. It has no pipelines, quoting or redirection.
 
 | Guest command | What to expect |
 | --- | --- |
+| `clock`, `clock set 1893456000`, `clock sync` | Show UTC, set the software clock to 2030-01-01 or sample the RTC again |
 | `svc` or `svc status tmpfs` | Check service state, last exit, retry and forced-stop counters |
 | `svc stop echo`, `svc start echo` or `svc restart tmpfs` | Manage services from the console |
 | `svc start sample`, `svc status sample`, `svc stop sample` | Run and observe a [periodic job](specs/services.md) |
