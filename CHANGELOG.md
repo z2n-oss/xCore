@@ -7,6 +7,7 @@
 - A control reader can collect hidden serial input in a short-lived memory grant. Completions carry only the result.
 - The C library now exposes file metadata, directory creation and removal, process umask, mode changes and hard-link requests. tmpfs checks discretionary permissions against the admitted session and retains them across restarts.
 - A local account engine checks versioned records, group membership and salted Argon2id passwords. The pinned upstream C source is staged outside Git.
+- The ext2 namespace resolves symbolic links with directory search checks, preserves hard links, and protects private account paths, homes and mount anchors.
 - A sparse ext2 open-file catalog preserves unlinked inodes for outstanding leases and recovers them across owner replacement.
 - A user-space ext2 volume library reads and writes standard inodes, indirect blocks, sparse files, symbolic links and directory records. Host tests check interoperability with e2fsprogs.
 - `xmake build disk` prepares one GPT image with an ESP, reserved partition and ext2 root. Rebuilding an existing image updates the ESP only.

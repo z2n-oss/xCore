@@ -67,6 +67,10 @@ results as the baseline. Each gate must leave recovery available.
   Validate simultaneous users and private sessions. Preserve inode
   lifetime after unlink and replacement, last close, process death and
   service restart. Admit general writes only after these checks.
+  The namespace layer passed `xmake test ext2-namespace/paths`,
+  ASan, UBSan and offline e2fsck, including 40 and 41 symlink
+  expansions, private aliases, full-volume rollback, group inheritance,
+  directory replacement and open victims. Guest integration is separate.
 - [ ] **V6. Native and libc clients.** Check file metadata, directory
   enumeration, names, credential lookup, offsets and error translation
   against real operations. Verify storage, login and the recovery console
