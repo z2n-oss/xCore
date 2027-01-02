@@ -145,6 +145,15 @@ host_tool("block-contracts", "tests/host/block.cpp")
     add_tests("virtio")
 target_end()
 
+local ext2_volume = {"user/services/ext2/blocks.cpp", "user/services/ext2/directory.cpp",
+                      "user/services/ext2/disk.cpp", "user/services/ext2/disk_alloc.cpp",
+                      "user/services/ext2/inode.cpp"}
+host_tool("ext2-volume", "tests/host/ext2_volume.cpp")
+    add_includedirs("user")
+    add_files(table.unpack(ext2_volume))
+    add_tests("volume")
+target_end()
+
 local fat_engine = "user/services/fat32/*.cpp|fat32.cpp"
 host_tool("fat32-contracts", "tests/host/fat32.cpp")
     add_includedirs("user")

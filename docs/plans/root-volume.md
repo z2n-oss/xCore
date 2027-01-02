@@ -21,11 +21,15 @@ results as the baseline. Each gate must leave recovery available.
   from firmware to VT-d plus MSI-X on the boot device. Test GPT corruption,
   redundant header disagreement, overlapping entries, raw-mode denial,
   last-sector access and unchanged bytes outside the root partition.
-- [ ] **V2. Ext2 volume.** Validate feature flags, counters, group
+- [x] **V2. Ext2 volume.** Validate feature flags, counters, group
   geometry, directory slots and block ownership. Check direct and indirect
   mapping, holes, truncation, UID/GID, mode, timestamps, symlinks, hard
   links, directory moves, ENOSPC and release against e2fsprogs. Check
   clean unmount with `e2fsck -fn`. Never repair automatically.
+  All six block and inode size combinations passed independent host
+  reads, offline consistency checks and sanitizers. Run
+  `xmake test ext2-volume/volume`. Full cross-linked inode detection
+  still belongs to an offline checker.
 - [ ] **V3. Credential publication.** Keep the issuer separate from
   ordinary management requests. Check publication before installation,
   consent consumption, replay denial, switch races, unassigned callers,

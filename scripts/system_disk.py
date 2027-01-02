@@ -59,7 +59,7 @@ def populate(directory, size):
     # Only the first enrolled account owns the public root. No login has
     # numeric ID zero. Private records are reached through a separate grant.
     entries = {"/boot": "040555", "/tmp": "041777", "/home": "040755",
-               "/etc": "040700", "/etc/accounts": "0100600"}
+               "/.orphans": "040700", "/etc": "040700", "/etc/accounts": "0100600"}
     commands = []
     for name, mode in entries.items():
         commands.append(f"mkdir {name}" if mode.startswith("04") else f"write enrollment {name}")
