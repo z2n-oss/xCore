@@ -356,6 +356,7 @@ root("construction", "tests/qemu/construction.cpp")
 executable("adoption", "static", "user/shell/shell.cpp", "tests/qemu/adoption.cpp")
 executable("mixed", "pie", "tests/qemu/mixed.cpp")
 executable("tmpcheck", "pie", "tests/qemu/tmpcheck.cpp")
+executable("ownercheck", "pie", "tests/qemu/ownercheck.cpp")
 executable("blocktest", "static", "tests/qemu/blocktest.cpp")
 executable("storage", "static", "tests/qemu/storage.cpp")
 table.insert(programs, "init")
@@ -496,7 +497,7 @@ target_end()
 
 host_tool("system", "tests/qemu/system.cpp")
     add_deps("image", "efi", "construction", "adoption", "mixed", "tmpcheck", "cmain", "cppmain",
-             "blocktest", "storage",
+             "blocktest", "storage", "ownercheck",
              {inherit = false})
     add_tests("block", {runargs = {"block", "2"}})
     add_tests("storage", {runargs = {"storage", "4"}})

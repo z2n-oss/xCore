@@ -137,6 +137,16 @@ reservation at exit. The final CPU assignment pins the thread payload
 until the CPU leaves it. Both paths invalidate the public TID before
 dropping process control for VM teardown.
 
+A thread may register one aligned ownership word in a writable shared
+mapping. A [shared mutex](../../include/xc/shared_mutex.hpp) publishes
+the address in the submission header before contending. Unlock clears the
+word and wakes waiters before disarming. Exit checks the mapping and
+existing resident frame, clears only a matching owner and wakes previous
+waiters even if the owner died between clearing and waking. Keep the
+mapping writable and live until disarmed. A protected operation still
+needs its own recovery protocol. This contract supports one such guard at
+a time per thread. Fork while armed returns `busy`.
+
 Snapshot accepts private anonymous ranges. Fork copies the caller's context
 and capabilities. The child sees empty queues and a new thread ID at the
 same virtual addresses. Drain the caller's submissions, completions and reply credits

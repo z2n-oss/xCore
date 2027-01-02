@@ -6,6 +6,21 @@ struct Cpu;
 class Resume;
 [[nodiscard]] Resume handle_word(arch::Frame &frame, Cpu &local);
 
+// A waiter may mark the word between the two attempts. It can never
+// replace the identity while it is still owned by the exiting thread.
+inline void release_owner(u64 &word, u64 id) {
+    auto observed = abi::exit_owner(id);
+    if (!__atomic_compare_exchange_n(&word, &observed, 0, false, __ATOMIC_RELEASE,
+                                     __ATOMIC_RELAXED) &&
+        observed == (abi::exit_owner(id) | abi::owner_waiters))
+        (void)__atomic_compare_exchange_n(&word, &observed, 0, false, __ATOMIC_RELEASE,
+                                          __ATOMIC_RELAXED);
+}
+
+// Called under the VM lock or after all assignments have left a stopped
+// address space. Both keep the mapping live through ordered wake.
+void release_on_exit(Thread &thread, TaskGuard &state);
+
 // A wake holds either the calling VM or its resident translation. A
 // timeout or stop has no such mapping. Retain the region until after
 // unlocking, even if detaching the last waiter lets an unmapper proceed.

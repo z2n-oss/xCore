@@ -135,6 +135,42 @@ Result<Resume> try_word(const Operation &op, arch::Frame &frame, Cpu &local, Gua
 }
 } // namespace
 
+void release_on_exit(Thread &thread, TaskGuard &state) {
+    const auto address = __atomic_load_n(&thread.queue.sq->release_address, __ATOMIC_ACQUIRE);
+    if (!address || address % sizeof(u64))
+        return;
+    auto &process = *thread.process;
+    const auto *area = process.space.lookup(address);
+    if (!area || area->use != vm::Use::shared || !allows(area->access, Access::write))
+        return;
+
+    // Neither allocate on behalf of an exiting thread nor trust a user
+    // supplied address with private, immutable or special-purpose memory.
+    auto *region = area->object.get();
+    const auto offset = area->offset + (address - area->begin);
+    const auto page = region->frame(offset, false);
+    if (!page)
+        return;
+    const Word word{address, page + offset % page_size, region, offset};
+    release_owner(*vm::direct<u64>(word.pa), thread.id);
+
+    // A previous unlock may already have cleared the word, or a successor
+    // may own it. Wake all earlier registrations even in those cases.
+    auto *domain = region->waits.lookup(word.lane());
+    if (!domain)
+        return;
+    const Owner self{process};
+    (void)WordWake(*domain, word)
+        .ordered(
+            ~usize{}, [&](Owner peer) { return state.contains(peer); },
+            [&](Owner peer) {
+                state.acquire(self, peer);
+                return true;
+            },
+            [](Thread &peer) { peer.unblock(0); });
+    state.acquire(self);
+}
+
 Resume handle_word(arch::Frame &frame, Cpu &local) {
     auto &caller = *local.current;
     auto &process = *caller.process;

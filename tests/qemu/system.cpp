@@ -585,6 +585,7 @@ void run(const Config &config) {
         guest.expect("svc start rtc", "rtc  service  running");
         guest.expect("cmain alpha  beta", "exit=42");
         guest.expect("cppmain", "exit=43");
+        guest.expect("ownercheck", "exit=46");
     } else if (config.mode == "mixed") {
         mixed(guest);
         sparse_files(guest);

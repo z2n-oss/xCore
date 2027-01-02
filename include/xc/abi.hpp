@@ -326,11 +326,20 @@ struct Event {
     }
 };
 
+// Thread IDs fit in 63 bits. The waiter flag must be in the low
+// word so a late wait never sleeps on an uncontended replacement.
+constexpr u64 exit_owner(u64 id) {
+    return id << 1;
+}
+
+inline constexpr u64 owner_waiters = 1;
+
 // Position zero precedes the first submission. The submission sequence
 // never wraps. The completion cursor is a bounded distance modulo 2^32.
 struct alignas(64) Submissions {
     u64 tail;
     u32 consumed;
+    u64 release_address; // Optional shared owner word cleared on exit.
     alignas(64) Submission entries[depth];
 };
 

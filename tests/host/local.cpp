@@ -668,6 +668,37 @@ void cancellation_index() {
     require(!index.pending(), "stale cancellation link");
 }
 
+void interrupted_owner() {
+    using namespace kernel;
+    constexpr u64 id = 0x7fffffff80000000ull;
+    constexpr auto mine = abi::exit_owner(id);
+    static_assert(u32(mine | abi::owner_waiters) != 0);
+    u64 word = mine | abi::owner_waiters;
+    sched::release_owner(word, id - (u64{1} << 32));
+    require(word == (mine | abi::owner_waiters), "stale generation cleared a live owner");
+    sched::release_owner(word, id);
+    require(!word, "contended owner survived exit");
+
+    std::barrier step(2);
+    constexpr int rounds = 2048;
+    std::jthread mark([&] {
+        for (int i = 0; i < rounds; ++i) {
+            auto expected = mine;
+            step.arrive_and_wait();
+            (void)__atomic_compare_exchange_n(&word, &expected, mine | abi::owner_waiters, false,
+                                              __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+            step.arrive_and_wait();
+        }
+    });
+    for (int i = 0; i < rounds; ++i) {
+        word = mine;
+        step.arrive_and_wait();
+        sched::release_owner(word, id);
+        step.arrive_and_wait();
+        require(!word, "late marker revived a dead owner");
+    }
+}
+
 void word_waiters() {
     using namespace kernel;
     using namespace kernel::sched;
@@ -1049,6 +1080,7 @@ int main() {
     key_queues();
     cancellation_index();
     require(!kernel::word_frames, "leaked wait directory");
+    interrupted_owner();
     word_waiters();
     bounded_admission();
     ordered_domain();

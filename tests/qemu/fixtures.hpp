@@ -191,7 +191,7 @@ stop_ms=30
         } else if (config.mode == "storage") {
             files_.emplace("storage", alternate("storage"));
         } else if (config.mode == "libc") {
-            for (const auto *name : {"cmain", "cppmain"})
+            for (const auto *name : {"cmain", "cppmain", "ownercheck"})
                 files_.emplace(name, alternate(name));
         } else if (config.mode == "construction") {
             files_.emplace("construction", alternate(config.mode));

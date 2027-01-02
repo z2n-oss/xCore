@@ -476,7 +476,8 @@ Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
     if (parent.child_count >= parent.limits.children)
         return std::unexpected(Status::limit);
     auto &q = caller.queue;
-    if (!q.refresh() || q.reserved || q.cq->tail != q.consumed ||
+    if (__atomic_load_n(&q.sq->release_address, __ATOMIC_RELAXED) || !q.refresh() || q.reserved ||
+        q.cq->tail != q.consumed ||
         __atomic_load_n(&q.sq->tail, __ATOMIC_ACQUIRE) != q.cq->submitted)
         return std::unexpected(Status::busy);
     NewProcess process(state);
@@ -583,6 +584,7 @@ void Thread::discard(TaskGuard &state) {
 void end_thread(Thread &t, u64 value, i32 process_status, TaskGuard &state) {
     auto *owner = t.process;
     RetiredRegions retired;
+    sched::release_on_exit(t, state);
     abandon(t, retired, state);
     if (retired)
         state.unlocked(Owner{*owner}, [&] { retired.drain(); });
@@ -668,8 +670,11 @@ void Process::reclaim(TaskGuard &state) {
         state.unlocked(Owner{*this}, [&] { space.residents().revoke(); });
     RetiredRegions retired;
     disconnect(*this, retired, state);
-    for (auto *t = members.first; t; t = t->member_links.next)
+    for (auto *t = members.first; t; t = t->member_links.next) {
+        if (t->phase != Phase::exited)
+            sched::release_on_exit(*t, state);
         abandon(*t, retired, state);
+    }
     // A parent pins each child until this link is removed. Drop the
     // previous pair before looking at another child. A concurrent exit
     // can change the head while we wait, so always check the live link.
