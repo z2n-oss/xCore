@@ -507,14 +507,17 @@ void run(const Config &config) {
         return;
     }
     if (config.mode == "loader" || config.mode == "services" || config.mode == "adoption" ||
-        config.mode == "mixed")
+        config.mode == "mixed" || config.mode == "libc")
         Fixtures{}.build(config);
     Guest guest(config);
     if (config.mode == "services")
         guest.boot("failed  last=exit code=1");
     else
         guest.boot();
-    if (config.mode == "mixed") {
+    if (config.mode == "libc") {
+        guest.expect("cmain alpha  beta", "exit=42");
+        guest.expect("cppmain", "exit=43");
+    } else if (config.mode == "mixed") {
         mixed(guest);
     } else if (config.mode == "ram") {
         high_memory(guest, config);

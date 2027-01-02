@@ -4,6 +4,7 @@
 
 ### Added
 
+- A [native sysroot](docs/specs/libc.md) for C23 and C++26 programs, with a standard main entry, writable arguments, per-thread errno and the existing CRT and heap.
 - [Clang and LLVM cost replay](docs/benchmarks/foundations/README.md) for xmake targets.
 - [Post-release architecture and acceptance plan](docs/plans/foundations.md) and [native libc stages](docs/plans/libc.md).
 

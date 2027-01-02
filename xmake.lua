@@ -41,26 +41,31 @@ local function host_tool(name, source)
         add_ldflags("-fuse-ld=lld", {force = true})
 end
 
-local function freestanding(name, triple)
+local function native(name, triple, hosted)
     target(name)
         set_toolchains("xc-llvm")
         set_default(false)
         set_kind("binary")
-        add_cxxflags("--target=" .. triple, "-ffreestanding", "-fno-exceptions",
+        add_cxxflags("--target=" .. triple, "-fno-exceptions",
                      "-fno-rtti", "-fno-stack-protector", "-mno-red-zone",
                      "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
                      "-ffunction-sections", "-fdata-sections",
                      {force = true})
-        if triple == "x86_64-unknown-none-elf" then
-            add_cxxflags("-include", "xc/freestanding.hpp", {force = true})
+        if hosted then
+            add_cxxflags("-include", "xc/libcxx.h", {force = true})
         else
-            add_cxxflags("-nostdinc++", {force = true})
+            add_cxxflags("-ffreestanding", {force = true})
+            if triple == "x86_64-unknown-none-elf" then
+                add_cxxflags("-include", "xc/freestanding.hpp", {force = true})
+            else
+                add_cxxflags("-nostdinc++", {force = true})
+            end
         end
         add_asflags("--target=" .. triple, {force = true})
 end
 
-local function elf(name, script)
-    freestanding(name, "x86_64-unknown-none-elf")
+local function elf(name, script, hosted)
+    native(name, "x86_64-unknown-none-elf", hosted)
         set_filename(name .. ".elf")
         set_toolset("ld", "ld@ld.lld")
         add_ldflags("--gc-sections", "-zmax-page-size=4096", "-znoexecstack",
@@ -184,7 +189,7 @@ for _, name in ipairs({"kernel", "profile-kernel", "locks-kernel"}) do
 end
 
 -- Both adapters link the same freestanding code with different resource objects.
-freestanding("adapter", "x86_64-pc-windows-msvc")
+native("adapter", "x86_64-pc-windows-msvc")
     set_kind("object")
     add_files("common/memory.cpp", "boot/uefi/main.cpp", "boot/uefi/enter.S")
     add_cxxflags("-mno-stack-arg-probe", "-mgeneral-regs-only", {force = true})
@@ -213,7 +218,7 @@ option("runtime_ubsan")
     set_description("Trap undefined behavior in the freestanding user runtime")
 option_end()
 
-freestanding("runtime", "x86_64-unknown-none-elf")
+native("runtime", "x86_64-unknown-none-elf")
     set_kind("object")
     if has_config("runtime_ubsan") then
         add_cxxflags("-fsanitize=undefined", "-fsanitize-trap=all", {force = true})
@@ -222,6 +227,53 @@ freestanding("runtime", "x86_64-unknown-none-elf")
               "user/runtime/callbacks.cpp", "user/runtime/heap.cpp", "user/runtime/operators.cpp")
     add_cxxflags("-fpie", "-ftls-model=local-exec", {force = true})
 target_end()
+
+-- The staged C library and its adapter share the native runtime objects.
+local sysroot = "build/$(mode)/sysroot"
+native("crt0", "x86_64-unknown-none-elf")
+    set_kind("object")
+    set_targetdir(sysroot .. "/lib")
+    add_files("libc/src/start.cpp")
+    add_includedirs("libc/include", "user")
+    add_cxxflags("-fpie", {force = true})
+    after_build(function (target)
+        os.cp(target:objectfiles()[1], path.join(target:targetdir(), "crt0.o"))
+    end)
+target_end()
+
+native("libc", "x86_64-unknown-none-elf")
+    set_kind("static")
+    set_basename("c")
+    set_targetdir(sysroot .. "/lib")
+    set_configdir(sysroot .. "/include")
+    add_configfiles("libc/include/(**.h)", {onlycopy = true})
+    add_deps("runtime")
+    add_files("libc/src/errno.cpp", "libc/src/allocation.cpp", "libc/src/integer.cpp",
+              "libc/src/process.cpp")
+    add_includedirs("user", "libc/include")
+    add_cxxflags("-fpie", "-ftls-model=local-exec", {force = true})
+target_end()
+
+target("sysroot")
+    set_kind("phony")
+    set_default(false)
+    add_deps("libc", "crt0")
+target_end()
+
+local function hosted_program(name, source)
+    elf(name, nil, true)
+        add_deps("libc", "crt0")
+        add_files(source)
+        add_cflags("--target=x86_64-unknown-none-elf", "-std=c23", "-fno-stack-protector",
+                   "-ffunction-sections", "-fdata-sections", {force = true})
+        add_cxflags("-fhosted", "-fpie", "-ftls-model=local-exec",
+                    "--sysroot=" .. sysroot, "-idirafter", sysroot .. "/include", {force = true})
+        add_ldflags("-pie", "--no-dynamic-linker", "-u", "_start", {force = true})
+    target_end()
+end
+
+hosted_program("cmain", "tests/libc/main.c")
+hosted_program("cppmain", "tests/libc/main.cpp")
 
 local programs = {}
 local function executable(name, mode, ...)
@@ -292,7 +344,7 @@ target_end()
 
 local function library(name, tls, hash)
     table.insert(programs, name)
-    freestanding(name, "x86_64-unknown-none-elf")
+    native(name, "x86_64-unknown-none-elf")
         set_kind("shared")
         if is_mode("release") then
             set_strip("all")
@@ -383,7 +435,9 @@ target("xcore")
 target_end()
 
 host_tool("system", "tests/qemu/system.cpp")
-    add_deps("image", "efi", "construction", "adoption", "mixed", {inherit = false})
+    add_deps("image", "efi", "construction", "adoption", "mixed", "cmain", "cppmain",
+             {inherit = false})
+    add_tests("libc", {runargs = {"libc", "4"}})
     add_tests("mixed", {runargs = {"mixed", "4"}})
     add_tests("adoption", {runargs = {"adoption", "4"}})
     add_tests("construction", {runargs = {"construction", "2"}})
@@ -451,8 +505,9 @@ task("lint")
         import("lib.detect.find_tool")
         assert(find_tool("clang-tidy") and find_tool("clang-format"), "LLVM tools required")
         local files = {}
-        for _, dir in ipairs({"boot", "common", "include", "kernel", "tests", "tools", "user", "bench"}) do
-            table.join2(files, os.files(dir .. "/**.cpp"), os.files(dir .. "/**.hpp"))
+        for _, dir in ipairs({"boot", "common", "include", "kernel", "libc", "tests", "tools", "user", "bench"}) do
+            table.join2(files, os.files(dir .. "/**.cpp"), os.files(dir .. "/**.hpp"),
+                        os.files(dir .. "/**.c"), os.files(dir .. "/**.h"))
         end
         os.vrunv("clang-format", table.join({"--dry-run", "--Werror"}, files))
         os.vrunv("clang-tidy", {"--verify-config", "--config-file=.clang-tidy"})

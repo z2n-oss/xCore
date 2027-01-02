@@ -13,7 +13,11 @@ inline abi::Input<u8> payload() {
                                        const abi::Launch &spec) {
     abi::Startup startup{};
     startup.image = image;
-    if (!copy_string(startup.args, sizeof(startup.args), args))
+    const auto item = archive.entry(image);
+    if (!item.name)
+        return std::unexpected(Status::bad_image);
+    if (!copy_string(startup.name, sizeof(startup.name), item.name) ||
+        !copy_string(startup.args, sizeof(startup.args), args))
         return std::unexpected(Status::too_large);
     auto resolve = [&](const char *name) -> Result<Bytes> {
         const auto index = archive.find(name);
@@ -22,7 +26,7 @@ inline abi::Input<u8> payload() {
         return archive.file(index);
     };
     return elf::prepare(
-        spec, startup, archive.file(image), payload(), resolve, [](const abi::Launch &request) {
+        spec, startup, item.bytes, payload(), resolve, [](const abi::Launch &request) {
             return decode_value(detail::invoke(abi::Call::start, detail::address(&request),
                                                environment().authority.value));
         });

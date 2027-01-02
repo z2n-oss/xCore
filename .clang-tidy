@@ -28,7 +28,7 @@ Checks: >
   readability-redundant-declaration,
   readability-redundant-smartptr-get
 WarningsAsErrors: '*'
-HeaderFilterRegex: '(^|/)(bench|boot|common|include|kernel|tests|tools|user)/'
+HeaderFilterRegex: '(^|/)(bench|boot|common|include|kernel|libc|tests|tools|user)/'
 FormatStyle: file
 CheckOptions:
   readability-identifier-naming.ClassCase: CamelCase

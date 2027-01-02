@@ -32,13 +32,17 @@ flags, installation layout and sample programs in xmake. Initially use
 the unmodified Clang driver and the existing x86-64 ELF target. Package
 the SDK and propose a dedicated target triple after testing the ABI.
 
-- [ ] **L1. Native sysroot.** Export headers, archive and startup objects
+- [x] **L1. [Native sysroot](../specs/libc.md).** Export headers, archive and startup objects
   through an explicit xmake target. Support standard C and C++ main,
   argc, writable null-terminated argv and envp, per-thread errno, C
   allocation and process termination. Translate the existing native
   launch data in the CRT. Leave stack, rings, hooks, heap and TLS with
   their existing owners. Keep a path for program headers, entry,
   page size and interpreter metadata without teaching the kernel libc.
+  The hosted C23 and C++26 samples passed `system/libc` on four KVM
+  CPUs. The C and C++ header checks passed with only target headers,
+  the compiler resource directory and the installed libc++ headers.
+  The current command protocol supplies an empty environment.
 - [ ] **L2. Core C.** Add memory and string operations, character
   classification, integer and numeric conversion, bounded formatted
   output, stream primitives and time. Share memory primitives and

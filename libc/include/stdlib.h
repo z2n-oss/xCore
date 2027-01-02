@@ -1,0 +1,40 @@
+#pragma once
+#include <stddef.h>
+#include <xc/cdefs.h>
+
+#define EXIT_SUCCESS 0
+#define EXIT_FAILURE 1
+
+__XC_BEGIN_DECLS
+
+typedef struct {
+    int quot, rem;
+} div_t;
+
+typedef struct {
+    long quot, rem;
+} ldiv_t;
+
+typedef struct {
+    long long quot, rem;
+} lldiv_t;
+
+div_t div(int numerator, int denominator) __XC_NOEXCEPT;
+ldiv_t ldiv(long numerator, long denominator) __XC_NOEXCEPT;
+lldiv_t lldiv(long long numerator, long long denominator) __XC_NOEXCEPT;
+int abs(int n) __XC_NOEXCEPT;
+long labs(long n) __XC_NOEXCEPT;
+long long llabs(long long n) __XC_NOEXCEPT;
+
+void *malloc(size_t size) __XC_NOEXCEPT;
+void *calloc(size_t count, size_t size) __XC_NOEXCEPT;
+void *realloc(void *pointer, size_t size) __XC_NOEXCEPT;
+void *aligned_alloc(size_t alignment, size_t size) __XC_NOEXCEPT;
+void free(void *pointer) __XC_NOEXCEPT;
+
+int atexit(void (*callback)(void)) __XC_NOEXCEPT;
+__XC_NORETURN void exit(int status) __XC_NOEXCEPT;
+__XC_NORETURN void _Exit(int status) __XC_NOEXCEPT;
+__XC_NORETURN void abort(void) __XC_NOEXCEPT;
+char *getenv(const char *name) __XC_NOEXCEPT;
+__XC_END_DECLS

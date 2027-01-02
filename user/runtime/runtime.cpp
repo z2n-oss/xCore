@@ -11,6 +11,7 @@ extern "C" Callback __init_array_start[], __init_array_end[];
 extern "C" Callback __fini_array_start[], __fini_array_end[];
 
 constinit const abi::Initial *startup{};
+constinit const link::Context *modules{};
 
 void initialize(const link::Context *graph) {
     for (auto *fn = __preinit_array_start; fn != __preinit_array_end; ++fn)
@@ -90,11 +91,15 @@ extern "C" [[noreturn]] void _start(const xc::abi::EntryPage *info, abi::Submiss
         exit_process(126);
     if (status != Status::ok || install_tls(rings) != Status::ok)
         exit_process(125);
+    modules = context;
     initialize(context);
-    const int code = app_main(program);
+    finish(app_main(program));
+}
+
+[[noreturn]] void xc::crt::finish(int code) {
     crt::drain_thread_callbacks();
     crt::finish_process_callbacks();
-    finalize(context);
+    finalize(modules);
     // A process finalizer can register additional thread-local callbacks.
     detail::teardown_thread();
     exit_process(code);

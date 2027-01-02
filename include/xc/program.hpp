@@ -13,6 +13,7 @@ struct Startup {
     u64 interpreter_bias;
     u32 phnum, phentsize, image;
     TlsImage tls;
+    char name[32];
     char args[max_args];
 };
 

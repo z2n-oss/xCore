@@ -45,7 +45,7 @@ function main(target, opt)
         drive = path.join(stage, tag .. "-esp.img")
         os.vrunv(path.join(dir, "mkimage"), {"esp", drive, path.join(dir, "xcore.efi")})
     elseif mode == "loader" or mode == "services" or mode == "construction" or
-           mode == "adoption" or mode == "mixed" then
+           mode == "adoption" or mode == "mixed" or mode == "libc" then
         drive = path.join(logs, tag .. ".img")
     end
     local memory = testing and opt.runargs[3] or "256M"

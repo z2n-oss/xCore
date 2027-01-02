@@ -45,6 +45,31 @@ void *xc::allocate_bytes(usize bytes, usize alignment) {
     return owner.take(index);
 }
 
+void *xc::resize_bytes(void *address, usize bytes) {
+    if (!address)
+        return allocate_bytes(bytes);
+    if (!bytes) {
+        free_bytes(address);
+        return nullptr;
+    }
+    const auto data = detail::address(address);
+    const auto &block = *reinterpret_cast<const crt::Block *>(data - sizeof(crt::Block));
+    // The caller exclusively owns this slot. A live slot pins its slab
+    // and the immutable stride, so this lookup needs no class lock.
+    const auto capacity =
+        block.length ? block.base + block.length - data
+                     : (usize{1} << reinterpret_cast<const crt::Slab *>(align_down(data))->shift) -
+                           sizeof(crt::Block);
+    if (bytes <= capacity)
+        return address;
+    auto *replacement = allocate_bytes(bytes);
+    if (replacement) {
+        memcpy(replacement, address, capacity);
+        free_bytes(address);
+    }
+    return replacement;
+}
+
 void xc::free_bytes(void *address) {
     if (!address)
         return;

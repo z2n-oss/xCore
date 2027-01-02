@@ -175,18 +175,21 @@ stop_ms=30
             files_.try_emplace(item.name, item.bytes.data, item.bytes.data + item.bytes.size);
         }
         auto firmware = config.firmware_config;
-        auto alternate = [&]() {
-            std::ifstream program(config.dir / (config.mode + ".elf"), std::ios::binary);
+        auto alternate = [&](const std::string &name) {
+            std::ifstream program(config.dir / (name + ".elf"), std::ios::binary);
             Buffer bytes(std::istreambuf_iterator<char>(program), {});
             require(!bytes.empty(), "missing alternate program");
             return bytes;
         };
         if (config.mode == "adoption")
-            files_.at("shell") = alternate();
+            files_.at("shell") = alternate(config.mode);
         else if (config.mode == "mixed")
-            files_.emplace("mixed", alternate());
-        else if (config.mode == "construction") {
-            files_.emplace("construction", alternate());
+            files_.emplace("mixed", alternate(config.mode));
+        else if (config.mode == "libc") {
+            for (const auto *name : {"cmain", "cppmain"})
+                files_.emplace(name, alternate(name));
+        } else if (config.mode == "construction") {
+            files_.emplace("construction", alternate(config.mode));
             firmware = config.path(".cfg");
             std::ofstream output(firmware);
             output << "kernel=\\KERNEL.ELF\narchive=\\BOOT.XAR\ninit=construction\n";
