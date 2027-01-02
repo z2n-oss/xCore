@@ -31,6 +31,7 @@ char *strpbrk(const char *s, const char *accept) __XC_NOEXCEPT;
 char *strtok_r(char *s, const char *delim, char **state) __XC_NOEXCEPT;
 char *strtok(char *s, const char *delim) __XC_NOEXCEPT;
 char *strerror(int error) __XC_NOEXCEPT;
+int strerror_r(int error, char *buffer, size_t size) __XC_NOEXCEPT;
 __XC_END_DECLS
 
 #if !defined(__cplusplus) && __STDC_VERSION__ >= 202311L

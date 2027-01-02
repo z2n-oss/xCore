@@ -31,7 +31,10 @@ static int strings(const char *input) {
         strtok(nullptr, ","))
         return 4;
     free(copy);
-    return strcmp(strerror(ENOMEM), "Cannot allocate memory") != 0;
+    errno = EAGAIN;
+    return strerror_r(ENOMEM, buf, sizeof(buf)) || strcmp(buf, "Cannot allocate memory") ||
+           strcmp(buf, strerror(ENOMEM)) || strerror_r(EINVAL, buf, 4) != ERANGE ||
+           strerror_r(-1, buf, sizeof(buf)) != EINVAL || errno != EAGAIN;
 }
 
 static void final(void) {

@@ -92,7 +92,8 @@ and the existing memory primitives.
 
 `<string.h>` adds C-locale comparisons and transformations, search, copy,
 tokenization, error messages and allocation through `strdup` and
-`strndup`. The C23 search macros preserve constness. C++ consumes
+`strndup`. The XSI `strerror_r` returns an error number and leaves `errno` unchanged.
+The C23 search macros preserve constness. C++ consumes
 the corresponding libc++ overloads. `strtok` keeps its position in
 thread-local storage. Use `strtok_r` to interleave parses in one thread.
 `<uchar.h>` currently supplies character types and `mbstate_t`. Multibyte

@@ -178,14 +178,26 @@ const char *message(int error) {
     case EXDEV:
         return "Cross-device link";
     default:
-        return "Unknown error";
+        return nullptr;
     }
 }
 } // namespace
 
 extern "C" {
 char *strerror(int error) noexcept {
-    return const_cast<char *>(message(error));
+    const auto *text = message(error);
+    return const_cast<char *>(text ? text : "Unknown error");
+}
+
+int strerror_r(int error, char *buffer, size_t size) noexcept {
+    const auto *text = message(error);
+    if (!text)
+        return EINVAL;
+    const auto length = strlen(text);
+    if (size <= length)
+        return ERANGE;
+    memcpy(buffer, text, length + 1);
+    return 0;
 }
 
 void *memchr(const void *data, int value, size_t size) noexcept {
