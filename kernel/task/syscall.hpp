@@ -23,6 +23,8 @@ template <class T> constexpr i64 encode(const Result<T> &outcome) {
         return result(outcome.error());
     if constexpr (std::is_same_v<T, Handle>)
         return outcome->value;
+    else if constexpr (std::is_same_v<T, Subject>)
+        return outcome->revision;
     else
         return i64(*outcome);
 }

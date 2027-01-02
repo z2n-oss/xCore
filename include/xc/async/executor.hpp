@@ -29,6 +29,7 @@ template <class Loop> class Executor {
         Pending state;
         Handle port{}, memory{};
         Rights rights{Rights::read};
+        abi::Consent consent{};
         u64 cookie{};
 
         static bool await_ready() { return false; }
@@ -60,7 +61,8 @@ template <class Loop> class Executor {
                 item.status = Status::busy;
                 return false;
             }
-            auto sent = loop_.post(op.port, op.cookie, *item.message, op.memory, op.rights);
+            auto sent =
+                loop_.post({op.port, op.consent}, op.cookie, *item.message, op.memory, op.rights);
             if (!sent) {
                 item.status = sent.error();
                 return false;
@@ -196,9 +198,12 @@ template <class Loop> class Executor {
         }
     }
 
-    [[nodiscard]] auto exchange(Handle port, Message &in_out, Deadline until = {},
+    [[nodiscard]] auto exchange(RequestTarget target, Message &in_out, Deadline until = {},
                                 Handle memory = {}, Rights rights = Rights::read, u64 cookie = 0) {
-        return Operation{*this, {.message = &in_out, .until = until}, port, memory, rights, cookie};
+        return Operation{*this,       {.message = &in_out, .until = until},
+                         target.port, memory,
+                         rights,      target.consent,
+                         cookie};
     }
 
     [[nodiscard]] auto sleep_until(Deadline until) { return Operation{*this, {.until = until}}; }

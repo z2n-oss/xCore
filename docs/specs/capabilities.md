@@ -16,11 +16,11 @@ when an operation must stop. See [ADR-0016](../adrs/0016-capability-lifetime.md)
 | Source | Operation and result |
 | --- | --- |
 | Initial task | Bootstrap installs the full system authority only in this task. |
-| Root system handle | Launch may delegate a nonempty subset of launch, manage and reserve. The manager cannot delegate system authority again. An empty launch field grants nothing. |
+| Root system handle | Launch may delegate a nonempty subset of launch, launch_for, manage and reserve. Alternatively the root may delegate issue_subject alone. Neither recipient can delegate system authority again. An empty launch field grants nothing. |
 | Shared memory | Launch and request attachments require transfer on the source and read in the requested subset. A recipient can pass the region on only if its copy includes transfer. Memory grants have no badge. |
 | Named port | A holder of bind, send and transfer may issue a send handle with a chosen badge at launch. Only the initial task may pass all three rights together with badge zero. |
 | Anonymous port | Only the creator receives. A forked child receives a send handle and cannot mint further grants. |
-| Device | The root reserves a range or interrupt line. It may delegate transfer alone. This permits the constructor to issue use alone to a driver while keeping direct hardware access out of the constructor. |
+| Device | The root reserves a range, interrupt line or [isolated PCIe function](pci.md). It may delegate transfer alone. This permits the constructor to issue use alone to a driver while keeping direct hardware access out of the constructor. |
 
 The [launch policy](../../user/supervisor/policy.hpp) chooses actual roles
 within these ceilings. A receiver observes the badge from the sender's
@@ -100,8 +100,16 @@ Close and process retirement detach the last reference under the port
 lock. The retired entry holds its port through notification. Delivery
 acquires the destination gate after releasing the sender and index.
 An old listener's watch cannot notify its replacement. On startup
-recheck all detached objects after announcing readiness. Repeat on the
+recheck all detached objects against the bound listener before using them. Repeat on the
 coalesced `lease_expired` event. See [ADR-0018](../adrs/0018-service-leases.md).
+
+## Credentials and authority
+
+A [subject](subjects.md) identifies the user's credential revision at
+admission. A request can explicitly permit one checked issuance or
+one delegated launch. Neither the subject nor a copied number conveys
+authority. Issuance requires a separate capability and the actual live
+request. The kernel never interprets an account number or looks up a name.
 
 ## Current authority boundaries
 

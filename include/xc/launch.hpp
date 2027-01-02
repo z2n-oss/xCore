@@ -43,6 +43,9 @@ struct Launch {
     // Only the initial task can issue a non-transitive subset of its authority.
     Rights delegate{};
     Handle listen{};
+    // Absent for ordinary launches. A delivered request may delegate the
+    // sender's subject for exactly one child, including when unassigned.
+    ReplyToken on_behalf{};
     Grant grants[grant_count]{};
     u64 label{};
     u64 entry{}, stack_size{};

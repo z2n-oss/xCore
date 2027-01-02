@@ -69,6 +69,7 @@ inline const Scenario &scenario_for(const std::string &workload) {
         {"siblings", "parallel siblings", "SIBLINGS"},
         {"channels", "channels", "CHANNELS", "rpc_per_gtsc,p50,p95,p99"},
         {"cross", "channels cross", "CHANNELS", "rpc_per_gtsc,p50,p95,p99"},
+        {"subjects", "channels subjects", "CHANNELS", "rpc_per_gtsc,p50,p95,p99"},
         {"sparse", "sparse", "SPARSE"},
         {"stride", "sparse stride", "STRIDE"},
         {"targets", "targets", "TARGETS"},
@@ -139,6 +140,10 @@ inline void check_sample(std::string_view workload, std::string_view text, unsig
     }
     if (workload == "workers" || workload == "fanin" || workload == "fanin_grants") {
         return emit(channel_sample(text, cpus, true, workload == "fanin_grants", true));
+    }
+    if (workload == "subjects") {
+        require(field(text, "queries=") == field(text, "completed="), "missing subject checks");
+        return emit(channel_sample(text, cpus, true));
     }
     if (workload == "channels" || workload == "cross" || workload == "grants") {
         return emit(channel_sample(text, cpus, workload != "channels", workload == "grants"));

@@ -22,7 +22,7 @@ path crosses most of the system.
 
 If Ctrl+C arrives first, the [foreground loop](../user/shell/foreground.hpp)
 asks the manager to interrupt that job. The manager checks both the
-shell identity and job number, so a delayed interrupt cannot reach the
+shell identity, [subject](specs/subjects.md) and job number, so a delayed interrupt cannot reach the
 next job. The driver buffers ordinary characters for the next prompt.
 The console can run with echo and tmpfs stopped. Use `svc` to see
 which unit failed and `svc start tmpfs` to bring the file service back.

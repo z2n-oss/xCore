@@ -57,8 +57,12 @@ class Policy {
     }
 
     [[nodiscard]] static Result<u64> start(const boot::Archive &archive, u32 image,
-                                           const char *args, const Unit *unit, u64 label) {
+                                           const char *args, const Unit *unit, u64 label,
+                                           ReplyToken on_behalf) {
+        if ((!unit) != bool(on_behalf))
+            return std::unexpected(Status::denied);
         Launch spec{};
+        spec.on_behalf = on_behalf;
         spec.label = label;
         if (unit)
             spec.budget = Budget::reserve;

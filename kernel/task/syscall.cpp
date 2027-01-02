@@ -297,6 +297,14 @@ bool handle_control(Thread &t, arch::Frame &frame, TaskGuard &state) {
         return true;
     };
     switch (Call(frame.rax)) {
+    case Call::current_subject:
+        return route([&] { return p.subject.revision; });
+    case Call::request_subject:
+        frame.rax = encode(request_subject(p, {a, b}, state));
+        return true;
+    case Call::issue_subject:
+        frame.rax = encode(issue_subject(p, Handle{a}, {b, frame.rdx}, Subject{frame.r10}, state));
+        return true;
     case Call::cancel:
         frame.rax = result(cancel_request(t, Ticket{a, b}));
         return true;

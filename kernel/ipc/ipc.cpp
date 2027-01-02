@@ -21,11 +21,15 @@ namespace {
 struct ReplyKey {
     ReplyToken token;
 
-    static constexpr u64 last_sequence = ~u64{} / depth;
+    // The trusted, strictly increasing submission position already
+    // identifies the request within this thread's generation.
+    static constexpr u64 last_position = ~u64{} / depth;
 
-    static constexpr ReplyToken issue(u64 sequence, u64 origin, u32 credit) {
-        return {origin, sequence * depth + credit};
+    static constexpr ReplyToken issue(u64 position, u64 origin, u32 credit) {
+        return {origin, position * depth + credit};
     }
+
+    static constexpr u64 position(u64 correlation) { return correlation / depth; }
 
     constexpr u32 credit() const { return token.value % depth; }
 
@@ -49,12 +53,13 @@ struct ReplyKey {
 
 bool valid_request(const Submission &item) {
     return item.action == SubmissionKind::request && item.token == ReplyToken{} &&
-           item.status == Status::ok && item.message.length <= max_text && !item.reserved;
+           item.status == Status::ok && item.message.length <= max_text &&
+           item.consent <= Consent::issue;
 }
 
 bool valid_reply(const Submission &item) {
-    return item.action == SubmissionKind::reply && !item.reserved && !item.cookie && !item.port &&
-           !item.memory && item.rights == Rights::none;
+    return item.action == SubmissionKind::reply && item.consent == Consent::none && !item.cookie &&
+           !item.port && !item.memory && item.rights == Rights::none;
 }
 
 struct Destination {
@@ -234,7 +239,7 @@ void withdraw(Request &r, RetiredRegions &retired) {
 }
 
 void finish(Publication &output, Request &r, Status status, const Message &message) {
-    const auto position = r.position, cookie = r.cookie;
+    const auto position = ReplyKey::position(r.correlation), cookie = r.cookie;
     unlink(r);
     output.response(position, cookie, status, message);
 }
@@ -311,10 +316,16 @@ void deliver(Thread &thread, const Destination &route, const Submission &sqe, u6
     const auto slot = queue.available.take();
     if (slot == depth)
         panic("missing request slot");
-    const auto token = ReplyKey::issue(++queue.sequence, thread.id, slot);
+    const auto token = ReplyKey::issue(position, thread.id, slot);
     auto &pending = queue.pending[slot];
 
-    pending = {&thread, server, token.value, sqe.cookie, position, nullptr, {}};
+    pending.origin = &thread;
+    pending.target = server;
+    pending.correlation = token.value;
+    pending.cookie = sqe.cookie;
+    pending.admission = {thread.process->subject, sqe.consent};
+    pending.delivery = nullptr;
+    // The active list initializes both links.
     box.active.push(pending);
     ++queue.reserved;
     const auto write = [&](Event &event) {
@@ -358,7 +369,7 @@ Status submit(Thread &thread, const Submission &sqe, u64 position, EventWait wai
         return Status::conflict;
     if (!receiver && box.waiting == box.limit)
         return Status::busy;
-    if (thread.queue.sequence == ReplyKey::last_sequence)
+    if (position > ReplyKey::last_position)
         return Status::limit;
 
     Handle attachment{};
@@ -391,7 +402,7 @@ bool can_send(Thread &thread, Process &server, u32 count) {
     const auto &box = server.endpoint.mailbox;
     auto &q = thread.queue;
     return count <= box.limit - box.waiting && q.room(count) &&
-           q.sequence <= ReplyKey::last_sequence - count;
+           q.cq->submitted <= ReplyKey::last_position - count;
 }
 
 Thread *send_all(Thread &thread, const Destination &route, const Submission *items, u32 count,
@@ -747,7 +758,7 @@ Status cancel_request(Thread &caller, Ticket ticket) {
     Request *match = nullptr;
     auto &queue = caller.queue;
     queue.available.allocated([&](unsigned slot) {
-        if (queue.pending[slot].position == ticket.sequence)
+        if (ReplyKey::position(queue.pending[slot].correlation) == ticket.sequence)
             match = &queue.pending[slot];
     });
     if (match)
@@ -763,19 +774,80 @@ Status cancel_request(Thread &caller, Ticket ticket) {
     return Status::ok;
 }
 
-Result<u64> lease_key(Process &server, ReplyToken token, Handle handle, u64 bind_key,
-                      TaskGuard &state) {
-    state.acquire(Owner{server}, ReplyKey{token}.owners());
+namespace {
+// All request-bound operations use the same original receiver and credit
+// checks as a reply. No pointer borrowed here can outlive these claims.
+Result<Request *> live_request(Process &server, ReplyToken token, TaskGuard &state,
+                               Owner draft = {}) {
+    const ReplyKey key{token};
+    if (draft.gate) {
+        state.gather(Owner{server}, [&](auto include) {
+            include(draft);
+            include(key.owners());
+        });
+    } else {
+        state.acquire(Owner{server}, key.owners());
+    }
     if (server.life != Life::running)
         return std::unexpected(Status::cancelled);
     auto *delivery = request(server, token, state.owners());
-    auto *listener = server.endpoint.listener;
-    if (!delivery || !listener)
+    if (!delivery)
         return std::unexpected(Status::denied);
-    auto &client = *delivery->origin->process;
-    if (client.life != Life::running)
+    if (delivery->origin->process->life != Life::running)
         return std::unexpected(Status::cancelled);
-    return LeaseBook::resolve(*listener, client, handle, bind_key);
+    return delivery;
+}
+} // namespace
+
+Result<u64> lease_key(Process &server, ReplyToken token, Handle handle, u64 bind_key,
+                      TaskGuard &state) {
+    auto delivery = live_request(server, token, state);
+    if (!delivery)
+        return std::unexpected(delivery.error());
+    auto *listener = server.endpoint.listener;
+    if (!listener)
+        return std::unexpected(Status::denied);
+    return LeaseBook::resolve(*listener, *(*delivery)->origin->process, handle, bind_key);
+}
+
+Result<Subject> request_subject(Process &server, ReplyToken token, TaskGuard &state) {
+    return live_request(server, token, state).transform([](const Request *r) {
+        return r->admission.subject();
+    });
+}
+
+Result<Subject> issue_subject(Process &server, Handle authority, ReplyToken token, Subject expected,
+                              TaskGuard &state) {
+    static constinit SubjectSequence revisions;
+    auto delivery = live_request(server, token, state);
+    if (!delivery)
+        return std::unexpected(delivery.error());
+    if (!server.authorized(authority, Rights::issue_subject))
+        return std::unexpected(Status::denied);
+    auto &call = **delivery;
+    auto &subject = call.origin->process->subject;
+    if (auto rc = call.admission.check(Consent::issue, subject); rc != Status::ok)
+        return std::unexpected(rc);
+    if (subject != expected)
+        return std::unexpected(Status::conflict);
+    auto next = revisions.issue();
+    if (next) {
+        call.admission.consume();
+        subject = *next;
+    }
+    return next;
+}
+
+Result<Admission *> launch_consent(Process &server, Process &draft, ReplyToken token,
+                                   TaskGuard &state) {
+    auto delivery = live_request(server, token, state, Owner{draft});
+    if (!delivery)
+        return std::unexpected(delivery.error());
+    auto &call = **delivery;
+    auto rc = call.admission.check(Consent::launch, call.origin->process->subject);
+    if (rc != Status::ok)
+        return std::unexpected(rc);
+    return &call.admission;
 }
 
 Status respond(Process &server, ReplyToken token, Status status, const Message &message,

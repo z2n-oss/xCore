@@ -9,8 +9,16 @@ namespace supervision {
 using namespace xc;
 using services::JobId;
 
+struct JobOwner {
+    u64 shell;
+    Subject subject;
+
+    constexpr bool operator==(const JobOwner &) const = default;
+};
+
 struct Job {
-    u64 shell{}, highest{}, pid{};
+    JobOwner owner{};
+    u64 highest{}, pid{};
     JobId id{};
     bool starting{}, interrupted{};
     Status status{};
@@ -41,21 +49,22 @@ class Foreground {
     Foreground(const Foreground &) = delete;
     Foreground &operator=(const Foreground &) = delete;
 
-    [[nodiscard]] Status run(u64 shell, JobId id, abi::ReplyToken token, auto start) {
-        if (!shell || !id.value || !token)
+    [[nodiscard]] Status run(JobOwner owner, JobId id, abi::ReplyToken token, auto start) {
+        if (!owner.shell || !id.value || !token)
             return Status::invalid;
-        if (job_.shell && job_.shell != shell)
+        if (job_.owner.shell &&
+            (job_.owner.shell != owner.shell || (job_.pid && job_.owner != owner)))
             return Status::denied;
         if (id.value <= job_.highest)
             return Status::conflict;
         if (job_.pid) {
-            if (job_.shell) {
+            if (job_.owner.shell) {
                 job_.highest = id.value;
                 save();
             }
             return Status::busy;
         }
-        job_ = {.shell = shell, .highest = id.value, .id = id, .starting = true};
+        job_ = {.owner = owner, .highest = id.value, .id = id, .starting = true};
         save();
         const auto pid = start();
         job_.starting = false;
@@ -86,8 +95,8 @@ class Foreground {
             stop(job_.pid);
     }
 
-    void attach(u64 shell, JobId id, abi::ReplyToken token, auto complete) {
-        if (!shell || shell != job_.shell || !id.value || id.value != job_.id.value)
+    void attach(JobOwner owner, JobId id, abi::ReplyToken token, auto complete) {
+        if (!owner.shell || owner != job_.owner || !id.value || id.value != job_.id.value)
             return complete(token, Status::cancelled, {});
         if (job_.pid) {
             // An interrupted client scope can leave its old, revoked
@@ -102,8 +111,8 @@ class Foreground {
         complete(token, job_.status, result);
     }
 
-    [[nodiscard]] Status interrupt(u64 shell, JobId id, auto stop) {
-        if (!shell || (job_.shell && shell != job_.shell))
+    [[nodiscard]] Status interrupt(JobOwner owner, JobId id, auto stop) {
+        if (!owner.shell || (job_.owner.shell && owner != job_.owner))
             return Status::denied;
         if (!job_.pid || job_.id.value != id.value || job_.interrupted)
             return Status::missing;
@@ -130,7 +139,7 @@ class Foreground {
     }
 
     void detach(u64 shell, auto stop) {
-        if (shell != job_.shell)
+        if (shell != job_.owner.shell)
             return;
         // Stop can return before the final CPU releases the child. Keep
         // the sole foreground slot occupied until the PID's exit receipt.

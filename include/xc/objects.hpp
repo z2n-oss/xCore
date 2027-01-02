@@ -27,6 +27,26 @@ using UniqueHandle = UniqueResource<Handle, detail::close_handle>;
         .transform([](u64 value) { return UniqueHandle{Handle{value}}; });
 }
 
+[[nodiscard]] inline Result<Subject> current_subject() {
+    return decode_value(detail::invoke(abi::Call::current_subject)).transform([](u64 id) {
+        return Subject{id};
+    });
+}
+
+[[nodiscard]] inline Result<Subject> request_subject(abi::ReplyToken token) {
+    return decode_value(detail::invoke(abi::Call::request_subject, token.origin, token.value))
+        .transform([](u64 id) { return Subject{id}; });
+}
+
+// Only the live, consenting sender can change. A successful issue
+// returns the new key for the identity service's immutable snapshot.
+[[nodiscard]] inline Result<Subject> issue_subject(Handle authority, abi::ReplyToken token,
+                                                   Subject expected) {
+    return decode_value(detail::invoke(abi::Call::issue_subject, authority.value, token.origin,
+                                       token.value, expected.revision))
+        .transform([](u64 id) { return Subject{id}; });
+}
+
 // A private slot may be bound once by the listener of the chosen port.
 [[nodiscard]] inline Result<UniqueHandle> create_lease(Handle port) {
     return decode_value(detail::invoke(abi::Call::create_lease, port.value))

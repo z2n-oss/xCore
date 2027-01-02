@@ -6,6 +6,7 @@
 namespace kernel {
 struct Process;
 struct Thread;
+class Admission;
 
 namespace vm {
 class RetiredRegions;
@@ -78,6 +79,15 @@ class PendingBatch {
 
 void pump(Process &process, TaskGuard &state);
 [[nodiscard]] Status cancel_request(Thread &caller, abi::Ticket ticket);
+[[nodiscard]] Result<Subject> request_subject(Process &server, abi::ReplyToken token,
+                                              TaskGuard &state);
+[[nodiscard]] Result<Subject> issue_subject(Process &server, Handle authority,
+                                            abi::ReplyToken token, Subject expected,
+                                            TaskGuard &state);
+// The caller owns the server, credit origin and draft until it changes the
+// guard. Spend this borrowed permission at commit, after all fallible work.
+[[nodiscard]] Result<Admission *> launch_consent(Process &server, Process &draft,
+                                                 abi::ReplyToken token, TaskGuard &state);
 [[nodiscard]] Result<u64> lease_key(Process &server, abi::ReplyToken token, Handle handle,
                                     u64 bind_key, TaskGuard &state);
 [[nodiscard]] Status respond(Process &server, abi::ReplyToken token, Status status,

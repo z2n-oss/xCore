@@ -33,6 +33,17 @@ struct Handle {
 
     constexpr bool operator==(const Handle &) const = default;
 };
+
+// A protected, boot-local reference to an immutable user-space credential.
+// Zero means unassigned. A revision is never an authority or a numeric UID.
+struct Subject {
+    u64 revision{};
+
+    constexpr explicit operator bool() const { return revision != 0; }
+
+    constexpr bool operator==(const Subject &) const = default;
+};
+
 enum class Object : u32 { none, port, region, system, io_ports, interrupt, lease_slot, lease, pci };
 
 constexpr bool is_device(Object kind) {
@@ -53,7 +64,9 @@ enum class Rights : u32 {
     power = 256,
     allocate_port = 512,
     hardware = 1024,
-    reserve = 2048
+    reserve = 2048,
+    launch_for = 4096,
+    issue_subject = 8192
 };
 
 constexpr Rights operator|(Rights a, Rights b) {
@@ -140,6 +153,9 @@ enum class Call : u64 {
     pci_read,
     pci_write,
     pci_map_dma,
+    current_subject,
+    request_subject,
+    issue_subject,
 };
 
 enum class MemoryMode : u64 { shared, exclusive };
@@ -249,12 +265,16 @@ struct ReplyToken {
     constexpr bool operator==(const ReplyToken &) const = default;
 };
 
+// A request can authorize one operation on behalf of its sender. The
+// receiver also needs the corresponding, independently issued system right.
+enum class Consent : u32 { none, launch, issue };
+
 struct Submission {
     u64 cookie;
     Handle port;
     Handle memory;
     Rights rights;
-    u32 reserved;
+    Consent consent;
     Message message;
     SubmissionKind action{SubmissionKind::request};
     Status status{};

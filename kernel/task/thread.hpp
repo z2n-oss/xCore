@@ -36,7 +36,7 @@ struct alignas(64) Thread {
     Thread *joiner;
     arch::Frame frame;
     arch::Fpu fpu;
-    Queue queue;
+    alignas(64) Queue queue;
     index::Links<Thread> member_links; // Owned by the process until final departure.
     index::Links<Thread> change_links; // Ordered stop and affinity requests.
     index::Deadline timer;

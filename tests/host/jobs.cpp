@@ -25,7 +25,11 @@ struct Transport {
 
     unsigned attachments{}, job_ticket{1};
 
-    Result<Ticket> post(Handle port, u64, const Message &m, Handle, Rights) {
+    Result<Ticket> post(RequestTarget target, u64, const Message &m, Handle, Rights) {
+        const auto [port, consent] = target;
+        const bool launching = port == manager && m.op == u32(ManagerOp::run);
+        check(consent == (launching ? abi::Consent::launch : abi::Consent::none),
+              "wrong launch consent");
         if (port == terminal) {
             check(m.op == u32(TerminalOp::watch_interrupt), "unexpected terminal operation");
             ++watches;

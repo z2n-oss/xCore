@@ -11,7 +11,7 @@ namespace kernel {
 using namespace xc::abi;
 
 namespace {
-constexpr auto delegable = Rights::launch | Rights::manage | Rights::reserve;
+constexpr auto delegable = Rights::launch | Rights::manage | Rights::reserve | Rights::launch_for;
 
 constexpr bool can_share(Rights source, Rights requested) {
     return has(requested, Rights::read) && has(source, Rights::transfer | requested);
@@ -170,13 +170,15 @@ Result<Handle> Process::grant(Device &device) {
 Result<Handle> Process::root_authority() {
     if (!initial())
         return std::unexpected(Status::denied);
-    constexpr auto rights = delegable | Rights::power | Rights::allocate_port | Rights::hardware;
+    constexpr auto rights = delegable | Rights::issue_subject | Rights::power |
+                            Rights::allocate_port | Rights::hardware;
     return install_system(*this, rights);
 }
 
 Result<Handle> Process::delegate(Process &from, Handle authority, Rights subset) {
     if (authority_kind != Authority::none || !from.initial() || subset == Rights::none ||
-        !has(delegable, subset) || !from.authorized(authority, subset))
+        (subset != Rights::issue_subject && !has(delegable, subset)) ||
+        !from.authorized(authority, subset))
         return std::unexpected(Status::denied);
     auto handle = install_system(*this, subset);
     if (handle)

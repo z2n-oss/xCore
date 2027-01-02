@@ -1,0 +1,72 @@
+# Process and request subjects
+
+[ADR-0021](../adrs/0021-credentials.md) separates credentials, object
+authority and the caller's namespace. A subject is a boot-local reference
+to an immutable credential revision. Zero means unassigned. A subject
+never grants an operation, including when a future account record maps
+it to UID zero. Only capabilities authorize the kernel operations below.
+
+## Issuance and observation
+
+The initial process starts unassigned. Its system grant can delegate
+`issue_subject` separately from launch, management, power and devices.
+The normal service manager receives no issuance right. A client permits
+one change by marking an individual request for issuance. An issuer must
+hold the right and present the live delivered token and expected revision.
+Under both process gates the kernel compares the request snapshot and
+current process revision with that expectation, allocates a fresh serial
+and installs it for all threads. The serial never wraps or repeats. Failed
+checks change nothing. Neither a PID nor a supplied number can select a
+process or assign a replacement.
+
+A process can read its own current subject. A recipient can query the
+admitted subject of a delivered request until its terminal outcome.
+Admission captures one value under the same claims as every other part
+of delivery. Waiting in a mailbox and changes to the process cannot
+rewrite the snapshot. Wrong receiver, cancelled, replied or retired
+requests supply no evidence. Process and thread reuse do not revive a
+token. Account names, group vectors, transitions and their durable
+records belong to the identity service. A missing or unavailable record
+must deny discretionary access. No user database lookup runs in IPC.
+
+## Launch and supervision
+
+Ordinary launches and forks take the parent's subject under process
+control at publication. An application launcher must hold both launch
+and `launch_for`. The caller marks the run request for one launch.
+The launcher places its delivered reply token in `Launch::on_behalf`.
+After constructing the private image, the kernel verifies the token,
+receiver, caller lifetime and unchanged revision at the commit point.
+A failure before publication leaves the delegation usable. A success
+consumes it without terminating the caller's reply credit.
+
+The manager uses this path for foreground jobs and background applications.
+Service startup remains an ordinary launch. Foreground state retains the
+full shell PID, subject and job number together. Replacement can join a
+live job and deliver an existing result. The new manager cannot replay
+a dead token, infer a subject from a badge or relaunch during adoption.
+
+## Representation and lifetime
+
+A subject occupies one 64-bit word on the process. Only successful
+issuance increments the shared serial. An IPC credit keeps the 62-bit
+revision and two bits of consent in one word. A transaction carries
+no group array. The existing submission word carries consent without
+enlarging the ring. The origin thread generation and monotonic submission
+position identify the request. With 16 credits, four bits select the
+slot and 60 hold the position. Exhaustion returns a limit error.
+A detached reply, an exited issuer and a reused slot cannot change the
+snapshot. The 64-byte kernel credit still holds the queue links.
+
+## Boundaries and checks
+
+The [identity plan](../plans/users-and-shell.md) keeps the account
+database, login, mode checks, complete authority transitions and resource
+accounting separate. Process replacement belongs to B2. It must preserve
+the subject at commit and leave the old image intact on failure. This
+slice implements no set-ID path and installs no default account.
+
+Verify generation and terminal races with host rings, malformed inputs,
+denial, issuance and rollback with an alternate XCBP root, and foreground
+reconnection with manager replacement. Compare message and process
+storage, ordinary IPC and an explicit provenance query under KVM.

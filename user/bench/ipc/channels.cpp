@@ -22,11 +22,12 @@ enum class Mode { local, cross, cancel };
 struct Team {
     static constexpr u32 cancelled = 1u << 31;
     u32 cpus;
-    bool grants{};
+    bool grants{}, subjects{};
     u32 flags[phases]{};
     u64 failed{};
     char reason[48]{};
     benchmark::Column<u64> times{};
+    Subject expected{};
 
     bool stopped() const { return __atomic_load_n(&failed, __ATOMIC_ACQUIRE); }
 
@@ -159,6 +160,8 @@ struct Channel {
             if (event.kind != Kind::request || !event.token() || event.cookie ||
                 event.source != client)
                 return team.fail("request identity");
+            if (team.subjects && request_subject(event.token()) != team.expected)
+                return team.fail("request provenance");
         } else if (!event.ticket() || event.source) {
             return team.fail("response identity");
         }
@@ -801,7 +804,8 @@ int app_main(const abi::Startup &startup) {
     const auto workers = equal(startup.args, "workers");
     const auto fan = workers || shared || equal(startup.args, "fanin");
     const auto grants = shared || equal(startup.args, "grants");
-    const auto cross = fan || grants || equal(startup.args, "cross");
+    const auto subjects = equal(startup.args, "subjects");
+    const auto cross = fan || grants || subjects || equal(startup.args, "cross");
     const auto cancel = equal(startup.args, "cancel");
     const auto stressing = equal(startup.args, "stress");
     if ((startup.args[0] && !cross && !cancel && !stressing) || cpus < 2) {
@@ -823,7 +827,13 @@ int app_main(const abi::Startup &startup) {
         return 1;
     }
     memory->reset();
-    auto &team = *::new (mapping->data()) Team{participants, grants};
+    auto &team = *::new (mapping->data()) Team{participants, grants, subjects};
+    if (subjects) {
+        const auto subject = current_subject();
+        if (!subject)
+            return 1;
+        team.expected = *subject;
+    }
     times.bind(&team, team.times);
     u64 elapsed{};
     Text<256> out;
@@ -865,6 +875,8 @@ int app_main(const abi::Startup &startup) {
         .decimal(samples)
         .append(" completed=")
         .decimal(completed);
+    if (subjects)
+        out.append(" queries=").decimal(completed);
     if (!fan)
         out.append(" busy=").decimal(team.flags[queued]);
     out.append(" elapsed_tsc=")

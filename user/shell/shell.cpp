@@ -189,7 +189,7 @@ class Shell {
         m.length = length(command);
         if (background) {
             m.args[0] = 1;
-            const auto response = request(service(Slot::manager), m);
+            const auto response = request({service(Slot::manager), abi::Consent::launch}, m);
             if (response.status == Status::ok)
                 println("started pid={}", response.message.args[0]);
             else

@@ -16,8 +16,10 @@ struct Loop {
     unsigned cancelled{}, waits{}, grants{};
     bool full{}, expire{}, late{};
 
-    Result<Ticket> post(Handle port, u64 cookie, const Message &m, Handle memory, Rights rights) {
-        check(port.value == 11 && cookie == 0 && m.op == 123, "wrong submission");
+    Result<Ticket> post(RequestTarget target, u64 cookie, const Message &m, Handle memory,
+                        Rights rights) {
+        check(target.consent == abi::Consent::none, "unexpected delegation");
+        check(target.port.value == 11 && cookie == 0 && m.op == 123, "wrong submission");
         if (memory) {
             check(memory.value == 88 && rights == Rights::read, "bad grant");
             ++grants;
@@ -91,7 +93,7 @@ Status reject(const Event &, UniqueHandle) {
 Work request(Driver &exec, Deadline until = {}) {
     Message m{};
     m.op = 123;
-    auto status = co_await exec.exchange({11}, m, until, {88});
+    auto status = co_await exec.exchange(Handle{11}, m, until, {88});
     if (status != Status::ok)
         co_return std::unexpected(status);
     co_return int(m.args[0]);
@@ -195,7 +197,7 @@ Work race(Driver &exec, bool delayed) {
 Work aligned(Driver &exec) {
     alignas(128) Message m{};
     m.op = 123;
-    auto rc = co_await exec.exchange({11}, m);
+    auto rc = co_await exec.exchange(Handle{11}, m);
     co_return rc == Status::ok ? int(m.args[0]) : 0;
 }
 

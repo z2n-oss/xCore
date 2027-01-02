@@ -15,6 +15,7 @@
 - [Resource and I/O model](adrs/0019-resources.md) separates discovery, authorization, lifetimes and file descriptors.
 - [Storage and isolation plan](plans/resources.md) covers tmpfs growth, isolated block I/O, FAT32 and their acceptance tests.
 - [Hosted runtime audit](plans/hosted-audit.md) tracks remaining assumptions from freestanding C++.
+- [Process and request subjects](specs/subjects.md) explain credential snapshots, explicit issuance and launch on behalf of a client.
 - [Capability ownership](specs/capabilities.md) describes grants, delivery, rollback and withdrawal.
 - [PCIe assignment](specs/pci.md) covers device selection, DMA translation, interrupt remapping and revocation.
 - [Block I/O](specs/block.md) and [FAT32](specs/fat32.md) describe the isolated driver, writable data disk and recovery rules.

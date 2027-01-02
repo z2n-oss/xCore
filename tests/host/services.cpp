@@ -628,37 +628,39 @@ void foreground() {
         stopped = pid;
         return Status::ok;
     };
-    check(jobs.run(shell, {0}, caller(1), launch) == Status::invalid, "accepted zero job number");
-    check(jobs.run(shell, {1}, caller(1),
+    check(jobs.run({shell, {}}, {0}, caller(1), launch) == Status::invalid,
+          "accepted zero job number");
+    check(jobs.run({shell, {}}, {1}, caller(1),
                    []() -> Result<u64> { return std::unexpected(Status::no_memory); }) ==
                   Status::no_memory &&
-              jobs.run(shell, {1}, caller(2), launch) == Status::conflict,
+              jobs.run({shell, {}}, {1}, caller(2), launch) == Status::conflict,
           "reused failed job number");
-    check(jobs.run(shell, {2}, caller(3), launch) == Status::ok &&
-              jobs.run(shell, {3}, caller(4), launch) == Status::busy && launches == 1,
+    check(jobs.run({shell, {}}, {2}, caller(3), launch) == Status::ok &&
+              jobs.run({shell, {}}, {3}, caller(4), launch) == Status::busy && launches == 1,
           "multiple foreground children");
-    check(jobs.interrupt(successor, {2}, stop) == Status::denied &&
-              jobs.interrupt(shell, {3}, stop) == Status::missing &&
-              jobs.interrupt(shell, {background}, stop) == Status::missing && !stopped &&
+    check(jobs.interrupt({successor, {}}, {2}, stop) == Status::denied &&
+              jobs.interrupt({shell, {}}, {3}, stop) == Status::missing &&
+              jobs.interrupt({shell, {}}, {background}, stop) == Status::missing && !stopped &&
               !jobs.exited(background),
           "stale interrupt or background exit affected the foreground");
-    check(jobs.exited(101) == caller(3) && jobs.interrupt(shell, {2}, stop) == Status::missing &&
-              !jobs.exited(101) && !stopped,
+    check(jobs.exited(101) == caller(3) &&
+              jobs.interrupt({shell, {}}, {2}, stop) == Status::missing && !jobs.exited(101) &&
+              !stopped,
           "natural exit lost or duplicated the run reply");
 
     constexpr JobId large{(1ull << 40) + 2};
-    check(jobs.run(shell, large, caller(5), launch) == Status::ok &&
-              jobs.interrupt(shell, {2}, stop) == Status::missing &&
-              jobs.interrupt(shell, large, stop) == Status::ok && stopped == 102 &&
-              jobs.interrupt(shell, large, stop) == Status::missing &&
+    check(jobs.run({shell, {}}, large, caller(5), launch) == Status::ok &&
+              jobs.interrupt({shell, {}}, {2}, stop) == Status::missing &&
+              jobs.interrupt({shell, {}}, large, stop) == Status::ok && stopped == 102 &&
+              jobs.interrupt({shell, {}}, large, stop) == Status::missing &&
               jobs.exited(102) == caller(5),
           "interrupt selected the wrong job or completed run early");
-    check(jobs.run(shell, {large.value + 1}, caller(6), launch) == Status::ok &&
-              jobs.interrupt(shell, {large.value + 1}, [](u32) { return Status::missing; }) ==
+    check(jobs.run({shell, {}}, {large.value + 1}, caller(6), launch) == Status::ok &&
+              jobs.interrupt({shell, {}}, {large.value + 1}, [](u32) { return Status::missing; }) ==
                   Status::missing &&
               jobs.exited(103) == caller(6),
           "child exited before stop but its exit event was still pending");
-    check(jobs.run(shell, {forever}, caller(7), launch) == Status::ok, "final launch");
+    check(jobs.run({shell, {}}, {forever}, caller(7), launch) == Status::ok, "final launch");
     jobs.detach(successor, stop);
     check(stopped == 102, "stale shell detached job");
     jobs.detach(shell, stop);
@@ -670,9 +672,10 @@ void foreground() {
     check(!can_control(s.manager, successor, control), "unready shell admitted");
     s.ready(s.shell, successor);
     check(can_control(s.manager, successor, control) &&
-              jobs.run(successor, {1}, caller(8), launch) == Status::busy && launches == 4 &&
-              !jobs.exited(104) && jobs.run(successor, {2}, caller(9), launch) == Status::ok &&
-              jobs.interrupt(shell, {2}, stop) == Status::denied && !jobs.exited(104) &&
+              jobs.run({successor, {}}, {1}, caller(8), launch) == Status::busy && launches == 4 &&
+              !jobs.exited(104) &&
+              jobs.run({successor, {}}, {2}, caller(9), launch) == Status::ok &&
+              jobs.interrupt({shell, {}}, {2}, stop) == Status::denied && !jobs.exited(104) &&
               jobs.exited(105) == caller(9),
           "stale foreground result reached the replacement shell");
     s.manager.shutdown();

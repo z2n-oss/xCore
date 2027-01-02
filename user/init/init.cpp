@@ -25,7 +25,7 @@ class Root {
 
     Result<u64> launch() {
         Launch spec{};
-        spec.delegate = Rights::launch | Rights::manage | Rights::reserve;
+        spec.delegate = Rights::launch | Rights::launch_for | Rights::manage | Rights::reserve;
         spec.budget = Budget::reserve;
         spec.listen = ports_[index(Slot::manager)].get();
         spec.view = loader::payload();

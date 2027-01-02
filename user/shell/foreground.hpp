@@ -27,6 +27,7 @@ struct Foreground {
     Task<Result<>> manage(auto &exec, Message &packet, ManagerOp op) const {
         Reconnect reconnect;
         for (;;) {
+            const auto consent = op == ManagerOp::run ? abi::Consent::launch : abi::Consent::none;
             if (op == ManagerOp::run)
                 op = ManagerOp::attach; // the caller supplied the initial launch
             else {
@@ -36,7 +37,7 @@ struct Foreground {
                 else
                     packet.args[1] = id.value;
             }
-            auto rc = co_await exec.exchange(manager, packet);
+            auto rc = co_await exec.exchange({manager, consent}, packet);
             if (rc == Status::ok)
                 co_return Result<>{};
             if (rc != Status::peer_closed)

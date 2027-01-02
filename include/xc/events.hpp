@@ -8,6 +8,16 @@ using abi::Message;
 using abi::ReplyToken;
 using abi::Ticket;
 
+// Consent is explicit at the destination of this one request. Ordinary
+// callers pass a handle, which permits neither a launch nor a switch.
+struct RequestTarget {
+    Handle port;
+    abi::Consent consent;
+
+    constexpr RequestTarget(Handle port, abi::Consent consent = {})
+        : port(port), consent(consent) {}
+};
+
 class EventLoop {
     abi::Submissions *sq_;
     const abi::Completions *cq_;
@@ -46,14 +56,14 @@ class EventLoop {
 
     // One producer owns the pair. Repeated cookies are valid. Only the
     // ticket identifies this request across retries and reordered replies.
-    [[nodiscard]] Result<Ticket> post(Handle port, u64 cookie, const Message &message,
+    [[nodiscard]] Result<Ticket> post(RequestTarget target, u64 cookie, const Message &message,
                                       Handle memory = {}, Rights rights = Rights::read) {
         auto position = enqueue([&](abi::Submission &item) {
             item.cookie = cookie;
-            item.port = port;
+            item.port = target.port;
             item.memory = memory;
             item.rights = rights;
-            item.reserved = 0;
+            item.consent = target.consent;
             item.message = message;
             item.action = abi::SubmissionKind::request;
             item.status = Status::ok;
@@ -91,7 +101,7 @@ class EventLoop {
             item.port = {};
             item.memory = {};
             item.rights = Rights::none;
-            item.reserved = 0;
+            item.consent = abi::Consent::none;
             item.message = message;
             item.action = abi::SubmissionKind::reply;
             item.status = status;
@@ -134,7 +144,7 @@ class EventLoop {
     // either ring before posting. The kernel also checks reserved credits.
     // Timeout retires the ticket. It cannot revoke an already delivered
     // grant or undo work the peer has started.
-    [[nodiscard]] Event call(Handle port, const Message &message, Handle memory = {},
+    [[nodiscard]] Event call(RequestTarget target, const Message &message, Handle memory = {},
                              Rights rights = Rights::read, Deadline until = {}) {
         Event event{};
         event.kind = Kind::response;
@@ -143,7 +153,7 @@ class EventLoop {
             event.status = Status::busy;
             return event;
         }
-        auto ticket = post(port, 0, message, memory, rights);
+        auto ticket = post(target, 0, message, memory, rights);
         if (!ticket) {
             event.status = ticket.error();
             return event;
@@ -178,8 +188,8 @@ inline Status reply(ReplyToken token, Status status = Status::ok, const Message 
 
 // For a client thread with no outstanding asynchronous work. Servers use
 // EventLoop directly so independent arrivals never get mistaken for replies.
-inline Event request(Handle port, const Message &message, Handle memory = {},
+inline Event request(RequestTarget target, const Message &message, Handle memory = {},
                      Rights rights = Rights::read, Deadline until = {}) {
-    return EventLoop{}.call(port, message, memory, rights, until);
+    return EventLoop{}.call(target, message, memory, rights, until);
 }
 } // namespace xc

@@ -22,14 +22,15 @@ class Supervisor {
     enum class Origin : u32 { application, foreground, unit };
 
     Result<u64> start(u32 image, const char *args, u32 unit = Child::application,
-                      bool foreground = false) {
+                      bool foreground = false, ReplyToken on_behalf = {}) {
         const auto *definition = unit == Child::application ? nullptr : &services_.unit(unit);
         const auto origin = definition   ? Origin::unit
                             : foreground ? Origin::foreground
                                          : Origin::application;
         const auto label = (u64(origin) << 32) | (definition ? unit : image);
-        return children_.launch(
-            image, unit, [&] { return Policy::start(archive_, image, args, definition, label); });
+        return children_.launch(image, unit, [&] {
+            return Policy::start(archive_, image, args, definition, label, on_behalf);
+        });
     }
 
     u32 image_of(u64 label) const {
@@ -211,17 +212,17 @@ class Supervisor {
         return response;
     }
 
-    void run_application(Event &event) {
+    void run_application(Event &event, JobOwner owner) {
         const auto &args = event.message.args;
         auto launch = [&]() -> Result<u64> {
             char *cursor = event.message.text;
             const auto image = Policy::application(archive_, word(cursor));
             if (!image)
                 return std::unexpected(image.error());
-            return start(*image, cursor, Child::application, !args[0]);
+            return start(*image, cursor, Child::application, !args[0], event.token());
         };
         if (!args[0]) {
-            const auto rc = foreground_.run(event.source, JobId{args[1]}, event.token(), launch);
+            const auto rc = foreground_.run(owner, JobId{args[1]}, event.token(), launch);
             if (rc != Status::ok)
                 loop_.respond(event.token(), rc);
         } else if (args[0] == 1 && !args[1]) {
@@ -249,22 +250,30 @@ class Supervisor {
         }
         if (FaultOp(m.op) == FaultOp::crash)
             __builtin_trap();
-        switch (ManagerOp(m.op)) {
+        switch (const auto op = ManagerOp(m.op)) {
         case ManagerOp::run:
-            run_application(event);
-            return;
-
         case ManagerOp::attach:
-            foreground_.attach(event.source, JobId{m.args[1]}, event.token(),
-                               [&](abi::ReplyToken target, Status status, const Message &result) {
-                                   loop_.respond(target, status, result);
-                               });
+        case ManagerOp::interrupt: {
+            const auto subject = request_subject(event.token());
+            if (!subject) {
+                loop_.respond(event.token(), subject.error());
+                return;
+            }
+            const JobOwner owner{event.source, *subject};
+            const JobId job{m.args[1]};
+            if (op == ManagerOp::run)
+                run_application(event, owner);
+            else if (op == ManagerOp::attach)
+                foreground_.attach(owner, job, event.token(),
+                                   [&](ReplyToken target, Status status, const Message &result) {
+                                       loop_.respond(target, status, result);
+                                   });
+            else
+                loop_.respond(event.token(), foreground_.interrupt(owner, job, [](u64 pid) {
+                    return Policy::stop(pid, true);
+                }));
             return;
-        case ManagerOp::interrupt:
-            loop_.respond(event.token(),
-                          foreground_.interrupt(event.source, JobId{m.args[1]},
-                                                [](u64 pid) { return Policy::stop(pid, true); }));
-            return;
+        }
         case ManagerOp::list_tasks:
             loop_.respond(event.token(), Status::ok, task(m.args[0]));
             return;

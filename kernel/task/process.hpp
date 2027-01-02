@@ -22,13 +22,14 @@ struct Lifecycle {
 
 struct Process {
     Life life{Life::constructing};
+    enum class Authority : u8 { none, initial, delegated } authority_kind{};
+    bool forked{};
     ProcessGate *gate{};
     u64 id;
-    enum class Authority : u8 { none, initial, delegated } authority_kind{};
+    Subject subject{};
 
     bool initial() const { return authority_kind == Authority::initial; }
 
-    bool forked{};
     DeviceState devices;
     abi::TaskLimits limits;
     u32 thread_count, live_threads, child_count;

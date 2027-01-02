@@ -319,7 +319,7 @@ void reuse_submissions() {
                                           {},
                                           {},
                                           {},
-                                          0,
+                                          Consent::none,
                                           message,
                                           SubmissionKind::reply,
                                           Status::missing,
@@ -327,9 +327,10 @@ void reuse_submissions() {
                 require(!memcmp(&sq.entries[i], &expected, sizeof(expected)),
                         "stale request fields");
             } else {
-                require(loop.post({3}, cookie(i), message, {7}, Rights::read).has_value(),
+                require(loop.post(Handle{3}, cookie(i), message, {7}, Rights::read).has_value(),
                         "reuse reply as request");
-                const Submission expected{cookie(i), {3}, {7}, Rights::read, 0, message};
+                const Submission expected{cookie(i),    {3},           {7},
+                                          Rights::read, Consent::none, message};
                 require(!memcmp(&sq.entries[i], &expected, sizeof(expected)), "stale reply fields");
             }
         }
@@ -1706,24 +1707,168 @@ void sequence_limit() {
     ThreadRings tx(channel.client, 0), rx(channel.server, 1);
     auto &queue = tx.thread.queue;
     constexpr u64 last = ~u64{} / depth;
-    queue.sequence = last - 1;
+    tx.sq.tail = tx.cq.submitted = last - 1;
     tx.post(channel, 1);
     tx.post(channel, 2);
     auto batch = prepare(tx.thread);
-    require(!attempt(batch) && queue.sequence == last - 1 && !queue.reserved,
+    require(!attempt(batch) && tx.cq.submitted == last - 1 && !queue.reserved,
             "near-overflow batch partially committed");
     retry_ordered(batch);
     tx.response(2, Status::limit);
     route(rx);
     const auto token = rx.receive(channel, 1).token();
-    require(queue.sequence == last && token.origin == tx.thread.id &&
+    require(token.value / depth == last && token.origin == tx.thread.id &&
                 respond(channel.server, token, Status::ok, {}) == Status::ok,
             "final sequence was unusable");
     tx.response(1, Status::ok);
     tx.post(channel, 3);
     tx.flush();
     tx.response(3, Status::limit);
-    require(queue.sequence == last && !queue.reserved, "exhausted sequence wrapped");
+    require(tx.cq.submitted == last + 2 && !queue.reserved, "exhausted sequence wrapped");
+}
+
+void subject_lifetime() {
+    constexpr auto denied = std::unexpected(Status::denied);
+    constexpr auto conflict = std::unexpected(Status::conflict);
+    SubjectSequence tail(SubjectSequence::last - 1);
+    const auto final = tail.issue();
+    require(final == Subject{SubjectSequence::last} &&
+                Admission{*final, Consent::issue}.subject() == *final &&
+                tail.issue() == std::unexpected(Status::limit),
+            "subject serial truncated or recycled");
+
+    Channel c;
+    FixtureProcess root{}, draft{};
+    root.authority_kind = Process::Authority::initial;
+    root.life = Life::running;
+    const auto system = issued(root.root_authority());
+    const auto issuer = issued(c.server.delegate(root, system, Rights::issue_subject));
+    require(root.close(system) == Status::ok && !c.server.authorized(issuer, Rights::launch) &&
+                !c.server.authorized(issuer, Rights::manage),
+            "issuer acquired other system rights");
+    const auto query = [&](ReplyToken token) {
+        TaskGuard state;
+        return request_subject(c.server, token, state);
+    };
+    const auto issue = [&](ReplyToken token, Subject expected) {
+        TaskGuard state;
+        return issue_subject(c.server, issuer, token, expected, state);
+    };
+    ThreadRings rx(c.server, 1);
+    ReplyToken retired, initial;
+    {
+        ThreadRings tx(c.client, 0);
+        const auto post = [&](u32 id, Consent consent) {
+            auto result = tx.loop.post({c.port, consent}, cookie(id), payload(id));
+            require(result.has_value(), "subject admission");
+            return *result;
+        };
+
+        rx.wait();
+        post(1, Consent::issue);
+        route(tx, false, &rx.thread);
+        const auto first = rx.receive(c, 1).token();
+        initial = first;
+        require(query(first) == Subject{} && issue(first, {1}) == conflict,
+                "unassigned admission or stale expectation");
+        {
+            TaskGuard state;
+            require(request_subject(c.client, first, state) == denied &&
+                        issue_subject(c.server, {}, first, {}, state) == denied &&
+                        launch_consent(c.server, draft, first, state) == denied,
+                    "wrong receiver, issuer or consent");
+        }
+
+        post(2, Consent::issue);
+        post(3, Consent::launch);
+        post(4, Consent::none);
+        auto frozen = prepare(tx.thread);
+        tx.last_submission().consent = Consent::issue;
+        tx.last_submission().port = {};
+        require(attempt(frozen), "late SQ edit affected the frozen prefix");
+        auto unread = c.server.endpoint.mailbox.unread->delivery->token();
+        require(query(unread) == denied && issue(unread, {}) == denied,
+                "unread credit exposed sender");
+        auto revision = issue(first, {});
+        require(revision && *revision && c.client.subject == *revision &&
+                    query(first) == Subject{} && issue(first, *revision) == denied,
+                "issue changed admission or reused consent");
+        route(rx);
+        const auto old = rx.receive(c, 2).token();
+        const auto stale = rx.receive(c, 3).token();
+        const auto ordinary = rx.receive(c, 4).token();
+        require(query(old) == Subject{} && issue(old, {}) == conflict &&
+                    issue(old, *revision) == conflict && issue(ordinary, {}) == denied,
+                "queued operation crossed a revision or gained consent");
+        {
+            TaskGuard state;
+            require(launch_consent(c.server, draft, stale, state) == conflict,
+                    "changed sender delegated a stale launch");
+        }
+
+        auto ticket = post(5, Consent::launch);
+        tx.flush();
+        rx.flush();
+        const auto launch = rx.receive(c, 5).token();
+        require(query(launch) == revision, "ordered admission lost revision");
+        {
+            TaskGuard state;
+            auto permit = launch_consent(c.server, draft, launch, state);
+            require(permit && state.contains(Owner{c.client}) && state.contains(Owner{draft}) &&
+                        state.contains(Owner{c.server}) && (*permit)->subject() == *revision,
+                    "launch left a process unprotected");
+            (*permit)->consume();
+            require(launch_consent(c.server, draft, launch, state) == denied,
+                    "delegated launch repeated");
+        }
+        require(query(launch) == revision && cancel_request(tx.thread, ticket) == Status::ok &&
+                    query(launch) == denied,
+                "cancellation retained admission");
+
+        post(6, Consent::issue);
+        post(7, Consent::issue);
+        route(tx);
+        route(rx);
+        const auto a = rx.receive(c, 6).token(), b = rx.receive(c, 7).token();
+        std::barrier start(2);
+        Result<Subject> other;
+        std::jthread sender([&] {
+            start.arrive_and_wait();
+            other = issue(a, *revision);
+        });
+        start.arrive_and_wait();
+        const auto one = issue(b, *revision);
+        sender.join();
+        require((one == conflict) != (other == conflict) &&
+                    (one ? one : other) == c.client.subject && c.client.subject != *revision &&
+                    query(a) == revision && query(b) == revision,
+                "competing issuers did not commit exactly once");
+        require(respond(c.server, first, Status::ok, {}) == Status::ok && query(first) == denied,
+                "reply retained provenance");
+        retired = b;
+    }
+    c.client.id += u64{1} << 32;
+    ThreadRings replacement(c.client, 0);
+    replacement.post(c, 9);
+    replacement.last_submission().consent = Consent::issue;
+    replacement.flush();
+    rx.flush();
+    const auto current = rx.receive(c, 9).token();
+    require(current.value == initial.value && current.origin != initial.origin &&
+                query(initial) == denied && query(retired) == denied &&
+                issue(initial, c.client.subject) == denied && query(current) == c.client.subject,
+            "sender exit or generation reuse revived admission");
+
+    require(c.server.close(issuer) == Status::ok, "close issuer");
+    c.server.handles.next = HandleTable::stripe(HandleTable::index(issuer));
+    const auto reused = issued(make_port(c.server, PortMode::detached));
+    require(HandleTable::index(reused) == HandleTable::index(issuer) && issuer != reused,
+            "issuer slot was not recycled");
+    require(issue(current, c.client.subject) == denied, "recycled issuer retained authority");
+    replacement.post(c, 8);
+    replacement.last_submission().consent = Consent(3);
+    replacement.flush();
+    replacement.response(8, Status::invalid);
 }
 
 enum class Withdrawal { cancel, abandon };
@@ -2646,7 +2791,7 @@ void construction_grants() {
     constexpr auto denied = std::unexpected(Status::denied);
     require(manager.root_authority() == denied, "non-root mint");
     for (auto forbidden : {Rights::none, Rights::hardware, Rights::allocate_port, Rights::power,
-                           Rights::launch | Rights::send})
+                           Rights::launch | Rights::send, Rights::launch | Rights::issue_subject})
         require(manager.delegate(root, system, forbidden) == denied, "delegation ceiling");
     {
         MetadataBudget none(0);
@@ -2657,6 +2802,8 @@ void construction_grants() {
     }
     const auto control = issued(manager.delegate(root, system, Rights::launch | Rights::manage));
     require(!manager.authorized(control, Rights::reserve) &&
+                !manager.authorized(control, Rights::launch_for) &&
+                !manager.authorized(control, Rights::issue_subject) &&
                 child.delegate(manager, control, Rights::manage) == denied &&
                 root.close(system) == Status::ok &&
                 child.delegate(root, system, Rights::manage) == denied &&
@@ -3158,6 +3305,7 @@ int main() {
     reuse_submissions();
     outbox_lifetime();
     sequence_limit();
+    subject_lifetime();
     service_pressure();
     direct_delivery();
     last_grants();

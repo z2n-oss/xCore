@@ -320,8 +320,15 @@ Result<u64> launch(Process &creator, Handle authority, const Launch &spec, TaskG
         spec.stack_size > vm::user_end - 4 * page_size ||
         spec.context.count > page_size - sizeof(Initial) || spec.budget > Budget::reserve)
         return std::unexpected(Status::invalid);
-    const auto required =
-        spec.budget == Budget::reserve ? Rights::launch | Rights::reserve : Rights::launch;
+    const bool delegated = spec.on_behalf != ReplyToken{};
+    auto required = Rights::launch;
+    if (spec.budget == Budget::reserve)
+        required = required | Rights::reserve;
+    if (delegated) {
+        if (!spec.on_behalf || spec.delegate != Rights::none)
+            return std::unexpected(Status::invalid);
+        required = required | Rights::launch_for;
+    }
     if (!creator.authorized(authority, required))
         return std::unexpected(Status::denied);
     NewProcess draft(state);
@@ -365,7 +372,15 @@ Result<u64> launch(Process &creator, Handle authority, const Launch &spec, TaskG
     auto thread = build_thread(p, spec.entry, p.startup, state);
     if (!thread)
         return std::unexpected(thread.error());
-    state.acquire(Owner{creator}, Owner{p});
+    Admission *consent = nullptr;
+    if (delegated) {
+        auto permit = launch_consent(creator, p, spec.on_behalf, state);
+        if (!permit)
+            return std::unexpected(permit.error());
+        consent = *permit;
+    } else {
+        state.acquire(Owner{creator}, Owner{p});
+    }
     if (creator.life != Life::running)
         return std::unexpected(Status::cancelled);
     if (!creator.authorized(authority, required))
@@ -378,6 +393,10 @@ Result<u64> launch(Process &creator, Handle authority, const Launch &spec, TaskG
             return std::unexpected(Status::busy);
         p.endpoint.listener = cap->port;
     }
+    // From here to publication there are no fallible steps or owner changes.
+    p.subject = consent ? consent->subject() : creator.subject;
+    if (consent)
+        consent->consume();
     return commit(draft, *thread, state);
 }
 
@@ -504,6 +523,7 @@ Result<u64> fork_process(Thread &caller, const arch::Frame &frame, TaskGuard &st
     t->frame = frame;
     t->frame.rax = 0;
     child.life = Life::running;
+    child.subject = parent.subject;
     child.parent = &parent;
     parent.children.push(child);
     ++parent.child_count;

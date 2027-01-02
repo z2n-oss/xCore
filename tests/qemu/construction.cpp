@@ -1,4 +1,5 @@
 // Alternate XCBP root. This executable is absent from distribution images.
+#include "subjects.hpp"
 #include <xc/boot/archive.hpp>
 #include <xc/elf/prepare.hpp>
 #include <xc/events.hpp>
@@ -31,6 +32,10 @@ int child() {
         // The second child can construct processes, but cannot delegate
         // its construction rights, issue device grants or power off.
         const Launch escape{.delegate = Rights::launch, .stack_size = page_size};
+        const Launch unauthorized{.on_behalf = {1, 1}, .stack_size = page_size};
+        if (detail::invoke(Call::start, detail::address(&unauthorized), authority.value) !=
+            i64(Status::denied))
+            return 4;
         if (detail::invoke(Call::start, detail::address(&escape), authority.value) !=
                 i64(Status::denied) ||
             detail::invoke(Call::shutdown, authority.value) != i64(Status::denied) ||
@@ -66,6 +71,8 @@ Result<u64> submit(const Launch &request) {
 }
 
 Result<u64> exercise(Launch spec) {
+    if (!subjects::exercise(spec, submit))
+        return std::unexpected(Status::conflict);
     auto port = create_port();
     auto memory = create_memory(1);
     auto source = Mapping::allocate(2);
@@ -158,7 +165,7 @@ Result<u64> exercise(Launch spec) {
 int app_main(const xc::abi::Startup &) {
     const auto &env = xc::environment();
     if (!env.view)
-        return child();
+        return env.context_bytes == sizeof(subjects::Probe) ? subjects::child(env) : child();
     const auto archive = xc::boot::Archive::view(env.view, env.view_bytes);
     const auto file = archive.find("construction");
     auto missing = [](const char *) -> xc::Result<xc::Bytes> {

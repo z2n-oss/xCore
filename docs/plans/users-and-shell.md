@@ -20,12 +20,17 @@ a controlling terminal or a working Unix shell.
 
 ## Identity and isolation
 
-- [ ] **M1. Provenance.** Define the issuer grant, immutable revision,
+- [x] **M1. Provenance.** Define the issuer grant, immutable revision,
   unassigned state and request-bound query. Check inheritance at direct
-  launch, delegated launch, fork and exec. Deny arbitrary subject selection.
+  launch, delegated launch and fork. Check exec when B2 implements it. Deny arbitrary subject selection.
   Exercise queued requests across switches, delay, client exit, cancellation,
   process and handle reuse and supervisor replacement. Measure message
   size, throughput and tail latency with and without identity queries.
+  The [protected subject protocol](../specs/subjects.md) passed host
+  IPC, job, service and coroutine tests and KVM construction, adoption,
+  requests and storage. Unassigned and issued subjects follow direct
+  and delegated launches. Failed publication leaves consent usable.
+  No production service has been assigned account administration rights.
 - [ ] **M2. Accounts and groups.** A replaceable identity service owns
   stable user and group IDs, supplementary membership, disabled accounts
   and generation-safe deletion. Give account administration distinct

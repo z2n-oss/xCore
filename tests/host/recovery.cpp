@@ -62,7 +62,7 @@ void interrupted_detach() {
     try {
         Journal jobs(head, &row);
         Foreground first(&jobs);
-        check(first.run(9, {1}, {1, 2}, []() -> Result<u64> { return 18; }) == Status::ok,
+        check(first.run({9, {}}, {1}, {1, 2}, []() -> Result<u64> { return 18; }) == Status::ok,
               "start before shell exit");
         first.detach(9, [](u64) { throw Lost{}; });
         check(false, "missing stop");
@@ -74,8 +74,8 @@ void interrupted_detach() {
     u64 stopped{};
     next.reconcile([&](u64 pid) { stopped = pid; });
     auto start = []() -> Result<u64> { return 19; };
-    check(stopped == 18 && next.run(10, {1}, {3, 4}, start) == Status::busy && !next.exited(18) &&
-              next.run(10, {2}, {5, 6}, start) == Status::ok &&
+    check(stopped == 18 && next.run({10, {}}, {1}, {3, 4}, start) == Status::busy &&
+              !next.exited(18) && next.run({10, {}}, {2}, {5, 6}, start) == Status::ok &&
               next.exited(19) == abi::ReplyToken{5, 6},
           "detached child crossed shell generations");
 }
@@ -84,7 +84,8 @@ void adoption() {
     u64 head{};
     History<Job> row;
     constexpr JobId job{(1ull << 35) | 5};
-    constexpr u64 shell = (1ull << 44) + 9;
+    constexpr JobOwner shell{(1ull << 44) + 9, {(1ull << 50) + 10}};
+    constexpr JobOwner switched{shell.shell, {shell.subject.revision + 1}};
     try {
         Journal jobs(head, &row);
         Foreground first(&jobs);
@@ -101,6 +102,15 @@ void adoption() {
         next.attach(shell, job, token, [](abi::ReplyToken, Status, const abi::Message &) {
             check(false, "active foreground returned early");
         });
+        bool rejected{};
+        next.attach(switched, job, {9, 10}, [&](abi::ReplyToken, Status rc, const abi::Message &) {
+            rejected = rc == Status::cancelled;
+        });
+        check(rejected &&
+                  next.interrupt(switched, job, [](u64) { return Status::ok; }) == Status::denied &&
+                  next.run(switched, {job.value + 1}, {10, 11},
+                           []() -> Result<u64> { return 99; }) == Status::denied,
+              "changed revision acquired an active job");
         bool replaced{};
         const abi::ReplyToken replacement{7, 8};
         next.attach(shell, job, replacement,
@@ -116,6 +126,11 @@ void adoption() {
     }
     Journal jobs(head, &row);
     Foreground last(&jobs);
+    bool hidden{};
+    last.attach(switched, job, {9, 10}, [&](abi::ReplyToken, Status rc, const abi::Message &) {
+        hidden = rc == Status::cancelled;
+    });
+    check(hidden, "changed revision observed a prior result");
     bool recovered{};
     last.attach(shell, job, {5, 6},
                 [&](abi::ReplyToken token, Status status, const abi::Message &m) {

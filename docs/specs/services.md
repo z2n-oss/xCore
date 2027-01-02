@@ -238,8 +238,9 @@ shell receives the control handle. Applications map the page read-only
 on first use. One atomic word combines a signed offset with a reserved
 unpublished value. Readers add current uptime locally. Failed samples,
 driver replacement and manager recovery preserve the last valid offset.
-The native launch record now has twelve inline grant positions, including
-the clock and device grants. This bounds one construction transaction.
+The native launch record has sixteen inline grant positions, including
+the clock, device and volume grants. This bounds one construction
+transaction. It places no limit on the number of handles in a process.
 
 ## Terminal input
 
