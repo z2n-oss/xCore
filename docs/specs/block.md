@@ -6,6 +6,23 @@ to the driver's managed port in `Slot::block`. The driver checks the
 kernel-supplied `Badge::block` even for metadata queries. Ordinary
 applications receive neither grant.
 
+## Volume selection
+
+The [GPT reader](../../user/services/block/partitions.hpp) works on
+512-byte logical sectors. It checks the protective MBR, both header
+CRCs, mirrored array contents and CRC, unique IDs and non-overlapping
+usable extents. The two arrays each have a 1 MiB validation budget.
+Exactly one Linux filesystem data partition supplies the relative
+address range. Attribute bit 60 forces read-only access. Names and
+partition order convey no rights. Firmware and reserved sectors stay
+outside that range.
+
+The driver can bind the whole disk only when startup policy explicitly
+selects `raw` for the disposable FAT tests. A protective entry or a GPT
+signature on either end rejects that mode. A damaged map never triggers
+a fallback. Run `xmake test block-contracts/virtio` for the boundary
+and corruption cases.
+
 ## Sector protocol
 
 Use the [native client](../../user/client/block.hpp) with idle event rings.

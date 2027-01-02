@@ -1,5 +1,6 @@
 #include "../../user/services/block/layout.hpp"
 #include "../../user/services/block/queue.hpp"
+#include "partitions.hpp"
 #include <iostream>
 #include <stdexcept>
 
@@ -179,10 +180,11 @@ void malformed() {
 
 int main() try {
     transport();
+    partition_tests::run();
     ranges();
     progress();
     malformed();
-    std::cout << "virtio PCI, block protocol and split queue checks passed\n";
+    std::cout << "virtio PCI, GPT partition, block protocol and split queue checks passed\n";
 } catch (const std::exception &error) {
     std::cerr << "block check failed " << error.what() << '\n';
     return 1;

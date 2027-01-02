@@ -13,6 +13,7 @@ struct Disk {
     u64 sectors{};
     u32 batch{page_size / block::sector_bytes};
     u64 flags{};
+    u64 first{}; // Physical LBA for logical sector zero. Never exported.
 
     [[nodiscard]] constexpr Message info() const {
         return {0, 0, {sectors, block::sector_bytes, batch, flags}, {}};
