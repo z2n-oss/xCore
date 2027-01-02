@@ -23,6 +23,7 @@ Use an ADR to explain a choice that affects future work, such as a public interf
 | [ADR-0015 — Build one native user runtime for C and hosted C++](0015-libc.md) | Unreleased | |
 | [ADR-0016 — Separate handle lifetime, authority and revocation](0016-capability-lifetime.md) | Unreleased | |
 | [ADR-0017 — Give civil time to an independent user service](0017-civil-time.md) | Unreleased | |
+| [ADR-0018 — Anchor service leases to a stable capability](0018-service-leases.md) | Unreleased | |
 
 ## Recording a decision
 
