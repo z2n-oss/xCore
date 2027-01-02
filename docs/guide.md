@@ -12,6 +12,7 @@ The package names in the right column apply to Arch Linux.
 | --- | --- | --- |
 | Build | xmake 3.x, Clang, libc++ headers, LLD, LLVM and Python 3 | `xmake clang libc++ lld llvm python` |
 | Run | QEMU for x86-64 and UEFI firmware | `qemu-base edk2-ovmf` |
+| Prepare and check a system disk | sfdisk, mke2fs, debugfs and e2fsck | `util-linux e2fsprogs` |
 | Check style | clang-format and clang-tidy | `clang` |
 
 The first build of the identity service or its contracts fetches the
@@ -45,16 +46,15 @@ appear on the terminal. When the shell is ready it shows a banner and the
 
 | Command | Artifact under `build/debug/` | How it boots |
 | --- | --- | --- |
-| `xmake run image` | `xcore.img` | A read-only FAT32 firmware volume holds the UEFI adapter, configuration, kernel and archive as separate files. |
-| `xmake run efi` | `xcore.efi` | A single EFI application embeds the kernel, archive and configuration. QEMU exposes it at the UEFI fallback path on a temporary FAT32 volume. |
+| `xmake run image` | `xcore.img` | The FAT32 ESP contains the adapter, configuration, kernel and archive as separate files. |
+| `xmake run efi` | `xcore.efi` | A single EFI application embeds the kernel, archive and configuration. The launcher places it on the ESP. |
+| `xmake build disk` | `system.img` | Export a separate GPT disk with the split firmware files and an ext2 root. Rebuilding refreshes the ESP. |
 
-Firmware loads the boot archive into memory. At runtime the volatile
-root serves `/tmp` and exposes that archive at `/boot`. The two launch
-commands share a separate writable [data volume](specs/fat32.md).
-It lives at `.xcore/data.img` outside the build tree. The launcher creates
-a new sparse 64 MiB disk only when the default file is missing. Firmware
-state lives in a private flash snapshot so OVMF cannot use the data
-volume for its variable store.
+The launchers share `.xcore/system.img`. The initial disk has a 64 MiB
+EFI System Partition (ESP), a 16 MiB reserved partition and a 128 MiB
+ext2 root. The host updates the ESP at launch and preserves the root.
+Firmware variables live in a private snapshot. The running system
+exposes its startup archive at `/boot` and its volatile files at `/tmp`.
 
 Both paths use the [same handoff to the kernel](specs/boot.md). The EFI
 file uses xCore's own section names. Use `xmake build image` or
@@ -78,6 +78,38 @@ The artifacts move to `build/release/`. Release user programs and shared
 libraries omit static symbol tables to keep the resident archive small.
 The kernel retains its symbols. Use `xmake f -m debug` and rebuild for
 source-level debugging.
+
+## Set up a local account
+
+A new system disk has no default account or password. Anyone at its
+first serial console can enroll the initial administrator. Keep that
+console private. Use a distinct test password on a development image.
+Type the password at the hidden prompts, never on the command line.
+Use 15 to 128 printable ASCII characters. Spaces count.
+
+```text
+xcore> accounts
+enrollment required
+xcore> enroll alice
+New password:
+Confirm password:
+alice uid=1 gid=1 groups=1 administrator
+xcore> id
+alice uid=1 gid=1 groups=1 administrator
+```
+
+On later boots run `login alice`. The `passwd` command asks for the
+current password and the new one twice. Use `logout` to end the session.
+Failed authentication imposes a delay shared by this console. Use
+`accounts` to check the state. If enrollment was interrupted, check
+`accounts` and `id` first. A saved account can retry activation with `login`.
+
+The first account owns the writable root and has a private home under
+`/home`. Administrators can run `useradd bob`, `useradd carol admin`,
+`groupadd team`, `join bob team` or `disable bob`. Users receive new
+supplementary groups at their next login. The last active administrator
+cannot be disabled. Administration alone grants no access to other
+users' private files.
 
 ## Take a tour
 
@@ -117,31 +149,42 @@ The file service owns a directory tree in RAM. Init keeps a handle
 to that memory across service failures. Rebooting starts a fresh tree.
 Files under `/boot` are read-only. Use `touch` to create an empty file and
 `pwd` to show the current directory. The shell accepts plain ASCII and splits
-commands at spaces. It has no pipelines, quoting or redirection.
+commands at spaces. File commands accept double quotes around one
+filename at a time. Pipelines and redirection are still future work.
 
 ### Save a file across reboots
 
-Wait for `svc status fat32` to show `running` and try
+After logging in as `alice`, try these commands.
 
 ```text
-xcore> mkdir /data/notes
-xcore> write "/data/notes/first note" hello
-xcore> mv "/data/notes/first note" /data/notes/greeting
+xcore> umask 077
+xcore> mkdir /home/alice/notes
+xcore> write "/home/alice/notes/first note" hello
+xcore> mv "/home/alice/notes/first note" /home/alice/notes/greeting
+xcore> stat /home/alice/notes/greeting
 xcore> sync
+xcore> df
 xcore> shutdown
 ```
 
-Boot either image again and run `cat /data/notes/greeting`. The file
-survives. Files in `/tmp` disappear. Use `sync` before removing power.
-A dirty but structurally readable volume mounts read-only. Preserve
-the image for offline recovery if a mount fails or refuses writes.
+Boot either image again, log in and run `cat /home/alice/notes/greeting`.
+The file survives. Files in `/tmp` disappear. The creation mask also
+applies to programs launched from this shell. Use `chmod 0640 PATH` to
+change an existing file's permissions.
 
-Use `XCORE_DATA=none xmake run image` for a diskless boot, or
-`XCORE_DATA=/path/to/data.img xmake run efi` to select an existing
-writable image you set aside for xCore. Never share it between guests.
-Tests use private volumes and ignore this setting. If DMA translation or
-interrupt remapping is unavailable, the driver stays inactive and the
-shell and tmpfs still work.
+Use `sync` before stopping QEMU. A dirty volume stays read-only or
+fails to mount. A missing or damaged account database disables login
+and enrollment. Inspect `df`, `svc status block`, `svc status ext2` and
+`svc status identity` from the recovery console. After stopping QEMU,
+use `python3 scripts/system_disk.py .xcore/system.img --check` to run
+an offline read-only check. Keep a copy before attempting any repair.
+
+Use `XCORE_DISK=none xmake run image` for a disposable diskless shell
+without accounts. `XCORE_DISK=/path/to/system.img xmake run efi` uses a
+dedicated xCore disk or creates a fresh one at that location. Do not
+share the disk between guests. Automated tests use their own images.
+If no device can be assigned, the recovery console still starts.
+The [FAT32 service](specs/fat32.md) has a separate test fixture.
 
 ### Processes and diagnostics
 

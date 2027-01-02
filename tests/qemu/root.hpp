@@ -150,12 +150,71 @@ inline void switch_user(Guest &guest, const std::string &alice, const std::strin
     guest.quiet("sync");
     guest.expect("logout", "logged out");
 }
+
+inline void audit(const Config &config, const RootDisk &disk, const std::string &action) {
+    Child tool;
+    const auto helper =
+        config.firmware_config.parent_path().parent_path() / "tests/qemu/root_disk.py";
+    tool.start({"python3", "-B", helper, disk.path(), action});
+    require(tool.exited(20s), "failed root disk check " + action);
+}
+
+inline void switch_esp(const Config &config, const RootDisk &disk) {
+    const auto esp = disk.path().parent_path() / "efi.img";
+    Child tool;
+    tool.start({config.dir / "mkimage", "esp", esp, config.dir / "xcore.efi"});
+    require(tool.exited(15s), "package single-file EFI test volume");
+    disk.refresh(esp);
+    fs::remove(esp);
+    audit(config, disk, "refresh");
+}
+
+inline void faults(const Config &config, const RootDisk &disk, const std::string &alice) {
+    const auto copy = disk.path().parent_path() / "fault.img";
+    for (const std::string fault : {"missing", "corrupt", "dirty"}) {
+        if (fault == "dirty") {
+            require(fs::copy_file(disk.path(), copy), "copy test disk");
+            Guest guest(config, "-power-loss", copy);
+            guest.boot();
+            storage_test::running(guest, "identity");
+            login(guest, "alice", alice, "alice uid=1 gid=1");
+            guest.quiet("write /home/alice/pending interrupted");
+            guest.expect("df", "ext2 writable dirty");
+            // Immediate guest termination skips all shutdown checkpoints.
+        }
+        audit(config, disk, fault);
+        {
+            Guest guest(config, "-" + fault, copy);
+            guest.boot();
+            storage_test::running(guest, "ext2");
+            guest.expect("df", fault == "dirty" ? "ext2 read-only dirty" : "ext2 writable clean");
+            const auto end = Clock::now() + 10s;
+            for (;;) {
+                auto unit = guest.command("svc status identity");
+                require(!unit.contains("service  running"), "unexpected identity admission");
+                if (unit.contains("service  failed"))
+                    break;
+                require(Clock::now() < end, "invalid account store did not stop issuer");
+                poll(nullptr, 0, 35);
+            }
+            guest.expect("enroll replacement", "error:");
+            guest.expect("write /home/alice/test denied", "error: permission denied");
+            guest.expect("id", "no active session");
+            guest.expect("cat /boot/welcome.txt", "Welcome to xCore");
+            guest.shutdown();
+        }
+        audit(config, disk, "unchanged");
+        fs::remove(copy);
+    }
+    fs::remove(disk.path().parent_path() / "sectors");
+}
 } // namespace root_test
 
 inline void root_volume(const Config &config) {
     using namespace root_test;
     RootDisk disk(config, config.path(".img"));
     const auto alice = password(), bob = password(), next = password();
+    audit(config, disk, "start");
     {
         Guest guest(config, "", disk.path());
         guest.boot();
@@ -168,6 +227,8 @@ inline void root_volume(const Config &config) {
         guest.shutdown();
     }
     disk.check();
+    audit(config, disk, "check");
+    switch_esp(config, disk);
     {
         Guest guest(config, "-reboot", disk.path());
         guest.boot();
@@ -188,6 +249,8 @@ inline void root_volume(const Config &config) {
         login(guest, "bob", bob, "error: permission denied");
         guest.shutdown();
     }
+    audit(config, disk, "check");
+    faults(config, disk, next);
     disk.finish();
 }
 } // namespace checks

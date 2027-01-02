@@ -16,11 +16,14 @@ results as the baseline. Each gate must leave recovery available.
   on an existing image. The host verifies the partition layout and
   creates private root storage with e2fsprogs. A clean test image passed
   `python3 scripts/system_disk.py build/release/system.img --check`.
-- [ ] **V1. Single drive.** Build GPT with one ESP, one unused MSR and
+- [x] **V1. Single drive.** Build GPT with one ESP, one unused MSR and
   a standard ext2 partition. Verify the two UEFI paths and the transition
   from firmware to VT-d plus MSI-X on the boot device. Test GPT corruption,
   redundant header disagreement, overlapping entries, raw-mode denial,
   last-sector access and unchanged bytes outside the root partition.
+  The host `block-contracts/virtio` and four-vCPU KVM `system/root`
+  passed. Refreshing the split-file ESP with the standalone EFI image
+  changed only the ESP. Guest edits changed only the root partition.
 - [x] **V2. Ext2 volume.** Validate feature flags, counters, group
   geometry, directory slots and block ownership. Check direct and indirect
   mapping, holes, truncation, UID/GID, mode, timestamps, symlinks, hard
@@ -66,7 +69,11 @@ results as the baseline. Each gate must leave recovery available.
   revocation, private homes, group access, automatic application cleanup
   and recovery of the manager, issuer, filesystem and driver. Both
   offline checks passed. A second build passed the new process mask
-  inheritance check and seven adjacent KVM suites.
+  inheritance check and seven adjacent KVM suites. The integrated
+  fault check passed six boots on both firmware layouts, including
+  unsynchronized power loss, damaged and absent account records. All
+  three recovery images remained byte-identical after inspection.
+  Both healthy boots ended clean and passed independent e2fsck.
 - [ ] **V5. Namespace and permissions.** Mount ext2 at `/` and retain
   `/tmp` and `/boot`. Check actual traversal including search, symlinks
   and parent references. Exercise umask, the three permission classes,
