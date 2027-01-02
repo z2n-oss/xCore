@@ -50,6 +50,9 @@ No new CPU selection or wait index tournament is planned.
   ownership, gate coverage and scalar operations. Keep a static callback
   where removing it would force dispatch or defeat inlining of a short
   loop. Check pressure, ABA prevention, rollback and guard ordering.
+  The first change keeps two static discovery scans. `TaskGuard` and
+  `Participation` own the live set by composition. The IPC and
+  quiescence contracts cover extension failure and duplicate owners.
 - [ ] **A2** Review the ordered VMA operations, intrusive balancing,
   inline storage and promotion. Prefer composition. Check split,
   merge, gap queries, promotion and failed edits against reference

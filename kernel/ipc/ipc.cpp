@@ -650,14 +650,14 @@ Result<Exchange> PendingBatch::try_group(Participation &claims) {
         if (item.action == SubmissionKind::request) {
             if (item.memory)
                 return std::unexpected(Status::unsupported);
-            auto route = destination(p, item.port, claims, &claims);
+            auto route = destination(p, item.port, claims.owners(), &claims);
             if (!route)
                 return std::unexpected(route.error());
         } else if (item.action == SubmissionKind::reply) {
             const ReplyKey key{item.token};
             if (!claims.extend(key.owners()))
                 return std::unexpected(Status::busy);
-            auto *origin = key.origin(claims);
+            auto *origin = key.origin(claims.owners());
             auto *other = origin ? origin->process : nullptr;
             if (!other || other->life != Life::running)
                 return std::unexpected(Status::unsupported);
@@ -666,7 +666,7 @@ Result<Exchange> PendingBatch::try_group(Participation &claims) {
         }
     }
     local().routed.add();
-    return Exchange{nullptr, apply(claims)};
+    return Exchange{nullptr, apply(claims.owners())};
 }
 
 Result<Exchange> PendingBatch::try_route(Participation &claims) {
@@ -681,7 +681,7 @@ Result<Exchange> PendingBatch::try_route(Participation &claims) {
     auto &q = caller_.queue;
     Thread *wake = nullptr;
     if (count_) {
-        auto peer = route_batch(caller_, items_, count_, kind_, claims, &claims, wait);
+        auto peer = route_batch(caller_, items_, count_, kind_, claims.owners(), &claims, wait);
         if (!peer)
             return std::unexpected(peer.error());
         local().routed.add();
@@ -715,13 +715,13 @@ Status PendingBatch::enter(TaskGuard &state) {
     // credit only on rejection. Advance the shared cursor once per batch.
     u32 consumed = 0;
     if (kind_ == BatchKind::requests || kind_ == BatchKind::replies) {
-        if (auto peer = route_batch(thread, items_, count, kind_, state, nullptr, wait)) {
+        if (auto peer = route_batch(thread, items_, count, kind_, state.owners(), nullptr, wait)) {
             if (*peer)
                 (*peer)->unblock(0);
             consumed = count;
         }
     }
-    const auto action = apply(state, consumed);
+    const auto action = apply(state.owners(), consumed);
     if (action == EventAction::block)
         wait.block(thread);
     return status_of(action);
@@ -759,7 +759,7 @@ Status respond(Process &server, ReplyToken token, Status status, const Message &
     state.acquire(Owner{server}, ReplyKey{token}.owners());
     if (server.life != Life::running)
         return Status::cancelled;
-    return reply(server, token, status, message, state);
+    return reply(server, token, status, message, state.owners());
 }
 
 void abandon(Thread &thread, RetiredRegions &retired, TaskGuard &state) {
@@ -798,7 +798,7 @@ void abandon(Thread &thread, RetiredRegions &retired, TaskGuard &state) {
             continue;
         if (event.memory)
             server.close(event.memory, retired, state);
-        if (auto *r = request(server, event.token(), state))
+        if (auto *r = request(server, event.token(), state.owners()))
             complete(*r, Status::cancelled, {});
     }
 }

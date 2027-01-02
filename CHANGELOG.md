@@ -7,6 +7,10 @@
 - [Clang and LLVM cost replay](docs/benchmarks/foundations/README.md) for xmake targets.
 - [Post-release architecture and acceptance plan](docs/plans/foundations.md) and [native libc stages](docs/plans/libc.md).
 
+### Changed
+
+- Task and routing guards lend a read-only view of the owners they hold. A batch checks coverage once per distinct process during discovery.
+
 ## 0.1.0 - 2027-01-02
 
 This first development release boots to a serial shell on x86-64 QEMU

@@ -31,13 +31,27 @@ struct InitialOwners {
 // A submission can name one other process per entry. Teardown and
 // address wakes consume successive bounded prefixes. These keys always
 // point to permanent directory cells, never to the replaceable payload.
+// Only a guard may grant coverage. Borrow the live set by reference so
+// it follows extensions and cannot be copied past the guard's lifetime.
 class Owners {
-  protected:
+    friend class Participation;
+    friend class TaskGuard;
+
+    Owners() = default;
     static constexpr unsigned capacity = abi::depth + 1;
     ProcessGate *keys_[capacity];
     unsigned size_{};
 
+    void push(ProcessGate *gate) { keys_[size_++] = gate; }
+
+    ProcessGate *pop() { return keys_[--size_]; }
+
+    ProcessGate *operator[](unsigned i) const { return keys_[i]; }
+
   public:
+    Owners(const Owners &) = delete;
+    Owners &operator=(const Owners &) = delete;
+
     unsigned size() const { return size_; }
 
     bool full() const { return size_ == capacity; }
@@ -53,19 +67,20 @@ class Owners {
 // A pinned caller may start with a local read and claim its endpoint
 // later. All other entries hold endpoint claims. A failed extension
 // leaves the original claims intact and never waits.
-class [[nodiscard]] Participation final : public Owners {
+class [[nodiscard]] Participation final {
+    Owners held_;
     LocalReaders::Pin lane_;
 
     void reset() {
-        while (size_ > 1)
-            keys_[--size_]->route.unlock();
-        if (!size_)
-            return;
-        if (lane_)
-            lane_.reset();
-        else
-            keys_[0]->route.unlock();
-        size_ = 0;
+        while (held_.size() > 1)
+            held_.pop()->route.unlock();
+        if (held_.size()) {
+            auto *caller = held_.pop();
+            if (lane_)
+                lane_.reset();
+            else
+                caller->route.unlock();
+        }
     }
 
   public:
@@ -73,9 +88,9 @@ class [[nodiscard]] Participation final : public Owners {
         if (owners.lane) {
             lane_ = owners.caller.gate->enter(*owners.lane);
             if (lane_)
-                keys_[size_++] = owners.caller.gate;
+                held_.push(owners.caller.gate);
         } else if (owners.caller.gate && owners.caller.gate->try_route()) {
-            keys_[size_++] = owners.caller.gate;
+            held_.push(owners.caller.gate);
             if (owners.peer.gate && owners.peer != owners.caller && !extend(owners.peer))
                 reset();
         }
@@ -86,23 +101,27 @@ class [[nodiscard]] Participation final : public Owners {
 
     ~Participation() { reset(); }
 
-    explicit operator bool() const { return size_ != 0; }
+    explicit operator bool() const { return held_.size() != 0; }
+
+    const Owners &owners() const { return held_; }
+
+    bool full() const { return held_.full(); }
 
     // The executing sender can read the binding with a local pin.
     // Take both endpoints in server-first order in either direction.
     [[nodiscard]] bool claim_caller() {
-        if (!lane_ || !keys_[0]->try_route())
+        if (!lane_ || !held_[0]->try_route())
             return false;
         lane_.reset();
         return true;
     }
 
     [[nodiscard]] bool extend(Owner owner) {
-        if (contains(owner))
+        if (held_.contains(owner))
             return true;
-        if (!size_ || full() || !owner.gate->try_route())
+        if (!held_.size() || held_.full() || !owner.gate->try_route())
             return false;
-        keys_[size_++] = owner.gate;
+        held_.push(owner.gate);
         return true;
     }
 };

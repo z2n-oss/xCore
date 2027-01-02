@@ -1814,7 +1814,8 @@ void closed_listener() {
         Participation participant(pending.owners);
         require(bool(participant), "refused unrelated owner");
         require(pending.try_route(participant) == std::unexpected(Status::busy) &&
-                    participant.contains(Owner{c.client}) && !participant.contains(Owner{c.server}),
+                    participant.owners().contains(Owner{c.client}) &&
+                    !participant.owners().contains(Owner{c.server}),
                 "refusal lost ownership or entered a closed target");
     }
     require(tx.cq.submitted == 1 && !tx.thread.queue.reserved, "partial send on closure");

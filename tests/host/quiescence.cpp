@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <latch>
 #include <thread>
+#include <type_traits>
 
 namespace kernel {
 thread_local std::latch *waiting{};
@@ -26,6 +27,8 @@ void task_wait() {
 
 namespace {
 using namespace kernel;
+
+static_assert(!std::is_copy_constructible_v<Owners> && !std::is_default_constructible_v<Owners>);
 
 void require(bool condition, const char *why) {
     if (!condition)
@@ -68,7 +71,7 @@ void progress(bool writer) {
                 require(!Participation(owner), "reader crossed exclusive writer");
             }
             Participation reader(owner);
-            require(bool(reader) && !reader.extend(far) && reader.size() == 1,
+            require(bool(reader) && !reader.extend(far) && reader.owners().size() == 1,
                     "failed extension invalidated independent reader");
         }
         require(!finished, "writer crossed delayed owner");
@@ -203,11 +206,22 @@ void boundaries() {
                 "admission exceeded one submission ring");
     }
     TaskGuard all;
+    const Owner primary{cells.front()};
+    const auto &held = all.owners();
+    unsigned scans{};
+    all.gather(primary, [&](auto include) {
+        ++scans;
+        include({});
+        include(primary);
+        include(primary);
+    });
+    require(scans == 1 && held.size() == 1 && held.contains(primary),
+            "rediscovered a covered owner");
     all.gather(Owner{cells.front()}, [&](auto include) {
         for (unsigned i = abi::depth; i; --i)
             include(Owner{cells[i]});
     });
-    require(all.size() == abi::depth + 1 && Participation(Owner{cells.back()}),
+    require(all.owners().size() == abi::depth + 1 && Participation(Owner{cells.back()}),
             "unrelated gate closed at capacity");
 }
 } // namespace
