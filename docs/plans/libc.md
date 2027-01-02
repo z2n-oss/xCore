@@ -104,8 +104,10 @@ the SDK and propose a dedicated target triple after testing the ABI.
   exec, process groups, terminal sessions and control. Check atfork,
   inheritance, close-on-exec, interruption, async signal safety and the
   child's thread state. Verify pipelines, redirection, foreground
-  control and group shutdown before attempting Bash or another shell.
-  Preserve the native recovery console.
+  control and group shutdown before accepting interactive job control.
+  [Probe upstream Bash now](users-and-shell.md) on the C sysroot.
+  Preserve the native recovery console. Implement user and group APIs
+  over [protected credentials](../adrs/0021-credentials.md).
 
 ## Verification
 

@@ -49,7 +49,9 @@ through a native implementation.
   loop and exercise synchronization under timer preemption.
 
 Runtime loading after startup, a deployed pager, the full POSIX process
-contract, a native libc and porting Bash remain future work.
+contract and [interactive Bash](../plans/users-and-shell.md) remain
+under development. The [native C sysroot](libc.md) already supports a
+documented subset.
 
 ## Current native interface
 

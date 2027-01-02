@@ -28,6 +28,7 @@
 - [Simplicity and performance](adrs/0011-simplicity.md) explains how xCore evaluates and removes optional mechanisms.
 - [Thread context experiments](plans/thread-context.md) cover live register reuse, hardware costs, the native TCB and thread lifetime.
 - [Runtime foundations](plans/foundations.md) ties C++ specialization, diagnostics, CPU state and capability lifetime to acceptance tests.
+- [Users, sessions and Unix applications](plans/users-and-shell.md) tracks credentials, file permissions, login, GNU Bash and Readline.
 - [Using the C sysroot](specs/libc.md) covers supported entry points, exported functions and current limits.
 - [Native libc roadmap](plans/libc.md) tracks the sysroot, C and POSIX source compatibility and hosted C++.
 - [Architecture stabilization plan](plans/stabilization.md) describes module boundaries, ownership and the verification sequence.

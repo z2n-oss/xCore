@@ -39,6 +39,15 @@ POSIX view adds a process-local descriptor and its flags. See the
 [object model](adrs/0019-resources.md) and [implementation status](plans/resources.md)
 for the responsibilities of each layer.
 
+## Users and applications
+
+The [multi-user design](adrs/0021-credentials.md) separates the subject
+on whose behalf a request runs, the grants that bound its authority and
+the namespace used to discover objects. UID zero has no implicit
+kernel rights. The [application plan](plans/users-and-shell.md) starts
+cross-build probes for unmodified Bash alongside the C library. The
+recovery console stays independent of login, Readline and installed tools.
+
 ## Who owns what
 
 The [design rule](adrs/0011-simplicity.md) is to remove work at the

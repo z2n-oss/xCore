@@ -1,0 +1,116 @@
+# Users, sessions and Unix applications
+
+The [credential decision](../adrs/0021-credentials.md) and
+[application decision](../adrs/0022-applications.md) define two parallel
+tracks. Keep the [native recovery console](../guide.md) available through
+both. The long-term target is a full interactive GNU Bash session with
+Readline and a useful command set on a multi-user machine.
+
+## Current starting point
+
+The native manager can launch and recover programs. The kernel already
+has process generations, bounded grants, asynchronous requests, COW and
+fork. The supervisor's administrative badge grants management access.
+It is unsuitable as a user ID. The service namespace currently consists
+of fixed startup grants. tmpfs retains object identity in sparse memory.
+[Storage and open descriptions](resources.md) come before exposing file
+descriptors broadly. [Native libc](libc.md) has a C entry point, heap,
+errno, clocks and byte strings. None of these imply authenticated accounts,
+a controlling terminal or a working Unix shell.
+
+## Identity and isolation
+
+- [ ] **M1. Provenance.** Define the issuer grant, immutable revision,
+  unassigned state and request-bound query. Check inheritance at direct
+  launch, delegated launch, fork and exec. Deny arbitrary subject selection.
+  Exercise queued requests across switches, delay, client exit, cancellation,
+  process and handle reuse and supervisor replacement. Measure message
+  size, throughput and tail latency with and without identity queries.
+- [ ] **M2. Accounts and groups.** A replaceable identity service owns
+  stable user and group IDs, supplementary membership, disabled accounts
+  and generation-safe deletion. Give account administration distinct
+  rights. Provide real, effective and saved IDs, user and group lookup,
+  reentrant interfaces and thread-safe enumeration via libc. Exercise
+  large, sparse populations, duplicate names and concurrent changes.
+  Rebuild immutable revisions before enabling login after recovery.
+- [ ] **M3. Files and namespaces.** Extend retained tmpfs metadata with
+  owner, group, mode and directory inheritance. Apply umask, directory
+  search, create, sticky deletion and rename checks, ownership changes
+  and permission updates. Recheck both directories on replacement.
+  Enforce a per-session root, working directory and authorized mounts
+  when resolving absolute paths, relative paths and parent traversal.
+  Keep FAT32 private or mount with explicit synthetic ownership and masks.
+  Verify open-unlinked descriptors survive replacement, mode change,
+  credential switch and service recovery under the chosen open policy.
+- [ ] **M4. Authentication and login.** Isolate account enrollment,
+  authentication and session creation. Use a reviewed password verification
+  library and an approved entropy source before storing credentials.
+  No default passwords. Keep secrets out of command lines, logs, application
+  grants and ordinary file views. Rate-limit attempts, disable terminal
+  echo for secret entry and restore it on every exit. Validate revocation,
+  locked accounts, failed launch, concurrent sessions, logout, reboot and
+  the independent operator console. Persistent account data needs a
+  protected store with verified crash behavior.
+- [ ] **M5. Transitions.** Implement checked real, effective and saved ID
+  transitions, group changes, permanent drops and explicitly authorized
+  switches. Apply the complete change to all threads. Reconcile inherited
+  capabilities, pending I/O, descriptors, namespace, environment and
+  executable trust. Race transitions with fork, exec and faults. Verify
+  that dropping authority cannot silently regain it and UID zero alone
+  authorizes no management, device, power or credential operation.
+- [ ] **M6. Resource isolation.** Carry an explicit accounting domain
+  through spawn, fork and allocation. Charge CPU, pages, tasks, ports,
+  queued I/O, handles and storage to the responsible budget. Distinguish
+  shared pages from private COW growth. Bound local work under pressure.
+  Run two independent sessions with mixed contention, exits, exhausted
+  budgets and service crashes. Check fairness, latency, denial scope,
+  exact recovery, absence of stale cross-session state and console progress.
+
+## Bash, Readline and utilities
+
+- [ ] **B0. Upstream probe now.** Verify and pin a pristine GNU release.
+  Build generators for the host. Use only target headers, CRT and archives
+  for application probes. Compare the upstream default configuration with
+  a reduced shell. Record the first real dependency failures and the
+  exact compiler and configure inputs. Publish the next general libc
+  dependencies. This task can start with L1.
+- [ ] **B1. C core and builtins.** Supply the headers, declarations and
+  implemented operations identified by B0. Bring up argument processing,
+  environment, command parsing, variables, arithmetic, quoting, functions,
+  loops, traps as supported and correct nonzero exit status. Require real
+  target execution for every claimed feature. Keep full and reduced
+  feature evidence separate.
+- [ ] **B2. Files and programs.** After R7, validate directory enumeration,
+  metadata, descriptor flags, redirection, scripts, working directory and
+  PATH lookup. Implement process replacement, child collection, error
+  propagation and close-on-exec using the native loader. Prove failed exec
+  preserves the old image. Run independently built external commands.
+- [ ] **B3. Composition.** Provide bounded pipes, EOF and broken-reader
+  handling, atomic writes, duplicated descriptors, wait and interruption,
+  process signals and masks. Test pipelines, background tasks, command
+  substitution, simultaneous writers, child death, cancellation and
+  complete cleanup. Map blocking APIs onto native async operations.
+- [ ] **B4. Interactive shell.** Supply sessions, process groups,
+  foreground handoff, canonical and raw terminal modes, window size,
+  stop, continue and hangup. Use Readline with a reviewed terminal
+  capability provider. Check prompt editing, history, completion, signal
+  delivery, suspend, jobs, fg, bg and return of the terminal after a
+  foreground fault. Verify the native console with the shell unavailable.
+- [ ] **B5. Real users and utilities.** Exercise login through M4 with
+  the granted root, working directory, umask, environment, terminal and
+  budgets. Include a reviewed command set with file, directory and text
+  tools. Exercise scripts with pipelines, redirections, permissions and
+  failures. Run applicable upstream tests unmodified and list every
+  unsupported or skipped category. Complete the source and license review
+  before any redistribution.
+
+## How to accept a slice
+
+Use host models and sanitizers for data and lifetime invariants. Use
+KVM to validate the native ABI, asynchronous behavior and fault recovery.
+Include private volumes, separate sessions and workloads outside the
+development cases. Preserve historical [baselines](../benchmarks/baselines.md).
+Compare CPU work and memory before and after changing a common path.
+Reuse unchanged binaries and inputs. Stop each probe once it has located
+the next missing contract. Keep raw logs and source archives in ignored
+storage. Update this list and the supported interface after a real gate.

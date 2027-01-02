@@ -85,7 +85,9 @@ kernel operations to run on multiple CPUs and verify overlap under load.
 Keep the shell small. Use it as a console for launching native programs,
 managing files and exercising the system. Porting a full shell such as Bash,
 implementing its language and providing Linux ABI compatibility are outside
-this delivery.
+this delivery. The [post-release application plan](../plans/users-and-shell.md)
+adds GNU Bash, Readline and multi-user sessions alongside the recovery
+console.
 
 ## Acceptance criteria
 

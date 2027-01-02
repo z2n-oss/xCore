@@ -26,6 +26,8 @@ Use an ADR to explain a choice that affects future work, such as a public interf
 | [ADR-0018 — Anchor service leases to a stable capability](0018-service-leases.md) | Unreleased | |
 | [ADR-0019 — Compose resources through explicit authority and asynchronous I/O](0019-resources.md) | Unreleased | |
 | [ADR-0020 — Isolate storage devices and separate durable volumes from tmpfs](0020-storage.md) | Unreleased | |
+| [ADR-0021 — Inherit protected credentials and delegate authority separately](0021-credentials.md) | Unreleased | |
+| [ADR-0022 — Use unmodified GNU Bash to test the native source interface](0022-applications.md) | Unreleased | |
 
 ## Recording a decision
 

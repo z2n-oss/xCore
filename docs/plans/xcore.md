@@ -13,6 +13,9 @@ and verify it with C++26, assembly, Clang/LLVM, xmake and headless QEMU.
 Follow [the runtime foundations](foundations.md), [hosted review](hosted-audit.md)
 and [storage gates](resources.md). Verify storage isolation, scalable
 tmpfs and native asynchronous resource access before exposing POSIX files.
+Run the [credential and application tracks](users-and-shell.md) in
+parallel. Start Bash cross-build probes on the C sysroot. Keep login policy
+and interactive job control independent until the session gate.
 
 ## First release integration
 
