@@ -2,72 +2,90 @@
 
 ## Unreleased
 
+## 0.2.0 - 2027-01-02
+
+This development release adds a persistent [ext2 root](docs/specs/ext2.md),
+[local login](docs/specs/identity.md) and 23 independent [native commands](docs/specs/coreutils.md).
+The [first boot guide](docs/guide.md) covers host prerequisites and enrollment.
+
+### Upgrading from 0.1.0
+
+Rebuild the kernel, services and applications together with
+`xmake build -r system disk`. The native startup and file protocols have
+changed. Both launchers now share
+`.xcore/system.img`. They update the firmware partition and preserve the
+root. Use `accounts` and then `enroll USER` on a fresh disk. There is no
+default password. Use `XCORE_DISK=none` for a diskless development session.
+Temporary files still disappear on reboot.
+
 ### Added
 
-- [Native Coreutils](docs/specs/coreutils.md) run as independent C++26 programs. File operations, text output and identity queries use direct service grants. `echo` runs an application and `svc status echo` still names the echo service.
-- Native launch records carry variable-length arguments and the working directory across process startup and fork. The kernel copies a bounded opaque context across page boundaries.
-- File owners now return the opened object's size, permissions and identity with the lease. This removes a second lookup in `cat`, both metadata requests in `cp` and one request on account load. The FAT32 fixture also supports lease-based truncation.
-- File clients resolve relative names against the inherited directory. A writable lease can clear its own tmpfs or ext2 file after an identity check, even if the name has changed.
-- A replaceable identity service handles password authentication, enrollment, rotation, disabled accounts and persistent group membership. The C library provides reentrant user and group lookups.
-- A session lease retires a lost console's credentials even after issuer replacement. Existing file leases retain their granted rights.
-- The shell keeps trailing slashes and parent components for permission checks. `cd` uses the physical directory returned by the file owner.
-- The native shell and child programs share creation mask semantics. Directory search, owner, group and sticky checks cover the root and temporary volumes.
-- Native and C clients can create symbolic links and read back their exact contents on ext2.
-- A control reader can collect hidden serial input in a short-lived memory grant. The UART arms the reader before displaying the prompt. Completions carry only the result.
-- The C library now exposes file metadata, directory creation and removal, process umask, mode changes and hard-link requests. tmpfs checks discretionary permissions against the admitted session and retains them across restarts.
-- A local account engine checks versioned records, group membership and salted Argon2id passwords. The pinned upstream C source is staged outside Git.
-- The ext2 namespace resolves symbolic links with directory search checks, preserves hard links, and protects private account paths, homes and mount anchors.
-- A sparse ext2 open-file catalog preserves unlinked inodes for outstanding leases and recovers them across owner replacement.
-- A user-space ext2 volume library reads and writes standard inodes, indirect blocks, sparse files, symbolic links and directory records. Host tests check interoperability with e2fsprogs.
-- `xmake build disk` prepares one GPT image with an ESP, reserved partition and ext2 root. Rebuilding an existing image updates the ESP only.
-- The user-space [virtio-blk driver](docs/specs/block.md) exposes only the verified ext2 partition on the UEFI system disk. Both launchers share `.xcore/system.img`. Use `XCORE_DISK=none` for a diskless session.
-- A FAT32 volume engine supports UTF-8 long names, directories, replacement, explicit sync and read-only dirty mounts. The [formatter](scripts/mkdata.py) creates fresh images exclusively.
-- Exclusive EventLoop calls accept an absolute deadline and retire the outstanding request on timeout.
-- An [optional LLVM sysroot](docs/specs/libc.md#hosted-c26) builds target libc++, libc++abi, libunwind and selected compiler-rt builtins. Hosted programs can use standard allocation failure handling, exceptions across startup libraries, standard threads, containers and formatting.
-- Both C sysroots support mutable process environments with copied and borrowed entries, removal and explicit reset.
-- The optional C runtime adds floating-point conversion and environment support. Both configurations share per-object read-write locks and initializer rollback.
-- The [pthread adapter](docs/specs/threads.md) reuses native thread IDs, address waits and TLS cleanup. The final participant runs process exit callbacks.
-- [C streams and formatted output](docs/specs/libc-io.md) support file and terminal I/O with checked lengths and per-stream locking.
-- C programs can use integer conversion, calendar functions, the C and POSIX locale names, nonlocal jumps, sorting and binary search.
-- [User-space file descriptors](docs/specs/descriptors.md) share open positions across duplication and fork. Replacing or unlinking a file preserves existing leases.
-- A shared mutex releases a matching owner on abrupt thread or process exit and wakes blocked clients.
-- A credential issuer can reserve a unique subject, publish its immutable state and install it on a consenting request. An explicit logout clears the subject.
-- [Protected credential revisions](docs/specs/subjects.md) follow process and fork lifetimes. Listeners can check request provenance and use explicit, single-use launch consent.
-- The optional [GNU Bash cross-build probe](docs/benchmarks/bash-probe.md) checks two pristine upstream configurations and reports missing target interfaces.
-- [Multi-user isolation and application milestones](docs/plans/users-and-shell.md) cover protected credentials, login, GNU Bash and Readline.
-- [PCIe leases](docs/specs/pci.md) gate register access, translated DMA and remapped interrupts for one driver at a time.
-- The x86-64 firmware path checks explicit and segment-wide DMA remapping scopes and reserves an uncached MMIO window.
-- The native C library adds byte string operations, C-locale comparisons and thread-local tokenization.
-- [Pinned LLVM runtime inputs](docs/specs/libc.md#llvm-runtime-inputs) can be staged from a local archive or the upstream release.
-- [Exclusive sparse memory](docs/specs/runtime.md#exclusive-sparse-memory) supports checked allocation, enumeration and discard across service replacement.
-- [Service leases](docs/specs/capabilities.md#service-leases) let a listener track live client references across fork and process death.
-- Native thread joins carry a full machine word. New threads can start detached and live or exited threads can be detached explicitly.
-- An independent [RTC service](docs/specs/services.md#civil-time), shell clock controls and native C clocks. Operator changes preserve monotonic deadlines.
-- Select diagnostic severity with `xmake f --log_level=...`. Disabled calls skip evaluation. Panic retains its own emergency output.
-- A [native sysroot](docs/specs/libc.md) for C23 and C++26 programs, with a standard main entry, writable arguments, per-thread errno and the existing CRT and heap.
-- [Clang and LLVM cost replay](docs/benchmarks/foundations/README.md) for xmake targets.
-- [Post-release architecture and acceptance plan](docs/plans/foundations.md) and [native libc stages](docs/plans/libc.md).
+- Run file, text and identity tools as separate C++26 programs from
+  `/boot`. Launch with a command name, `run` or `bg`. Jobs inherit an
+  immutable argument and working-directory record, the creation mask and
+  a protected [subject](docs/specs/subjects.md). The shell retains login,
+  directory changes, job control and recovery.
+- Save users, groups and private home directories. A replaceable issuer
+  verifies passwords with salted Argon2id. Hidden input, backoff, account
+  disablement and a console lease protect one interactive login.
+  Both writable file owners enforce directory search, Unix permissions,
+  group inheritance and sticky removal.
+- Build a GPT system disk with `xmake build disk`. A user-space
+  [virtio-blk driver](docs/specs/block.md) uses [PCIe assignment](docs/specs/pci.md),
+  DMA translation and remapped interrupts. The ext2 service supports
+  sparse files, links, renames, unlink while open, explicit checkpoints
+  and dirty-volume protection. The [FAT32 service](docs/specs/fat32.md)
+  remains available in a separate test configuration.
+- Use a native [C sysroot](docs/specs/libc.md) with standard entry, mutable
+  environment, per-thread errno, memory allocation, conversions, time,
+  [streams](docs/specs/libc-io.md), [pthreads](docs/specs/threads.md),
+  file metadata and reentrant user and group lookups. Descriptors share
+  [open descriptions](docs/specs/descriptors.md) across duplication and fork.
+- Enable the [LLVM runtime build](docs/specs/libc.md#hosted-c26) for
+  containers, strings, standard threads, formatting, floating-point
+  conversion, allocation exceptions and unwinding across shared libraries.
+  The optional [Bash probe](docs/benchmarks/bash-probe.md) checks two
+  upstream configurations. Neither has linked an interactive shell.
+- Read adjustable UTC from a [supervised RTC service](docs/specs/services.md#civil-time).
+  Monotonic deadlines remain independent of operator changes.
+- Track references through [service leases](docs/specs/capabilities.md#service-leases).
+  Owners can detect final release even on process death. Exclusive sparse
+  storage retains service state across replacement. Shared mutexes wake
+  waiters after owner exit.
 
 ### Changed
 
-- The [smaller recovery shell](docs/benchmarks/system/coreutils.md) launches file commands in separate processes. Incomplete `write` and `append` commands leave the file unchanged.
-- The [ext2 owner](docs/benchmarks/storage/root.md) reuses one page of clean metadata under an exclusive device grant. Writes and checkpoint barriers retain their ordering.
-- The ext2 root replaces the separate FAT32 data mount. The [FAT32 service](docs/specs/fat32.md) remains available in isolated test images.
-- Disk owners snapshot attached names before checking permissions. Queued requests have bounded admission and each admitted operation gets its own transport deadline.
-- [FAT32 sequential I/O](docs/benchmarks/storage/README.md) resumes at a verified cluster. Recovery and chain truncation invalidate old positions.
-- Guest checks and benchmarks require KVM by default. Interactive launchers retain automatic fallback. Set `XCORE_ACCEL=tcg` explicitly for software emulation.
-- [tmpfs](docs/specs/tmpfs.md) grows and releases file and directory storage within a sparse memory budget. Open files survive name removal and replacement.
-- [Ordered ranges and memory pools](docs/benchmarks/templates/README.md) share their storage logic. A rejected insertion keeps a full inline VMA index intact.
-- Native [formatting](docs/specs/diagnostics.md) validates literals at compile time and shares a bounded writer across capacities.
-- Fork preserves sparse handle generations without allocating every old capability page. Retiring private tables release references in bulk.
-- Separate initial root authority from delegated rights. Use the same [memory grant checks](docs/specs/capabilities.md) for process launch and IPC.
-- Task and routing guards lend a read-only view of the owners they hold. A batch checks coverage once per distinct process during discovery.
+- [tmpfs](docs/specs/tmpfs.md) grows by demand and releases unused pages.
+  The [ext2 owner](docs/benchmarks/storage/root.md) reuses one page of clean
+  metadata under an exclusive device grant. [FAT32](docs/benchmarks/storage/README.md)
+  can resume a verified cluster walk.
+- File owners return identity, size and permissions at open. The
+  [command study](docs/benchmarks/system/coreutils.md) compares process
+  launch costs and the reduction in metadata requests.
+- [Handle tables](docs/specs/capabilities.md) preserve sparse generations
+  on fork and retire references in bulk. Launch and IPC share grant
+  checks. Owner guards lend a checked view for batched operations.
+- Native [formatting and diagnostics](docs/specs/diagnostics.md) share a
+  bounded writer, validate literals and erase disabled logs at compile
+  time. Panic output stays independent. [Pools and range indexes](docs/benchmarks/templates/README.md)
+  share algorithms across storage types.
+- Guest tests and benchmarks require KVM by default. Select
+  `XCORE_ACCEL=tcg` explicitly for software emulation. Interactive
+  launchers retain automatic fallback.
 
 ### Fixed
 
-- The C sysroot exposes case-insensitive comparisons from `string.h` when a program enables GNU, BSD or default extensions.
-- A PCIe boot disk can be reassigned after OVMF clears bus mastering on its upstream bridge. The endpoint remains isolated until DMA translation is installed.
-- Reusing a short FAT directory record after an invalid long name cannot attach that stale name to a new file.
+- Incomplete `write` and `append` commands leave existing contents intact.
+  Copying through an alias refuses to truncate the source. An empty
+  file contributes no extra serial output.
+- A boot device can be reassigned after firmware clears bus mastering on
+  its upstream bridge. DMA stays isolated throughout the transition.
+- An obsolete long name cannot attach to a reused FAT directory entry.
+  Rejected VMA insertions leave the original full inline index intact.
+- C programs requesting GNU, BSD or default extensions see the
+  case-insensitive comparisons in `string.h`. The task growth check
+  links the same handle table destructor as the kernel. File service
+  and libc link order is independent of checkout order.
 
 ## 0.1.0 - 2027-01-02
 

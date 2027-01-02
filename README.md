@@ -4,16 +4,17 @@
 
 **A C++26 microkernel operating system for x86-64**
 
-[0.1.0 release notes](CHANGELOG.md#010---2027-01-02) · [Apache 2.0](LICENSE)
+[0.2.0 release notes](CHANGELOG.md#020---2027-01-02) · [Apache 2.0](LICENSE)
 
 [First boot](docs/guide.md) · [Architecture](docs/architecture.md) · [Tests and results](docs/verification.md) · [Documentation](docs/README.md)
 
 </div>
 
-xCore runs a serial shell, a file service and a device driver in separate
-user processes. You can crash the file service, watch its supervisor replace
-it and read back a file you just wrote. The whole session runs in headless
-QEMU.
+xCore boots into a serial console in headless QEMU. Log in, run a
+[native C++ command](docs/specs/coreutils.md) and save a file on ext2.
+The shell, drivers and file services run in separate processes.
+You can crash a file service, watch its supervisor replace it and read
+back a file you just wrote.
 
 ## Boot in a terminal
 
@@ -33,7 +34,9 @@ standalone EFI application. Both launchers share one GPT disk at
 `.xcore/system.img`. The first build verifies and stages a pinned
 [Monocypher](https://monocypher.org/) source archive under `.cache/upstream`.
 
-Use `accounts` to check readiness. On a fresh disk, run `enroll alice`.
+The recovery prompt can appear before the disk is ready. Check
+`svc status identity` and wait for `running`. Use `accounts` to check
+setup. On a fresh disk, run `enroll alice`.
 Choose a password of 15 to 128 printable ASCII characters at the
 hidden prompts. Use `login alice` on later boots. Keep private files
 in `/home/alice` and run `sync` to checkpoint the ext2 root.

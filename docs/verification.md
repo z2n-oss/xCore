@@ -164,6 +164,36 @@ placements, batch boundaries, early progress, resource return and
 individual timing records. Reuse of these published inputs tests
 regressions. Reserve unseen inputs for independent validation.
 
+## Release 0.2.0
+
+The release check covers 29 host tests, 19 KVM system scenarios and
+one separate KVM lock diagnostic. The largest affinity test used 65
+vCPUs. Four snapshot walks overlapped in the instrumented guest.
+The [native utility tests](specs/coreutils.md) include identical aliases,
+cross-page file copies, mode preservation, interrupted jobs and session
+inheritance. The [command comparison](benchmarks/system/coreutils.md)
+records the effect of process isolation.
+
+A source-only build using the pinned Monocypher archive reproduced
+the kernel, boot archive, EFI application, ESP, all 23 native tools and
+the two KVM drivers with matching cache settings. The offline and LLVM
+sysroots passed header and ELF checks. The optional LLVM configuration
+also passed the libc, root and FAT32 workloads. All boot artifacts stayed
+identical when the user library selection changed.
+
+The ordinary launchers ran on a disposable copy of the release disk.
+The split image enrolled an account and saved a file. The embedded EFI
+image logged into that account, read the file, copied it to tmpfs and
+read it again after a manager restart. Both shutdowns passed read-only
+e2fsck. These tests leave the distribution disk at first enrollment.
+Fresh GPT images have independent filesystem identities and timestamps.
+
+| Release file | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `xcore.img` | 67,108,864 | `6a66ea1f46580dae556f137af455fb68cb76b71f994ea6e6dba12ae0104376aa` |
+| `xcore.efi` | 1,901,056 | `962c47971b4f11960d166f9db1980f7da14ea7aff7b1ef33aa6e46c9fdf20e16` |
+| `system.img` | 220,200,960 | `e41f643c86a4a74c273586c4c510319af0f828f82ca04af0c81cf34531d11378` |
+
 ## Reading the performance numbers
 
 For thread and TLS changes, set `XCORE_WORKLOAD=lifegroup` or

@@ -18,19 +18,19 @@ Use an ADR to explain a choice that affects future work, such as a public interf
 | [ADR-0010 — Drive user services from a boot manifest and events](0010-supervision.md) | 0.1.0 | |
 | [ADR-0011 — Keep performance changes simple and general](0011-simplicity.md) | 0.1.0 | |
 | [ADR-0012 — Keep recovery resources independent of the service manager](0012-root-recovery.md) | 0.1.0 | |
-| [ADR-0013 — Limit specialization and share bounded formatting](0013-cpp-boundaries.md) | Unreleased | |
-| [ADR-0014 — Keep the kernel integer-only and own extended state explicitly](0014-extended-state.md) | Unreleased | |
-| [ADR-0015 — Build one native user runtime for C and hosted C++](0015-libc.md) | Unreleased | |
-| [ADR-0016 — Separate handle lifetime, authority and revocation](0016-capability-lifetime.md) | Unreleased | |
-| [ADR-0017 — Give civil time to an independent user service](0017-civil-time.md) | Unreleased | |
-| [ADR-0018 — Anchor service leases to a stable capability](0018-service-leases.md) | Unreleased | |
-| [ADR-0019 — Compose resources through explicit authority and asynchronous I/O](0019-resources.md) | Unreleased | |
-| [ADR-0020 — Isolate storage devices and separate durable volumes from tmpfs](0020-storage.md) | Unreleased | [Default mounts](0023-root-volume.md) |
-| [ADR-0021 — Inherit protected credentials and delegate authority separately](0021-credentials.md) | Unreleased | |
-| [ADR-0022 — Use unmodified GNU Bash to test the native source interface](0022-applications.md) | Unreleased | |
-| [ADR-0023 — Mount an ext2 root through user-space capabilities](0023-root-volume.md) | Unreleased | |
-| [ADR-0024 — Verify local passwords and issue protected sessions](0024-local-sessions.md) | Unreleased | |
-| [ADR-0025 — Launch native utilities independently of the shell](0025-coreutils.md) | Unreleased | |
+| [ADR-0013 — Limit specialization and share bounded formatting](0013-cpp-boundaries.md) | 0.2.0 | |
+| [ADR-0014 — Keep the kernel integer-only and own extended state explicitly](0014-extended-state.md) | 0.2.0 | |
+| [ADR-0015 — Build one native user runtime for C and hosted C++](0015-libc.md) | 0.2.0 | |
+| [ADR-0016 — Separate handle lifetime, authority and revocation](0016-capability-lifetime.md) | 0.2.0 | |
+| [ADR-0017 — Give civil time to an independent user service](0017-civil-time.md) | 0.2.0 | |
+| [ADR-0018 — Anchor service leases to a stable capability](0018-service-leases.md) | 0.2.0 | |
+| [ADR-0019 — Compose resources through explicit authority and asynchronous I/O](0019-resources.md) | 0.2.0 | |
+| [ADR-0020 — Isolate storage devices and separate durable volumes from tmpfs](0020-storage.md) | 0.2.0 | [Default mounts](0023-root-volume.md) |
+| [ADR-0021 — Inherit protected credentials and delegate authority separately](0021-credentials.md) | 0.2.0 | |
+| [ADR-0022 — Use unmodified GNU Bash to test the native source interface](0022-applications.md) | 0.2.0 | |
+| [ADR-0023 — Mount an ext2 root through user-space capabilities](0023-root-volume.md) | 0.2.0 | |
+| [ADR-0024 — Verify local passwords and issue protected sessions](0024-local-sessions.md) | 0.2.0 | |
+| [ADR-0025 — Launch native utilities independently of the shell](0025-coreutils.md) | 0.2.0 | |
 
 ## Recording a decision
 

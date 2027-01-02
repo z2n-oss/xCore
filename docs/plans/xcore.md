@@ -8,7 +8,7 @@ read the [first boot guide](../guide.md) and [verification guide](../verificatio
 Agree on [observable acceptance criteria](../specs/xcore.md) for a modular microkernel OS, then build
 and verify it with C++26, assembly, Clang/LLVM, xmake and headless QEMU.
 
-## After 0.1.0
+## Release 0.2.0
 
 The [GPT root and session gates](root-volume.md) now cover the protected
 ext2 root, two successive local users, password and group persistence,
@@ -25,14 +25,24 @@ adds standard threads, containers, formatting, exceptions, RTTI and
 floating-point conversion. See the [hosted audit](hosted-audit.md) and
 [runtime foundations](foundations.md).
 
-[N1 through N3](users-and-shell.md#native-coreutils-before-bash) shipped
-as 23 native ELF commands in local builds. The command record and
+[N1 through N3](users-and-shell.md#native-coreutils-before-bash) deliver
+23 native ELF commands. The command record and
 grant paths passed host checks and KVM. The [command comparison](../benchmarks/system/coreutils.md)
 records the costs. Both sysroots produced identical command binaries.
 [The latest Bash probe](../benchmarks/bash-probe.md#root-volume-and-local-accounts)
 resolved 17 of 26 controls and reached `signal.h`. No Bash executable has
 linked. Continue with the missing general interfaces, directory lifetimes
 and independent terminal sessions. Keep the recovery console available.
+
+See [release verification](../verification.md#release-020) for the final
+artifacts and checks. The full build exposed a missing handle table
+dependency in the task growth check. The updated check also completed
+its independent validation at a peak of 65,539 objects. A clean build
+in a second directory exposed filesystem-dependent link order in the
+disk owners and libc. Rebuild those targets when upgrading. Sorting
+their inputs fixed the discrepancy. Disabling the xmake compilation
+cache changes source names in unstripped symbols. Both kernel variants
+had matching loadable bytes with the cache enabled and disabled.
 
 ### Native command integration at `2613213`
 

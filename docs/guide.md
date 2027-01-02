@@ -81,6 +81,11 @@ source-level debugging.
 
 ## Set up a local account
 
+The recovery console starts before all services are ready. On a system
+disk, use `svc status ext2` and `svc status identity` to check for
+`running` before issuing file or account commands. If the prompt appears
+first, an early request can report that its service is unavailable.
+
 A new system disk has no default account or password. Anyone at its
 first serial console can enroll the initial administrator. Keep that
 console private. Use a distinct test password on a development image.
