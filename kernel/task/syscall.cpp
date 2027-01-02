@@ -75,6 +75,17 @@ void publish_affinity(Thread &caller, Thread &target) {
         reconsider(target);
 }
 
+Status unmap(Process &p, u64 base, u64 length) {
+    // Keep shared identities pinned until every reader has either
+    // published its wait or discarded its old translation. Only then
+    // can this writer rule out cancellation and release the last pin.
+    vm::RetiredAreas removed;
+    auto status = p.space.unmap(base, length, false, &removed);
+    if (status == Status::ok)
+        sched::cancel_mappings(p, base, length, removed.first());
+    return status;
+}
+
 i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
     auto &p = *t.process;
     const auto call = Call(frame.rax);
@@ -113,19 +124,14 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
         return encode(p.map(request));
     }
     case Call::unmap:
+        return result(unmap(p, a, b));
     case Call::protect:
     case Call::seal: {
-        if (call != Call::unmap && c > u32(Access::all))
+        if (c > u32(Access::all))
             return result(Status::invalid);
-        // Keep shared identities pinned until every reader has either
-        // published its wait or discarded its old translation. Only then
-        // can this writer rule out cancellation and release the last pin.
-        vm::RetiredAreas removed;
-        auto status = call == Call::unmap ? p.space.unmap(a, b, false, &removed)
-                                          : p.space.protect(a, b, Access(c), call == Call::seal);
-        if (status == Status::ok && (call == Call::unmap || !c))
-            sched::cancel_mappings(p, a, b,
-                                   call == Call::unmap ? removed.first() : p.space.lookup(a));
+        auto status = p.space.protect(a, b, Access(c), call == Call::seal);
+        if (status == Status::ok && !c)
+            sched::cancel_mappings(p, a, b, p.space.lookup(a));
         return result(status);
     }
     case Call::affinity_set: {
@@ -244,6 +250,20 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
     case Call::thread_create:
         return encode(new_thread(t, a, b, c, frame.r10, {frame.r8, frame.r9}, state));
     case Call::thread_exit:
+        // The VM lock serializes publication and exit across process gate
+        // drops. Only the final participant returns with its mappings intact.
+        if (c == thread_keep_last) {
+            if (p.live_threads == 1)
+                return 0;
+            if (frame.r8) {
+                const auto status =
+                    state.unlocked(Owner{p}, [&] { return unmap(p, frame.r10, frame.r8); });
+                if (status != Status::ok)
+                    return result(status);
+            }
+        } else if (c) {
+            return result(Status::invalid);
+        }
         end_thread(t, a, i32(b), state);
         return 0;
     case Call::join:

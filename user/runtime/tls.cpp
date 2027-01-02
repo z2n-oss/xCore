@@ -89,6 +89,17 @@ Status xc::crt::install_tls(Rings rings, u64 storage) {
     return Status::ok;
 }
 
+[[noreturn]] void xc::crt::finish_thread(u64 value) {
+    drain_thread_callbacks();
+    // The initial thread has a separately owned mapping. All workers
+    // have kernel-reserved storage. Commit disposal only with exit.
+    const auto &allocation = static_cast<ThreadControl *>(__builtin_thread_pointer())->allocation;
+    if (detail::invoke(abi::Call::thread_exit, value, 0, abi::thread_keep_last,
+                       allocation.address(), allocation.size(), 0))
+        exit_process(125);
+    finish(0);
+}
+
 void xc::crt::release_tls() {
     // Move ownership off the mapping before destroying the control block.
     auto *control = static_cast<ThreadControl *>(__builtin_thread_pointer());

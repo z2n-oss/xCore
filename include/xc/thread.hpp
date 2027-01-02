@@ -17,6 +17,45 @@ inline i64 wake_word(u32 &word, usize count = 1) {
     return detail::invoke(abi::Call::wake_word, detail::address(&word), count);
 }
 
+namespace detail {
+// The C and C++ interfaces can store the synchronization word directly.
+struct MutexWord {
+    u32 &state;
+
+    bool try_lock() const {
+        u32 expected = 0;
+        return __atomic_compare_exchange_n(&state, &expected, 1, false, __ATOMIC_ACQUIRE,
+                                           __ATOMIC_RELAXED);
+    }
+
+    [[nodiscard]] Status contend(Deadline deadline = {}) const {
+        while (__atomic_exchange_n(&state, 2, __ATOMIC_ACQUIRE) != 0) {
+            const auto status = wait_word_until(state, 2, deadline);
+            if (status != Status::ok && status != Status::conflict)
+                return status;
+        }
+        return Status::ok;
+    }
+
+    void lock() const {
+        if (try_lock())
+            return;
+        while (contend() != Status::ok)
+            yield();
+    }
+
+    void unlock() const {
+        if (__atomic_exchange_n(&state, 0, __ATOMIC_RELEASE) == 2)
+            wake_word(state);
+    }
+};
+
+inline void notify(u32 &sequence, usize count) {
+    __atomic_fetch_add(&sequence, 1, __ATOMIC_RELEASE);
+    wake_word(sequence, count);
+}
+} // namespace detail
+
 class Mutex {
     u32 state_{};
 
@@ -25,23 +64,11 @@ class Mutex {
     Mutex(const Mutex &) = delete;
     Mutex &operator=(const Mutex &) = delete;
 
-    bool try_lock() {
-        u32 expected = 0;
-        return __atomic_compare_exchange_n(&state_, &expected, 1, false, __ATOMIC_ACQUIRE,
-                                           __ATOMIC_RELAXED);
-    }
+    bool try_lock() { return detail::MutexWord{state_}.try_lock(); }
 
-    void lock() {
-        if (try_lock())
-            return;
-        while (__atomic_exchange_n(&state_, 2, __ATOMIC_ACQUIRE) != 0)
-            wait_word(state_, 2);
-    }
+    void lock() { detail::MutexWord{state_}.lock(); }
 
-    void unlock() {
-        if (__atomic_exchange_n(&state_, 0, __ATOMIC_RELEASE) == 2)
-            wake_word(state_);
-    }
+    void unlock() { detail::MutexWord{state_}.unlock(); }
 };
 
 class [[nodiscard]] LockGuard {
@@ -66,19 +93,14 @@ class [[nodiscard]] LockGuard {
 class ConditionVariable {
     u32 sequence_{};
 
-    void notify(usize count) {
-        __atomic_fetch_add(&sequence_, 1, __ATOMIC_RELEASE);
-        wake_word(sequence_, count);
-    }
-
   public:
     ConditionVariable() = default;
     ConditionVariable(const ConditionVariable &) = delete;
     ConditionVariable &operator=(const ConditionVariable &) = delete;
 
-    void notify_one() { notify(1); }
+    void notify_one() { detail::notify(sequence_, 1); }
 
-    void notify_all() { notify(~usize{}); }
+    void notify_all() { detail::notify(sequence_, ~usize{}); }
 
     template <class Predicate> void wait(LockGuard &locked, Predicate ready) {
         while (!ready()) {

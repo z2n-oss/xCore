@@ -98,6 +98,12 @@ the SDK and propose a dedicated target triple after testing the ABI.
   shared open descriptions, duplicate and close semantics, terminal and
   file operations, VM protection, anonymous and file mappings. Specify
   file offsets, truncation, writeback, lifetime and error handling.
+- [x] **L4 native pthread adapter.** Reuse native IDs, collection and
+  wait words for joinable and detached threads. Run key cleanup after
+  language TLS and let the final thread complete process exit. The four-CPU
+  libc and mixed tests and eight-CPU SMP test passed under KVM, including
+  the initial thread leaving before the last worker. See [thread
+  contracts](../specs/threads.md) for limitations.
 - [x] **L4 open files.** Implement [stable port leases](../adrs/0018-service-leases.md).
   Prove binding requires a live delivered request for the correct port.
   Test simultaneous close and arm, duplicate and inherited references,

@@ -137,6 +137,15 @@ reservation at exit. The final CPU assignment pins the thread payload
 until the CPU leaves it. Both paths invalidate the public TID before
 dropping process control for VM teardown.
 
+By default RDX is zero and exit is unconditional. With
+`thread_keep_last` the final live participant returns zero with its
+address space intact. The CRT can run process finalizers there. Other
+participants may release a last mapping at R10 with length R8 before
+committing exit. A zero length skips this operation. Ordinary unmap
+permissions and waiter cancellation apply. An unmap error returns to
+the caller without publishing an exit. Creation and exit share the
+address-space lock through the final count check and commit.
+
 A thread may register one aligned ownership word in a writable shared
 mapping. A [shared mutex](../../include/xc/shared_mutex.hpp) publishes
 the address in the submission header before contending. Unlock clears the

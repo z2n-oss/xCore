@@ -14,6 +14,7 @@
 - [Boot protocol](specs/boot.md) covers the XCBP record, machine state and image formats.
 - [Resource and I/O model](adrs/0019-resources.md) separates discovery, authorization, lifetimes and file descriptors.
 - [Storage and isolation plan](plans/resources.md) covers tmpfs growth, isolated block I/O, FAT32 and their acceptance tests.
+- [Threads in the sysroot](specs/threads.md) covers collection, synchronization, key cleanup and final process exit.
 - [Hosted runtime audit](plans/hosted-audit.md) tracks remaining assumptions from freestanding C++.
 - [Process and request subjects](specs/subjects.md) explain credential snapshots, explicit issuance and launch on behalf of a client.
 - [Capability ownership](specs/capabilities.md) describes grants, delivery, rollback and withdrawal.

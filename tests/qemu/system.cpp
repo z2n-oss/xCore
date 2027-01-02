@@ -617,6 +617,9 @@ void run(const Config &config) {
         guest.expect("locale", "exit=48");
         guest.expect("jump", "exit=49");
         guest.expect("stdio", "STDIO PASS");
+        guest.expect("threads", "exit=44");
+        guest.expect("threads last", "exit=46");
+        guest.quiet("threads solo");
         guest.expect("ownercheck", "exit=46");
         descriptors(guest);
     } else if (config.mode == "mixed") {

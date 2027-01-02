@@ -16,6 +16,8 @@ struct Action {
     void operator()() const { function(argument); }
 };
 
+enum class Order { next, last };
+
 class Callbacks {
     struct Entry {
         Entry *next;
@@ -26,13 +28,17 @@ class Callbacks {
     Entry *head_{};
 
   public:
-    [[nodiscard]] int add(Action action, void *dso) {
+    [[nodiscard]] int add(Action action, void *dso, Order order = Order::next) {
         if (!action)
             return -1;
         auto *storage = allocate_bytes(sizeof(Entry), alignof(Entry));
         if (!storage)
             return -1;
-        head_ = std::construct_at(static_cast<Entry *>(storage), head_, action, dso);
+        auto **slot = &head_;
+        if (order == Order::last)
+            while (*slot)
+                slot = &(*slot)->next;
+        *slot = std::construct_at(static_cast<Entry *>(storage), *slot, action, dso);
         return 0;
     }
 
@@ -69,6 +75,12 @@ Action take_process_callback(Drain mode, void *dso = nullptr) {
 
 LockGuard xc::crt::lock_callbacks() {
     return LockGuard{cleanup_lock};
+}
+
+// Thread-specific destructors can release locks in notify_all_at_thread_exit.
+// Language TLS destructors registered before and after this must run first.
+bool xc::crt::after_thread_locals(void (*callback)(void *), void *argument) {
+    return local.add({callback, argument}, nullptr, Order::last) == 0;
 }
 
 void xc::crt::drain_thread_callbacks() {

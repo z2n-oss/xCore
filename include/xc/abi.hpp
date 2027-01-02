@@ -218,6 +218,9 @@ struct MapRequest {
 // Creation flags occupy the high word, before a worker becomes visible.
 inline constexpr u64 thread_detached = u64{1} << 32;
 
+// Return to the last thread so its runtime can finalize the process.
+inline constexpr u64 thread_keep_last = 1;
+
 // A thread can request private, demand-zero storage beside its guarded
 // stack. The kernel owns the reservation through join or detached exit.
 struct ThreadStorage {

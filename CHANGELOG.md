@@ -7,6 +7,7 @@
 - A user-space [virtio-blk driver](docs/specs/block.md) and [FAT32 service](docs/specs/fat32.md) provide `/data`. Both launchers keep the same disk across reboots. Use `XCORE_DATA=none` to opt out.
 - A FAT32 volume engine supports UTF-8 long names, directories, replacement, explicit sync and read-only dirty mounts. The [formatter](scripts/mkdata.py) creates fresh images exclusively.
 - Exclusive EventLoop calls accept an absolute deadline and retire the outstanding request on timeout.
+- The [pthread adapter](docs/specs/threads.md) reuses native thread IDs, address waits and TLS cleanup. The final participant runs process exit callbacks.
 - [C streams and formatted output](docs/specs/libc-io.md) support file and terminal I/O with checked lengths and per-stream locking.
 - C programs can use integer conversion, calendar functions, the C and POSIX locale names, nonlocal jumps, sorting and binary search.
 - [User-space file descriptors](docs/specs/descriptors.md) share open positions across duplication and fork. Replacing or unlinking a file preserves existing leases.

@@ -1,7 +1,7 @@
 # Hosted runtime boundary audit
 
-This review records the state at `7288d30` and the separate L4 thread
-candidate. Follow [the libc roadmap](libc.md) for later integration.
+The review began at `7288d30`. Follow [the libc roadmap](libc.md)
+for integration status.
 [ADR-0015](../adrs/0015-libc.md) assigns one owner to each runtime
 resource. A successful header probe alone establishes no runtime contract.
 
@@ -16,11 +16,10 @@ resource. A successful header probe alone establishes no runtime contract.
   initializes modules and runs exit callbacks. The C adapter provides
   writable arguments and empty environment vectors. The existing KVM
   checks cover C allocation, time, main entry and native thread collection.
-- The separate pthread candidate shares thread identity, wait words and
-  callbacks. Its final worker returns to user space to finalize the
-  process. Confirm this with the detached worker joining the initial
-  thread. Recheck nested once rollback, key deletion, COW fork and
-  notification after TLS destruction in the integrated guest.
+- The [pthread adapter](../specs/threads.md) shares thread identity,
+  wait words and callbacks. The integrated C guest exercises nested
+  once rollback, key deletion and the detached worker joining the
+  initial thread before final process cleanup.
 
 ## Resolve before widening the public API
 
