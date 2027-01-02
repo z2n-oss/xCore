@@ -1,39 +1,72 @@
 # Open descriptions and shared positions
 
-A name selects a service and a file at open time. Later I/O uses the
-same service port and a [lease](../adrs/0018-service-leases.md). Reusing
-a pathname cannot redirect a descriptor. A last close or process death
-allows the service to retire an [unlinked object](tmpfs.md).
+At open time the [client](../../user/client/files_path.hpp) selects
+[tmpfs](tmpfs.md) for `/tmp` and `/boot` and [ext2](ext2.md) for the
+rest of the system namespace. A diskless boot has only the volatile
+owner. The server checks the actual path against the [admitted subject](subjects.md)
+and its own namespace rules. A local descriptor references an open
+description, which holds a service port and a [lease](../adrs/0018-service-leases.md).
+Reusing a pathname cannot redirect an open description.
+
+Native and C clients start relative names at the physical directory
+inherited from the launcher. The client borrows the directory and the
+operand until request encoding. It preserves search checks on every
+non-root component, including those preceding `..`. A name snapshot
+cannot follow a directory rename. Cross-owner path continuation still
+needs a VFS protocol.
+
+The lease preserves authorized I/O after logout, a mode change,
+unlink or replacement. New lookups still need current authorization.
+The last close or process death permits reclamation of an unlinked
+object. Tmpfs retains the detached contents in RAM. Ext2 protects
+the last unlinked inode with a private link until its leases expire.
+That link does not count toward the public link count.
 
 ## Native file protocol
 
 Creation carries a separate mode-present bit so that mode zero survives
 transport. Servers validate all flags before interpreting the mode.
-[Extended metadata](../../user/protocol/files.hpp) includes file type,
-permissions, links, UID, GID, timestamps, byte length and allocated
-512-byte units. A name query may follow or inspect the final symbolic
-link. An open query uses the existing lease. A compact native query
-continues to return just the type and size needed by the console.
+[Extended metadata](../../user/protocol/files.hpp) includes inode number,
+file type, permissions, links, UID, GID, timestamps, block size, byte
+length and allocated 512-byte units. A name query may follow or inspect
+the final symbolic link. An open query uses the existing lease. A compact
+native query returns just the directory flag and size.
+
+A successful open returns an owner-local object number, size and low
+permission bits in the same reply. The size and permissions are a snapshot,
+including creation or truncation. Use a lease query for current values.
+Only the lease authorizes I/O. FAT32 derives a copy mode from its read-only
+attribute. Its object number is comparable while both opens are live.
+
+The native [copy tool](../../user/coreutils/files/cp.cpp) opens both files
+before truncating the destination. It compares their service ports and
+object numbers while both leases are live. This catches two names for
+the same object. On all three owners, `FileOp::clear` truncates through
+the writable destination lease so a concurrent rename cannot redirect
+that operation. A failed copy can leave a partial destination.
 
 ## C interface
 
-The [file calls](../../libc/src/io/files.cpp) cover `open`, `close`,
-`read`, `write`, `pread`, `pwrite`, `lseek`, `fsync`, `unlink`, `remove`
-and `rename`. Use `isatty`, `dup`, `dup2` and `fcntl` with `F_GETFD`,
-`F_SETFD`, `F_GETFL` and `F_SETFL`. The [flags](../../libc/include/fcntl.h)
+The [file calls](../../libc/src/io/files.cpp) cover `open`, `creat`, `close`,
+`read`, `write`, `pread`, `pwrite`, `lseek`, `fsync`, `unlink`, `remove`,
+`rename`, `link`, `symlink` and `readlink`. Use `isatty`, `dup`, `dup2` and
+`fcntl` with `F_GETFD`, `F_SETFD`, `F_GETFL` and `F_SETFL`.
+The [flags](../../libc/include/fcntl.h)
 cover access mode, creation, exclusive creation, truncation, append and
 close-on-exec. Exec remains a separate gate.
 
-The starting directory is the root. Use `stat`, `lstat` and `fstat`
-for extended attributes. File creation and `mkdir` accept permission
-bits through `0777`. The process-wide `umask` starts at `0022`,
-is shared between threads and follows the private snapshot across fork.
+Use `stat`, `lstat` and `fstat` for extended attributes. The mount slot
+identifies the device in `st_dev`. File creation and `mkdir` accept
+permission bits through `0777`. The process-wide `umask` defaults to
+`0022`. The shell passes its current mask to launched programs.
+Threads share the value. Fork takes a private snapshot.
 The file service checks `chmod` against the owner and the actual object
 type. It accepts sticky and set-group directory bits. `rmdir` removes
-only an empty directory. A server may reject unsupported operations
-such as hard links on tmpfs. Unknown tmpfs timestamps are zero.
-The anonymous terminal reports a character device with no numeric owner. A rename across
-mounts fails with `EXDEV`. The opening service must be present.
+only an empty directory. Ext2 supports hard links and symbolic links.
+Tmpfs supports neither and returns zero for unknown timestamps. The
+anonymous terminal reports a character device with no numeric owner.
+A rename or hard link between different filesystem services fails with
+`EXDEV`. The opening service must be present.
 Replacing a server interrupts pending calls. The application can use its
 live description again after the service reattaches the same object.
 
@@ -71,7 +104,8 @@ underlying lease away. No table lock spans a service request.
 Sequential I/O and seek serialize on the description. Positional calls
 leave its cursor untouched and use the explicit offset even if
 `O_APPEND` is set. `fsync` asks the original service to synchronize its
-volume. Volatile files remain volatile.
+volume. An ext2 sync checks the current subject or a trusted service
+grant separately. Volatile files remain volatile.
 
 ## Fork and page retirement
 
@@ -122,6 +156,8 @@ for index growth, allocation failure, page retirement, malformed
 responses and concurrent owner release. Use
 `XCORE_ACCEL=kvm xmake test system/libc system/mixed` for real fork,
 parallel I/O, fault recovery, missing services, coroutine deadlines
-and resource return. `system/storage` also runs `fdtest data` against
-a disposable volume. It verifies a multi-page transfer, cross-mount
+and resource return. `system/root` covers session revocation, retained
+lease access and process death on a private GPT disk. The separate
+`system/storage` fixture runs `fdtest data` against a disposable
+[FAT32 root](fat32.md). It verifies a multi-page transfer, cross-mount
 rejection and both open descriptions after replacement and unlink.

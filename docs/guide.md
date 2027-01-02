@@ -147,10 +147,24 @@ xcore> rmdir demo
 
 The file service owns a directory tree in RAM. Init keeps a handle
 to that memory across service failures. Rebooting starts a fresh tree.
-Files under `/boot` are read-only. Use `touch` to create an empty file and
-`pwd` to show the current directory. The shell accepts plain ASCII and splits
-commands at spaces. File commands accept double quotes around one
-filename at a time. Pipelines and redirection are still future work.
+Files under `/boot` are read-only. The [native utilities](specs/coreutils.md)
+are ordinary C++ programs. Try `run /boot/pwd` or `echo "two words"`.
+Use double quotes around a complete filename containing spaces.
+Pipelines and redirection are still future work.
+
+```text
+xcore> cd /tmp
+xcore> cp /boot/welcome.txt "my copy"
+xcore> stat "my copy"
+xcore> cat "my copy"
+xcore> rm "my copy"
+xcore> cd /
+```
+
+An explicit destination names a file. A copy can cross mounts. A rename
+works within one owner. `id`, `whoami` and `groups` inspect the credentials
+inherited at launch. The `echo` command works even if the independently
+supervised echo service has been stopped.
 
 ### Save a file across reboots
 

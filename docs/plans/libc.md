@@ -129,9 +129,11 @@ the SDK and propose a dedicated target triple after testing the ABI.
   inheritance, close-on-exec, interruption, async signal safety and the
   child's thread state. Verify pipelines, redirection, foreground
   control and group shutdown before accepting interactive job control.
-  [Probe upstream Bash now](users-and-shell.md) on the C sysroot.
-  Preserve the native recovery console. Implement user and group APIs
-  over [protected credentials](../adrs/0021-credentials.md).
+  The [upstream Bash probes](../benchmarks/bash-probe.md) now reach
+  `signal.h`. Keep [native commands](../specs/coreutils.md) and the
+  recovery console independent. Reentrant account queries use the
+  identity service. Continue with directory streams and real process
+  control over [protected credentials](../adrs/0021-credentials.md).
 
 ## Verification
 

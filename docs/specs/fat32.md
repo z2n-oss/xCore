@@ -1,18 +1,22 @@
-# FAT32 data volumes
+# FAT32 test volumes
 
-The persistent volume at `/data` has its own block device. The UEFI
-boot medium and the [volatile root](tmpfs.md) have separate lifetimes.
-The [storage decision](../adrs/0020-storage.md) describes the driver
-boundary and shutdown order.
+The [system disk](../adrs/0023-root-volume.md) boots from a FAT32 EFI
+System Partition and mounts [ext2](ext2.md) at `/`. Firmware reads the
+ESP. The FAT32 service described here runs only in a private guest
+fixture. USB storage and removable media are [future work](../plans/root-volume.md).
+
+The [test archive](../../tests/qemu/fixtures.hpp) replaces the ext2
+owner with `fat32`, removes `identity` and selects `raw` on the
+[block driver](block.md#volume-selection). It boots from separate
+read-only media. The disposable disk supplies the entire root volume.
+The service uses file leases and access flags. FAT32 has no Unix owner,
+group or mode fields and this fixture has no login or private account
+store. Only the volume service receives the block grant.
 
 ## Create an empty volume
 
-Both launchers use `.xcore/data.img` by default. Select an existing
-image with `XCORE_DATA`, or set it to `none` to omit the device.
-A writable flash snapshot holds OVMF variables so the firmware does
-not create an NvVars file on the data disk.
-
-For a new, disposable image in an existing directory, run
+`XCORE_ACCEL=kvm xmake test system/storage` prepares its own disk.
+To create a separate image for offline experiments, run
 
 ```sh
 python3 scripts/mkdata.py data.img
@@ -32,14 +36,12 @@ uses the sector count in the boot record even on a larger device.
 ## Names and contents
 
 The [volume interface](../../user/services/fat32/volume.hpp) takes absolute
-paths inside the mount. For example, the service resolves `/data/logs`
-to `/logs`. The caller must hold the data port. A missing grant fails
-lookup instead of falling through to a file of the same name on the
-volatile root. Relative paths start at the root unless the shell
-resolves them against its working directory. Rename stays within one
-mount. The [client](../../user/client/files_path.hpp) sends a short
-path inline. It can attach up to two paths for rename, each at most
-4,096 bytes including the terminator after removing the mount prefix.
+paths. The fixture creates an ordinary directory named `/data` on this
+volume. A request for `/data/logs` reaches the root owner with both
+components intact. The [client](../../user/client/files_path.hpp) routes
+`/tmp` and `/boot` to [tmpfs](tmpfs.md). Rename stays within one mount.
+Short paths travel inline. The client can attach up to two paths for
+rename, each at most 4,096 bytes including the terminator.
 The receiver copies both names before validation. A long listing result
 can reuse the caller's writable attachment after that copy.
 
@@ -78,7 +80,7 @@ the delivered request against the live caller on every handle operation.
 
 Long and short names resolve to the same object. Rename updates the
 object's directory locator. On unlink or replacement, an open victim
-moves into `/data/XC$OPEN` until its last lease disappears. No data
+moves into `/XC$OPEN` until its last lease disappears. No data
 chain needs copying. Replacement preflights the private entry before
 changing either public name. This reserved directory has an exact
 uppercase 8.3 name. Clients cannot traverse it through case variants,

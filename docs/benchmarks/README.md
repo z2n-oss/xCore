@@ -1,4 +1,6 @@
-# Kernel benchmarks
+# System and kernel benchmarks
+
+The [command study](system/coreutils.md) measures separate ELF launches and the cost of redundant file metadata queries.
 
 The [storage study](storage/README.md) compares FAT32 chain traversal across sequential, mixed, fragmented and reverse access.
 

@@ -7,7 +7,11 @@ Apply [the resource model](../adrs/0019-resources.md) and
 descriptors. Preserve the existing guest gates and [baseline history](../benchmarks/baselines.md).
 Run independent work on the [hosted audit](hosted-audit.md) in parallel.
 
-The review at `7288d30` found these gaps.
+[The root and login gates](root-volume.md) extend this first storage
+sequence with a GPT disk, ext2 at `/`, local accounts and file modes.
+The FAT32 driver remains available on an isolated test volume.
+
+The historical review at `7288d30` found these gaps.
 
 | Existing boundary | Risk | Next owner |
 | --- | --- | --- |
@@ -110,7 +114,8 @@ The review at `7288d30` found these gaps.
   cross-volume rename rejection. Two consecutive fault and drain cycles
   returned 52,196 free frames, three regions, 40 handles and zero
   outstanding requests in the R7 image. The check compares warm counts
-  each run. Account checks and working directories remain M3 work.
+  each run. [M3](users-and-shell.md) now has account checks and a
+  physical path snapshot. Directory leases remain open.
 
 ## Evidence and stop conditions
 

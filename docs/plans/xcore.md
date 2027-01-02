@@ -10,35 +10,42 @@ and verify it with C++26, assembly, Clang/LLVM, xmake and headless QEMU.
 
 ## After 0.1.0
 
-Prioritize [the ext2 and local session gates](root-volume.md) over
-removable media, application breadth and optional tuning. Remove the
-default `/data` route when switching the system disk. Preserve FAT32
-tests, previous results and a recovery console with no disk.
+The [GPT root and session gates](root-volume.md) now cover the protected
+ext2 root, two successive local users, password and group persistence,
+session loss and recovery through storage and manager replacement. The
+[device gates](resources.md) cover isolated virtio-blk DMA and MSI-X.
+Both launchers refresh the ESP on the same persistent disk. The FAT32
+owner runs on a separate disposable volume in `system/storage`.
+There is no fixed `/data` mapping. USB remains deferred.
 
-Follow [the runtime foundations](foundations.md), [hosted review](hosted-audit.md)
-and [storage gates](resources.md). Verify storage isolation, scalable
-tmpfs and native asynchronous resource access before exposing POSIX files.
-Run the [credential and application tracks](users-and-shell.md) in
-parallel. Use the C sysroot for Bash cross-build probes. Keep login policy
-and interactive job control independent until the session gate.
+[Open descriptions](../specs/descriptors.md) cover tmpfs, ext2 and
+the FAT32 fixture. [Pthreads](../specs/threads.md) and C streams work in
+the offline sysroot. The [optional LLVM build](../specs/libc.md#hosted-c26)
+adds standard threads, containers, formatting, exceptions, RTTI and
+floating-point conversion. See the [hosted audit](hosted-audit.md) and
+[runtime foundations](foundations.md).
 
-The storage gates now include translated virtio-blk DMA, remapped
-MSI-X and a separate FAT32 data volume. Use `system/block` and
-`system/storage` for destructive tests. See the [results](resources.md#dependency-order-and-gates)
-for the firmware variable-store isolation fix. Both ordinary launchers
-preserve the local data file.
+[N1 through N3](users-and-shell.md#native-coreutils-before-bash) shipped
+as 23 native ELF commands in local builds. The command record and
+grant paths passed host checks and KVM. The [command comparison](../benchmarks/system/coreutils.md)
+records the costs. Both sysroots produced identical command binaries.
+[The latest Bash probe](../benchmarks/bash-probe.md#root-volume-and-local-accounts)
+resolved 17 of 26 controls and reached `signal.h`. No Bash executable has
+linked. Continue with the missing general interfaces, directory lifetimes
+and independent terminal sessions. Keep the recovery console available.
 
-[Open descriptions](../specs/descriptors.md) now cover tmpfs and
-FAT32. [Pthreads](../specs/threads.md) and C streams work in the offline
-sysroot. The [optional LLVM build](../specs/libc.md#hosted-c26) adds
-standard C++ threads, container and formatting support, exceptions,
-RTTI and floating-point conversion. The tested subset and remaining
-runtime assumptions are in the [hosted audit](hosted-audit.md).
+### Native command integration at `2613213`
 
-M1 supplies [protected request subjects](../specs/subjects.md).
-The [B0 and B1 probes](../benchmarks/bash-probe.md) confirm 15 of 26
-target interfaces with the unmodified GNU Bash build inputs. Both
-profiles need Unix file metadata. No Bash binary has been linked.
+The ordinary release image passed all 19 `system/*` KVM scenarios
+from two to 65 CPUs. The three unchanged volume, storage and identity
+scenarios reused the same archive and guest inputs after a root fixture
+correction. The remaining 16 passed with the updated driver. Both clean
+root checks passed offline e2fsck. Independent header compilation,
+25 script tests, ELF inspection of all 23 executables and `xmake lint`
+on 220 translation units passed. The optional LLVM build previously
+produced identical commands and boot images at `d3ab5f7` and passed
+the different libc, root and FAT32 fixtures. See [command measurements](../benchmarks/system/coreutils.md)
+for costs and archive digests.
 
 ## First release integration
 

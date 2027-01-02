@@ -10,17 +10,18 @@ Readline and a useful command set on a multi-user machine.
 verification from M4 forward. The first persistent root uses ext2.
 FAT32 stays available for independent tests and future removable media.
 
-## Current starting point
+## Current system
 
-The native manager can launch and recover programs. The kernel already
-has process generations, bounded grants, asynchronous requests, COW and
-fork. The supervisor's administrative badge grants management access.
-It is unsuitable as a user ID. The service namespace currently consists
-of fixed startup grants. tmpfs retains object identity in sparse memory.
-[Storage and open descriptions](resources.md) come before exposing file
-descriptors broadly. [Native libc](libc.md) now provides a C entry point,
-heap, errno, clocks, strings, descriptors, streams and pthreads. None of these imply authenticated accounts,
-a controlling terminal or a working Unix shell.
+The [root volume](../specs/ext2.md) now stores [local accounts](../specs/identity.md),
+private homes and ordinary files. The serial shell authenticates one
+interactive session. Independent programs inherit its protected subject,
+creation mask and physical directory. Client grants select the namespace.
+The [native commands](../specs/coreutils.md) are available on both boot
+images. A diskless console keeps the temporary and archive routes.
+[Native libc](libc.md) supplies file metadata, descriptors, streams,
+pthreads and reentrant account lookups. The remaining POSIX work
+includes true working-directory references, directory streams, process
+replacement, signals and terminal groups.
 
 ## Identity and isolation
 
@@ -34,7 +35,8 @@ a controlling terminal or a working Unix shell.
   IPC, job, service and coroutine tests and KVM construction, adoption,
   requests and storage. Unassigned and issued subjects follow direct
   and delegated launches. Failed publication leaves consent usable.
-  No production service has been assigned account administration rights.
+  V3 and V4 subsequently assigned the issuer to the identity service.
+  The trusted console holds the account management badge.
 - [ ] **M2. Accounts and groups.** A replaceable identity service owns
   stable user and group IDs, supplementary membership, disabled accounts
   and generation-safe deletion. Give account administration distinct
@@ -44,8 +46,10 @@ a controlling terminal or a working Unix shell.
   Rebuild immutable revisions before enabling login after recovery.
   The account engine passed corruption, password rotation, disable,
   duplicate-name, sorted membership and allocation rollback checks.
-  Run `xmake test account-contracts/accounts`. Service publication
-  and persistence are covered by [V4](root-volume.md).
+  The [account service](../specs/identity.md) passed V4 and the C
+  reentrant user and group queries ran under KVM. Run
+  `xmake test account-contracts/accounts`. Deletion, enumeration and
+  separate saved IDs remain open.
 - [ ] **M3. Files and namespaces.** Extend retained tmpfs metadata with
   owner, group, mode and directory inheritance. Apply umask, directory
   search, create, sticky deletion and rename checks, ownership changes
@@ -55,6 +59,9 @@ a controlling terminal or a working Unix shell.
   Keep FAT32 private or mount with explicit synthetic ownership and masks.
   Verify open-unlinked descriptors survive replacement, mode change,
   credential switch and service recovery under the chosen open policy.
+  [V5](root-volume.md) verified the single-console policy with real
+  users and open clients. A rename-stable directory handle, mount
+  transitions inside a walk and per-session views remain open.
 - [ ] **M4. Authentication and login.** Isolate account enrollment,
   authentication and session creation. Use a reviewed password verification
   library and an approved entropy source before storing credentials.
@@ -64,6 +71,8 @@ a controlling terminal or a working Unix shell.
   locked accounts, failed launch, concurrent sessions, logout, reboot and
   the independent operator console. Persistent account data needs a
   protected store with verified crash behavior.
+  Local login and persistence passed [V3 and V4](root-volume.md).
+  Concurrent independent terminals and their cleanup are still pending.
 - [ ] **M5. Transitions.** Implement checked real, effective and saved ID
   transitions, group changes, permanent drops and explicitly authorized
   switches. Apply the complete change to all threads. Reconcile inherited
@@ -85,20 +94,27 @@ Follow [ADR-0025](../adrs/0025-coreutils.md). Use the native C++26
 interfaces directly. Keep command images usable from any authorized
 launcher. Preserve the completed dependency probes below.
 
-- [ ] **N1. Launch text.** Share a checked inline and extended command
+- [x] **N1. Launch text.** Share a checked inline and extended command
   contract for foreground and background jobs. Check CWD and umask,
   immutable arguments, quoting, length boundaries, cancellation,
   delegated launch, manager replacement, dynamic startup and fork.
-- [ ] **N2. Native programs.** Package separate ELF utilities for file
+- [x] **N2. Native programs.** Package separate ELF utilities for file
   listing, reading, inspection and edits, copying, links, synchronization,
   user and group queries, volume information and text output. Reuse
   native clients and one error convention. Keep privileged session and
   recovery operations in the shell.
-- [ ] **N3. Integration.** Check direct execution, `run`, `bg`, long
+- [x] **N3. Integration.** Check direct execution, `run`, `bg`, long
   and relative names, unusual path components, unassigned access, both
   authenticated users, lease cleanup and the diskless recovery path.
   Measure archive growth and command cost. Preserve independent tests
   of service performance without coupling them to command launch time.
+  KVM covered the 23 independent executables, multi-page startup and
+  rollback, direct and background launch, real login, cross-mount copy,
+  hard and symbolic aliases, missing operands, permission preservation,
+  foreground interruption and manager adoption. Host job, runtime,
+  service, tmpfs and FAT32 contracts passed ASan, UBSan and leak checks.
+  See [command measurements](../benchmarks/system/coreutils.md) and
+  the [verification matrix](../verification.md).
 
 ## Bash, Readline and utilities
 
@@ -114,7 +130,9 @@ launcher. Preserve the completed dependency probes below.
   a dependency baseline. [The second probe](../benchmarks/bash-probe.md#integrated-c-library)
   resolved 15 of 26 controls in both sysroots. Both builds reached
   `sys/stat.h`. Only the generated syntax data object compiled among
-  the ten sampled targets. No guest has executed Bash at this point.
+  the ten sampled targets. [The third probe](../benchmarks/bash-probe.md#root-volume-and-local-accounts)
+  resolved 17 controls and reached `signal.h` in both profiles.
+  No guest has executed Bash at this point.
 - [ ] **B1. C core and builtins.** Supply the headers, declarations and
   implemented operations identified by B0. Bring up argument processing,
   environment, command parsing, variables, arithmetic, quoting, functions,
@@ -123,8 +141,9 @@ launcher. Preserve the completed dependency probes below.
   feature evidence separate. The first target slices supply a real
   C/POSIX locale, integer conversion, byte classification, nonlocal
   jumps, calendar functions, mutable environment and file descriptors. KVM verified the
-  contracts independently of Bash. Filesystem metadata and signal
-  delivery still need implementations.
+  contracts independently of Bash. Metadata and user lookups now
+  work. Start the next build with the real signal and directory
+  contracts. Do not provide a successful no-op signal handler.
 - [ ] **B2. Files and programs.** After R7, validate directory enumeration,
   metadata, descriptor flags, redirection, scripts, working directory and
   PATH lookup. Implement process replacement, child collection, error

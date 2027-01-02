@@ -5,6 +5,7 @@
 | If you want to… | Read |
 | --- | --- |
 | Build the system and try the serial shell | [First boot](guide.md) |
+| Use independent file and identity commands | [Native Coreutils](specs/coreutils.md) |
 | Follow a command through the kernel and user services | [Architecture tour](architecture.md) |
 | Run tests or interpret measurements | [Verification guide](verification.md) |
 | Understand project scope and acceptance criteria | [System specification](specs/xcore.md) |
@@ -13,6 +14,7 @@
 
 - [Boot protocol](specs/boot.md) covers the XCBP record, machine state and image formats.
 - [Resource and I/O model](adrs/0019-resources.md) separates discovery, authorization, lifetimes and file descriptors.
+- [Ext2](specs/ext2.md) and [accounts](specs/identity.md) describe persistent state, recovery, file permissions and local login.
 - [Root volume and local sessions](plans/root-volume.md) tracks ext2, persistent authentication and Unix permission checks.
 - [Storage and isolation plan](plans/resources.md) covers tmpfs growth, isolated block I/O, FAT32 and their acceptance tests.
 - [Threads in the sysroot](specs/threads.md) covers collection, synchronization, key cleanup and final process exit.
@@ -20,14 +22,14 @@
 - [Process and request subjects](specs/subjects.md) explain credential snapshots, explicit issuance and launch on behalf of a client.
 - [Capability ownership](specs/capabilities.md) describes grants, delivery, rollback and withdrawal.
 - [PCIe assignment](specs/pci.md) covers device selection, DMA translation, interrupt remapping and revocation.
-- [Block I/O](specs/block.md) and [FAT32](specs/fat32.md) describe the isolated driver, writable data disk and recovery rules.
+- [Block I/O](specs/block.md) and [FAT32](specs/fat32.md) describe the isolated driver and separate FAT32 volume tests.
 - [Open file descriptions](specs/descriptors.md) explains native transfers, libc descriptors, shared offsets and exit recovery.
 - [Volatile storage](specs/tmpfs.md) describes sparse files, service recovery and open-unlinked lifetime.
 - [User services](specs/services.md) covers the manifest, supervisor, lifecycle and job scheduling.
 - [Checked formatting](specs/diagnostics.md) covers bounded text and diagnostic output.
 - [Native runtime](specs/runtime.md) covers address spaces, process creation, ELF, TLS and linking.
 - The [pre-C3 kernel review](kernel-review.md) records the former global scheduler gate and IPC trade-offs. See [current ownership](architecture.md#inside-a-process) for the replacement.
-- [Kernel benchmarks](benchmarks/README.md) compare candidate indexes and explain trace replay.
+- [System and kernel benchmarks](benchmarks/README.md) cover commands, storage, application probes, kernel indexes and trace replay.
 - [Performance baselines](benchmarks/baselines.md) track the strongest measurements across stages and how to investigate regressions.
 - [Architecture decisions](adrs/README.md) explain the design choices and trade-offs.
 - [Simplicity and performance](adrs/0011-simplicity.md) explains how xCore evaluates and removes optional mechanisms.

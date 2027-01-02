@@ -2,8 +2,9 @@
 
 The first user process, [init](../../user/init/init.cpp), holds root
 authority and starts a [service manager](../../user/supervisor/manager.cpp).
-The manager supervises the serial driver, file system, clock, echo server and
-shell. It also runs finite jobs. Try these commands at the
+The manager supervises device drivers, filesystem owners, the identity
+service, the echo server and the shell. It also runs finite jobs. Try
+these commands as an administrator at the
 [serial prompt](../guide.md).
 
 ```text
@@ -33,6 +34,38 @@ manual start, set `autostart = no` on both services and on `boot-check`.
 An active job would otherwise activate its inactive prerequisites. Every
 declared unit still needs a valid image in the archive. Init reserves stable
 ports so the running shell can use a service as soon as it becomes ready.
+
+On a system disk the default storage chain starts `block`, then `ext2`,
+then `identity`. The console waits for none of them. Check
+`svc status block`, `svc status ext2` and `svc status identity` to locate
+a failure. If the ext2 owner is running, `df` reports its flags and free
+counts. A writable volume alone does not grant access to its files.
+
+With no assigned disk, the manager skips this chain and tmpfs supplies
+a synthetic root with anonymous access. With an assigned disk, a failed
+mount or login service never selects anonymous access. The operator can
+still inspect service state and read public archive files under `/boot`
+when tmpfs is available. A dirty disk can mount read-only or fail
+validation. A missing or damaged account record prevents login and
+enrollment. Stop the guest before [checking the disk](block.md#volume-selection).
+
+### Local login
+
+The [identity service](identity.md) manages a single serial login.
+Check `accounts` and use `enroll USER` only on a fresh volume with its
+explicit marker. On later boots use `login USER`. The trusted console
+collects the password at hidden prompts. If an account operation loses
+its reply, check `accounts` and `id` before taking further action.
+Saving an account can succeed even if activating its session fails.
+
+The issuer publishes a [credential snapshot](subjects.md#session-projection)
+before installing the subject in the consenting shell. Applications
+inherit that subject on launch. Logout revokes future access through
+the snapshot, including for children. A running shell retains its session
+across issuer and manager replacement. If the shell dies, the issuer
+checks its last-release notification and revokes the stale session.
+An issuer outage delays that cleanup until replacement. Existing file
+leases keep their granted rights.
 
 ## Writing a manifest
 
@@ -98,7 +131,12 @@ entries. The compiler writes XCSU version 2 in little-endian order.
 
 The [decoder](../../include/xc/units.hpp) checks the exact length, strings,
 IDs, both permutations and the role policy. Every dependency must point to
-an earlier rank. The manager borrows the validated archive for its lifetime and
+an earlier rank. A manifest declares `ext2` and `identity` together.
+Only one disk owner can occupy the root port. Either owner requires
+`block`. Only the [private FAT32 configuration](fat32.md) selects the
+driver's `raw` argument.
+
+The manager borrows the validated archive for its lifetime and
 allocates state, reverse edges and a deadline index for the actual graph.
 If it cannot allocate this state, startup stops before any service launches.
 A later process launch reserves one tracking record before asking the
@@ -162,7 +200,10 @@ readiness event after a crash. It does not poll the failed service.
 
 On `shutdown`, the manager closes application work, requests service stops
 in reverse topological order and waits for process exit events before asking
-init to power down. An invalid XCBP handoff or loss of init stops the
+init to power down. This lets the issuer stop before the volume owner
+collects leases and checkpoints a writable volume, with the driver still
+running. A forced stop may interrupt that work. Use `sync` to check
+durability explicitly. An invalid XCBP handoff or loss of init stops the
 system. Invalid service records make the manager exit. Init retries
 with backoff. A permanently invalid manifest needs a new boot archive.
 
@@ -206,23 +247,28 @@ It does not repair arbitrary corruption of the shared checkpoint.
 
 ## File requests
 
-The [file protocol](../../user/protocol/files.hpp) uses one message per
-request and reply. A directory query starts with cursor zero. Each reply
-contains complete rows and a continuation cursor. Zero in a
-reply ends the scan. Both the archive and mutable store use this contract.
-A caller checks the length, names and cursor progress before displaying
-anything. Each page sees one committed state. A multi-page scan can see
-edits made between calls. In [tmpfs](tmpfs.md), a write, append or removal has one publication
-point. [FAT32](fat32.md) has a different failure model. A failed edit
-can leave an uncertain result and require offline inspection.
+The [client](../../user/client/files_path.hpp) selects the volatile port
+for `/tmp` and `/boot` and the root port for other paths on a system
+disk. Each service checks its own namespace, the admitted subject and
+permissions. The owners read a shared credential projection locally.
+Only the disk owner receives a [block grant](block.md). Neither the
+manager nor the issuer forwards ordinary I/O.
 
-The [client](../../user/client/files_path.hpp) selects the mounted port.
-Access to the volatile root confers no access to `/data`. The manager
-starts `block` only when init holds a device grant. It starts `fat32`
-after the driver announces readiness. Shutdown lets the volume sync before
-the driver exits. The shell can request termination of the exact block
-instance through the management protocol. A stale PID cannot terminate its
-replacement. Raw sector requests require a separate [block grant](block.md).
+The [file protocol](../../user/protocol/files.hpp) uses one message per
+request and reply, with an optional memory grant. A directory query
+starts with cursor zero. Tmpfs packs complete rows into the reply.
+The disk owner returns one name at a time and can use a writable
+attachment for a long result. A zero continuation cursor ends the scan.
+The client checks lengths, names and cursor progress. Each reply sees
+one committed state. A multi-page scan can see edits between calls.
+
+An [open description](descriptors.md) retains a lease independently
+of the path. A write, append or removal in [tmpfs](tmpfs.md) has one
+publication point. An interrupted [ext2](ext2.md) edit may require
+offline inspection. Neither server can guarantee that a lost reply
+means the operation failed. The shell can request termination of the
+exact block instance through the management protocol. A stale PID
+cannot terminate its replacement.
 
 ## Civil time
 
@@ -238,9 +284,6 @@ shell receives the control handle. Applications map the page read-only
 on first use. One atomic word combines a signed offset with a reserved
 unpublished value. Readers add current uptime locally. Failed samples,
 driver replacement and manager recovery preserve the last valid offset.
-The native launch record has sixteen inline grant positions, including
-the clock, device and volume grants. This bounds one construction
-transaction. It places no limit on the number of handles in a process.
 
 ## Terminal input
 
@@ -250,6 +293,13 @@ removes ordinary bytes only after an accepted reply. An interrupt watch
 consumes one Ctrl+C and leaves ordinary input queued. A replacement reader
 displaces the old token. A rejected watch discards its stale interrupt.
 
+Only the control reader can request input. Ordinary applications can
+write output. For a hidden line the driver installs a temporary writable
+mapping before emitting the prompt. Completion carries no password bytes.
+The console lends the resulting page read-only to the issuer and wipes
+it when the exchange ends. If the terminal disconnects during entry,
+the console discards a hidden line before returning to normal input.
+
 The receive FIFO holds 1,024 bytes. While watching a foreground command,
 the driver continues to look for Ctrl+C at capacity. If bytes are lost,
 it reports the overflow after the retained prefix. The shell clears its
@@ -258,9 +308,18 @@ or an interrupt.
 
 ## Foreground applications
 
+[Native utilities](coreutils.md) are ordinary archive programs. The
+command and directory share one bounded payload. A long request lends a
+read-only memory grant to the manager. The caller never attaches that
+grant to a retry, interrupt or readiness query. The shell retains
+`cd`, `umask`, login and privileged controls. The service name `echo`
+appears in `svc` and `ps`. Its protected image is `echod`, distinct from
+the ordinary application `echo`. The [role table](../../include/xc/boot/roles.hpp)
+binds trusted unit names to their specific images.
+
 Each shell numbers its foreground launches from one. The manager binds the number
-to the active shell PID, the application PID and the original run token.
-Only that shell's management grant can interrupt the current number.
+to the active shell PID, subject, application PID and original run token.
+An interrupt requires that shell's management grant and matching subject.
 Background launches and forked descendants have independent lifetimes.
 A replacement shell starts a new sequence. The manager stops the old
 foreground process and retains the PID until the exit receipt arrives.
@@ -276,8 +335,8 @@ After five seconds without a management connection the shell returns
 to the prompt and keeps the unresolved JobId. Use `fg` to attach to
 that exact job, including its saved exit result if it finished during
 the outage. A new foreground command is refused until this succeeds or
-the manager confirms there is no matching job. File commands and the
-background launch path remain independent. Only the same shell and job
+the manager confirms there is no matching job. The background launch
+path remains independent. Only the same shell, subject and job
 can replace a previous reply subscription.
 
 The shell waits for both exit and Ctrl+C on one event loop. A normal exit
@@ -298,16 +357,29 @@ reports a separate interruption.
 Only the active shell has a management badge. An ordinary service can report
 its own readiness. Applications cannot request management operations.
 The [trusted user policy](../../user/supervisor/policy.hpp) grants access
-to device ranges, interrupts and endpoints. Init retains a sparse
-tmpfs backing object across manager and file service restarts. If it
-cannot create the object, the console can still start. A new manager
-launch retries acquisition. File service launches without a backing
-object follow the unit's launch failure policy. Each bootstrap role is bound to its
-matching image. General services can use the standard client endpoints.
+to device ranges, interrupts and endpoints. The inline grant array in
+the [launch ABI](../../include/xc/abi.hpp) bounds one construction
+transaction. A process can grow its handle table independently.
+
+Init retains separate backing objects for tmpfs, the live disk lease
+catalog and the public session projection across service and manager
+restarts. The identity service publishes snapshots and holds the
+private `Badge::accounts` grant to the root owner. This grant confines
+account file updates and home provisioning to dedicated operations.
+Ordinary clients get a read-only projection and no account maintenance
+badge. The manager uses `launch_issuer` to delegate `issue_subject` when
+launching the issuer. The manager cannot install a subject itself.
+
+If init cannot create a backing object, the console can still start.
+A new manager launch retries acquisition. A service missing a required
+object follows its launch failure policy. The trusted policy binds each
+bootstrap role to a specific image, including `echod` for the `echo`
+service. General services can use the standard client endpoints.
 The [listener table](../../user/protocol/startup.hpp) binds each public
 service role to one port. Both launch policy and recovery commands consult
 it. Replacing the server preserves those client handles. Adding a new
 hardware role requires changing the trusted policy.
+
 The manager has construction, reserve and management rights and can bind
 existing ports. It cannot delegate system authority, allocate hardware
 or power off the machine directly. A transfer-only device grant allows

@@ -1,5 +1,10 @@
 # Performance baselines
 
+The [command study](system/coreutils.md) compares shell builtins,
+independent executables and open replies with metadata. Its serial
+round trips include echo and scheduling. Keep them separate from
+in-process storage and IPC rates.
+
 The [ext2 root study](storage/root.md) records authenticated file I/O,
 mixed owners, checkpoint latency and allocation traffic under KVM.
 The [FAT32 chain study](storage/README.md) retains the original walk and

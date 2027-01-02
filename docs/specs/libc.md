@@ -100,7 +100,7 @@ unexpected dynamic dependencies.
 ## Entry and exit
 
 The [user loader](../../user/loader/archive.hpp) supplies a validated
-archive name and command tail in the private entry record. The kernel
+archive name, command tail and physical directory in the [private entry record](runtime.md). The kernel
 only sees opaque context bytes. The [CRT](../../user/runtime/runtime.cpp)
 owns the real `_start`, establishes TLS and runs module initializers.
 The [C entry adapter](../../libc/src/start.cpp) provides `app_main`,
@@ -110,8 +110,8 @@ Returning from main and calling `exit` use the same finalization path.
 C callbacks share the native registration list and run in reverse order.
 
 - `argv[0]` is the archive name. Spaces and tabs delimit the remaining
-  words. The program launcher has no argument quoting or environment export yet. The initial
-  environment contains a single null pointer. Both vectors are terminated.
+  words. The C adapter does not parse the recovery tools' quote syntax.
+  The initial environment contains a single null pointer. Both vectors are terminated.
 - The entry record still carries program headers, image addresses and
   the interpreter context for the native runtime. The CRT owns the
   thread pointer. Each thread has its own zero-initialized `errno`.

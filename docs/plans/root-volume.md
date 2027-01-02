@@ -89,12 +89,12 @@ results as the baseline. Each gate must leave recovery available.
   replay. Enrollment survived a lost reply. Only the committed group edit
   survived service replacement and reboot on the ordinary ESP. The
   final filesystem passed offline e2fsck.
-- [ ] **V5. Namespace and permissions.** Mount ext2 at `/` and retain
+- [x] **V5. Local namespace and permissions.** Mount ext2 at `/` and retain
   `/tmp` and `/boot`. Check actual traversal including search, symlinks
   and parent references. Exercise umask, the three permission classes,
   group inheritance, sticky directories, protected mount anchors,
   cross-mount rename and attempts to bypass the client library.
-  Validate simultaneous users and private sessions. Preserve inode
+  Validate successive logins and concurrent background clients. Preserve inode
   lifetime after unlink and replacement, last close, process death and
   service restart. Admit general writes only after these checks.
   The namespace layer passed `xmake test ext2-namespace/paths`,
@@ -106,7 +106,15 @@ results as the baseline. Each gate must leave recovery available.
   tmpfs. An interrupted unlink with two links still visible to the
   catalog refused attachment without any writes. Both owners check
   search before parent traversal and reject a trailing slash on files.
-- [ ] **V6. Native and libc clients.** Check file metadata, directory
+  KVM verified masked creation and mode preservation, cross-mount
+  copy, two successive users, denial of raw private requests, open
+  references after logout and offline checks after clean shutdown.
+  Multiple simultaneous terminals remain in [M4](users-and-shell.md).
+- [ ] **V5a. Cross-owner walks.** Preserve every search check when
+  delegating a walk through a mount anchor or a symlink to a second
+  owner. Never normalize away a protected component. Require a
+  directory reference that survives rename before claiming POSIX CWD.
+- [x] **V6. Native and libc clients.** Check file metadata, directory
   enumeration, names, credential lookup, offsets and error translation
   against real operations. Verify storage, login and the recovery console
   under KVM, then repeat the [upstream Bash probe](../benchmarks/bash-probe.md)
@@ -114,6 +122,16 @@ results as the baseline. Each gate must leave recovery available.
   `sys/stat.h` operations on tmpfs, shared umask, fork isolation and
   metadata after unlink. Directory unlink still returns `EISDIR`
   before mount protection, including for the sticky temporary mount.
+  [Native Coreutils](../specs/coreutils.md) passed directory pagination,
+  file operations and account queries. libc reentrant account queries,
+  metadata, links and shared offsets passed in the guest. The updated
+  [upstream probe](../benchmarks/bash-probe.md#root-volume-and-local-accounts)
+  linked 17 of 26 controls and reached `signal.h`.
+- [ ] **V6a. Directory streams.** Bind libc directory lifetime and
+  enumeration to owner references. Test rename, concurrent edits,
+  interruption and reattachment. Measure the ext2 lease sweep under
+  many retained descriptors and short opens before adding an index.
+  The current collector rechecks every active lease at a drop event.
 - [ ] **V7. Removable media.** After the root gates, consider an isolated
   xHCI driver and USB storage. Exercise one GPT and one MBR FAT32 disk
   concurrently, including removal and replacement. Neither the USB

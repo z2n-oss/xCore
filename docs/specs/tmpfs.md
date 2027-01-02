@@ -1,8 +1,15 @@
 # Volatile files and open objects
 
-The root filesystem starts with a writable `/tmp` and the read-only
-archive at `/boot`. Restarting the file service or its manager preserves
-successful updates. Rebooting xCore discards this volume.
+The volatile file service provides a writable `/tmp` and the read-only
+startup archive at `/boot`. The [client](../../user/client/files_path.hpp)
+routes both names directly to this service. [Ext2](ext2.md) owns the rest
+of the system namespace. A diskless boot uses the volatile service's
+synthetic root at `/`.
+
+After [login](../guide.md#set-up-a-local-account), an administrator
+can try the following sequence. Restarting the file service or its
+manager preserves successful updates. Rebooting xCore discards the RAM
+tree and reads the archive from the new boot image.
 
 ```text
 xcore> write /tmp/demo first
@@ -14,7 +21,9 @@ first-second
 
 ## Access checks
 
-Each path operation resolves the subject captured at request admission.
+For a named operation the service resolves the [subject](subjects.md)
+captured at request admission in the read-only session projection.
+It needs no synchronous request to the [issuer](identity.md).
 Walking a directory requires search permission. Creation and deletion
 require write and search on the parent. A sticky directory also checks
 the directory and target owners. A set-group directory passes its group
@@ -23,11 +32,16 @@ can change a mode. Group membership is required to request set-group.
 An administrator receives no implicit filesystem bypass.
 
 The synthetic root and archive are read-only. The sticky `/tmp` has
-mode `01777`. With an active session store, unassigned callers can
-only read `/boot`. A diskless boot uses an anonymous ID outside the
-space of normal accounts. This mode has no user separation. The retained
-metadata format now stores UID, GID and mode. Reattach rejects older
-formats. Leased I/O keeps its originally granted rights.
+mode `01777`. In a session-enabled boot the [public exception](../../user/services/tmpfs/request.hpp)
+permits unassigned or revoked callers to list, inspect and read the
+archive, including read-only opens. Such paths must start with `/boot`
+and contain no `..` component. A failed login service never enables
+anonymous writes. A diskless boot uses one anonymous ID outside the
+space of normal accounts and offers no user separation.
+
+The retained records store UID, GID and mode. Reattachment rejects older
+formats. Unknown timestamps are zero. A mode change or session revocation
+does not cancel previously granted [open descriptions](descriptors.md).
 
 ## Ownership and capacity
 
@@ -41,7 +55,8 @@ can start without it.
 Two pages hold the initial superblock and packed records. Further pages
 store either more records or individual blocks of file data. A vacant
 slot can be reused. An empty slab or obsolete block releases its backing
-page. Directory size follows the number of children. File allocation
+page. Directory storage grows with the number of children. A directory
+reports a byte size of zero to `stat`. File allocation
 follows the number of populated blocks. A write at a distant offset
 leaves the intervening hole readable as zeros.
 
@@ -55,14 +70,15 @@ in the current directory order. A concurrent edit can change that order.
 ## Requests and leases
 
 The [wire records](../../user/protocol/files.hpp) distinguish operations
-on names from operations on an open object. The existing short path
-encoding remains available to the shell. The archive supplies its own
-immutable index. RAM inode IDs increase across deletion, reuse and
-service restart.
+on names from operations on an open object. Paths are inline, up to 64
+bytes including the terminator. The archive supplies its own immutable
+index. RAM inode IDs increase across deletion, reuse and service restart.
 
 | Request | Inputs | Success |
 | --- | --- | --- |
 | Open | A provisional lease handle, access and creation flags, and a path | The listener binds the handle once before exposing a new name or truncating a file. |
+| Attributes | Path or bound lease | Type, inode, owner, group, permissions, links, length and allocation |
+| Clear | Bound writable lease | Truncate the selected object to zero without looking up its name again. |
 | Extent | Bound lease handle | Current logical length in bytes |
 | Read or write | Bound handle, byte offset and count | Byte count, plus the effective offset for writes |
 | Append | Bound handle and count | The owner chooses the current end and publishes the extension in one operation. |

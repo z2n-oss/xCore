@@ -1,12 +1,22 @@
 # Block storage
 
 The [block driver](../../user/services/block/block.cpp) owns a PCI
-function through `Slot::device`. The filesystem receives a send handle
-to the driver's managed port in `Slot::block`. The driver checks the
-kernel-supplied `Badge::block` even for metadata queries. Ordinary
-applications receive neither grant.
+function through `Slot::device`. The [ext2 owner](ext2.md) receives a
+send handle to the driver's managed port in `Slot::block`. The driver
+checks the kernel-supplied `Badge::block` even for metadata queries.
+Applications, the shell, tmpfs and the identity service receive neither
+grant. Disk file clients communicate with the volume owner through
+`Slot::root`.
 
 ## Volume selection
+
+Both [launchers](../guide.md#build-and-run) boot from one GPT disk.
+The [host tool](../../scripts/system_disk.py) creates a 64 MiB FAT32
+ESP, an unused 16 MiB Microsoft Reserved Partition and a 128 MiB ext2
+root by default. Refreshing an existing `.xcore/system.img` updates
+only its ESP. `XCORE_DISK` can select a different xCore image or
+`none` for a diskless boot. Stop the VM before checking the image with
+`python3 scripts/system_disk.py .xcore/system.img --check`.
 
 The [GPT reader](../../user/services/block/partitions.hpp) works on
 512-byte logical sectors. It checks the protective MBR, both header
@@ -18,10 +28,10 @@ partition order convey no rights. Firmware and reserved sectors stay
 outside that range.
 
 The driver can bind the whole disk only when startup policy explicitly
-selects `raw` for the disposable FAT tests. A protective entry or a GPT
-signature on either end rejects that mode. A damaged map never triggers
-a fallback. Run `xmake test block-contracts/virtio` for the boundary
-and corruption cases.
+selects `raw` for the private [FAT32](fat32.md) or block test. A
+protective entry or a GPT signature on either end rejects that mode.
+A damaged map never triggers a fallback. Run
+`xmake test block-contracts/virtio` for the boundary and corruption cases.
 
 ## Sector protocol
 
@@ -80,15 +90,24 @@ provides backpressure independently of process and system capacity.
 
 The driver waits up to one second for reset and retries unstable capacity
 reads for up to one second. Each submitted command has a five-second
-deadline. The default service manifest allows eleven seconds for stop,
-covering an active command, one pending flush and dispatch. The volume
-uses one five-second deadline per admitted prefix and another for its
-final checkpoint. An I/O error fails its request. A malformed completion, stalled
-device or changed configuration ends this instance. The supervisor can
-start a fresh instance. The kernel must quiesce DMA on lease loss even
-when the driver cannot reset the device.
+deadline. The default service manifest allows eleven seconds for driver
+stop, covering an active command, one pending flush and dispatch. The
+[disk owner](../../user/services/files/owner.hpp) limits admission of a
+completion batch to five seconds. Each accepted operation has its own
+five-second deadline. The manifest allows 21 seconds for volume shutdown
+to cover lease collection, admission, an active operation, the final
+checkpoint and dispatch. A device lacking flush support limits the
+mount to read-only access. An I/O error fails its request. A malformed
+completion, stalled device or changed configuration ends this instance.
+The supervisor can start a fresh instance. The kernel must quiesce DMA
+on lease loss even when the driver cannot reset the device.
 
 ## Verification
+
+`XCORE_ACCEL=kvm xmake test system/root` exercises both boot layouts
+and the firmware handoff to the isolated device. The fixture checks
+that guest filesystem edits stay within the root partition. Use
+`XCORE_ACCEL=kvm xmake test system/block` for the independent raw-device test.
 
 [Host contracts](../../tests/host/block.cpp) exercise PCI capability
 bounds, badges, transfer ranges, queue pressure, out-of-order completions,

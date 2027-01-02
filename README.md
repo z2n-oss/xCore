@@ -66,6 +66,8 @@ to exercise the scheduler. Type `shutdown` to exit QEMU.
 | [Microkernel](kernel/) | Per-process address spaces, demand paging, copy-on-write fork and preemptive SMP scheduling |
 | [IPC](include/xc/events.hpp) | Per-thread submission and completion rings with capability checks and one-shot replies |
 | [User services](docs/specs/services.md) | Manifest, readiness, recovery, one-shot jobs and periodic tasks |
+| [Native Coreutils](docs/specs/coreutils.md) | Independent C++26 programs for files, copying, links and sessions |
+| [System storage](docs/specs/ext2.md) | A GPT system disk, Unix permissions and [local accounts](docs/specs/identity.md) |
 | [Native runtime](docs/specs/runtime.md) | Threads, TLS, scoped coroutines, static PIE and a user-space ELF interpreter |
 | [Process construction](docs/plans/construction.md) | A static root, user-space ELF loading and an atomic launch transaction |
 | [Boot protocol](docs/specs/boot.md) | Two UEFI image formats and one versioned kernel handoff |

@@ -1,7 +1,7 @@
 # How xCore runs a command
 
-Start at the [serial prompt](guide.md) and type `hello Alice`. This short
-path crosses most of the system.
+After [signing in at the serial prompt](guide.md#set-up-a-local-account),
+type `hello Alice`. This short path crosses most of the system.
 
 1. The serial driver receives an interrupt event. It reads the UART and
    replies to the shell's outstanding input request.
@@ -20,12 +20,19 @@ path crosses most of the system.
    and completes the original launch request. The shell retires the watch
    and prints a new prompt.
 
+[Native utilities](specs/coreutils.md) such as `ls`, `cat`, `cp` and
+`id` take this same route. Each child receives the launcher's subject,
+creation mask and current directory name. It talks directly to its
+granted endpoints. The console keeps the operations that change its
+own state or need control authority.
+
 If Ctrl+C arrives first, the [foreground loop](../user/shell/foreground.hpp)
-asks the manager to interrupt that job. The manager checks both the
-shell identity, [subject](specs/subjects.md) and job number, so a delayed interrupt cannot reach the
-next job. The driver buffers ordinary characters for the next prompt.
-The console can run with echo and tmpfs stopped. Use `svc` to see
-which unit failed and `svc start tmpfs` to bring the file service back.
+asks the manager to interrupt that job. The manager checks the shell
+identity, [subject](specs/subjects.md) and job number, so a delayed
+interrupt cannot reach the next job. The driver buffers ordinary
+characters for the next prompt. The console can run with echo and
+tmpfs stopped. Use `svc` to see which unit failed. An administrator
+can use `svc start tmpfs` to bring the volatile file service back.
 
 ## Resource boundaries
 
@@ -44,9 +51,18 @@ for the responsibilities of each layer.
 The [multi-user design](adrs/0021-credentials.md) separates the subject
 on whose behalf a request runs, the grants that bound its authority and
 the namespace used to discover objects. UID zero has no implicit
-kernel rights. The [application plan](plans/users-and-shell.md) starts
-cross-build probes for unmodified Bash alongside the C library. The
-recovery console stays independent of login, Readline and installed tools.
+kernel rights. On the [system disk](adrs/0023-root-volume.md) a private
+account store supplies one serial login. The [identity service](specs/identity.md)
+checks a password and publishes a fresh session record. The shell
+consents to installation of that subject. Programs inherit it, including
+the native C++ file tools. The [application plan](plans/users-and-shell.md)
+also tracks probes for unmodified Bash and the C library.
+
+The [recovery console](specs/services.md#recovery-console) starts as soon
+as serial is ready. A failed mount or invalid account store can prevent
+login without losing access to service status or the public boot files.
+Only a fresh enrollment marker permits first setup. A diskless launch
+has no account store and uses anonymous access to volatile files.
 
 ## Who owns what
 
@@ -60,13 +76,15 @@ and trade-offs behind those decisions.
 | --- | --- | --- |
 | Firmware adapter | Read separate files or embedded sections, establish CPU state and hand off XCBP | [UEFI](../boot/uefi/main.cpp) |
 | Microkernel | Address spaces, threads, preemption, interrupts, capabilities, IPC and initial ELF mappings | [Kernel](../kernel/) |
-| Initial process | Root grants, stable ports, tmpfs backing, process records and manager recovery | [init](../user/init/init.cpp) |
+| Initial process | Root grants, stable ports, retained memory objects, process records and manager recovery | [init](../user/init/init.cpp) |
 | Service manager | Application loading, service policy, delegated grants and foreground jobs | [manager](../user/supervisor/manager.cpp) |
 | Serial service | COM1 register access, interrupt acknowledgement and terminal I/O | [serial](../user/services/serial/serial.cpp) |
-| Volatile files | Directory lookup, read-only archive and sparse RAM tree | [tmpfs](../user/services/tmpfs/filesystem.hpp) |
-| Persistent files | Names, open files, allocation and checkpoints under `/data` | [FAT32](specs/fat32.md) |
-| Block driver | Isolated device lease, split queue and completion interrupts | [virtio-blk](specs/block.md) |
-| Shell | Command parsing and current working directory | [shell](../user/shell/shell.cpp) |
+| Volatile files | Read-only archive at `/boot` and sparse RAM tree at `/tmp` | [tmpfs](specs/tmpfs.md) |
+| Persistent files | Root namespace, Unix metadata, open inodes and checkpoints | [ext2](specs/ext2.md) |
+| Block driver | GPT validation, partition bounds, isolated device lease, split queue and completion interrupts | [virtio-blk](specs/block.md) |
+| Identity service | Account and group records, password verification and session publication | [identity](specs/identity.md) |
+| Native utilities | Files, copying, links, identity queries and text output | [Coreutils](../user/coreutils/) |
+| Shell | Login prompts, command parsing, working directory and creation mask | [shell](../user/shell/shell.cpp) |
 | Runtime | Symbol resolution, TLS, C++ lifetime and dynamic allocation | [linker](../user/linker/), [CRT](../user/runtime/), [runtime contract](specs/runtime.md#returning-from-c-code) |
 
 The [wire definitions](../user/protocol/) describe messages and startup
@@ -74,6 +92,31 @@ slots. The [clients](../user/client/) turn those into typed operations.
 For example, a file client borrows a capability from its startup record.
 The manager can attach a replacement server to that port. Init keeps the
 port alive through [manager replacement](specs/services.md#replacing-the-manager).
+
+### From a name to a file
+
+The [launcher](guide.md#build-and-run) refreshes the EFI System Partition
+on one GPT disk. Firmware reads that FAT32 partition. The disk also has
+an unused Microsoft Reserved Partition and an ext2 partition. After
+handoff the user-space driver confines ordinary sector requests to the
+validated ext2 extent. The [FAT32 service](specs/fat32.md) has its own
+disposable test environment.
+
+For `cat /home/alice/notes` the [client](../user/client/files_path.hpp)
+selects the root service port. For `cat /boot/welcome.txt` it selects
+the volatile service port. Each owner checks the path. It can resolve
+the caller's subject against a read-only session mapping without a
+round trip to the issuer. A name grants no access to the underlying
+sectors. Only the volume owner can submit requests to the block driver.
+The driver stages sectors in its [translated DMA window](specs/pci.md).
+The kernel controls the window and interrupt source. It never parses
+filenames, inodes or sector requests.
+
+The owner checks an open lease for subsequent file I/O. An open grant
+can outlive unlink, replacement or logout. Revocation prevents new
+session-authorized lookups, including those from children that still
+carry the old subject. The [descriptor contract](specs/descriptors.md)
+explains shared positions and reclamation.
 
 ### Inside a process
 
@@ -94,13 +137,13 @@ is reused.
 
 ## When a service disappears
 
-Run `crash tmpfs`. The file service receives a control request and takes an
-invalid-instruction fault. The kernel stops the process, detaches its endpoint
-and completes pending calls with a peer-disconnected status. Init records
-the exit. The manager binds the original port to a new process
-endpoint and grants the replacement a handle to the original memory
-object. The client can then submit a
-fresh request. The [service lifecycle](specs/services.md) defines readiness,
+As an administrator, run `crash tmpfs`. The file service receives a
+control request and takes an invalid-instruction fault. The kernel stops
+the process, detaches its endpoint and completes pending calls with a
+peer-disconnected status. Init records the exit. The manager binds the
+original port to a new process endpoint and grants the replacement a
+handle to the original memory object. The client can then submit a fresh
+request. The [service lifecycle](specs/services.md) defines readiness,
 retry limits, manual control and job scheduling. The [device capabilities](adrs/0009-device-authority.md)
 assign the driver its I/O range and interrupt without naming the UART in the kernel.
 
@@ -109,14 +152,12 @@ sparse memory. A failure after publication but before a reply can leave a
 completed operation whose caller never received confirmation. Check the
 result before repeating an append.
 
-A [client](../user/client/files_path.hpp) routes `/data` to a different
-endpoint. The file service checks each open grant and keeps disconnected
-names alive while their leases exist. Only that service has block access.
-The driver stages sectors in its [translated DMA window](specs/pci.md).
-The kernel controls the window and interrupt source. It never parses
-filenames, allocation chains or sector requests. The filesystem commits
-a [clean checkpoint](specs/fat32.md#durability-and-recovery) at sync or
-orderly shutdown.
+The ext2 owner keeps its live lease records in a separate retained
+object. It checkpoints the disk on `sync` and orderly shutdown. A crash
+during an edit can leave a dirty volume. On the next mount the owner
+can expose it read-only or refuse attachment. A read-only root prevents
+new logins. Use `df` and `svc status identity` to distinguish volume
+state from login availability. Recovery requires [offline inspection](guide.md#save-a-file-across-reboots).
 
 ## How the terminal keeps responding
 
@@ -257,8 +298,8 @@ batch path. Each service has a [wire contract](../user/protocol/).
 The [client library](../user/client/) reads the grants assigned by the manager.
 File and management clients check reply lengths and advancing cursors
 before returning directory entries, tasks or service state.
-The shell uses the same file messages as other clients and has no view
-of the private tmpfs tree.
+The native file tools use the same file messages as other clients and
+have no view of the private tmpfs tree.
 
 A process can call `create_channel()` and then `fork_process()`. The
 creator receives requests. Its child keeps a send-only handle. Closing the
@@ -280,12 +321,13 @@ resources a single process can use. Directory metadata preserves
 generations even after payloads are released.
 
 Init budgets up to half the free pages at first allocation for
-[tmpfs](adrs/0020-storage.md). Metadata and resident blocks share the
-budget. Sparse holes consume no data pages. The initial root, boot and
-tmp directories no longer imply a limit on directory entries.
+[tmpfs](specs/tmpfs.md). Metadata and resident blocks share the budget.
+Sparse holes consume no data pages. A separate sparse budget holds
+disk leases. The [session projection](specs/subjects.md#session-projection)
+retains its records until reboot. Exhausting its budget prevents new logins.
 
 The manager can crash without stopping healthy services. Losing init or
 taking a fatal kernel exception stops the system. Tolerating arbitrary
-checkpoint corruption, repairing a dirty FAT automatically and running
+checkpoint corruption, repairing dirty filesystems automatically and running
 existing POSIX binaries are outside the
 current [scope](specs/xcore.md).

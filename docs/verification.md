@@ -13,8 +13,8 @@ For work after 0.1.0 use the [architecture acceptance plan](plans/foundations.md
 and [runtime compatibility tests](plans/libc.md#verification). Record the
 build mode, sysroot and actual compiler and linker inputs for each result.
 
-Use [the storage gates](plans/resources.md) for filesystem and device
-changes. Keep destructive scenarios on private data volumes. Follow the
+Use [the storage gates](plans/resources.md) for device changes and the
+[root and session gates](plans/root-volume.md) for files and identity. Keep destructive scenarios on private data volumes. Follow the
 [hosted boundary review](plans/hosted-audit.md) for failure injection.
 
 ## Run the suite
@@ -58,12 +58,17 @@ and public header in isolation with its freestanding Clang search paths.
 | Test | What it checks |
 | --- | --- |
 | `contracts/boot` | XCBP records, the boot archive and adapter configuration |
-| `runtime-contracts/elf` | ELF layout, dynamic metadata, relocations and TLS |
+| `runtime-contracts/elf` | ELF layout, dynamic metadata, relocations, TLS and bounded native entry records |
 | `service-contracts/services` | Manifest validation, dependencies, simulated time, retries, graph checkpoint rollback, partial receipt replay, foreground reattachment and shutdown order |
 | `task-contracts/coroutines` | Bounded frames, slot reuse, thread-local scopes, admission, full tickets, cancellation, deadline races and late CQ entries |
-| `job-contracts/foreground` | Exit before or after ETX, late acknowledgement, interrupt during manager recovery and a serial query across replacement |
+| `job-contracts/foreground` | Packed commands and operand grammar, exit before or after ETX, late acknowledgement, interrupt during manager recovery and a serial query across replacement |
 | `descriptor-contracts/descriptors` | Lowest-free allocation, sparse descriptor numbers through INT_MAX, forked cursor pages, failed reservations and malformed replies |
 | `block-contracts/virtio` | PCI capability bounds, queue exhaustion, out-of-order completion, index wrap and device errors |
+| `session-contracts/sessions` | Parallel snapshot publication and lookup, revocation, retention budget and backoff |
+| `account-contracts/accounts` | Enrollment, verifier, disabled users, group membership, corruption and update rollback |
+| `ext2-volume/volume` | Six block and inode layouts, sparse data, indirect blocks, truncation, counters and offline e2fsck |
+| `ext2-catalog/leases` | Unlinked inodes, service death, cold recovery, orphan checks and sparse storage release |
+| `ext2-namespace/paths` | Traversal and permissions, hard and symbolic links, protected names and rename failure |
 | `fat32-contracts/volume` | Mirrored allocation, long filenames, replacement, detached objects and failure injection at each write and flush |
 | `tmpfs-contracts/publication` | Partial writes, deletion and reuse, fresh mounts, damaged metadata, capacity and archive protection |
 | `serial-contracts/uart` | UART service queue and interrupt behavior |
@@ -81,14 +86,17 @@ and public header in isolation with its freestanding Clang search paths.
 | `locks/overlap` | Four CPUs, concurrent page-table walks during snapshots, measured after revocation in a dedicated diagnostic boot |
 | `system/population` | Two complete runs of three waves with 137 children and 274 clients, stale handles, grant transfer and page return after supervisor collection |
 | `system/block` | A private two-CPU driver client checks batched DMA, flush and restart, restores the marked scratch area and compares the whole image with its seed |
-| `system/storage` | Four CPUs and a disposable disk across three boots, service replacement during open-unlinked I/O, clean restart and read-only recovery after power loss |
+| `system/root` | Four CPUs, GPT and both ESP formats, enrollment and login, two users, permissions, cross-volume commands, service recovery, lost sessions, clean and interrupted reboot, offline checks |
+| `system/identity` | A test issuer stops before and after publishing an account change. Check recovery without replay and persistence on the ordinary image |
+| `system/rootio` | Authenticated sequential transfers, short operations, independent clients, open-unlinked files, resource return and [disk counters](benchmarks/storage/root.md) |
+| `system/storage` | Four CPUs and a disposable FAT32 disk across three boots, service replacement during open-unlinked I/O, clean restart and read-only recovery after power loss |
 | `system/mixed` | Sparse tmpfs growth, retained and unlinked files, [live clients across manager and service failure](benchmarks/coordination/integration/README.md), concurrent grants, snapshots, launches and exact return to the warm resource counts |
 | `system/requests` | Four CPUs, ring pressure, local and admitted cancellation, grant ownership, foreground ETX, surviving background process and resource return |
 | `system/libc` | Hosted C and C++ entry, allocation failure, callbacks, thread errno, UTC permissions, monotonic sleep, shared offsets, interrupted owners, reclamation and pthreads. The [LLVM configuration](specs/libc.md#hosted-c26) adds floating-point, STL, standard threads and exceptions across DSOs. |
 | `system/services` | Cold boot with tmpfs, RTC and echo inactive, clock adjustment and recovery, failed probe, recovery from the same shell, storage retention, jobs, deadlines and repeated failures |
-| `system/construction` | Alternate root, mapping and grant rollback, denied delegation, shared pages, snapshots and seals |
+| `system/construction` | Alternate initial process, multi-page startup records, mapping and grant rollback, denied delegation, shared pages, snapshots and seals |
 | `system/adoption` | Manager death with a live foreground process and a pending control, interrupted tickets, PID continuity, Ctrl+C and a queued command |
-| `system/volume` | Two CPUs, separate files, shell and tmpfs operations, recovery, preemption, SMP stress, measurement and a second clean boot |
+| `system/volume` | Two CPUs, split boot, [native tools](specs/coreutils.md), quoted and mapped operands, exact binary copy, tmpfs recovery, preemption, SMP stress and a second clean boot |
 | `system/efi` | Four CPUs, embedded boot resources, heap page recovery, fork during finalization, callback exit, late TLS, parallel work and reclamation |
 | `system/smp` | Eight CPUs, cross-CPU posting, translation revocation, migration, concurrent heaps, coroutine drain, independent executors and parallel stress |
 | `system/topology` | Nine CPUs, physical IPI delivery, affinity inheritance and concurrent migration |

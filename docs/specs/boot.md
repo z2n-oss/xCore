@@ -152,9 +152,10 @@ boot record and FSInfo. The host can leave the unused tail sparse. See the
 for the on-disk fields.
 
 Firmware reads this volume before handing off control. XCBP conveys the
-boot archive as a memory range. The running kernel and file service have no
-FAT dependency. The file service exposes the archive under /boot and keeps
-writable files in tmpfs for the current boot.
+boot archive as a memory range. The kernel has no FAT dependency. The
+[volatile owner](tmpfs.md) exposes the archive under `/boot`. The ordinary
+[system disk](ext2.md) adds an unused MSR and a persistent ext2 root
+outside the firmware partition.
 
 ## Single-file boot
 
@@ -165,6 +166,7 @@ The adapter references these resources directly and opens no external files.
 Secure Boot signing and TPM measurements are outside this delivery.
 
 `xmake run efi` presents just this file as `EFI/BOOT/BOOTX64.EFI` on a
-read-only temporary FAT32 volume. `xmake run image` exercises the separate-file
-FAT32 volume. Check the section table with
+temporary FAT32 volume for diskless tests. In an ordinary manual session
+both launchers refresh the ESP of the same [system disk](../guide.md).
+The `image` target uses the separate files. Check the section table with
 `llvm-readobj --file-headers --sections build/debug/xcore.efi`.
