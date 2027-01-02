@@ -313,6 +313,58 @@ void residency_storage() {
     }
 }
 
+void retained_storage() {
+    using abi::PageOp;
+    for (const u64 count : {2ull, 512ull, 513ull, (1ull << 31) + 37}) {
+        Space first, replacement;
+        const auto bytes = count * page_size;
+        auto object = Region::create(bytes);
+        require(object && first.create(false) && replacement.create(false), "exclusive storage");
+        object->exclusive = true;
+        const auto base = user_min;
+        const auto last = base + bytes - page_size;
+        require(first.map({.address = base}, object, Access::read_write) == base &&
+                    replacement.map({}, object, Access::read_write) ==
+                        std::unexpected(Status::busy) &&
+                    first.unmap(base, page_size) == Status::denied &&
+                    first.protect(base, bytes, Access::read) == Status::denied,
+                "exclusive storage exposed an alias");
+        const auto before = free_count();
+        int n = 0;
+        for (;; ++n) {
+            budget = n;
+            auto rc = first.storage_page(last, PageOp::populate);
+            budget = -1;
+            if (rc)
+                break;
+            require(n < 16 && rc == std::unexpected(Status::no_memory) &&
+                        first.storage_page(base, PageOp::next) ==
+                            std::unexpected(Status::missing) &&
+                        free_count() == before,
+                    "failed populate retained a page or a partial path");
+        }
+        require(n && first.storage_page(base, PageOp::populate) == base &&
+                    first.storage_page(base, PageOp::discard) == 0 &&
+                    first.storage_page(base, PageOp::next) == last,
+                "sparse cursor lost the last page");
+        *direct(first.physical(last, Access::write)) = 71;
+        first.destroy();
+        require(replacement.map({.address = base}, object, Access::read_write) == base &&
+                    replacement.storage_page(base, PageOp::next) == last &&
+                    *direct(replacement.physical(last)) == 71,
+                "retained pages lost across replacement");
+        require(replacement.storage_page(last, PageOp::discard) == 0 &&
+                    replacement.storage_page(last, PageOp::next) ==
+                        std::unexpected(Status::missing) &&
+                    replacement.storage_page(last, PageOp::populate) == last &&
+                    !*direct(replacement.physical(last)),
+                "discard exposed an old page");
+        require(replacement.unmap(base, bytes) == Status::ok &&
+                    replacement.map({.address = base}, object, Access::read_write) == base,
+                "exclusive owner survived full unmap");
+    }
+}
+
 void split() {
     Space space;
     require(space.create(false), "space creation");
@@ -956,6 +1008,8 @@ int main() {
     frame_bands();
     many_arenas();
     owners();
+    empty();
+    retained_storage();
     empty();
     split();
     empty();

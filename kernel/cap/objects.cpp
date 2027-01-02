@@ -407,7 +407,9 @@ Result<Handle> Process::create_lease(Handle handle) {
                    {.kind = Object::lease_slot, .rights = Rights::none, .port = source->port});
 }
 
-Result<Handle> Process::memory(usize pages) {
+Result<Handle> Process::memory(usize pages, MemoryMode mode) {
+    if (mode != MemoryMode::shared && mode != MemoryMode::exclusive)
+        return std::unexpected(Status::invalid);
     if (!pages || pages >= vm::user_end / page_size)
         return std::unexpected(Status::invalid);
     if (!space.can_allocate())
@@ -415,6 +417,7 @@ Result<Handle> Process::memory(usize pages) {
     auto object = Region::create(pages * page_size);
     if (!object)
         return std::unexpected(Status::no_memory);
+    object->exclusive = mode == MemoryMode::exclusive;
     // Allocate before admission. A failed publication drops the private
     // reference only after the table guard and admission have gone away.
     const Capability next{

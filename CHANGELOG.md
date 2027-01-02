@@ -4,6 +4,7 @@
 
 ### Added
 
+- [Exclusive sparse memory](docs/specs/runtime.md#exclusive-sparse-memory) supports checked allocation, enumeration and discard across service replacement.
 - [Service leases](docs/specs/capabilities.md#service-leases) let a listener track live client references across fork and process death.
 - Native thread joins carry a full machine word. New threads can start detached and live or exited threads can be detached explicitly.
 - An independent [RTC service](docs/specs/services.md#civil-time), shell clock controls and native C clocks. Operator changes preserve monotonic deadlines.

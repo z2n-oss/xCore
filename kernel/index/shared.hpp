@@ -192,6 +192,11 @@ class SharedPages {
     }
 
   public:
+    // Exclusive objects use the ordered radix index for all capacities.
+    // Their single mapping owner provides all exclusion. They never
+    // publish shared readers or initialize the hashed directory.
+    Dense &exclusive() { return dense_; }
+
     ~SharedPages() {
         if (directory_)
             dispose<Directory>(directory_);

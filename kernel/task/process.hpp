@@ -80,7 +80,8 @@ struct Process {
     [[nodiscard]] Status inherit_handles(const Process &parent);
     void retire_handles(RetiredRegions &retired, LeaseReleases &leases);
     [[nodiscard]] Result<Handle> create_lease(Handle handle);
-    [[nodiscard]] Result<Handle> memory(usize pages);
+    [[nodiscard]] Result<Handle> memory(usize pages,
+                                        abi::MemoryMode mode = abi::MemoryMode::shared);
     [[nodiscard]] Result<u64> map_into(vm::Space &target, const abi::MapRequest &request);
 
     [[nodiscard]] Result<u64> map(const abi::MapRequest &request) {

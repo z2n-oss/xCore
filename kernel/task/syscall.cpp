@@ -99,6 +99,13 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
                                     [&](const Resource &request) { return p.claim(request); });
     case Call::close:
         return result(p.close(Handle{a}));
+    case Call::storage_page: {
+        const auto op = PageOp(b);
+        auto rc = p.space.storage_page(a, op);
+        if (rc && op == PageOp::discard)
+            sched::cancel_mappings(p, a, page_size, p.space.lookup(a));
+        return encode(rc);
+    }
     case Call::map: {
         MapRequest request;
         if (!p.space.fetch(a, request))
@@ -308,7 +315,7 @@ bool handle_control(Thread &t, arch::Frame &frame, TaskGuard &state) {
     case Call::create_memory:
         // The running thread pins the allocation policy. Creating a
         // region neither walks user memory nor installs a translation.
-        frame.rax = encode(p.memory(a));
+        frame.rax = encode(p.memory(a, MemoryMode(b)));
         return true;
     case Call::close: {
         const auto rc = p.try_close_memory(Handle{a});

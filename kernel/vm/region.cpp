@@ -83,6 +83,8 @@ void RetiredRegions::drain() {
 
 u64 Region::frame(u64 offset, bool allow_allocation) {
     trace::record(trace::Op::page, 0, offset / page_size, length / page_size);
+    if (exclusive)
+        return pages.exclusive().frame(offset / page_size, length / page_size, allow_allocation);
     return pages.frame(offset / page_size, length / page_size, allow_allocation);
 }
 } // namespace kernel::vm

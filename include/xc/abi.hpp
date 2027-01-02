@@ -130,7 +130,11 @@ enum class Call : u64 {
     create_lease,
     lease_key,
     leased,
+    storage_page,
 };
+
+enum class MemoryMode : u64 { shared, exclusive };
+enum class PageOp : u64 { populate, discard, next };
 
 // Inline grants describe a single launch. They do not limit a handle table.
 inline constexpr usize grant_count = 12;

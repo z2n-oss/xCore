@@ -51,10 +51,28 @@ using UniqueHandle = UniqueResource<Handle, detail::close_handle>;
     });
 }
 
-[[nodiscard]] inline Result<UniqueHandle> create_memory(usize pages) {
-    return decode_value(detail::invoke(abi::Call::create_memory, pages)).transform([](u64 value) {
-        return UniqueHandle{Handle{value}};
-    });
+[[nodiscard]] inline Result<UniqueHandle>
+create_memory(usize pages, abi::MemoryMode mode = abi::MemoryMode::shared) {
+    return decode_value(detail::invoke(abi::Call::create_memory, pages, u64(mode)))
+        .transform([](u64 value) { return UniqueHandle{Handle{value}}; });
+}
+
+// At most one address space owns an exclusive region's whole mapping.
+// Other handles keep its committed pages alive across owner replacement.
+[[nodiscard]] inline Result<UniqueHandle> create_storage(usize pages) {
+    return create_memory(pages, abi::MemoryMode::exclusive);
+}
+
+[[nodiscard]] inline Status populate_page(u64 address) {
+    return as_status(detail::invoke(abi::Call::storage_page, address, u64(abi::PageOp::populate)));
+}
+
+[[nodiscard]] inline Status discard_page(u64 address) {
+    return as_status(detail::invoke(abi::Call::storage_page, address, u64(abi::PageOp::discard)));
+}
+
+[[nodiscard]] inline Result<u64> next_resident(u64 address) {
+    return decode_value(detail::invoke(abi::Call::storage_page, address, u64(abi::PageOp::next)));
 }
 
 [[nodiscard]] inline Result<abi::HandleInfo> inspect(Handle handle) {

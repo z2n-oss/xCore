@@ -34,6 +34,11 @@ The review at `7288d30` found these gaps.
   Grow across the old file and slot limits, release at low water, recover
   committed updates, verify sparse offsets, rename and failures. Keep a
   fixed-size page or transfer as a local operation boundary.
+  The [VM interface](../specs/runtime.md#exclusive-sparse-memory) passed
+  host rollback at each allocation boundary with 2, 512, 513 and
+  2,147,483,685 logical pages. KVM `system/requests` and `system/volume`
+  verified exclusive mapping, reattachment, enumeration and zero on reuse.
+  The tmpfs store still needs integration.
 - [ ] **R3. Hardware protection.** Parse ACPI and enumerate PCI resources.
   Verify ownership, register bounds, source identity, domain construction,
   interrupt remapping and DMA unmap ordering. Negative cases cover

@@ -453,3 +453,25 @@ invariants or a fatal loss of the initial task.
 Use [checked formatting and output](diagnostics.md) for native diagnostics.
 The kernel and the console share a bounded renderer. The panic path has
 its own emergency output.
+
+## Exclusive sparse memory
+
+Use `create_storage(page_count)` for storage that one service maps
+at a time. The length is a logical quota. Handles retain the object
+across service replacement. The active owner must map the whole region
+read-write. A second mapping fails with `busy`. The mapping cannot split,
+change protection or enter a snapshot. Fork preserves the handle and
+omits this exclusive mapping. Unmap or exit releases ownership only
+after old translations and waiters retire.
+
+- `populate_page(address)` installs backing and translation or reports
+  failure. If page-table creation fails, newly allocated backing rolls back.
+- `next_resident(address)` starts at the given page. A successful result
+  is a mapped address. Missing radix branches skip whole empty subtrees.
+  A miss does not allocate backing.
+- `discard_page(address)` removes a translation, waits for retirement,
+  releases the data and prunes empty radix nodes. Later reads see zeros.
+
+All three operations use page-aligned addresses in the exclusive
+mapping. The VM guard serializes page changes. Ordinary shared memory
+retains its concurrent lookup and alias semantics.

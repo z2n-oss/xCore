@@ -13,6 +13,12 @@ void initialize_cpus(unsigned count) {
 
 namespace {
 
+void retire(Area *area) {
+    if (area->use == Use::storage)
+        area->object->detach();
+    Areas::put(area);
+}
+
 bool valid_range(u64 base, u64 length) {
     return base >= user_min && base < user_end && length && length <= user_end - base &&
            (base | length) % page_size == 0;
@@ -53,7 +59,7 @@ void Space::destroy() {
     for (auto *node = ranges_.first(); node;) {
         auto *old = node;
         node = node->next;
-        Areas::put(old);
+        retire(old);
     }
     ranges_.reset();
     recent_ = nullptr;
@@ -87,7 +93,11 @@ Status Space::insert(Area area) {
         return next && next->begin < area.end ? Status::conflict : Status::no_memory;
     }
     *node = static_cast<Area &&>(area);
+    if (node->use == Use::storage && !node->object->attach())
+        return Status::busy;
     if (!ranges_.insert(node.get())) {
+        if (node->use == Use::storage)
+            node->object->detach();
         trace::record(trace::Op::lower, root(), area.begin);
         return Status::conflict;
     }
@@ -143,12 +153,58 @@ Result<u64> Space::map(const abi::MapRequest &request, RegionRef object, Access 
         base = find(length, request.alignment, request.phase);
     if (!base)
         return std::unexpected(Status::no_memory);
-    auto status =
-        insert({base, base + length, request.access, maximum, object ? Use::shared : Use::anonymous,
-                false, static_cast<RegionRef &&>(object), request.offset});
+    auto use = object ? Use::shared : Use::anonymous;
+    if (object && object->exclusive) {
+        if (length != object->length || request.access != Access::read_write)
+            return std::unexpected(Status::denied);
+        use = Use::storage;
+    }
+    auto status = insert({base, base + length, request.access, maximum, use, false,
+                          static_cast<RegionRef &&>(object), request.offset});
     if (status != Status::ok)
         return std::unexpected(status);
     return base;
+}
+
+Result<u64> Space::storage_page(u64 address, abi::PageOp operation) {
+    if (address % page_size)
+        return std::unexpected(Status::invalid);
+    const auto *area = lookup(address);
+    if (!area || area->use != Use::storage)
+        return std::unexpected(Status::denied);
+    auto &index = area->object->pages.exclusive();
+    const auto capacity = area->object->length / page_size;
+    const auto page = (address - area->begin) / page_size;
+    switch (operation) {
+    case abi::PageOp::discard: {
+        // The sole mapping and VM guard exclude new page-table edits.
+        // Wait for stale readers before releasing any backing frame.
+        {
+            Retirement retire_page(pages_, address, address + page_size, Access::none, true);
+        }
+        index.discard(page);
+        return 0;
+    }
+    case abi::PageOp::next: {
+        const auto found = index.next(page, capacity);
+        if (found == capacity)
+            return std::unexpected(Status::missing);
+        address = area->begin + found * page_size;
+        break;
+    }
+    case abi::PageOp::populate:
+        break;
+    default:
+        return std::unexpected(Status::invalid);
+    }
+    const bool fresh = operation == abi::PageOp::populate && !index.lookup(page, capacity);
+    if (!physical(address, Access::read_write)) {
+        // A page-table allocation may fail after allocating new backing.
+        if (fresh)
+            index.discard(page);
+        return std::unexpected(Status::no_memory);
+    }
+    return address;
 }
 
 void Space::coalesce(Area *first, u64 end) {
@@ -176,7 +232,7 @@ RetiredAreas::~RetiredAreas() {
     while (head_) {
         auto *area = head_;
         head_ = head_->next;
-        Areas::put(area);
+        retire(area);
     }
 }
 
@@ -195,7 +251,10 @@ Status Space::change(u64 base, u64 length, Access access, bool erase, bool inter
     for (auto cursor = base;; last = last->next) {
         if (!last || last->begin > cursor)
             return Status::missing;
-        if ((!internal && !last->managed()) || !allows(last->maximum, access))
+        if (last->use == Use::storage) {
+            if (!erase || base > last->begin || end < last->end)
+                return Status::denied;
+        } else if ((!internal && !last->managed()) || !allows(last->maximum, access))
             return Status::denied;
         edit |= last->access != access || (seal && last->maximum != access);
         cursor = last->end;
@@ -247,7 +306,7 @@ bool Space::clone_into(Space &child) {
     // A writer faulting meanwhile cannot pass this address-space lock.
     PageTable::Sharing sharing(pages_);
     for (auto *area = ranges_.first(); area; area = area->next) {
-        if (area->use == Use::ring || area->use == Use::startup)
+        if (area->use == Use::ring || area->use == Use::startup || area->use == Use::storage)
             continue;
         if (child.insert(*area) != Status::ok)
             return false;

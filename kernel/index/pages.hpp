@@ -64,6 +64,25 @@ template <class Backend, unsigned Inline> class Pages {
         return pa;
     }
 
+    // The exclusive owner already removed every translation of the leaf.
+    // Empty subtrees return their own backing page as the walk unwinds.
+    static bool remove(u64 &entry, u64 page, unsigned height) {
+        if (!entry)
+            return false;
+        if (height) {
+            auto *slots = Backend::data(entry);
+            const auto index = (page >> (height - bits)) & (fanout - 1);
+            if (!remove(slots[index], page, height - bits))
+                return false;
+            for (unsigned i = 0; i < fanout; ++i)
+                if (slots[i])
+                    return true;
+        }
+        Backend::release(entry);
+        entry = 0;
+        return true;
+    }
+
     static u64 resident(u64 &entry, bool allocate, u64 prepared) {
         if (!entry && allocate)
             return publish(entry, prepared ? prepared : Backend::allocate());
@@ -99,6 +118,33 @@ template <class Backend, unsigned Inline> class Pages {
         for (auto root : roots_)
             if (root)
                 destroy(root, height_, batch);
+    }
+
+    // No concurrent readers. A missing edge skips the rest of the
+    // entire subtree. The caller's capacity is also the end sentinel.
+    [[nodiscard]] u64 next(u64 page, u64 capacity) const {
+        if (capacity_ != capacity)
+            return capacity;
+        while (page < capacity) {
+            auto height = height_;
+            auto frame = roots_[page >> height];
+            while (frame && height) {
+                height -= bits;
+                frame = Backend::data(frame)[(page >> height) & (fanout - 1)];
+            }
+            if (frame)
+                return page;
+            page = ((page >> height) + 1) << height;
+        }
+        return capacity;
+    }
+
+    void discard(u64 page) {
+        if (page >= capacity_)
+            return;
+        auto &root = roots_[page >> height_];
+        if (remove(root, page, height_) && !root && capacity_ > Inline && capacity_ <= fanout)
+            capacity_ = 0;
     }
 
     // If the caller supplies a prepared frame, ownership passes only

@@ -18,10 +18,12 @@ struct Region {
     u64 length;
     usize refs;
     WordDirectory waits;
+    bool exclusive{};
 
   private:
     friend class RetiredRegions;
     Region *next_{};
+    bool mapped_{};
 
     bool release_ref();
 
@@ -32,6 +34,10 @@ struct Region {
     void retain(usize count = 1);
     void drop();
     u64 frame(u64 offset, bool allow_allocation);
+
+    bool attach() { return !__atomic_exchange_n(&mapped_, true, __ATOMIC_ACQUIRE); }
+
+    void detach() { __atomic_store_n(&mapped_, false, __ATOMIC_RELEASE); }
 };
 
 // Only unreachable objects can be linked here. An ordered cancellation
@@ -110,7 +116,18 @@ constexpr bool valid_alignment(u64 alignment, u64 phase = 0) {
            phase < alignment && phase % page_size == 0;
 }
 
-enum class Use : u8 { anonymous, shared, image, borrowed, immutable, startup, thread, guard, ring };
+enum class Use : u8 {
+    anonymous,
+    shared,
+    image,
+    borrowed,
+    immutable,
+    startup,
+    thread,
+    guard,
+    ring,
+    storage
+};
 
 struct Area;
 using AreaIndex = index::Packed<Area, 127>;
@@ -195,6 +212,7 @@ class Space {
     [[nodiscard]] Result<u64> expose(boot::Range range, Use use = Use::borrowed);
     [[nodiscard]] boot::Range immutable(u64 address, u64 bytes);
     [[nodiscard]] Result<u64> map(const abi::MapRequest &request, RegionRef object, Access maximum);
+    [[nodiscard]] Result<u64> storage_page(u64 address, abi::PageOp operation);
 
     Status unmap(u64 base, u64 length, bool internal = false, RetiredAreas *removed = nullptr) {
         return change(base, length, Access::none, true, internal, false, removed);

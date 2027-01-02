@@ -254,6 +254,29 @@ bool sharing() {
     return detail::invoke(abi::Call::wait_word, address, 0, forever) == i32(Status::fault);
 }
 
+bool retained_storage() {
+    auto memory = create_storage(8193);
+    if (!memory)
+        return false;
+    auto map = Mapping::map(memory->get(), true);
+    if (!map || Mapping::map(memory->get(), true) || Mapping::map(memory->get(), false))
+        return false;
+    const auto base = map->address();
+    const auto tail = map->size() - page_size;
+    if (next_resident(base) != std::unexpected(Status::missing) ||
+        populate_page(base + 1) != Status::invalid || populate_page(base + tail) != Status::ok ||
+        next_resident(base) != base + tail || unmap_range(base, page_size) != Status::denied)
+        return false;
+    map->data()[tail] = 123;
+    if (map->unmap() != Status::ok)
+        return false;
+    auto next = Mapping::map(memory->get(), true);
+    return next && next_resident(next->address()) == next->address() + tail &&
+           next->data()[tail] == 123 && discard_page(next->address() + tail) == Status::ok &&
+           next_resident(next->address()) == std::unexpected(Status::missing) &&
+           populate_page(next->address() + tail) == Status::ok && !next->data()[tail];
+}
+
 bool resources() {
     if (create_memory(0) != std::unexpected(Status::invalid) ||
         create_memory(~usize{}) != std::unexpected(Status::invalid))
@@ -304,8 +327,10 @@ int app_main(const abi::Startup &) {
     const struct Check {
         const char *name;
         bool (*run)();
-    } checks[] = {{"authority", rights},          {"rings", rings},     {"exclusive", exclusive},
-                  {"cancellation", cancellation}, {"sharing", sharing}, {"reclamation", resources}};
+    } checks[] = {{"authority", rights},     {"rings", rings},
+                  {"exclusive", exclusive},  {"cancellation", cancellation},
+                  {"sharing", sharing},      {"storage", retained_storage},
+                  {"reclamation", resources}};
 
     for (auto &test : checks) {
         bool ok = test.run();
