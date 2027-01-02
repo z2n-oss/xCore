@@ -14,7 +14,14 @@ The package names in the right column apply to Arch Linux.
 | Run | QEMU for x86-64 and UEFI firmware | `qemu-base edk2-ovmf` |
 | Check style | clang-format and clang-tidy | `clang` |
 
-The default build uses xmake, C++26, C and assembly. It runs offline. QEMU uses a
+The first build of the identity service or its contracts fetches the
+[Monocypher 4.0.3](https://monocypher.org/download/) source archive
+and verifies its SHA-512 digest. For an offline build, put the original
+archive at `.cache/upstream/monocypher-4.0.3.tar.gz` first and run
+`python3 scripts/monocypher.py`. A mismatched archive stops the build.
+Only its unmodified C file and header enter the build. See [NOTICE](../NOTICE).
+
+The default build uses xmake, C++26, C and assembly. QEMU uses a
 serial terminal, 256 MiB of guest RAM, two virtual CPUs and a q35 machine.
 The default firmware path is `/usr/share/edk2/x64/OVMF.4m.fd`. If your
 distribution stores a compatible OVMF image elsewhere, set the path first.

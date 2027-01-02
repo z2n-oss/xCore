@@ -145,6 +145,36 @@ host_tool("block-contracts", "tests/host/block.cpp")
     add_tests("virtio")
 target_end()
 
+-- Share the verified source between the freestanding issuer and host
+-- contracts. No host library or generated verifier enters the guest.
+target("monocypher-sources")
+    set_kind("phony")
+    set_default(false)
+    on_build(function ()
+        os.vrunv("python3", {"scripts/monocypher.py", "--download"})
+    end)
+target_end()
+
+local function account_engine(guest)
+    local source = ".cache/upstream/monocypher-4.0.3/src"
+    add_deps("monocypher-sources")
+    set_policy("build.across_targets_in_parallel", false)
+    add_files(source .. "/monocypher.c", {always_added = true})
+    add_includedirs("user", source)
+    add_cflags("-std=c17", {force = true})
+    if guest then
+        add_cflags("--target=x86_64-unknown-none-elf", "-fpie", "-ffreestanding",
+                   "-fno-stack-protector", "-mno-red-zone", "-ffunction-sections",
+                   "-fdata-sections", {force = true})
+    end
+    add_files("user/services/identity/accounts.cpp", "user/services/identity/password.cpp")
+end
+
+host_tool("account-contracts", "tests/host/accounts.cpp")
+    account_engine(false)
+    add_tests("accounts")
+target_end()
+
 local ext2_volume = {"user/services/ext2/blocks.cpp", "user/services/ext2/directory.cpp",
                       "user/services/ext2/disk.cpp", "user/services/ext2/disk_alloc.cpp",
                       "user/services/ext2/inode.cpp"}

@@ -42,6 +42,10 @@ a controlling terminal or a working Unix shell.
   reentrant interfaces and thread-safe enumeration via libc. Exercise
   large, sparse populations, duplicate names and concurrent changes.
   Rebuild immutable revisions before enabling login after recovery.
+  The account engine passed corruption, password rotation, disable,
+  duplicate-name, sorted membership and allocation rollback checks.
+  Run `xmake test account-contracts/accounts`. Service publication
+  and persistence are covered by [V4](root-volume.md).
 - [ ] **M3. Files and namespaces.** Extend retained tmpfs metadata with
   owner, group, mode and directory inheritance. Apply umask, directory
   search, create, sticky deletion and rename checks, ownership changes

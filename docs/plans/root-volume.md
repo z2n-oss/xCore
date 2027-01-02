@@ -50,6 +50,10 @@ results as the baseline. Each gate must leave recovery available.
   lost replies and recovery. Check hidden input, failed enrollment,
   corrupted records, no disk and secret-free transcripts. Never pass
   test secrets via argv, environment, trace output or fixture images.
+  The account engine and pinned [password verifier](../adrs/0024-local-sessions.md)
+  passed native host tests and ASan/UBSan. Independent libsodium checks
+  reproduced the derived values at both supported password lengths.
+  Missing hardware entropy was also tested. No guest depends on libsodium.
 - [ ] **V5. Namespace and permissions.** Mount ext2 at `/` and retain
   `/tmp` and `/boot`. Check actual traversal including search, symlinks
   and parent references. Exercise umask, the three permission classes,

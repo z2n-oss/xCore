@@ -4,6 +4,7 @@
 
 ### Added
 
+- A local account engine checks versioned records, group membership and salted Argon2id passwords. The pinned upstream C source is staged outside Git.
 - A sparse ext2 open-file catalog preserves unlinked inodes for outstanding leases and recovers them across owner replacement.
 - A user-space ext2 volume library reads and writes standard inodes, indirect blocks, sparse files, symbolic links and directory records. Host tests check interoperability with e2fsprogs.
 - `xmake build disk` prepares one GPT image with an ESP, reserved partition and ext2 root. Rebuilding an existing image updates the ESP only.
