@@ -100,6 +100,21 @@ constexpr bool valid_lease_control(const Message &call, Handle memory) {
     return !memory && !call.length && !call.args[1] && !call.args[2] && !call.args[3];
 }
 
+// Taken at successful open. The owner-local identity is comparable
+// while the leases are live. Neither size nor mode grants authority.
+struct OpenInfo {
+    u64 object, size;
+    u16 permissions;
+};
+
+inline Message opened(OpenInfo info) {
+    Message out{};
+    out.args[0] = info.object;
+    out.args[1] = info.size;
+    out.args[2] = info.permissions;
+    return out;
+}
+
 struct Metadata {
     u64 inode{}, size{}, blocks{}; // blocks count 512-byte units
     u32 uid{}, gid{}, mode{}, links{}, atime{}, mtime{}, ctime{}, block_size{};

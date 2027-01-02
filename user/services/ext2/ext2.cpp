@@ -93,7 +93,7 @@ class Files {
                 return std::unexpected(rc);
         }
         pending->publish(file->node);
-        return Message{};
+        return fs::opened({file->node.number, file->node.size, u16(file->node.mode & 0777)});
     }
 
     Result<Message> named(const Event &event, const identity::Credentials &actor, bool maintenance,

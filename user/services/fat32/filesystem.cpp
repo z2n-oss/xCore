@@ -156,26 +156,27 @@ Status FileSystem::collect() {
     return Status::ok;
 }
 
-Status FileSystem::open(const char *path, u64 flags, abi::ReplyToken token, Handle lease) {
+Result<fs::OpenInfo> FileSystem::open(const char *path, u64 flags, abi::ReplyToken token,
+                                      Handle lease) {
     if (!fs::valid_open(flags))
-        return Status::invalid;
+        return std::unexpected(Status::invalid);
     const auto item = volume_.inspect(path);
     OpenRecord *file = nullptr;
     if (!item) {
         if (item.error() != Status::missing || !(flags & fs::create))
-            return item.error();
+            return std::unexpected(item.error());
         if (volume_.read_only())
-            return Status::read_only;
+            return std::unexpected(Status::read_only);
     } else {
         if (flags & fs::exclusive)
-            return Status::conflict;
+            return std::unexpected(Status::conflict);
         if (item->directory)
-            return Status::is_directory;
+            return std::unexpected(Status::is_directory);
         if (item->read_only && (flags & fs::writable))
-            return Status::read_only;
+            return std::unexpected(Status::read_only);
         const auto old = opened(*item);
         if (!old)
-            return old.error();
+            return std::unexpected(old.error());
         file = *old;
     }
 
@@ -183,13 +184,13 @@ Status FileSystem::open(const char *path, u64 flags, abi::ReplyToken token, Hand
     // Failure even after binding cannot authorize access through this key.
     const auto grant = catalog_.reserve();
     if (!grant)
-        return grant.error();
+        return std::unexpected(grant.error());
     ScopeExit undo_grant([&] { catalog_.release(**grant); });
     const bool fresh = !file;
     if (fresh) {
         const auto slot = catalog_.reserve();
         if (!slot)
-            return slot.error();
+            return std::unexpected(slot.error());
         file = *slot;
     }
     ScopeExit undo_object([&] {
@@ -197,17 +198,17 @@ Status FileSystem::open(const char *path, u64 flags, abi::ReplyToken token, Hand
             catalog_.release(*file);
     });
     if (const auto rc = leases_.bind(token, lease, (*grant)->id); rc != Status::ok)
-        return rc;
+        return std::unexpected(rc);
     const auto live = leases_.live((*grant)->id);
     if (!live || !*live)
-        return live ? Status::cancelled : live.error();
+        return std::unexpected(live ? Status::cancelled : live.error());
 
     if (!item) {
         if (const auto rc = volume_.create(path); rc != Status::ok)
-            return rc;
+            return std::unexpected(rc);
         const auto created = volume_.inspect(path);
         if (!created)
-            return created.error();
+            return std::unexpected(created.error());
         file->where = created->reference;
     } else if (fresh) {
         file->where = item->reference;
@@ -216,12 +217,21 @@ Status FileSystem::open(const char *path, u64 flags, abi::ReplyToken token, Hand
         catalog_.publish(*file, file->where, OpenRecord::linked);
     if (item && (flags & fs::truncate)) {
         if (const auto rc = write(*file, 0, {}, Mode::replace); rc != Status::ok)
-            return rc;
+            return std::unexpected(rc);
     }
     catalog_.activate(**grant, *file, flags & fs::access_mask);
     undo_grant.release();
     undo_object.release();
-    return Status::ok;
+    // FAT has a read-only attribute. A newly created Unix copy can use
+    // that restriction without implying a persistent Unix owner here.
+    return fs::OpenInfo{file->id, file->where.bytes, u16(item && item->read_only ? 0444 : 0666)};
+}
+
+Status FileSystem::clear(u64 key) {
+    const auto file = catalog_.access(key, fs::writable);
+    if (!file)
+        return file.error();
+    return write(**file, 0, {}, Mode::replace);
 }
 
 Result<usize> FileSystem::extent(u64 key) {

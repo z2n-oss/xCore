@@ -184,21 +184,32 @@ inline Status edit(FileOp op, const char *path, const char *data) {
     return result ? Status::ok : result.error();
 }
 
-inline Status open(const Target &target, Handle lease, u64 flags) {
+inline Result<OpenInfo> open(const Target &target, Handle lease, u64 flags) {
     PathCall request;
     if (const auto rc = request.encode(FileOp::open, target, lease.value); rc != Status::ok)
-        return rc;
+        return std::unexpected(rc);
     request.call.args[1] = flags;
-    return request.send(target);
+    if (const auto rc = request.send(target); rc != Status::ok)
+        return std::unexpected(rc);
+    const auto &fields = request.call.args;
+    if (request.call.length || !fields[0] || fields[1] > INT64_MAX || fields[2] > 0777 || fields[3])
+        return std::unexpected(Status::invalid);
+    return OpenInfo{fields[0], fields[1], u16(fields[2])};
 }
 
-inline Result<UniqueHandle> open(const Target &target, u64 flags) {
+struct OpenFile {
+    UniqueHandle lease;
+    OpenInfo info;
+};
+
+inline Result<OpenFile> open(const Target &target, u64 flags) {
     auto lease = create_lease(target.port);
     if (!lease)
         return std::unexpected(lease.error());
-    if (const auto rc = open(target, lease->get(), flags); rc != Status::ok)
-        return std::unexpected(rc);
-    return lease;
+    const auto info = open(target, lease->get(), flags);
+    if (!info)
+        return std::unexpected(info.error());
+    return OpenFile{std::move(*lease), *info};
 }
 
 inline Status pair(FileOp op, const Target &from, const Target &to) {

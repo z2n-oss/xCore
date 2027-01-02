@@ -49,8 +49,8 @@ int check(Subject inherited) {
         const auto target = fs::resolve("/public");
         if (!target)
             return 12;
-        const auto lease = fs::open(*target, fs::readable);
-        if (!lease || fs::clear(target->port, lease->get()) != Status::denied)
+        const auto file = fs::open(*target, fs::readable);
+        if (!file || fs::clear(target->port, file->lease.get()) != Status::denied)
             return 13;
     }
     return 0;

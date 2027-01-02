@@ -8,20 +8,18 @@ enum class Line { empty, partial, complete };
 
 Status display(const fs::Target &target, Line &tail) {
     // Keep the selected file open across reads, even if its name is replaced.
-    const auto lease = fs::open(target, fs::readable);
-    if (!lease)
-        return lease.error();
+    const auto file = fs::open(target, fs::readable);
+    if (!file)
+        return file.error();
 
     // Read by file pages. Only the console needs terminal-sized fragments.
     // Bound a concurrent append to the extent observed on this lease.
-    const auto size = fs::extent(target.port, lease->get());
-    if (!size)
-        return size.error();
+    const auto size = file->info.size;
     char chunk[page_size];
-    for (u64 offset = 0; offset < *size;) {
-        const auto bytes = min(sizeof(chunk), *size - offset);
+    for (u64 offset = 0; offset < size;) {
+        const auto bytes = min(sizeof(chunk), size - offset);
         const auto part =
-            fs::transfer(target.port, lease->get(), FileOp::read_at, chunk, bytes, offset);
+            fs::transfer(target.port, file->lease.get(), FileOp::read_at, chunk, bytes, offset);
         if (!part)
             return part.error();
         const auto count = part->count;

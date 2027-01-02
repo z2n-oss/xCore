@@ -41,13 +41,13 @@ Result<Message> serve(fs::Tree &tree, const boot::Archive &archive,
     if (op == FileOp::open) {
         if (event.memory || call.length || call.text[fs::path_size - 1])
             return std::unexpected(Status::invalid);
-        const auto status = files.open(call.text, call.args[1], [&](fs::FileKey key) {
-            const auto bound = lease_key(event.token(), handle, key.value);
-            return bound ? Status::ok : bound.error();
-        });
-        if (status != Status::ok)
-            return std::unexpected(status);
-        return Message{};
+        return files
+            .open(call.text, call.args[1],
+                  [&](fs::FileKey key) {
+                      const auto bound = lease_key(event.token(), handle, key.value);
+                      return bound ? Status::ok : bound.error();
+                  })
+            .transform(fs::opened);
     }
     if (!by_handle)
         return fs::handle(files, call);

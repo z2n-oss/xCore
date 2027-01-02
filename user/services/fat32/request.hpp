@@ -61,7 +61,8 @@ namespace services::fat32 {
     case FileOp::remove_any:
         return edited(files.remove(path, Kind::any));
     case FileOp::open:
-        return edited(files.open(path, call.args[1], event.token(), Handle{call.args[0]}));
+        return files.open(path, call.args[1], event.token(), Handle{call.args[0]})
+            .transform(fs::opened);
     default:
         return std::unexpected(Status::unsupported);
     }

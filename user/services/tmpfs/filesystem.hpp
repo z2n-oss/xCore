@@ -184,38 +184,56 @@ class FileSystem {
     FileSystem(Tree &tree, const boot::Archive &archive, const identity::Credentials &caller)
         : tree_(tree), archive_(archive), caller_(caller) {}
 
-    Status open(const char *path, u64 options, auto bind) {
+    Result<OpenInfo> open(const char *path, u64 options, auto bind) {
         if (!valid_open(options))
-            return Status::invalid;
+            return std::unexpected(Status::invalid);
         const auto flags = fs::flags(options);
         const auto at = resolve(path);
         if (!at)
-            return at.error();
+            return std::unexpected(at.error());
         const auto access = flags & access_mask;
         if (!at->exists()) {
             if (!(flags & Open::create))
-                return Status::missing;
+                return std::unexpected(Status::missing);
             if (const auto rc = may_add(*at, Type::file); rc != Status::ok)
-                return rc;
+                return std::unexpected(rc);
             const auto owner = inherit(*at->parent, Type::file, mode(options, 0644));
-            return tree_.create(*at->parent, at->name, Type::file, owner, {},
-                                [&](u64 id) { return bind(FileKey::ram(id, access)); });
+            OpenInfo info{0, 0, owner.mode};
+            auto reserve = [&](u64 id) {
+                info.object = id;
+                return bind(FileKey::ram(id, access));
+            };
+            if (const auto rc = tree_.create(*at->parent, at->name, Type::file, owner, {}, reserve);
+                rc != Status::ok)
+                return std::unexpected(rc);
+            return info;
         }
         if (flags & exclusive)
-            return Status::conflict;
-        if (at->archived())
-            return flags & writable ? Status::read_only : bind(FileKey::boot(at->index));
-        if (at->item->directory())
-            return Status::is_directory;
+            return std::unexpected(Status::conflict);
+        if (at->archived()) {
+            if (flags & writable)
+                return std::unexpected(Status::read_only);
+            const auto item = boot_attributes(at->index);
+            if (!item)
+                return std::unexpected(item.error());
+            if (const auto rc = bind(FileKey::boot(at->index)); rc != Status::ok)
+                return std::unexpected(rc);
+            return OpenInfo{item->inode, item->size, 0444};
+        }
+        auto &item = *at->item;
+        if (item.directory())
+            return std::unexpected(Status::is_directory);
         const auto requested =
             (access & readable ? read_data : 0) | (access & writable ? modify : 0);
-        if (!allows(*at->item, requested))
-            return Status::denied;
-        const auto rc = bind(FileKey::ram(at->item->id(), access));
-        if (rc != Status::ok || !(flags & Open::truncate))
-            return rc;
-        auto result = tree_.write(*at->item, 0, {}, Write::replace);
-        return result ? Status::ok : result.error();
+        if (!allows(item, requested))
+            return std::unexpected(Status::denied);
+        if (const auto rc = bind(FileKey::ram(item.id(), access)); rc != Status::ok)
+            return std::unexpected(rc);
+        if (flags & Open::truncate) {
+            if (auto result = tree_.write(item, 0, {}, Write::replace); !result)
+                return std::unexpected(result.error());
+        }
+        return OpenInfo{item.id(), item.record.length, u16(item.record.owner.mode & 0777)};
     }
 
     Result<Metadata> attributes(const char *path) const {

@@ -97,7 +97,7 @@ struct Handles {
     std::map<u64, u64> keys;
 
     u64 open(FileSystem &files, u64 handle, const char *name, u64 flags = fs::access_mask) {
-        require(files.open(name, flags, {}, Handle{handle}) == Status::ok, "activate open");
+        require(files.open(name, flags, {}, Handle{handle}).has_value(), "activate open");
         return keys.at(handle);
     }
 };
@@ -289,11 +289,13 @@ void identities() {
     const auto a = handles.open(files, 1, "/P/long name.txt");
     const auto alias = handles.open(files, 2, "/P/LONGNA~4.TXT", fs::readable);
     const auto victim = handles.open(files, 3, "/victim");
-    require(a != alias &&
+    require(a != alias && files.clear(alias) == Status::denied &&
                 files.write_at(alias, 0, bytes("x"), false) == std::unexpected(Status::denied),
             "independent grants and access rights");
-    require(files.open("/victim", fs::writable | fs::truncate, {}, Handle{3}) == Status::denied &&
-                files.open("/new", fs::readable | fs::create, {}, Handle{3}) == Status::denied &&
+    require(files.open("/victim", fs::writable | fs::truncate, {}, Handle{3}) ==
+                    std::unexpected(Status::denied) &&
+                files.open("/new", fs::readable | fs::create, {}, Handle{3}) ==
+                    std::unexpected(Status::denied) &&
                 !files.inspect("/new"),
             "failed bind before mutation");
     expect(files, victim, "old");
@@ -307,6 +309,9 @@ void identities() {
     const auto append = files.write_at(a, 999, bytes("!"), true);
     require(append && append->offset == 7 && append->count == 1, "append chooses live EOF");
     expect(owner.disk, "/victim", "updated!");
+    require(files.clear(victim) == Status::ok && files.extent(victim) == 0 && files.extent(a) == 8,
+            "clear follows the replaced object");
+    require(files.write_at(victim, 0, bytes("old"), false).has_value(), "restore detached content");
     require(files.remove("/victim", Kind::file) == Status::ok &&
                 files.write("/victim", bytes("new"), Mode::replace) == Status::ok &&
                 files.sync() == Status::ok,
@@ -359,7 +364,7 @@ void retained() {
     auto &files = owner.files;
     memory.allowance = 0;
     require(files.open("/entry", fs::access_mask | fs::create, {}, Handle{1}) ==
-                    Status::no_memory &&
+                    std::unexpected(Status::no_memory) &&
                 handles.keys.empty() && !device.writes,
             "metadata preflight");
     memory.allowance = -1;
@@ -410,7 +415,7 @@ void failed_open() {
             "prepare failed open");
     device.fail_at = device.operations + 1;
     require(files.open("/a", fs::access_mask | fs::truncate, {}, Handle{3}) ==
-                    Status::unavailable &&
+                    std::unexpected(Status::unavailable) &&
                 handles.keys.contains(3),
             "fail after lease binding");
     Owner recovered(device, memory, handles);

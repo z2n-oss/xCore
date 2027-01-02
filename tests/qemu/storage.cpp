@@ -28,7 +28,7 @@ bool binary(bool create) {
     const auto port = input->port;
     auto lease = create_lease(port);
     const auto flags = create ? fs::access_mask | fs::create | fs::exclusive : fs::readable;
-    if (!lease || fs::open(*input, lease->get(), flags) != Status::ok)
+    if (!lease || !fs::open(*input, lease->get(), flags))
         return false;
     u8 data[page_size + 513];
     const auto pattern = [](usize i) { return u8(i ^ (i >> 8)); };
@@ -65,8 +65,7 @@ bool hold() {
     if (!target)
         return false;
     auto lease = create_lease(target->port);
-    if (!lease ||
-        fs::open(*target, lease->get(), fs::access_mask | fs::create | fs::exclusive) != Status::ok)
+    if (!lease || !fs::open(*target, lease->get(), fs::access_mask | fs::create | fs::exclusive))
         return false;
     char bytes[] = "original";
     const auto write =

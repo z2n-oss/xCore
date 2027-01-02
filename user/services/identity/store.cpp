@@ -34,16 +34,15 @@ Status load(Accounts &accounts) {
     // Do not publish a view until the owner confirms its checkpoint.
     if (const auto rc = fs::sync(service(Slot::root)); rc != Status::ok)
         return rc;
-    auto lease = fs::open(file(published), fs::readable);
-    if (!lease)
-        return lease.error();
-    const auto size = fs::extent(service(Slot::root), lease->get());
-    if (!size)
-        return size.error();
-    return image(*size, [&](u8 *data) {
-        if (const auto rc = transfer(lease->get(), FileOp::read_at, data, *size); rc != Status::ok)
+    auto opened = fs::open(file(published), fs::readable);
+    if (!opened)
+        return opened.error();
+    const auto size = opened->info.size;
+    return image(size, [&](u8 *data) {
+        if (const auto rc = transfer(opened->lease.get(), FileOp::read_at, data, size);
+            rc != Status::ok)
             return rc;
-        return accounts.decode({data, *size});
+        return accounts.decode({data, size});
     });
 }
 
@@ -54,11 +53,11 @@ Status save(const Accounts &accounts) {
     auto rc = image(size, [&](u8 *data) {
         if (const auto encoded = accounts.encode(data, size); encoded != Status::ok)
             return encoded;
-        auto lease =
+        auto opened =
             fs::open(file(staged), fs::with_mode(fs::writable | fs::create | fs::truncate, 0600));
-        if (!lease)
-            return lease.error();
-        return transfer(lease->get(), FileOp::write_at, data, size);
+        if (!opened)
+            return opened.error();
+        return transfer(opened->lease.get(), FileOp::write_at, data, size);
     });
     if (rc != Status::ok)
         return rc;

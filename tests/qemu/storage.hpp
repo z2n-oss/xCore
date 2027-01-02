@@ -162,7 +162,12 @@ inline void storage(const Config &config, const fs::path &formatter) {
         guest.quiet("append /data/sub/value -file");
         guest.quiet("mv /data/sub/value /data/renamed");
         guest.quiet("rmdir /data/sub");
+        guest.expect("cp /data/renamed /data/RENAMED", "error: already exists or state changed");
         guest.expect("cat /data/renamed", "durable-file");
+        guest.quiet("cp /data/renamed /tmp/saved");
+        guest.quiet("write /data/renamed longer-than-the-source");
+        guest.quiet("cp /tmp/saved /data/renamed");
+        guest.quiet("rm /tmp/saved");
         guest.expect("fdtest data", "exit=47");
         takeover(guest, volume);
         guest.quiet("write /data/shutdown graceful");
@@ -174,7 +179,7 @@ inline void storage(const Config &config, const fs::path &formatter) {
         fresh.boot();
         running(fresh, "fat32");
         fresh.expect("storage verify", "STORAGE PASS");
-        fresh.expect("cat /data/renamed", "durable-file");
+        require(fresh.command("cat /data/renamed") == "durable-file\n", "stale destination tail");
         fresh.expect("cat /data/shutdown", "graceful");
         fresh.expect("ls /data/sub", "error: not found");
         fresh.expect("cat /data/open", "error: not found");

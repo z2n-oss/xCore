@@ -31,7 +31,8 @@ class FileSystem {
 
     Status sync() { return volume_.sync(); }
 
-    Status open(const char *path, u64 flags, abi::ReplyToken token, Handle lease);
+    Result<fs::OpenInfo> open(const char *path, u64 flags, abi::ReplyToken token, Handle lease);
+    Status clear(u64 key);
     Result<usize> extent(u64 key);
     Result<usize> read_at(u64 key, u64 offset, u8 *out, usize count);
     Result<Written> write_at(u64 key, u64 offset, Bytes data, bool append);

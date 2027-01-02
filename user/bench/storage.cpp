@@ -109,8 +109,7 @@ bool client(Shared &shared, const Plan &plan, unsigned id, usize count, u32 seed
         return false;
     auto port = target->port;
     auto lease = create_lease(port);
-    if (!lease ||
-        fs::open(*target, lease->get(), fs::access_mask | fs::create | fs::exclusive) != Status::ok)
+    if (!lease || !fs::open(*target, lease->get(), fs::access_mask | fs::create | fs::exclusive))
         return false;
     usize sizes[samples], total = 0;
     constexpr usize varied[] = {37, 513, 4093, 12289};

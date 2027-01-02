@@ -236,29 +236,35 @@ void objects() {
     FileSystem files(tree, archive, author);
     FileKey old{}, other{}, fresh{};
     auto refused = [](FileKey) { return Status::denied; };
-    check(files.open("/boot/z1256", readable, save(old)) == Status::ok && old.archived() &&
+    check(files.open("/boot/z1256", readable, save(old)).has_value() && old.archived() &&
               files.clear(old) == Status::denied && slice(files, old, 0, 1) == "v",
           "archive lease");
-    check(files.open("/boot/z1256", writable, save(old)) == Status::read_only, "archive write");
-    check(files.open("/tmp/log", access_mask | create, refused) == Status::denied &&
+    check(files.open("/boot/z1256", writable, save(old)) == std::unexpected(Status::read_only),
+          "archive write");
+    check(files.open("/tmp/log", access_mask | create, refused) ==
+                  std::unexpected(Status::denied) &&
               !files.inspect("/tmp/log"),
           "unbound open published");
-    check(files.open("/tmp/log", access_mask | create, save(old)) == Status::ok &&
+    const auto created = files.open("/tmp/log", access_mask | create, save(old));
+    check(created && created->object == old.id() && !created->size &&
+              created->permissions == 0644 &&
               files.open("/tmp/log", writable | create | exclusive, save(fresh)) ==
-                  Status::conflict,
+                  std::unexpected(Status::conflict),
           "exclusive create");
     const u8 value[] = {1, 0, 3, 4};
     const auto write = files.write_at(old, 2, {value, sizeof(value)}, false);
     check(write && write->offset == 2 && write->count == 4 &&
               slice(files, old, 0, 8) == std::string("\0\0\1\0\3\4", 6),
           "zero gap");
-    check(files.open("/tmp/log", writable | Open::truncate, refused) == Status::denied &&
+    check(files.open("/tmp/log", writable | Open::truncate, refused) ==
+                  std::unexpected(Status::denied) &&
               files.extent(old) == 6,
           "failed open truncated");
-    check(files.open("/tmp/log", readable, save(fresh)) == Status::ok &&
+    const auto view = files.open("/tmp/log", readable, save(fresh));
+    check(view && view->object == created->object && view->size == 6 && created->size == 0 &&
               files.clear(fresh) == Status::denied && files.extent(old) == 6,
           "read grant cleared data");
-    check(files.open("/tmp/next", writable | create, save(other)) == Status::ok &&
+    check(files.open("/tmp/next", writable | create, save(other)).has_value() &&
               files.rename("/tmp/log", "/tmp/next") == Status::ok && !files.inspect("/tmp/log") &&
               files.inspect("/tmp/next")->length == 6 && files.extent(other) == 0,
           "rename with live victim");
@@ -268,7 +274,7 @@ void objects() {
               files.inspect("/tmp/next")->length == 6,
           "clear must follow the writable lease after replacement");
     check(files.remove("/tmp/next") == Status::ok &&
-              files.open("/tmp/next", readable | create, save(fresh)) == Status::ok &&
+              files.open("/tmp/next", readable | create, save(fresh)).has_value() &&
               files.extent(fresh) == 0 && files.extent(old) == 6,
           "open unlink recreate");
     check(files.write_at(fresh, 0, {value, 4}, false) == std::unexpected(Status::denied),
@@ -285,7 +291,7 @@ void objects() {
           "orphan collection");
     recovered.collect([](u64) { return false; });
     FileKey reused{};
-    check(active.open("/tmp/new", access_mask | create, save(reused)) == Status::ok &&
+    check(active.open("/tmp/new", access_mask | create, save(reused)).has_value() &&
               old.id() != reused.id() && active.extent(old) == std::unexpected(Status::missing) &&
               active.clear(old) == Status::missing,
           "stale identity");
@@ -356,20 +362,21 @@ void permissions() {
     FileKey key{}, denied{};
     constexpr auto options = access_mask | Open::create;
     constexpr auto name = "/tmp/group/data";
-    check(alice.open("/tmp/zero", with_mode(options, 0), save(key)) == Status::ok &&
+    check(alice.open("/tmp/zero", with_mode(options, 0), save(key)).has_value() &&
               alice.attributes(key)->mode == 0100000 &&
-              alice.open("/tmp/zero", readable, save(denied)) == Status::denied &&
+              alice.open("/tmp/zero", readable, save(denied)) == std::unexpected(Status::denied) &&
               alice.chmod("/tmp/zero", 04000) == Status::unsupported &&
               alice.create("/tmp/bad", Type::directory, 0777) == Status::invalid &&
               !alice.inspect("/tmp/bad"),
           "explicit mode zero and invalid mode inputs");
-    check(alice.open(name, with_mode(options, 0640), save(key)) == Status::ok &&
-              bob.open(name, readable, save(denied)) == Status::ok,
+    check(alice.open(name, with_mode(options, 0640), save(key)).has_value() &&
+              bob.open(name, readable, save(denied)).has_value(),
           "supplementary group read");
     denied = {};
     const u8 byte = 'x';
     check(alice.write_at(key, block_size * 7, {&byte, 1}, false).has_value() &&
-              bob.open(name, writable | Open::truncate, save(denied)) == Status::denied &&
+              bob.open(name, writable | Open::truncate, save(denied)) ==
+                  std::unexpected(Status::denied) &&
               !denied.value && alice.extent(key) == block_size * 7 + 1 &&
               bob.write(name, {&byte, 1}, Write::replace) == Status::denied &&
               bob.remove(name) == Status::denied &&
@@ -377,9 +384,9 @@ void permissions() {
               system.inspect(name) == std::unexpected(Status::denied),
           "denial before truncation, binding or modification");
     check(alice.chmod(name, 0060) == Status::ok &&
-              alice.open(name, readable, save(denied)) == Status::denied &&
+              alice.open(name, readable, save(denied)) == std::unexpected(Status::denied) &&
               alice.chmod(name, 0) == Status::ok &&
-              bob.open(name, readable, save(denied)) == Status::denied,
+              bob.open(name, readable, save(denied)) == std::unexpected(Status::denied),
           "owner permissions take precedence over group");
     check(bob.create("/tmp/group/nested", Type::directory) == Status::ok &&
               bob.attributes("/tmp/group/nested")->gid == author.gid &&
@@ -417,7 +424,7 @@ void sparse() {
     auto tree = mount(store);
     FileSystem files(tree, archive, author);
     FileKey key{};
-    check(files.open("/tmp/file", access_mask | create, save(key)) == Status::ok, "large file");
+    check(files.open("/tmp/file", access_mask | create, save(key)).has_value(), "large file");
     std::string model(7 * page_size + 257, 0);
     for (usize i = 0; i < model.size(); ++i)
         model[i] = char(i);
@@ -450,7 +457,7 @@ void sparse() {
               !memcmp(tail.data() + 100, patch, sizeof(patch)) &&
               slice(active, key, 0, model.size()) == model,
           "hole and payload after restart");
-    check(active.open("/tmp/file", writable | Open::truncate, save(key)) == Status::ok &&
+    check(active.open("/tmp/file", writable | Open::truncate, save(key)).has_value() &&
               active.extent(key) == 0 && copy.pages.size() == 2,
           "truncate returned blocks");
 }
@@ -467,7 +474,7 @@ void rollback() {
     client.send(FileOp::write, "/tmp/original", Status::ok, "preserved");
     FileSystem files(tree, archive, author);
     FileKey key{};
-    check(files.open("/tmp/original", access_mask, save(key)) == Status::ok, "open original");
+    check(files.open("/tmp/original", access_mask, save(key)).has_value(), "open original");
     const auto before = store.pages;
     std::vector<u8> value(block_size * 4, 17);
     for (int allowed = 0; allowed < 3; ++allowed) {
@@ -495,8 +502,8 @@ void replay() {
     auto original = mount(base);
     FileSystem files(original, archive, author);
     FileKey source{}, victim{};
-    check(files.open("/tmp/first", access_mask | create, save(source)) == Status::ok &&
-              files.open("/tmp/next", access_mask | create, save(victim)) == Status::ok,
+    check(files.open("/tmp/first", access_mask | create, save(source)).has_value() &&
+              files.open("/tmp/next", access_mask | create, save(victim)).has_value(),
           "replay setup");
     Client(original).send(FileOp::write, "/tmp/first", Status::ok, "old data");
     const auto from = base.ref(original.find(source.id()));

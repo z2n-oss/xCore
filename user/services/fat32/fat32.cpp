@@ -6,10 +6,16 @@ namespace services::fat32 {
 namespace {
 Result<Message> serve(FileSystem &files, const Event &event) {
     const auto &call = event.message;
-    if (fs::by_handle(FileOp(call.op))) {
+    const auto op = FileOp(call.op);
+    if (fs::by_handle(op) || op == FileOp::clear) {
         auto key = lease_key(event.token(), Handle{call.args[0]});
         if (!key)
             return std::unexpected(key.error());
+        if (op == FileOp::clear) {
+            if (!fs::valid_lease_control(call, event.memory))
+                return std::unexpected(Status::invalid);
+            return fs::edited(files.clear(*key));
+        }
         return fs::transfer_request(files, *key, event);
     }
     auto names = fs::map_names(event);

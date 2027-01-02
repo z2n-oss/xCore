@@ -201,8 +201,8 @@ int open(const char *name, int flags, ...) {
     auto lease = create_lease(target->port);
     if (!lease)
         return fail(lease.error() == Status::limit ? EMFILE : error(lease.error()));
-    if (auto status = fs::open(*target, lease->get(), options); status != Status::ok)
-        return path_error(status);
+    if (const auto opened = fs::open(*target, lease->get(), options); !opened)
+        return path_error(opened.error());
     slot->get().file->lease = std::move(*lease);
     return publish(std::move(*slot));
 }
