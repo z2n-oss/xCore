@@ -8,6 +8,10 @@ No new CPU selection or wait index tournament is planned.
 
 ## Implementation order
 
+The [resource plan](resources.md) takes priority over libc file
+integration. The [hosted audit](hosted-audit.md) runs alongside it.
+Retain prepared candidates outside release targets until their gates pass.
+
 1. **F1** records target constraints and the existing code and build costs.
    **F2** separates bounded text, formatting and output. **F3** selects
    diagnostic severity at build time. Use the resulting writer for

@@ -8,6 +8,12 @@ read the [first boot guide](../guide.md) and [verification guide](../verificatio
 Agree on [observable acceptance criteria](../specs/xcore.md) for a modular microkernel OS, then build
 and verify it with C++26, assembly, Clang/LLVM, xmake and headless QEMU.
 
+## After 0.1.0
+
+Follow [the runtime foundations](foundations.md), [hosted review](hosted-audit.md)
+and [storage gates](resources.md). Verify storage isolation, scalable
+tmpfs and native asynchronous resource access before exposing POSIX files.
+
 ## First release integration
 
 The [system specification](../specs/xcore.md) defines the first delivery.

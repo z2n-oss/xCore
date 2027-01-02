@@ -13,6 +13,10 @@ For work after 0.1.0 use the [architecture acceptance plan](plans/foundations.md
 and [runtime compatibility tests](plans/libc.md#verification). Record the
 build mode, sysroot and actual compiler and linker inputs for each result.
 
+Use [the storage gates](plans/resources.md) for filesystem and device
+changes. Keep destructive scenarios on private data volumes. Follow the
+[hosted boundary review](plans/hosted-audit.md) for failure injection.
+
 ## Run the suite
 
 ```sh

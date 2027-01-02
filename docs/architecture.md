@@ -27,6 +27,18 @@ next job. The driver buffers ordinary characters for the next prompt.
 The console can run with echo and tmpfs stopped. Use `svc` to see
 which unit failed and `svc start tmpfs` to bring the file service back.
 
+## Resource boundaries
+
+> Everything is an object. Access requires authority. Names provide discovery. I/O is composable and asynchronous.
+
+A name answers where to send a request. A capability determines what
+the caller may do. An open description can survive a name change. Its
+lease keeps the same resource alive even if another file takes that
+name. Native clients can use an asynchronous operation directly. The
+POSIX view adds a process-local descriptor and its flags. See the
+[object model](adrs/0019-resources.md) and [implementation status](plans/resources.md)
+for the responsibilities of each layer.
+
 ## Who owns what
 
 The [design rule](adrs/0011-simplicity.md) is to remove work at the

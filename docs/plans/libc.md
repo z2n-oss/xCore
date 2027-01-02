@@ -15,6 +15,14 @@ values to `errno` at the C API boundary. Keep typed errors and ownership
 inside xCore. A C declaration, its types and the behavior applications
 observe are part of source compatibility.
 
+## Prerequisites for files and hosted code
+
+Follow the [resource and storage gates](resources.md) before publishing
+file APIs. Keep descriptor numbers and POSIX blocking policy in libc.
+Keep native clients on the same asynchronous service protocol. Apply
+the [hosted boundary audit](hosted-audit.md) to allocation, initialization,
+thread exit, failure and unwinding independently of file support.
+
 ## Thread pointer
 
 On x86-64 the current compiler uses FS-relative TLS accesses. The native

@@ -1,0 +1,68 @@
+# Native resources and storage
+
+## Scope and review
+
+Apply [the resource model](../adrs/0019-resources.md) and
+[storage boundary](../adrs/0020-storage.md) before exposing libc file
+descriptors. Preserve the existing guest gates and [baseline history](../benchmarks/baselines.md).
+Run independent work on the [hosted audit](hosted-audit.md) in parallel.
+
+The review at `7288d30` found these gaps.
+
+| Existing boundary | Risk | Next owner |
+| --- | --- | --- |
+| One filesystem endpoint, short inline paths and an implicit root | Clients cannot select independent mounts or distinguish lookup from authority | User namespace and service grants |
+| 64 tmpfs slots, one page per file, 129 backing pages and one bitmap word per directory | File size, object count and recovery layout depend on one constant | Retained sparse store under a memory policy |
+| File operations use names directly | An open can follow a replacement. A missing close leaks detached storage | Stable service leases and object-level protocol |
+| Per-process handle table and a COW fork | Copying writable position state silently splits an open description | Shared description and descriptor-local flags |
+| Firmware-only FAT32 support | No guest block driver, DMA isolation, writable persistent volume or sync operation | Kernel isolation, user block and filesystem services |
+| A shared freestanding new operator and exit hooks | Hosted failures bypass handlers or skip cleanup | One allocator, different C++ front ends and verified unwind support |
+
+## Dependency order and gates
+
+- [ ] **R1. Lifetime.** Bind, query and retire leases using delivered
+  requests, the original stable port and full generations. Verify stale
+  tokens, wrong authority, allocation rollback, duplicate opens, fork,
+  death, concurrent watch and close, rebinding and event pressure.
+- [ ] **R2. Volatile storage.** Give the store a sparse retained memory
+  object. Check populate and discard at an exclusive mapping, revoke
+  translations before release and enumerate backed pages on restart.
+  Grow across the old file and slot limits, release at low water, recover
+  committed updates, verify sparse offsets, rename and failures. Keep a
+  fixed-size page or transfer as a local operation boundary.
+- [ ] **R3. Hardware protection.** Parse ACPI and enumerate PCI resources.
+  Verify ownership, register bounds, source identity, domain construction,
+  interrupt remapping and DMA unmap ordering. Negative cases cover
+  missing translation, invalid or overlapping capabilities, disallowed
+  MMIO, malformed ranges and unauthorized clients. Require actual KVM
+  DMA and interrupt completions on a separate q35 test disk.
+- [ ] **R4. Block operations.** Negotiate modern virtio, validate queue
+  bounds and completion ownership, handle full queues and device reset.
+  Exercise reads, writes, flush, interruption and driver replacement.
+  Protect client storage until completion. Avoid message copies of sectors.
+- [ ] **R5. FAT32.** Exercise long UTF-8 names, multi-cluster files,
+  subdirectories, deletion, rename and replacement, exact data after a
+  clean reboot and read-only behavior on a dirty mount. Test read/write
+  failure and malformed images offline. Verify the data image separately
+  from the two boot artifacts. Never write to a user's disk during tests.
+- [ ] **R6. Composition.** Route through the caller's grants. Preserve
+  paths across mount boundaries, restrict cross-volume rename and test
+  a client without a mount. Share submission, reply decoding, ownership,
+  cancellation and deadlines with EventLoop and coroutine consumers.
+  Retain the recovery console without a disk or a working filesystem.
+- [ ] **R7. POSIX view.** Integrate libc descriptor and stream candidates
+  only after their backing services work. Check open-unlinked lifetime,
+  dup, independent opens, fork sharing, concurrent append and seek, close
+  racing I/O, death, replacement, stale reuse and exact resource return.
+
+## Evidence and stop conditions
+
+Use a throwaway image for each destructive or interrupted scenario.
+Keep an untouched copy of its starting metadata. Compare memory use
+and latency before growth and after reclamation. Compare small operations
+and long sequential transfers, mixed clients, queue pressure and a
+separate held-out distribution. Measure shared state, throughput and
+tail latency together. For a reproducible regression isolate its owner
+and retry a general solution. End an experiment once the relevant
+mechanism and trade-off are understood. Reuse unchanged artifact and
+input pairs. Keep optional acceleration separate from functional gates.

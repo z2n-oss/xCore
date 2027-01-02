@@ -7,6 +7,7 @@
 - Preserve [performance baselines](docs/benchmarks/baselines.md). Compare with the previous stage and earlier best results. Investigate, optimize and retest repeatable losses before accepting a change.
 - Follow [ADR-0011](docs/adrs/0011-simplicity.md). Improve algorithms, data layout and ownership first. Never specialize code or tune constants to a benchmark, CPU count, topology or traffic pattern. Share semantics across paths.
 - Isolate each cache, predictor, synchronization primitive and special path. Preserve proven general gains. Require evidence for removals too. Prefer simpler designs at comparable performance. Validate independently and review coupling and redundant work at each stage.
+- [Everything is an object. Access requires authority. Names provide discovery. I/O is composable and asynchronous.](docs/adrs/0019-resources.md) Separate identity, grants, handles, leases, namespaces, protocols and user-space FDs.
 - Prefer CPU-local ownership and asynchronous handoff. Avoid global locks. Use lock-free publication or narrow object locks with explicit progress and reclamation rules.
 - Keep object storage, lifetime, identity, synchronization and quotas independent. Bound local operations explicitly. Avoid [system-wide capacity assumptions](docs/plans/capacity.md).
 - Prefer RAII, composition and typed errors. Separate storage and authority from algorithms. Keep string contents and unrelated capacities out of template arguments. Measure specialization costs and gains under [ADR-0013](docs/adrs/0013-cpp-boundaries.md).
