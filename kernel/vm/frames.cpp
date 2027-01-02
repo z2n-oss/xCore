@@ -52,7 +52,7 @@ static_assert(storage_frames(storage_start + page_size) == 3);
 static_assert(storage_frames(storage_start + (1ull << 21)) == 514);
 static_assert(storage_frames(storage_start + (1ull << 30) + page_size) == 262660);
 
-template <class Page> void map_pages(u64 start, u64 end, Page page) {
+template <class Page, class Leaf> void map_pages(u64 start, u64 end, Page page, Leaf leaf) {
     for (u64 va = align_down(start); va < end; va += page_size) {
         auto *table = direct<u64>(supervisor);
         for (unsigned shift = 39; shift > 12; shift -= 9) {
@@ -63,8 +63,12 @@ template <class Page> void map_pages(u64 start, u64 end, Page page) {
         }
         auto &entry = table[(va >> 12) & 511];
         if (!entry)
-            entry = page() | present | writable | nx;
+            entry = leaf(va) | present | writable | nx;
     }
+}
+
+template <class Page> void map_pages(u64 start, u64 end, Page page) {
+    map_pages(start, end, page, [&](u64) { return page(); });
 }
 
 // Consume only the ends of the final ranges. A prefix of the original
@@ -160,8 +164,8 @@ void initialize(const boot::Info &info) {
     supervisor = memory.page();
     auto *root = direct<u64>(supervisor);
     memcpy(root + 256, direct<u64>(info.page_table) + 256, 2048);
-    if (root[510])
-        panic("occupied frame metadata window");
+    if (root[509] || root[510])
+        panic("occupied supervisor window");
     const auto next = [] { return memory.page(); };
     for (u32 i = 0; i < info.count; ++i) {
         const auto &r = ranges[i];
@@ -208,6 +212,52 @@ void *boot_storage(usize bytes) {
     });
     cursor = end;
     return reinterpret_cast<void *>(start);
+}
+
+volatile u8 *map_mmio(const boot::Info &info, boot::Range range) {
+    if (!range.valid(u64{1} << 52) || range.start < 0x100000)
+        return nullptr;
+    const boot::Range protected_ranges[] = {
+        info.kernel,
+        info.payload,
+        info.inventory,
+        {info.trampoline, page_size},
+        {info.page_table, page_size},
+        {info.rsdp, 1},
+        {reinterpret_cast<u64>(&info) - boot::direct_base, page_size}};
+    for (auto reserved : protected_ranges)
+        if (range.overlaps(reserved))
+            return nullptr;
+    const auto *ram = direct<boot::Range>(info.inventory.start);
+    for (u32 i = 0; i < info.count; ++i)
+        if (range.overlaps(ram[i]))
+            return nullptr;
+
+    constexpr u64 base = refs_base - (u64{1} << 39);
+    static_assert(base == boot::direct_base + boot::physical_limit);
+    static u64 next = base;
+    if (range.size > refs_base - next)
+        return nullptr;
+    constexpr auto tables = [](u64 bytes) {
+        return (bytes > 0) + (align_up(bytes, 1ull << 21) >> 21) +
+               (align_up(bytes, 1ull << 30) >> 30);
+    };
+    const auto before = next - base;
+    if (tables(before + range.size) - tables(before) > free_count())
+        return nullptr;
+    const u64 start = next;
+    next += range.size;
+    // PWT + PCD selects UC with the architectural reset PAT.
+    map_pages(
+        start, next,
+        [] {
+            const auto page = allocate();
+            if (!page)
+                panic("MMIO page table accounting");
+            return page;
+        },
+        [&](u64 va) { return (range.start + (va - start)) | 0x18; });
+    return reinterpret_cast<volatile u8 *>(start);
 }
 
 usize free_count() {

@@ -4,6 +4,7 @@
 
 ### Added
 
+- The x86-64 firmware path checks explicit and segment-wide DMA remapping scopes and reserves an uncached MMIO window.
 - The native C library adds byte string operations, C-locale comparisons and thread-local tokenization.
 - [Pinned LLVM runtime inputs](docs/specs/libc.md#llvm-runtime-inputs) can be staged from a local archive or the upstream release.
 - [Exclusive sparse memory](docs/specs/runtime.md#exclusive-sparse-memory) supports checked allocation, enumeration and discard across service replacement.

@@ -50,6 +50,13 @@ The review at `7288d30` found these gaps.
   missing translation, invalid or overlapping capabilities, disallowed
   MMIO, malformed ranges and unauthorized clients. Require actual KVM
   DMA and interrupt completions on a separate q35 test disk.
+  The firmware decoder passed `topology-contracts/xapic` with the two
+  DRHD coverage modes, invalid scope lengths, aliasing and truncation.
+  The KVM firmware supplied an explicit device list and I/O APIC source.
+  An absent or unsupported unit yields no device grants. PML4 slot 509
+  holds supervisor-only, non-executable MMIO mappings checked against
+  the handoff and usable RAM. KVM without a DMAR still passed
+  `system/libc`.
 - [ ] **R4. Block operations.** Negotiate modern virtio, validate queue
   bounds and completion ownership, handle full queues and device reset.
   Exercise reads, writes, flush, interruption and driver replacement.

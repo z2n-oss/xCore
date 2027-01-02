@@ -38,15 +38,28 @@ template <class T> T read(const u8 *address) {
     return value;
 }
 
-const Table *table(u64 pa) {
-    auto *t = reinterpret_cast<const Table *>(physical(pa, sizeof(Table)));
+const Table *checked_table(u64 pa) {
+    const auto *t = reinterpret_cast<const Table *>(physical(pa, sizeof(Table)));
     if (t->length < sizeof(Table) || t->length > (1u << 20) ||
-        !checksum(physical(pa, t->length), t->length))
-        panic("invalid ACPI table");
+        t->length > boot::startup_limit - pa ||
+        !checksum(reinterpret_cast<const u8 *>(t), t->length))
+        return {};
     return t;
 }
 
-const Table *madt(u64 pa) {
+const Table *table(u64 pa) {
+    if (auto *t = checked_table(pa))
+        return t;
+    panic("invalid ACPI table");
+}
+
+Bytes optional_table(u64 pa) {
+    if (auto *t = checked_table(pa))
+        return {reinterpret_cast<const u8 *>(t + 1), t->length - sizeof(Table)};
+    return {};
+}
+
+const Table *madt(u64 pa, Bytes &mcfg, Bytes &dmar) {
     auto *root = reinterpret_cast<const Root *>(physical(pa, sizeof(Root)));
     if (memcmp(root->signature, "RSD PTR ", 8) || root->revision < 2 ||
         root->length < sizeof(Root) || root->length > page_size ||
@@ -56,14 +69,73 @@ const Table *madt(u64 pa) {
     if (memcmp(xsdt->signature, "XSDT", 4) || (xsdt->length - sizeof(Table)) % 8)
         panic("missing XSDT");
     auto *entries = reinterpret_cast<const u8 *>(xsdt + 1);
+    const Table *interrupts = nullptr;
+    unsigned configs = 0, units = 0;
     for (usize i = 0; i + 8 <= xsdt->length - sizeof(Table); i += 8) {
         auto address = read<u64>(entries + i);
-        if (!memcmp(physical(address, sizeof(Table)), "APIC", 4))
-            return table(address);
+        const auto *signature = physical(address, sizeof(Table));
+        if (!memcmp(signature, "APIC", 4))
+            interrupts = table(address);
+        if (!memcmp(signature, "MCFG", 4))
+            mcfg = ++configs == 1 ? optional_table(address) : Bytes{};
+        if (!memcmp(signature, "DMAR", 4))
+            dmar = ++units == 1 ? optional_table(address) : Bytes{};
     }
-    panic("missing MADT");
+    if (!interrupts)
+        panic("missing MADT");
+    return interrupts;
 }
 } // namespace
+
+Remapper decode_remapper(Bytes mcfg, Bytes dmar, u8 ioapic_id) {
+    Remapper result;
+    if (!mcfg.data || !dmar.data || mcfg.size != 24 || read<u16>(mcfg.data + 16) || mcfg.data[18] ||
+        !dmar.contains(0, 28))
+        return {};
+    result.ecam = read<u64>(mcfg.data + 8);
+    // Require interrupt remapping, one segment-zero DRHD and no reserved
+    // mappings or other unhandled DMA-remapping structures.
+    const auto *unit = dmar.data + 12;
+    result.host_width = dmar.data[0] + 1;
+    if (!(dmar.data[1] & 1) || result.host_width < 32 || result.host_width > 52 ||
+        read<u16>(unit) || read<u16>(unit + 2) != dmar.size - 12 || read<u16>(unit + 6) ||
+        (unit[4] & ~1) || unit[5])
+        return {};
+    result.registers = read<u64>(unit + 8);
+    const u64 limit = u64{1} << result.host_width;
+    const boot::Range regs{result.registers, page_size};
+    const boot::Range config{result.ecam, 1ull << 20};
+    if (!regs.valid(limit) || !config.valid(limit) || result.ecam % config.size ||
+        regs.overlaps(config))
+        return {};
+
+    bool controller = false;
+    for (usize pos = 28; pos < dmar.size; pos += 8) {
+        const auto *scope = dmar.data + pos;
+        if (!dmar.contains(pos, 8) || scope[1] != 8 || scope[6] >= 32 || scope[7] >= 8)
+            return {};
+        const u8 function = (scope[6] << 3) | scope[7];
+        if (scope[0] == 3) {
+            if (controller || scope[4] != ioapic_id)
+                return {};
+            controller = true;
+            result.ioapic_source = (u16(scope[5]) << 8) | function;
+        } else if (scope[0] == 1 && !scope[5]) {
+            result.functions[function / 64] |= u64{1} << (function % 64);
+        } else {
+            return {};
+        }
+    }
+    if (!controller)
+        return {};
+    if (unit[4] & 1)
+        for (auto &word : result.functions)
+            word = ~u64{};
+    // An assignable endpoint must never share the I/O APIC source ID.
+    if (result.ioapic_source < 256 && result.covers(u8(result.ioapic_source)))
+        return {};
+    return result;
+}
 
 std::expected<Topology, const char *> decode_madt(Bytes payload) {
     if (!payload.data || payload.size < 8)
@@ -108,6 +180,7 @@ std::expected<Topology, const char *> decode_madt(Bytes payload) {
             if (read<u32>(record + 8) == 0) {
                 if (topology.ioapic)
                     return std::unexpected("ambiguous ISA I/O APIC");
+                topology.ioapic_id = record[2];
                 topology.ioapic = read<u32>(record + 4);
             }
             break;
@@ -159,11 +232,13 @@ std::expected<Topology, const char *> decode_madt(Bytes payload) {
 }
 
 Topology discover(u64 rsdp) {
-    const auto *table = madt(rsdp);
+    Bytes mcfg{}, dmar{};
+    const auto *table = madt(rsdp, mcfg, dmar);
     auto topology =
         decode_madt({reinterpret_cast<const u8 *>(table + 1), table->length - sizeof(Table)});
     if (!topology)
         panic(topology.error());
+    topology->remapper = decode_remapper(mcfg, dmar, topology->ioapic_id);
     return *topology;
 }
 } // namespace kernel::arch

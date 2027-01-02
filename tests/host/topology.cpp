@@ -151,6 +151,39 @@ void routing() {
     reject(0, 128, 1);
     reject(65, 0, 1);
 }
+
+void isolation() {
+    u8 config[24]{};
+    config[11] = 0xe0;
+    config[19] = 0xff;
+    u8 table[] = {47,   1,    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,    0, 0, 32, 0, 0, 0, 0, 0, 0,  0,
+                  0xd9, 0xfe, 0, 0, 0, 0, 3, 8, 0, 0, 2, 0xff, 0, 0, 1,  8, 0, 0, 0, 0, 31, 7};
+    const auto decode = [&] {
+        return decode_remapper({config, sizeof(config)}, {table, sizeof(table)}, 2);
+    };
+    auto unit = decode();
+    require(unit.registers == 0xfed90000 && unit.ecam == 0xe0000000 && unit.host_width == 48 &&
+                unit.ioapic_source == 0xff00 && unit.covers(255) && !unit.covers(0),
+            "explicit requester coverage");
+    for (unsigned bytes = 0; bytes < sizeof(table); ++bytes)
+        require(!decode_remapper({config, sizeof(config)}, {table, bytes}, 2).registers,
+                "truncated remapping unit");
+    for (unsigned index : {0u, 1u, 12u, 18u, 20u, 28u, 29u, 32u, 37u, 41u, 42u, 43u}) {
+        const auto before = table[index];
+        table[index] = 0xff;
+        if (index == 1)
+            table[index] = 0;
+        require(!decode().registers, "unverified DMA domain");
+        table[index] = before;
+    }
+    table[16] = 1;
+    require(decode().covers(0), "all functions under one remapper");
+    table[33] = 0;
+    require(!decode().registers, "I/O APIC source aliases a device");
+    table[33] = 0xff;
+    config[18] = 1;
+    require(!decode().registers, "missing root bus");
+}
 } // namespace
 
 namespace kernel {
@@ -166,6 +199,7 @@ void *vm::boot_storage(xc::usize bytes) {
 
 int main() {
     firmware();
+    isolation();
     routing();
     std::puts("ACPI and xAPIC destination contracts passed");
 }
