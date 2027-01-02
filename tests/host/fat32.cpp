@@ -693,7 +693,9 @@ void interruption() {
 }
 } // namespace
 
-namespace services::fat32 {
+namespace services::fs {
+using namespace services::fat32;
+
 Status Leases::bind(abi::ReplyToken, Handle handle, u64 key) {
     auto &handles = *static_cast<Handles *>(context);
     return handles.keys.emplace(handle.value, key).second ? Status::ok : Status::denied;
@@ -748,7 +750,7 @@ Status SectorIO::flush() {
     device.published = device.dirty();
     return Status::ok;
 }
-} // namespace services::fat32
+} // namespace services::fs
 
 int main() {
     operations(1);

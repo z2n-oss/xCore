@@ -1,15 +1,11 @@
 #pragma once
 #include "catalog.hpp"
 #include "protocol/files.hpp"
+#include "services/files/leases.hpp"
 #include <xc/text.hpp>
 
 namespace services::fat32 {
-// One listener. A positive live() also arms the coalesced last-close hint.
-struct Leases {
-    void *context{};
-    Status bind(abi::ReplyToken token, Handle handle, u64 key);
-    Result<bool> live(u64 key);
-};
+using fs::Leases;
 
 struct Written {
     usize count;

@@ -1,21 +1,10 @@
 #pragma once
-#include <xc/result.hpp>
+#include "services/files/disk.hpp"
 
 namespace services::fat32 {
 using namespace xc;
-inline constexpr usize sector_size = 512;
-
-// The service and the host test each supply a concrete transport. Counts
-// are in logical sectors. The caller retains buffers until completion.
-struct SectorIO {
-    void *context{};
-    u64 sectors{};
-    bool read_only{};
-
-    Status read(u64 lba, void *buffer, usize count = 1);
-    Status write(u64 lba, const void *buffer, usize count = 1);
-    Status flush();
-};
+using fs::sector_size;
+using fs::SectorIO;
 
 namespace media {
 constexpr u16 load16(const u8 *p) {

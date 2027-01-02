@@ -563,7 +563,8 @@ program("services/serial/serial")
 local backing = "user/services/files/backing.cpp"
 program("services/tmpfs/tmpfs", "pie", backing)
 program("services/block/block", "pie")
-program("services/fat32/fat32", "pie", backing, fat_engine)
+local transport = "user/services/files/transport.cpp"
+program("services/fat32/fat32", "pie", backing, transport, fat_engine)
 program("services/echo")
 program("services/rtc/rtc")
 program("shell/shell")
