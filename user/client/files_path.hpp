@@ -5,17 +5,29 @@
 #include <xc/memory.hpp>
 #include <xc/objects.hpp>
 #include <xc/text.hpp>
+#include <xc/program.hpp>
 
 namespace services::fs {
-// Borrowed until encoding. Relative paths start at the namespace root.
+// Borrow both strings until encoding. Relative names are joined only when
+// writing the request, so two-path calls never need two path-sized buffers.
 struct Target {
     Handle port;
     const char *path;
     Slot mount;
+    const char *parent{};
 
-    usize bytes() const { return xc::detail::bounded_length(path, max_path) + 1 + (*path != '/'); }
+    usize bytes() const {
+        const auto prefix = parent ? xc::detail::bounded_length(parent, max_path) : 0;
+        return prefix + (*path != '/') + xc::detail::bounded_length(path, max_path) + 1;
+    }
 
     void copy(char *to, usize n) const {
+        if (parent) {
+            for (auto *p = parent; *p; ++p) {
+                *to++ = *p;
+                --n;
+            }
+        }
         if (*path != '/') {
             *to++ = '/';
             --n;
@@ -27,11 +39,17 @@ struct Target {
 // A diskless system uses the volatile owner's synthetic root. On a
 // mounted system each service sees complete names, including its anchor.
 // A missing /tmp or /boot grant never falls through to the root owner.
-inline Result<Target> route(const char *path, Handle temporary, Handle root) {
+inline Result<Target> route(const char *path, Handle temporary, Handle root,
+                            const char *directory = "/") {
     if (!path)
         return std::unexpected(Status::fault);
     if (!*path)
         return std::unexpected(Status::missing);
+    // A non-root physical directory selects the owner of a relative
+    // walk. Leave every remaining component for its search checks.
+    const auto *relative = *path != '/' && !equal(directory, "/") ? path : nullptr;
+    if (relative)
+        path = directory;
     // Only the namespace root is an unconditional fixed point for both
     // dot components. Keep all other components for the owner's walk.
     for (;;) {
@@ -58,11 +76,13 @@ inline Result<Target> route(const char *path, Handle temporary, Handle root) {
     const auto port = local ? temporary : root;
     if (!port)
         return std::unexpected(Status::denied);
-    return Target{port, path, local ? Slot::filesystem : Slot::root};
+    return Target{port, relative ? relative : path, local ? Slot::filesystem : Slot::root,
+                  relative ? directory : nullptr};
 }
 
 inline Result<Target> resolve(const char *path) {
-    return route(path, service(Slot::filesystem), service(Slot::root));
+    return route(path, service(Slot::filesystem), service(Slot::root),
+                 path && *path != '/' ? working_directory() : "/");
 }
 
 // Both the exclusive and coroutine clients own this transfer until the

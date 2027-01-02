@@ -104,7 +104,7 @@ inline Result<Info> stat(const char *path) {
 }
 
 inline Status enter(const char *path, char (&directory)[max_path]) {
-    const auto target = resolve(path);
+    const auto target = route(path, service(Slot::filesystem), service(Slot::root), directory);
     if (!target)
         return target.error();
     PathCall reply;
@@ -190,6 +190,15 @@ inline Status open(const Target &target, Handle lease, u64 flags) {
         return rc;
     request.call.args[1] = flags;
     return request.send(target);
+}
+
+inline Result<UniqueHandle> open(const Target &target, u64 flags) {
+    auto lease = create_lease(target.port);
+    if (!lease)
+        return std::unexpected(lease.error());
+    if (const auto rc = open(target, lease->get(), flags); rc != Status::ok)
+        return std::unexpected(rc);
+    return lease;
 }
 
 inline Status pair(FileOp op, const Target &from, const Target &to) {

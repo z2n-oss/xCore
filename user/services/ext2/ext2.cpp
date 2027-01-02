@@ -261,21 +261,27 @@ class Files {
     Result<Message> serve(const Event &event) {
         const auto &call = event.message;
         const auto op = FileOp(call.op);
-        if (fs::by_handle(op) || op == FileOp::fstat) {
+        if (fs::by_handle(op) || fs::lease_control(op)) {
             const auto key = lease_key(event.token(), Handle{call.args[0]});
             if (!key)
                 return std::unexpected(key.error());
-            if (op != FileOp::fstat)
+            if (!fs::lease_control(op))
                 return fs::transfer_request(*this, *key, event);
-            if (event.memory || call.length || call.args[1] || call.args[2] || call.args[3])
+            if (!fs::valid_lease_control(call, event.memory))
                 return std::unexpected(Status::invalid);
-            return catalog_.access(*key).transform(
-                [&](const Inode &node) { return attributes(node); });
+            auto node = catalog_.access(*key, op == FileOp::clear ? fs::writable : 0);
+            if (!node)
+                return std::unexpected(node.error());
+            if (op == FileOp::clear)
+                return fs::edited(disk_.truncate(*node, 0));
+            return attributes(*node);
         }
         const bool maintenance = event.badge == u32(Badge::accounts);
         if (op == FileOp::volume) {
-            if (event.memory || call.length || (!maintenance && event.badge != u32(Badge::control)))
-                return std::unexpected(Status::denied);
+            // Capacity and mount health are public to holders of the root
+            // send grant, including the pre-login recovery console.
+            if (event.memory || call.length)
+                return std::unexpected(Status::invalid);
             Message info{};
             info.args[0] = disk_.read_only();
             info.args[1] = disk_.dirty();

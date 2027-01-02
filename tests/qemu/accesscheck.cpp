@@ -2,6 +2,7 @@
 // application, including one started by an account administrator.
 #include "client/credentials.hpp"
 #include "client/files.hpp"
+#include "client/file_io.hpp"
 #include "protocol/identity.hpp"
 
 namespace {
@@ -44,6 +45,14 @@ int check(Subject inherited) {
         return 8;
     if (!fs::stat("/home") || !fs::stat("/tmp"))
         return 9;
+    if (!actor->administrator) {
+        const auto target = fs::resolve("/public");
+        if (!target)
+            return 12;
+        const auto lease = fs::open(*target, fs::readable);
+        if (!lease || fs::clear(target->port, lease->get()) != Status::denied)
+            return 13;
+    }
     return 0;
 }
 } // namespace

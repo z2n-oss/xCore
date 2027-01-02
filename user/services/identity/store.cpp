@@ -9,16 +9,6 @@ fs::Target file(const char *name) {
     return {service(Slot::root), name, Slot::root};
 }
 
-Result<UniqueHandle> open(const char *name, u64 flags) {
-    const auto target = file(name);
-    auto handle = create_lease(target.port);
-    if (!handle)
-        return std::unexpected(handle.error());
-    if (const auto rc = fs::open(target, handle->get(), flags); rc != Status::ok)
-        return std::unexpected(rc);
-    return handle;
-}
-
 // The serialized snapshot, its parsed tables and a transfer mapping may
 // coexist. Do not let a corrupt extent consume the guest's whole budget.
 Status image(usize bytes, auto use) {
@@ -44,7 +34,7 @@ Status load(Accounts &accounts) {
     // Do not publish a view until the owner confirms its checkpoint.
     if (const auto rc = fs::sync(service(Slot::root)); rc != Status::ok)
         return rc;
-    auto lease = open(published, fs::readable);
+    auto lease = fs::open(file(published), fs::readable);
     if (!lease)
         return lease.error();
     const auto size = fs::extent(service(Slot::root), lease->get());
@@ -64,7 +54,8 @@ Status save(const Accounts &accounts) {
     auto rc = image(size, [&](u8 *data) {
         if (const auto encoded = accounts.encode(data, size); encoded != Status::ok)
             return encoded;
-        auto lease = open(staged, fs::with_mode(fs::writable | fs::create | fs::truncate, 0600));
+        auto lease =
+            fs::open(file(staged), fs::with_mode(fs::writable | fs::create | fs::truncate, 0600));
         if (!lease)
             return lease.error();
         return transfer(lease->get(), FileOp::write_at, data, size);

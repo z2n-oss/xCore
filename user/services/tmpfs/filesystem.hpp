@@ -169,6 +169,15 @@ class FileSystem {
         return count;
     }
 
+    Result<Written> write_lease(FileKey key, usize offset, Bytes bytes, Write mode) {
+        if (!(key.value & writable))
+            return std::unexpected(Status::denied);
+        auto *item = tree_.find(key.id());
+        if (!item || item->directory())
+            return std::unexpected(Status::missing);
+        return tree_.write(*item, offset, bytes, mode);
+    }
+
   public:
     // A request borrows its immutable admission snapshot. A lease already
     // conveys its access rights and never performs another path check.
@@ -265,12 +274,12 @@ class FileSystem {
     }
 
     Result<Written> write_at(FileKey key, usize offset, Bytes bytes, bool append) {
-        if (!(key.value & writable))
-            return std::unexpected(Status::denied);
-        auto *item = tree_.find(key.id());
-        if (!item || item->directory())
-            return std::unexpected(Status::missing);
-        return tree_.write(*item, offset, bytes, append ? Write::append : Write::positional);
+        return write_lease(key, offset, bytes, append ? Write::append : Write::positional);
+    }
+
+    Status clear(FileKey key) {
+        const auto result = write_lease(key, 0, {}, Write::replace);
+        return result ? Status::ok : result.error();
     }
 
     Result<usize> read(const char *path, usize offset, u8 *out, usize count) const {

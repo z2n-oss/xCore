@@ -5,6 +5,7 @@
 ### Added
 
 - Native launch records carry variable-length arguments and the working directory across process startup and fork. The kernel copies a bounded opaque context across page boundaries.
+- File clients resolve relative names against the inherited directory. A writable lease can clear its own tmpfs or ext2 file after an identity check, even if the name has changed.
 - A replaceable identity service handles password authentication, enrollment, rotation, disabled accounts and persistent group membership. The C library provides reentrant user and group lookups.
 - A session lease retires a lost console's credentials even after issuer replacement. Existing file leases retain their granted rights.
 - The shell keeps trailing slashes and parent components for permission checks. `cd` uses the physical directory returned by the file owner.

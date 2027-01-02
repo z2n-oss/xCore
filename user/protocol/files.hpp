@@ -30,7 +30,8 @@ enum class FileOp : u32 {
     readlink,
     home,
     volume,
-    enter // Check search and return the resolved directory name.
+    enter, // Check search and return the resolved directory name.
+    clear  // Truncate an open file to zero through a writable lease.
 };
 
 namespace fs {
@@ -88,6 +89,15 @@ constexpr bool valid_open(u64 options) {
     return (bits & access_mask) && !(bits & ~(access_mask | create | exclusive | truncate)) &&
            (!(bits & exclusive) || (bits & create)) && (!(bits & truncate) || (bits & writable)) &&
            (options == bits || ((bits & create) && valid_mode(options & mode_mask)));
+}
+
+// These requests carry only a lease in args[0]. Neither resolves a name.
+constexpr bool lease_control(FileOp op) {
+    return op == FileOp::fstat || op == FileOp::clear;
+}
+
+constexpr bool valid_lease_control(const Message &call, Handle memory) {
+    return !memory && !call.length && !call.args[1] && !call.args[2] && !call.args[3];
 }
 
 struct Metadata {

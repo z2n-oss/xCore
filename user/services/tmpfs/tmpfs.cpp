@@ -28,7 +28,7 @@ Result<Message> serve(fs::Tree &tree, const boot::Archive &archive,
     const auto &call = event.message;
     const auto op = FileOp(call.op);
     const auto handle = Handle{call.args[0]};
-    const auto by_handle = fs::by_handle(op) || op == FileOp::fstat;
+    const auto by_handle = fs::by_handle(op) || fs::lease_control(op);
     identity::Credentials caller;
     if (!by_handle && op != FileOp::sync) {
         const auto actor = sessions.resolve(event.token());
@@ -55,9 +55,11 @@ Result<Message> serve(fs::Tree &tree, const boot::Archive &archive,
     const auto key = lease_key(event.token(), handle);
     if (!key)
         return std::unexpected(key.error());
-    if (op == FileOp::fstat) {
-        if (event.memory || call.length || call.args[1] || call.args[2] || call.args[3])
+    if (fs::lease_control(op)) {
+        if (!fs::valid_lease_control(call, event.memory))
             return std::unexpected(Status::invalid);
+        if (op == FileOp::clear)
+            return fs::edited(files.clear(fs::FileKey{*key}));
         return fs::attributes(files.attributes(fs::FileKey{*key}));
     }
     return fs::transfer_request(files, fs::FileKey{*key}, event);

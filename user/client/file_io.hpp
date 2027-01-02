@@ -94,4 +94,10 @@ class TransferCall {
         return std::unexpected(Status::too_large);
     return result.message.args[0];
 }
+
+[[nodiscard]] inline Status clear(Handle port, Handle lease) {
+    auto call = message(FileOp::clear);
+    call.args[0] = lease.value;
+    return request(port, call).status;
+}
 } // namespace services::fs

@@ -217,6 +217,15 @@ void paths() {
                 fs::route("/tmp", {}, {2}) == std::unexpected(Status::denied) &&
                 fs::route("/", {1}, {})->port.value == 1,
             "mount grant isolation");
+    const auto inherited = fs::route("../file", {1}, {2}, "/tmp/owner");
+    const auto isolated = fs::route("tmp/item", {1}, {2}, "/home");
+    char joined[32];
+    require(inherited && isolated && inherited->port.value == 1 && isolated->port.value == 2 &&
+                inherited->bytes() == sizeof("/tmp/owner/../file") &&
+                fs::route("entry", {}, {2}, "/boot") == std::unexpected(Status::denied),
+            "relative names follow the inherited mount");
+    inherited->copy(joined, inherited->bytes());
+    require(equal(joined, "/tmp/owner/../file"), "search component discarded");
 
     Device device;
     fs::Volume memory;

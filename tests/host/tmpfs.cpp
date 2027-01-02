@@ -237,7 +237,7 @@ void objects() {
     FileKey old{}, other{}, fresh{};
     auto refused = [](FileKey) { return Status::denied; };
     check(files.open("/boot/z1256", readable, save(old)) == Status::ok && old.archived() &&
-              slice(files, old, 0, 1) == "v",
+              files.clear(old) == Status::denied && slice(files, old, 0, 1) == "v",
           "archive lease");
     check(files.open("/boot/z1256", writable, save(old)) == Status::read_only, "archive write");
     check(files.open("/tmp/log", access_mask | create, refused) == Status::denied &&
@@ -255,12 +255,18 @@ void objects() {
     check(files.open("/tmp/log", writable | Open::truncate, refused) == Status::denied &&
               files.extent(old) == 6,
           "failed open truncated");
+    check(files.open("/tmp/log", readable, save(fresh)) == Status::ok &&
+              files.clear(fresh) == Status::denied && files.extent(old) == 6,
+          "read grant cleared data");
     check(files.open("/tmp/next", writable | create, save(other)) == Status::ok &&
               files.rename("/tmp/log", "/tmp/next") == Status::ok && !files.inspect("/tmp/log") &&
               files.inspect("/tmp/next")->length == 6 && files.extent(other) == 0,
           "rename with live victim");
     const auto append = files.write_at(other, 99, {value, 1}, true);
     check(append && !append->offset && files.extent(other) == 1, "replaced victim");
+    check(files.clear(other) == Status::ok && files.extent(other) == 0 &&
+              files.inspect("/tmp/next")->length == 6,
+          "clear must follow the writable lease after replacement");
     check(files.remove("/tmp/next") == Status::ok &&
               files.open("/tmp/next", readable | create, save(fresh)) == Status::ok &&
               files.extent(fresh) == 0 && files.extent(old) == 6,
@@ -280,7 +286,8 @@ void objects() {
     recovered.collect([](u64) { return false; });
     FileKey reused{};
     check(active.open("/tmp/new", access_mask | create, save(reused)) == Status::ok &&
-              old.id() != reused.id() && active.extent(old) == std::unexpected(Status::missing),
+              old.id() != reused.id() && active.extent(old) == std::unexpected(Status::missing) &&
+              active.clear(old) == Status::missing,
           "stale identity");
     check(active.create("/tmp/a", Type::directory) == Status::ok &&
               active.create("/tmp/a/child", Type::directory) == Status::ok &&
