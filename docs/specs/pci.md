@@ -20,6 +20,12 @@ the correct I/O APIC source ID, interrupt remapping, queued invalidation,
 read and write drain and a usable counter. Unsupported descriptions leave
 PCI assignment disabled. The console can use the original ISA route.
 
+Firmware may clear bus mastering on the upstream bridge of a boot disk
+at ExitBootServices. Retain its decode and range checks. With VT-d
+active, disable and mask the endpoint, validate the private bus and
+restore the bridge forwarding bit with readback. The endpoint can
+only resume DMA after it has an attached domain.
+
 Check firmware-assigned BARs with decoding disabled. Require a power-of-two
 size, natural alignment, a matching bridge aperture and no overlap with RAM,
 boot storage, controllers or an earlier device. Use supervisor-only uncached

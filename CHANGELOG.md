@@ -43,6 +43,7 @@
 
 ### Fixed
 
+- A PCIe boot disk can be reassigned after OVMF clears bus mastering on its upstream bridge. The endpoint remains isolated until DMA translation is installed.
 - Reusing a short FAT directory record after an invalid long name cannot attach that stale name to a new file.
 
 ## 0.1.0 - 2027-01-02

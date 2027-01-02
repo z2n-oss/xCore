@@ -116,7 +116,8 @@ bool inspect(Function &fn, const boot::Info &info, const Topology &topology, Reg
     const auto &unit = topology.remapper;
     const auto port = Capabilities::read(bridge).express;
     const u8 bus = bridge.read<u8>(0x19);
-    if ((bridge.read<u16>(4) & 6) != 6 || !port || ((bridge.read<u16>(port + 2) >> 4) & 15) != 4 ||
+    const u16 command = bridge.read<u16>(4);
+    if (!(command & decode) || !port || ((bridge.read<u16>(port + 2) >> 4) & 15) != 4 ||
         bridge.read<u8>(0x18) || !bus || bus > unit.last_bus || bus != bridge.read<u8>(0x1a) ||
         bus == (unit.ioapic_source >> 8))
         return false;
@@ -144,6 +145,14 @@ bool inspect(Function &fn, const boot::Info &info, const Topology &topology, Reg
             continue;
         fn.bars[i] = Registers{vm::map_mmio(info, bar)};
         if (!fn.bars[i])
+            return false;
+    }
+    // Firmware may quiesce the boot device's upstream bridge at exit.
+    // Restore forwarding only after validating this private bus under
+    // VT-d. Endpoint DMA stays off until the driver attaches a domain.
+    if (!(command & master)) {
+        bridge.write<u16>(4, command | master);
+        if (bridge.read<u16>(4) != (command | master))
             return false;
     }
     return true;
