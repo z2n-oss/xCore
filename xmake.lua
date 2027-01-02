@@ -689,6 +689,17 @@ target("image")
     on_run("tools.run")
 target_end()
 
+-- An exportable system disk. Rebuilds update the ESP and retain root data.
+target("disk")
+    set_default(false)
+    set_kind("phony")
+    add_deps("image")
+    on_build(function (target)
+        os.vrunv("python3", {"scripts/system_disk.py", path.join(target:targetdir(), "system.img"),
+                             "--esp", target:dep("image"):targetfile()})
+    end)
+target_end()
+
 target("xcore")
     set_kind("phony")
     add_deps("image", "efi")

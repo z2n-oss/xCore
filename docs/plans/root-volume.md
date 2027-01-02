@@ -11,6 +11,11 @@ results as the baseline. Each gate must leave recovery available.
 - [x] **V0. Volume boundary.** Share the checked sector and lease
   adapters across disk owners. Keep the FAT32 KVM and sanitized contracts,
   including the [verified cluster traversal](../benchmarks/storage/README.md).
+- [x] **V1a. Host disk preparation.** `xmake build disk` creates
+  `build/release/system.img` in release mode. It updates only the ESP
+  on an existing image. The host verifies the partition layout and
+  creates private root storage with e2fsprogs. A clean test image passed
+  `python3 scripts/system_disk.py build/release/system.img --check`.
 - [ ] **V1. Single drive.** Build GPT with one ESP, one unused MSR and
   a standard ext2 partition. Verify the two UEFI paths and the transition
   from firmware to VT-d plus MSI-X on the boot device. Test GPT corruption,
