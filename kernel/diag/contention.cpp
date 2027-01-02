@@ -110,7 +110,7 @@ void dump() {
             out.taken += read(src.taken);
             out.missed += read(src.missed);
         }
-    log<"xCore: snapshot peak={:#x}\n">(__atomic_load_n(&snapshot_peak, __ATOMIC_RELAXED));
+    log("xCore: snapshot peak={:#x}\n", __atomic_load_n(&snapshot_peak, __ATOMIC_RELAXED));
     emit(&report, sizeof(report));
 }
 } // namespace kernel::contention

@@ -120,8 +120,8 @@ Resume ordered_trap(Cpu &local, arch::Frame &frame, u64 address) {
 }
 
 [[noreturn, gnu::cold]] void kernel_fault(const Cpu &local, const arch::Frame &frame, u64 address) {
-    log<"kernel exception on CPU {:#x} vector={:#x} error={:#x} rip={:#x} cr2={:#x}">(
-        local.id(), frame.vector, frame.error, frame.rip, address);
+    log("kernel exception on CPU {:#x} vector={:#x} error={:#x} rip={:#x} cr2={:#x}", local.id(),
+        frame.vector, frame.error, frame.rip, address);
     panic("kernel exception");
 }
 

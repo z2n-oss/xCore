@@ -375,5 +375,5 @@ int app_main(const abi::Startup &startup) {
         .append(" max_tsc=")
         .decimal(trial.times[samples - 1])
         .append('\n');
-    return !text.truncated() && print(text.c_str()) == Status::ok ? 0 : 1;
+    return !text.truncated() && print(text) == Status::ok ? 0 : 1;
 }

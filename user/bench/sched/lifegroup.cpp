@@ -230,7 +230,7 @@ bool exercise() {
                 .append(" lane_tsc=")
                 .decimal(lane.elapsed)
                 .append('\n');
-            (void)print(reason.c_str());
+            (void)print(reason);
             return false;
         }
         completed += lane.completed;
@@ -267,7 +267,7 @@ bool exercise() {
         .append(" max_tsc=")
         .decimal(longest)
         .append('\n');
-    return !text.truncated() && print(text.c_str()) == Status::ok;
+    return !text.truncated() && print(text) == Status::ok;
 }
 } // namespace
 

@@ -341,7 +341,7 @@ bool exercise(Team &team) {
             .decimal(team.elapsed);
     }
     out.append('\n');
-    return (!out.truncated() && print(out.c_str()) == Status::ok) || team.fail("output");
+    return (!out.truncated() && print(out) == Status::ok) || team.fail("output");
 }
 } // namespace
 

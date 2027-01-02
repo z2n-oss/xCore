@@ -14,6 +14,7 @@
 - [Boot protocol](specs/boot.md) covers the XCBP record, machine state and image formats.
 - [Capability ownership](specs/capabilities.md) describes grants, delivery, rollback and withdrawal.
 - [User services](specs/services.md) covers the manifest, supervisor, lifecycle and job scheduling.
+- [Checked formatting](specs/diagnostics.md) covers bounded text and diagnostic output.
 - [Native runtime](specs/runtime.md) covers address spaces, process creation, ELF, TLS and linking.
 - The [pre-C3 kernel review](kernel-review.md) records the former global scheduler gate and IPC trade-offs. See [current ownership](architecture.md#inside-a-process) for the replacement.
 - [Kernel benchmarks](benchmarks/README.md) compare candidate indexes and explain trace replay.

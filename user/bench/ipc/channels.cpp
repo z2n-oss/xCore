@@ -878,5 +878,5 @@ int app_main(const abi::Startup &startup) {
         .append(" p99=")
         .decimal(rank.p99)
         .append('\n');
-    return !out.truncated() && print(out.c_str()) == Status::ok ? 0 : 1;
+    return !out.truncated() && print(out) == Status::ok ? 0 : 1;
 }

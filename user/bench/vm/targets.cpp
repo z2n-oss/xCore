@@ -248,7 +248,7 @@ bool report(Team &team, u64 &elapsed) {
         .append(" gap_p99=")
         .decimal(noise.p99)
         .append('\n');
-    return (!row.truncated() && print(row.c_str()) == Status::ok) || team.fail(0, "output");
+    return (!row.truncated() && print(row) == Status::ok) || team.fail(0, "output");
 }
 } // namespace
 

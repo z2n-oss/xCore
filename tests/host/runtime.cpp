@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <initializer_list>
 
 namespace {
@@ -37,39 +38,65 @@ void check(bool ok, const char *description) {
     }
 }
 
-template <Format Pattern, class... Args>
-concept Formattable = requires(Text<8> &out, Args... args) { format_to<Pattern>(out, args...); };
-
-static_assert(Formattable<"{} {:#x}", const char *, u64>);
-static_assert(!Formattable<"{}"> && !Formattable<"", i32>);
-static_assert(!Formattable<"{", u32> && !Formattable<"{}x}", u64>);
-static_assert(!Formattable<"{:#x}", const char *> && !Formattable<"{:#x}", i32>);
-static_assert(!Formattable<"{}", void *> && !Formattable<"{:d}", unsigned>);
+static_assert(FormatString<const char *, u64>::valid("{{{}}} {:#x}"));
+static_assert(!FormatString<>::valid("{}") && !FormatString<i32>::valid(""));
+static_assert(!FormatString<u32>::valid("{") && !FormatString<u64>::valid("{}x}"));
+static_assert(!FormatString<const char *>::valid("{:#x}") && !FormatString<int>::valid("{:s}"));
+static_assert(!FormatString<float>::valid("{}") && !FormatString<void *>::valid("{:d}"));
+static_assert(!FormatString<char>::valid("{:0c}") && !FormatString<bool>::valid("{:+}"));
+static_assert(!FormatString<int>::valid("{:.1d}") && !FormatString<int>::valid("{:65536}"));
+static_assert(!FormatString<>::valid("{{}") && !FormatString<int>::valid("{0}"));
 
 void diagnostics() {
-    Text<96> text;
-    format_to<"{} {}{} {} {:#x} {:#x}">(text, "limits", INT64_MIN, '/', ~u64{}, ~u64{}, 0u);
+    auto text = xc::format("{} {}{} {} {:#x} {:#x}", "limits", INT64_MIN, '/', ~u64{}, ~u64{}, 0u);
     check(!text.truncated() &&
               equal(text.c_str(),
                     "limits -9223372036854775808/ 18446744073709551615 0xffffffffffffffff 0x0"),
           "signed and unsigned output limits");
     text.clear();
-    format_to<"{} {}">(text, static_cast<const char *>(nullptr), 0);
-    check(!text.truncated() && equal(text.c_str(), "(null) 0"), "null string and zero");
-    Text<5> exact;
-    format_to<"{}!!">(exact, 42);
+    format_to(text, "{} {} {:p}", static_cast<const char *>(nullptr), 0, nullptr);
+    check(!text.truncated() && equal(text.c_str(), "(null) 0 0x0"), "null string and pointer");
+
+    static constexpr char fields[] = "{{{:+#010X}}} {: >8.4s} {:*^6c} {:#o} {:#b} {} {:+06d} {{}}";
+    const auto expected = std::format(fields, -42, "example", '*', 0u, ~u64{}, true, 31);
+    text.clear();
+    format_to(text, fields, -42, "example", '*', 0u, ~u64{}, true, 31);
+    check(!text.truncated() && std::string_view(text.c_str(), text.size()) == expected,
+          "host format fields, escapes, sign, prefixes and padding");
+    text.clear();
+    format_to(text, "{}\0{{}}{}", "a", '\0');
+    check(text.size() == 5 && !std::memcmp(text.c_str(), "a\0{}\0", 6), "counted zeros");
+
+    char storage[5];
+    TextWriter exact(storage);
+    format_to(exact, "{}!!", 42);
     check(!exact.truncated() && exact.size() == 4 && equal(exact.c_str(), "42!!"),
           "exact diagnostic");
-    format_to<"x">(exact);
+    format_to(exact, "x");
     check(exact.truncated() && equal(exact.c_str(), "42!!"), "truncated suffix");
     exact.clear();
-    format_to<"a{}x">(exact, "bcdef");
+    format_to(exact, "a{}x", "bcdef");
     check(exact.truncated() && equal(exact.c_str(), "abcd"), "truncated string");
-    Text<1> empty;
-    format_to<"">(empty);
+    exact.clear();
+    format_to(exact, "{:#065535x}", 1);
+    check(exact.truncated() && equal(exact.c_str(), "0x00"), "bounded padding");
+
+    TextWriter empty(Buffer{});
+    format_to(empty, "");
     check(!empty.truncated() && !empty.size() && !*empty.c_str(), "empty diagnostic");
-    empty.decimal(0);
-    check(empty.truncated() && !*empty.c_str(), "terminator survives overflow");
+    empty.append('x');
+    check(empty.truncated() && !*empty.c_str(), "empty buffer");
+    Text<1> terminator;
+    terminator.decimal(0);
+    check(terminator.truncated() && !*terminator.c_str(), "terminator survives overflow");
+    Text<5> owner;
+    owner.append("xy").append(owner.c_str());
+    auto copy = owner;
+    owner.append('!');
+    check(!copy.truncated() && equal(copy.c_str(), "xyxy"), "independent writer after copy");
+    copy = owner;
+    owner.clear();
+    check(copy.truncated() && equal(copy.c_str(), "xyxy"), "assignment preserves overflow");
 }
 
 struct Fixture {

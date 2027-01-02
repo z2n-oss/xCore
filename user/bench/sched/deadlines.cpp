@@ -207,7 +207,7 @@ bool fine() {
         .append(" elapsed_tsc=")
         .decimal(elapsed)
         .append('\n');
-    return !out.truncated() && print(out.c_str()) == Status::ok;
+    return !out.truncated() && print(out) == Status::ok;
 }
 
 // Keep the observer asleep for the whole interval. Other CPUs may
@@ -249,7 +249,7 @@ bool idle() {
         .append(" elapsed_tsc=")
         .decimal(stop - start)
         .append('\n');
-    return !out.truncated() && print(out.c_str()) == Status::ok;
+    return !out.truncated() && print(out) == Status::ok;
 }
 } // namespace
 
@@ -335,5 +335,5 @@ int app_main(const abi::Startup &startup) {
         .append(" elapsed_tsc=")
         .decimal(team.elapsed)
         .append('\n');
-    return !out.truncated() && print(out.c_str()) == Status::ok ? 0 : 1;
+    return !out.truncated() && print(out) == Status::ok ? 0 : 1;
 }

@@ -50,7 +50,7 @@ template <u32 N> struct Series {
 
     u64 &at(u32 id, u32 i) { return ticks[id * N + i]; }
 
-    void report(Text<1024> &out, const char *name, u32 cpus) {
+    void report(TextWriter &out, const char *name, u32 cpus) {
         const auto p = benchmark::percentiles(ticks.data(), cpus * N);
         out.append(' ').append(name).append("_p50=").decimal(p.p50);
         out.append(' ').append(name).append("_p95=").decimal(p.p95);

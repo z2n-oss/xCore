@@ -55,7 +55,7 @@ class Series {
             .append(" loop_tsc=")
             .decimal(elapsed)
             .append('\n');
-        return !row.truncated() && print(row.c_str()) == Status::ok;
+        return !row.truncated() && print(row) == Status::ok;
     }
 
     static constexpr auto ok = [](i64 value) { return value == 0; };

@@ -71,7 +71,7 @@ class Series {
 
     bool report() {
         row_.append(" elapsed_tsc=").decimal(elapsed_).append('\n');
-        return !row_.truncated() && print(row_.c_str()) == Status::ok;
+        return !row_.truncated() && print(row_) == Status::ok;
     }
 };
 

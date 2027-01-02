@@ -132,7 +132,7 @@ struct Trial {
         report("join_", joining);
         report("seen_", observed);
         row.append('\n');
-        return !row.truncated() && print(row.c_str()) == Status::ok;
+        return !row.truncated() && print(row) == Status::ok;
     }
 };
 

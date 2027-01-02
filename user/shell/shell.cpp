@@ -8,7 +8,7 @@
 
 namespace {
 using namespace services;
-constexpr const char *prompt = "xcore> ";
+constexpr char prompt[] = "xcore> ";
 
 class Shell {
     char cwd_[fs::path_size] = "/";
@@ -146,8 +146,8 @@ class Shell {
             }
             if (!entry->next())
                 return;
-            line<"{}  {}  {}  {}">(entry->pid(), entry->name(),
-                                   entry->application() ? "app" : "system", entry->restarts());
+            println("{}  {}  {}  {}", entry->pid(), entry->name(),
+                    entry->application() ? "app" : "system", entry->restarts());
             cursor = entry->next();
         }
     }
@@ -163,7 +163,7 @@ class Shell {
             m.args[0] = 1;
             const auto response = request(service(Slot::manager), m);
             if (response.status == Status::ok)
-                line<"started pid={}">(response.message.args[0]);
+                println("started pid={}", response.message.args[0]);
             else
                 report(manager::outcome(response.status));
             return;
@@ -188,21 +188,21 @@ class Shell {
         if (detached_) {
             if (!job)
                 report(manager::outcome(job.error()));
-            line<"job {} interrupted, use fg to reattach">(last_job_.value);
+            println("job {} interrupted, use fg to reattach", last_job_.value);
             return;
         }
         if (job->status == Status::fault) {
             Diagnostic text;
-            format_to<"fault vector={} rip={:#x}">(text, job->vector, job->ip);
+            format_to(text, "fault vector={} rip={:#x}", job->vector, job->ip);
             if (job->vector == 14)
                 text.append(" address=").hex(job->address);
-            line(text);
+            println(text);
         } else if (job->status != Status::ok) {
             report(job->status);
         } else if (job->stop != shell::Stop::none && job->code == forced_exit) {
             line(job->stop == shell::Stop::interrupt ? "^C" : "terminal lost, job stopped");
         } else if (job->code) {
-            line<"exit={}">(job->code);
+            println("exit={}", job->code);
         }
     }
 
@@ -240,8 +240,8 @@ class Shell {
             const auto &r = *result;
             if (!*r.summary())
                 return;
-            line<"{} pid={} runs={} restarts={} failures={} kills={}">(
-                r.summary(), r.pid(), r.runs(), r.restarts(), r.failures(), r.kills());
+            println("{} pid={} runs={} restarts={} failures={} kills={}", r.summary(), r.pid(),
+                    r.runs(), r.restarts(), r.failures(), r.kills());
             if (*name)
                 return;
             cursor = r.next();
@@ -290,7 +290,7 @@ class Shell {
         }
         auto ready = manager::unit(ManagerOp::wait_ready, name, old->pid());
         if (ready) {
-            line<"{} {}, replacement ready">(name, revoke ? "lease probe" : "disconnected");
+            println("{} {}, replacement ready", name, revoke ? "lease probe" : "disconnected");
         } else
             report(ready.error());
     }
@@ -298,35 +298,40 @@ class Shell {
     static void show_stats() {
         const auto s = statistics();
 
-        line<"cpus={} uptime_ms={} processes={} threads={} free_pages={} regions={} handles={} "
-             "in_flight={}">(s.cpus, s.uptime_ms, s.processes, s.threads, s.free_pages,
-                             s.memory_objects, s.handles, s.in_flight);
+        println("cpus={} uptime_ms={} processes={} threads={} free_pages={} regions={} handles={} "
+                "in_flight={}",
+                s.cpus, s.uptime_ms, s.processes, s.threads, s.free_pages, s.memory_objects,
+                s.handles, s.in_flight);
 
-        line<"switches={} preemptions={} submissions={} replies={}">(
-            s.context_switches, s.preemptions, s.submissions, s.replies);
+        println("switches={} preemptions={} submissions={} replies={}", s.context_switches,
+                s.preemptions, s.submissions, s.replies);
 
-        line<"ipc_routed={} ipc_ordered={} ipc_queued={} ipc_local={} ipc_remote={} ipc_grants={}">(
+        println(
+            "ipc_routed={} ipc_ordered={} ipc_queued={} ipc_local={} ipc_remote={} ipc_grants={}",
             s.ipc_routed, s.ipc_ordered, s.ipc_queued, s.ipc_local, s.ipc_remote, s.ipc_grants);
 
-        line<"idle_polls={} idle_hits={} root_reuses={}">(s.idle_polls, s.idle_hits, s.root_reuses);
+        println("idle_polls={} idle_hits={} root_reuses={}", s.idle_polls, s.idle_hits,
+                s.root_reuses);
 
-        line<"word_cached={} word_resolved={} word_ordered={} word_early={}">(
-            s.word_cached, s.word_resolved, s.word_ordered, s.word_early);
+        println("word_cached={} word_resolved={} word_ordered={} word_early={}", s.word_cached,
+                s.word_resolved, s.word_ordered, s.word_early);
 
-        line<"pages_populated={} cow_copies={} forks={}">(s.demand_faults, s.cow_copies, s.forks);
+        println("pages_populated={} cow_copies={} forks={}", s.demand_faults, s.cow_copies,
+                s.forks);
 
-        line<"tlb_batches={} tlb_targets={} tlb_acks={} tlb_departures={} tlb_ipis={} tlb_full={}">(
+        println(
+            "tlb_batches={} tlb_targets={} tlb_acks={} tlb_departures={} tlb_ipis={} tlb_full={}",
             s.tlb_batches, s.tlb_targets, s.tlb_acknowledged, s.tlb_departures, s.tlb_ipis,
             s.tlb_full);
 
-        line<"tlb_drains={} tlb_drain_targets={}">(s.tlb_drains, s.tlb_drain_targets);
+        println("tlb_drains={} tlb_drain_targets={}", s.tlb_drains, s.tlb_drain_targets);
         for (unsigned i = 0; i < s.cpus; ++i) {
             const auto sample = cpu_statistics(i);
             if (!sample) {
                 report(sample.error());
                 return;
             }
-            line<"cpu{} switches={} ticks={}">(i, sample->switches, sample->timer_irqs);
+            println("cpu{} switches={} ticks={}", i, sample->switches, sample->timer_irqs);
         }
     }
 
@@ -336,13 +341,15 @@ class Shell {
         if (!*cmd)
             return;
         if (equal(cmd, "help")) {
-            print("Files    pwd  cd  ls  mkdir  touch  write  append  cat  rm  rmdir\n"
-                  "Tasks    ps  run NAME [ARGS]  fg  bg NAME [ARGS]  kill PID  Ctrl+C to stop "
-                  "foreground\n"
-                  "Services svc [list|status [NAME]|start NAME|stop NAME|restart NAME]\n"
-                  "System   stats  crash manager|tmpfs|serial [revoke]|echo|shell  shutdown\n"
-                  "Checks   selftest  vmtest  forktest  dynamic  smp [stress]  bench\n"
-                  "Try      hello xCore  |  ls /boot  |  run fault page\n");
+            static constexpr char help[] =
+                "Files    pwd  cd  ls  mkdir  touch  write  append  cat  rm  rmdir\n"
+                "Tasks    ps  run NAME [ARGS]  fg  bg NAME [ARGS]  kill PID  Ctrl+C to stop "
+                "foreground\n"
+                "Services svc [list|status [NAME]|start NAME|stop NAME|restart NAME]\n"
+                "System   stats  crash manager|tmpfs|serial [revoke]|echo|shell  shutdown\n"
+                "Checks   selftest  vmtest  forktest  dynamic  smp [stress]  bench\n"
+                "Try      hello xCore  |  ls /boot  |  run fault page\n";
+            print_bytes(help, sizeof(help) - 1);
         } else if (equal(cmd, "pwd"))
             line(cwd_);
         else if (equal(cmd, "cd"))
@@ -456,7 +463,7 @@ class Shell {
 
   public:
     void interact() {
-        line<"\nxCore  |  x86_64  |  {} CPUs\nType 'help' for commands.">(cpu_count());
+        println("\nxCore  |  x86_64  |  {} CPUs\nType 'help' for commands.", cpu_count());
         print(prompt);
         while (!quitting_) {
             auto event = request(service(Slot::terminal), message(TerminalOp::input));

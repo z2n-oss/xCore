@@ -46,61 +46,106 @@ inline char *word(char *&cursor) {
     return start;
 }
 
-template <usize N> class Text {
-    static_assert(N > 0);
-    char bytes_[N]{};
+// Size includes the trailing zero. An empty buffer accepts no bytes.
+struct Buffer {
+    char *data;
+    usize size;
+};
+
+namespace detail {
+constexpr usize bounded_length(const char *s, usize limit) {
+    usize n = 0;
+    while (n < limit && s[n])
+        ++n;
+    return n;
+}
+
+// Keep only the radix in the type system so division uses a constant divisor.
+template <unsigned Base> inline char *digits(char *end, u64 value, bool upper = false) {
+    const char *alphabet = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    do {
+        *--end = alphabet[value % Base];
+        value /= Base;
+    } while (value);
+    return end;
+}
+} // namespace detail
+
+class TextWriter {
+    Buffer buffer_;
     usize used_{};
     bool full_{};
 
-    // Keep the conversion loop shared by the fields of a record.
-    template <unsigned Base> [[gnu::noinline]] Text &digits(u64 value) {
-        char buffer[Base == 10 ? 20 : 16];
-        auto *end = buffer + sizeof(buffer);
-        auto *start = end;
-        do {
-            *--start = "0123456789abcdef"[value % Base];
-            value /= Base;
-        } while (value);
-        return append(start, end - start);
+    TextWriter &finish(usize count, bool omitted) {
+        used_ += count;
+        full_ |= omitted;
+        if (buffer_.size)
+            buffer_.data[used_] = 0;
+        return *this;
     }
 
   public:
-    Text &append(char c) {
-        if (used_ + 1 >= N)
+    explicit TextWriter(Buffer buffer) : buffer_(buffer) { clear(); }
+
+    TextWriter(char *data, usize size) : TextWriter(Buffer{data, size}) {}
+
+    template <usize N> explicit TextWriter(char (&storage)[N]) : TextWriter(storage, N) {}
+
+    TextWriter(const TextWriter &) = delete;
+    TextWriter &operator=(const TextWriter &) = delete;
+
+    usize remaining() const { return buffer_.size ? buffer_.size - used_ - 1 : 0; }
+
+    TextWriter &append(char c) {
+        if (!remaining())
             full_ = true;
         else {
-            bytes_[used_++] = c;
-            bytes_[used_] = 0;
+            buffer_.data[used_++] = c;
+            buffer_.data[used_] = 0;
         }
         return *this;
     }
 
-    Text &append(const char *s) {
-        while (used_ < N - 1 && *s)
-            bytes_[used_++] = *s++;
-        bytes_[used_] = 0;
-        full_ |= *s != 0;
-        return *this;
+    TextWriter &append(const char *s) {
+        if (!s)
+            s = "(null)";
+        return append(s, detail::bounded_length(s, remaining() + 1));
     }
 
-    Text &append(const char *s, usize count) {
-        const auto n = min(count, N - 1 - used_);
+    TextWriter &append(const char *s, usize count) {
+        const auto n = min(count, remaining());
         if (n)
-            __builtin_memcpy(bytes_ + used_, s, n);
-        used_ += n;
-        bytes_[used_] = 0;
-        full_ |= n != count;
-        return *this;
+            __builtin_memmove(buffer_.data + used_, s, n);
+        return finish(n, n != count);
     }
 
-    Text &decimal(u64 n) { return digits<10>(n); }
-
-    Text &hex(u64 n) {
-        append("0x", 2);
-        return digits<16>(n);
+    TextWriter &fill(char c, usize count) {
+        const auto n = min(count, remaining());
+        if (n)
+            __builtin_memset(buffer_.data + used_, c, n);
+        return finish(n, n != count);
     }
 
-    const char *c_str() const { return bytes_; }
+    TextWriter &append(const TextWriter &text) {
+        full_ |= text.truncated();
+        return append(text.c_str(), text.size());
+    }
+
+    [[gnu::noinline]] TextWriter &decimal(u64 n) {
+        char bytes[20];
+        auto *end = bytes + sizeof(bytes);
+        auto *start = detail::digits<10>(end, n);
+        return append(start, end - start);
+    }
+
+    [[gnu::noinline]] TextWriter &hex(u64 n) {
+        char bytes[16];
+        auto *end = bytes + sizeof(bytes);
+        auto *start = detail::digits<16>(end, n);
+        return append("0x", 2).append(start, end - start);
+    }
+
+    const char *c_str() const { return buffer_.size ? buffer_.data : ""; }
 
     usize size() const { return used_; }
 
@@ -109,8 +154,51 @@ template <usize N> class Text {
     void clear() {
         used_ = 0;
         full_ = false;
-        bytes_[0] = 0;
+        if (buffer_.size)
+            buffer_.data[0] = 0;
     }
+};
+
+// Rebind the writer on copy. Only initialized bytes travel with the value.
+template <usize N> class Text {
+    static_assert(N > 0);
+    char bytes_[N];
+    TextWriter writer_{bytes_, N};
+
+  public:
+    Text() = default;
+
+    Text(const Text &other) { writer_.append(other.writer_); }
+
+    Text &operator=(const Text &other) {
+        if (this != &other) {
+            writer_.clear();
+            writer_.append(other.writer_);
+        }
+        return *this;
+    }
+
+    operator TextWriter &() & { return writer_; }
+
+    operator const TextWriter &() const & { return writer_; }
+
+    TextWriter &append(char c) { return writer_.append(c); }
+
+    TextWriter &append(const char *s) { return writer_.append(s); }
+
+    TextWriter &append(const char *s, usize count) { return writer_.append(s, count); }
+
+    TextWriter &decimal(u64 n) { return writer_.decimal(n); }
+
+    TextWriter &hex(u64 n) { return writer_.hex(n); }
+
+    const char *c_str() const { return writer_.c_str(); }
+
+    usize size() const { return writer_.size(); }
+
+    bool truncated() const { return writer_.truncated(); }
+
+    void clear() { writer_.clear(); }
 };
 
 constexpr const char *describe(Status status) {

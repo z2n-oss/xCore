@@ -24,31 +24,39 @@ inline Status print_bytes(const char *s, usize bytes, bool newline = false) {
     return Status::ok;
 }
 
-inline Status print(const char *s) {
-    return print_bytes(s, length(s));
-}
-
 inline void line(const char *s) {
     (void)print_bytes(s, length(s), true);
 }
 
-// Bound each formatted diagnostic to two terminal messages. Larger
-// streams go through print_bytes directly.
+// Keep formatted diagnostics within two terminal messages including the newline.
 using Diagnostic = Text<2 * abi::max_text>;
 
-inline void line(const Diagnostic &text) {
+inline Status print(const TextWriter &text) {
     if (text.truncated())
-        return line("error: diagnostic too long");
-    (void)print_bytes(text.c_str(), text.size(), true);
+        return Status::too_large;
+    return print_bytes(text.c_str(), text.size());
 }
 
-template <Format Pattern, class... Args> void line(Args... values) {
+inline Status println(const TextWriter &text) {
+    if (text.truncated()) {
+        line("error: diagnostic too long");
+        return Status::too_large;
+    }
+    return print_bytes(text.c_str(), text.size(), true);
+}
+
+template <class... Args> Status print(const FormatString<Args...> &pattern, Args... values) {
     Diagnostic text;
-    line(format_to<Pattern>(text, values...));
+    return print(format_to(text, pattern, values...));
+}
+
+template <class... Args> Status println(const FormatString<Args...> &pattern, Args... values) {
+    Diagnostic text;
+    return println(format_to(text, pattern, values...));
 }
 
 inline void report(Status status) {
     if (status != Status::ok)
-        line<"error: {}">(describe(status));
+        println("error: {}", describe(status));
 }
 } // namespace services

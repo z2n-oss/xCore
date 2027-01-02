@@ -551,7 +551,9 @@ void run(const Config &config) {
         stress(guest);
     } else {
         guest.expect("help", "shutdown");
-        guest.expect("hello Alice", "Hello, Alice!");
+        // End the first terminal message exactly after the argument.
+        const std::string argument(xc::abi::max_text - std::string_view("Hello, ").size(), 'a');
+        guest.expect("hello " + argument, "Hello, " + argument + "!  pid=");
         files(guest, config);
         recovery(guest);
         preempt(guest);

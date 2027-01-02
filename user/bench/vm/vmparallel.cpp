@@ -730,7 +730,7 @@ bool unchanged(u32 cpus) {
     if (!append("protect", protect) || !append("snapshot", snapshot) || !append("unmap", unmap))
         return false;
     out.append(" elapsed_tsc=").decimal(elapsed).append('\n');
-    return !out.truncated() && print(out.c_str()) == Status::ok;
+    return !out.truncated() && print(out) == Status::ok;
 }
 
 int run(u32 cpus) {

@@ -394,7 +394,7 @@ void initialize(const boot::Info &info, u64 root) {
             panic("APIC timer calibration");
         log(scale ? "xCore: stable TSC, LAPIC countdown\n" : "xCore: periodic clock\n");
     }
-    log<"xCore: CPUs online={:#x}\n">(topology.count);
+    log("xCore: CPUs online={:#x}\n", topology.count);
 }
 
 [[noreturn]] void start() {

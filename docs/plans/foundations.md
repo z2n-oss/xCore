@@ -34,7 +34,7 @@ No new CPU selection or wait index tournament is planned.
   Clang time traces, stack usage, demangled LLVM symbols, text and
   read-only sections before stripping. Separate instantiation counts
   from emitted and retained functions.
-- [ ] **F2** Remove literal NTTPs. Give each text owner one bounded
+- [x] [**F2**](../benchmarks/coordination/integration/formatting.md) Remove literal NTTPs. Give each text owner one bounded
   writer, independent of its storage size. Validate type, count, braces,
   supported format specs and limits during constant evaluation. Keep
   one rendering loop and preserve sign, prefix, padding and truncation

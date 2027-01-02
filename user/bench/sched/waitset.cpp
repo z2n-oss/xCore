@@ -245,7 +245,7 @@ bool report(Team &team) {
         .append(" elapsed_tsc=")
         .decimal(team.elapsed)
         .append('\n');
-    return !text.truncated() && print(text.c_str()) == Status::ok;
+    return !text.truncated() && print(text) == Status::ok;
 }
 
 bool exercise(Run run) {

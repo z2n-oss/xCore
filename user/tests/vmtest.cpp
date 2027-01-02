@@ -321,7 +321,7 @@ bool tables() {
         .append(" share=")
         .decimal(share)
         .append('\n');
-    return !row.truncated() && print(row.c_str()) == Status::ok;
+    return !row.truncated() && print(row) == Status::ok;
 }
 
 [[gnu::noinline]] bool heap_pass(bool measured) {

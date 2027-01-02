@@ -221,7 +221,7 @@ bool report(Team &team, Team &alias, u64 elapsed) {
         .append(" elapsed_tsc=")
         .decimal(elapsed)
         .append('\n');
-    return (!text.truncated() && print(text.c_str()) == Status::ok) || team.fail(0, "output");
+    return (!text.truncated() && print(text) == Status::ok) || team.fail(0, "output");
 }
 } // namespace
 

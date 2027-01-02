@@ -183,7 +183,7 @@ void initialize_frame_arenas(unsigned count) {
         panic("inconsistent free frame count");
     memory = {};
     reserve = min(free_count() / 32, 1024);
-    log<"xCore: free frames={:#x} kernel root={:#x}\n">(free_count(), supervisor);
+    log("xCore: free frames={:#x} kernel root={:#x}\n", free_count(), supervisor);
 }
 
 u64 kernel_root() {

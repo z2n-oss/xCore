@@ -292,7 +292,7 @@ bool format(auto &text, const char *name, std::initializer_list<Field> fields) {
 
 constexpr u64 scale = 1000000, billion = 1000000000;
 
-bool report(Trial &team, u64 elapsed, Text<448> &summary) {
+bool report(Trial &team, u64 elapsed, TextWriter &summary) {
     const auto &trace = team.trace;
     u64 least = scale, slow = ~u64{}, fast{}, worst{};
     u32 completed{}, shared{}, busy{};
@@ -324,7 +324,7 @@ bool report(Trial &team, u64 elapsed, Text<448> &summary) {
                      {"ticks", lane.ticks},
                      {"p99", rank.p99},
                      {"max_tsc", times[trace.turns() - 1]}}) ||
-            print(row.c_str()) != Status::ok)
+            print(row) != Status::ok)
             return false;
     }
     if (!fast || !elapsed)
@@ -350,7 +350,7 @@ bool report(Trial &team, u64 elapsed, Text<448> &summary) {
                    {"max_tsc", team.samples[samples - 1]}});
 }
 
-bool exercise(Trace trace, Text<448> &summary) {
+bool exercise(Trace trace, TextWriter &summary) {
     benchmark::Layout layout{sizeof(Trial)};
     const auto lanes = layout.reserve<Lane>(trace.lanes());
     const auto samples = layout.reserve<u64>(trace.lanes() * trace.turns());
@@ -387,5 +387,5 @@ int app_main(const abi::Startup &startup) {
         line("HOLDOUT FAIL");
         return 1;
     }
-    return print(summary.c_str()) == Status::ok ? 0 : 1;
+    return print(summary) == Status::ok ? 0 : 1;
 }

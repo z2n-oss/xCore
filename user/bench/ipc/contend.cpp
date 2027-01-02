@@ -31,7 +31,7 @@ bool percentiles(const char *name, u64 *data, u32 count) {
         .append(" p99=")
         .decimal(rank.p99)
         .append('\n');
-    return !output.truncated() && print(output.c_str()) == Status::ok;
+    return !output.truncated() && print(output) == Status::ok;
 }
 
 struct Team;
@@ -323,5 +323,5 @@ int app_main(const abi::Startup &) {
         .append(" elapsed_tsc=")
         .decimal(ipc + scheduling + waking)
         .append('\n');
-    return !output.truncated() && print(output.c_str()) == Status::ok ? 0 : 1;
+    return !output.truncated() && print(output) == Status::ok ? 0 : 1;
 }

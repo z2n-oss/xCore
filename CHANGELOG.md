@@ -9,6 +9,7 @@
 
 ### Changed
 
+- Native [formatting](docs/specs/diagnostics.md) validates literals at compile time and shares a bounded writer across capacities.
 - Separate initial root authority from delegated rights. Use the same [memory grant checks](docs/specs/capabilities.md) for process launch and IPC.
 - Task and routing guards lend a read-only view of the owners they hold. A batch checks coverage once per distinct process during discovery.
 
