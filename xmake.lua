@@ -115,6 +115,13 @@ host_tool("service-contracts", "tests/host/services.cpp")
     add_tests("services")
 target_end()
 
+local fat_engine = "user/services/fat32/*.cpp|fat32.cpp"
+host_tool("fat32-contracts", "tests/host/fat32.cpp")
+    add_includedirs("user")
+    add_files(fat_engine)
+    add_tests("volume")
+target_end()
+
 host_tool("tmpfs-contracts", "tests/host/tmpfs.cpp")
     add_includedirs("user")
     add_tests("publication")
