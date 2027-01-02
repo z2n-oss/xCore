@@ -4,7 +4,7 @@
 
 ### Added
 
-- A control reader can collect hidden serial input in a short-lived memory grant. Completions carry only the result.
+- A control reader can collect hidden serial input in a short-lived memory grant. The UART arms the reader before displaying the prompt. Completions carry only the result.
 - The C library now exposes file metadata, directory creation and removal, process umask, mode changes and hard-link requests. tmpfs checks discretionary permissions against the admitted session and retains them across restarts.
 - A local account engine checks versioned records, group membership and salted Argon2id passwords. The pinned upstream C source is staged outside Git.
 - The ext2 namespace resolves symbolic links with directory search checks, preserves hard links, and protects private account paths, homes and mount anchors.

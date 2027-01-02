@@ -202,7 +202,7 @@ void hidden() {
     in.read(1, "first\r");
     services::HiddenLine line;
     const auto read = [&](u64 id, Status expected) {
-        require(!in.rx.read_hidden(caller(id), line), "concurrent secret");
+        require(!in.rx.read_hidden(caller(id), &line), "concurrent secret");
         for (unsigned i = 0; i < 32 && in.rx.hidden(); ++i)
             in.pump();
         in.expect(id, "", expected);
@@ -223,12 +223,17 @@ void hidden() {
     read(8, Status::ok);
     require(!line.used && !line.bytes[0], "cancelled recipient kept line");
     in.port.input += "partial";
-    require(!in.rx.read_hidden(caller(9), line), "secret admission");
+    require(!in.rx.read_hidden(caller(9), &line), "secret admission");
     in.pump();
     require(in.rx.hidden() && in.rx.replace({}) == caller(9) && !line.bytes[0],
             "replacement failed to clear prefix");
     in.port.input += "unreceived\nok\n";
     in.read(10, "ok\n");
+    in.port.input += "orphaned bytes\nvisible\n";
+    require(!in.rx.read_hidden(caller(11), nullptr), "discard admission");
+    in.pump();
+    in.expect(11, "", Status::ok);
+    in.read(12, "visible\n");
 }
 
 void foreground() {

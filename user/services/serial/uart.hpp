@@ -89,6 +89,7 @@ class Receiver {
     u32 head_{}, tail_{}, inspected_{};
     bool watching_{}, overflow_{}, discard_{}, previous_cr_{};
     services::HiddenLine *hidden_{};
+    bool draining_{};
     u32 used_{};
     Status error_{};
 
@@ -120,6 +121,11 @@ class Receiver {
             if (skip_lf)
                 continue;
             if (line_end(c) || c == etx) {
+                if (draining_) {
+                    draining_ = false;
+                    (void)deliver(replace({}), Status::ok, {});
+                    return;
+                }
                 auto *line = hidden_;
                 hidden_ = nullptr;
                 const auto status = c == etx ? Status::cancelled : error_;
@@ -131,7 +137,7 @@ class Receiver {
                     line->clear();
                 return;
             }
-            if (error_ != Status::ok)
+            if (draining_ || error_ != Status::ok)
                 continue; // Finish the line without echoing a rejected suffix.
             if (c == '\b' || c == 127) {
                 if (used_)
@@ -146,7 +152,9 @@ class Receiver {
         }
         if (overflow_) {
             overflow_ = false;
-            hidden_->clear();
+            if (hidden_)
+                hidden_->clear();
+            draining_ = false;
             hidden_ = nullptr;
             (void)deliver(replace({}), Status::too_large, {});
         }
@@ -187,9 +195,11 @@ class Receiver {
 
     abi::ReplyToken replace(abi::ReplyToken token, Mode mode = Mode::input) {
         const auto old = pending_;
-        if (hidden_) {
-            hidden_->clear();
+        if (hidden()) {
+            if (hidden_)
+                hidden_->clear();
             hidden_ = nullptr;
+            draining_ = false;
             discard_ = true;
         }
         pending_ = token;
@@ -197,12 +207,14 @@ class Receiver {
         return old;
     }
 
-    bool hidden() const { return hidden_ != nullptr; }
+    bool hidden() const { return hidden_ || draining_; }
 
-    abi::ReplyToken read_hidden(abi::ReplyToken token, services::HiddenLine &destination) {
+    abi::ReplyToken read_hidden(abi::ReplyToken token, services::HiddenLine *destination) {
         const auto old = replace(token);
-        hidden_ = &destination;
-        hidden_->clear();
+        hidden_ = destination;
+        draining_ = !destination;
+        if (hidden_)
+            hidden_->clear();
         error_ = Status::ok;
         used_ = 0;
         return old;
@@ -234,7 +246,7 @@ class Receiver {
                 inspected_ += watching_;
             }
         }
-        if (hidden_)
+        if (hidden())
             hidden_input(deliver);
         else if (pending_ && !watching_)
             input(deliver);

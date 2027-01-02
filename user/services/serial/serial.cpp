@@ -64,6 +64,7 @@ class Console {
     Handle irq_;
     ServiceLoop<> loop_;
     Mapping hidden_page_;
+    abi::ReplyToken prompt_{};
     serial::Receiver input_;
     serial::Transmitter output_;
 
@@ -129,20 +130,32 @@ class Console {
             loop_.respond(event.token(), Status::denied);
         } else if (op == TerminalOp::hidden_line) {
             const auto offset = event.message.args[0];
-            if (!attached || event.message.length || offset % alignof(HiddenLine) ||
-                offset > page_size - sizeof(HiddenLine)) {
+            if ((!attached && offset) || !event.message.length || prompt_ ||
+                offset % alignof(HiddenLine) || offset > page_size - sizeof(HiddenLine)) {
                 loop_.respond(event.token(), Status::invalid);
                 return;
             }
-            auto view = Mapping::create({.length = page_size, .memory = attached.get()});
-            if (!view) {
-                loop_.respond(event.token(), view.error());
+            Mapping page;
+            if (attached) {
+                auto view = Mapping::create({.length = page_size, .memory = attached.get()});
+                if (!view) {
+                    loop_.respond(event.token(), view.error());
+                    return;
+                }
+                page = std::move(*view);
+            }
+            // Queue only after obtaining the mapping. No byte of the
+            // prompt reaches the UART until the hidden reader is installed.
+            const auto status = output_.submit(event.token(), event.message, clock_ms());
+            if (status != Status::ok) {
+                loop_.respond(event.token(), status);
                 return;
             }
-            auto &line = *reinterpret_cast<HiddenLine *>(view->data() + offset);
+            prompt_ = event.token();
+            auto *line = page ? reinterpret_cast<HiddenLine *>(page.data() + offset) : nullptr;
             if (auto old = input_.read_hidden(event.token(), line))
                 loop_.respond(old, Status::cancelled);
-            hidden_page_ = std::move(*view);
+            hidden_page_ = std::move(page);
             input_.pump(uart_, reply);
         } else if (op == TerminalOp::input || op == TerminalOp::watch_interrupt) {
             using Mode = serial::Receiver::Mode;
@@ -167,6 +180,14 @@ class Console {
             return 1;
         input_.rearm(uart_, false, reply);
         const auto done = [this](abi::ReplyToken token, Status status) {
+            if (token == prompt_) {
+                prompt_ = {};
+                // A prompt is a prefix of the read. Only the reader
+                // completes the call, including for queued typeahead.
+                if (status == Status::ok || !input_.hidden())
+                    return;
+                input_.replace({});
+            }
             loop_.respond(token, status);
         };
         for (;;) {

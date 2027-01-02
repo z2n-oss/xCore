@@ -8,7 +8,10 @@ namespace services {
 enum class TerminalOp : u32 { print = 0, input = 1, watch_interrupt = 28, hidden_line };
 
 // A control reader lends one bounded destination in a temporary page.
-// The completion contains only status. No line bytes enter either ring.
+// The request contains a public prompt and the destination offset.
+// Transmit it only after arming the reader. The completion contains
+// only status. With no page, discard the line to resynchronize after
+// terminal loss. No line bytes enter either ring.
 struct HiddenLine {
     u32 used{};
     u8 bytes[128]{};
