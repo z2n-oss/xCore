@@ -126,6 +126,18 @@ inline Status set_affinity(u64 mask, u64 id = 0) {
     return as_status(detail::invoke(abi::Call::affinity, id, mask));
 }
 
+[[nodiscard]] inline Result<u64> join_thread(u64 id) {
+    u64 value{}, unused{};
+    const auto status = detail::invoke_registers(abi::Call::join, id, value, unused);
+    if (status < 0)
+        return std::unexpected(Status(status));
+    return value;
+}
+
+[[nodiscard]] inline Status detach_thread(u64 id) {
+    return as_status(detail::invoke(abi::Call::thread_detach, id));
+}
+
 class Thread {
   public:
     using Entry = i32 (*)(void *);
@@ -173,10 +185,10 @@ class Thread {
     [[nodiscard]] Result<i32> join() {
         if (!id_)
             return std::unexpected(Status::invalid);
-        i64 rc = detail::invoke(abi::Call::join, id_);
-        if (rc >= 0)
+        auto result = join_thread(id_);
+        if (result)
             id_ = 0;
-        return decode_value(rc).transform([](u64 value) { return i32(value); });
+        return result.transform([](u64 value) { return i32(value); });
     }
 
     u64 id() const { return id_; }

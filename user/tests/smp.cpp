@@ -143,6 +143,86 @@ bool worker_storage() {
            protect_range(page, page_size, Access::read_write) == Status::missing;
 }
 
+struct ExitProbe {
+    u64 value;
+    u64 id{};
+    u32 done{};
+    Mutex gate{};
+
+    static i32 finish(void *arg) {
+        auto &probe = *static_cast<ExitProbe *>(arg);
+
+        struct Cleanup {
+            u32 *done;
+
+            ~Cleanup() { __atomic_store_n(done, 1, __ATOMIC_RELEASE); }
+        };
+
+        [[maybe_unused]] thread_local Cleanup cleanup{&probe.done};
+        {
+            LockGuard wait(probe.gate);
+        }
+        exit_thread(probe.value, 0);
+    }
+
+    [[noreturn]] static void enter(void *arg, abi::Submissions *sq, const abi::Completions *cq,
+                                   u64 storage) {
+        detail::run_thread(finish, arg, {sq, cq}, storage);
+    }
+
+    bool start(u64 flags = 0) {
+        auto rc = detail::create_thread(detail::address(enter), detail::address(this), 0, flags);
+        if (rc <= 0)
+            return false;
+        id = rc;
+        return true;
+    }
+
+    bool collected() const {
+        while (affinity(id))
+            yield();
+        return __atomic_load_n(&done, __ATOMIC_ACQUIRE) &&
+               join_thread(id) == std::unexpected(Status::invalid) &&
+               detach_thread(id) == Status::invalid;
+    }
+};
+
+bool thread_results() {
+    // Cover post-exit collection separately from concurrent join, detach and exit.
+    static constinit ExitProbe complete{~u64{}}, dropped{0}, detached{1};
+    if (!complete.start() || !dropped.start() || !detached.start(abi::thread_detached))
+        return false;
+    while (affinity(complete.id) || affinity(dropped.id))
+        yield();
+    if (join_thread(complete.id) != complete.value || detach_thread(dropped.id) != Status::ok ||
+        !complete.collected() || !dropped.collected() || !detached.collected())
+        return false;
+
+    static constinit ExitProbe race{(u64{1} << 63) | 7};
+    Thread joiner;
+    {
+        LockGuard hold(race.gate);
+        if (!race.start() ||
+            joiner.start(
+                +[](void *arg) -> i32 {
+                    auto &probe = *static_cast<ExitProbe *>(arg);
+                    auto value = join_thread(probe.id);
+                    if (value)
+                        return *value == probe.value ? 1 : -1;
+                    return value.error() == Status::invalid || value.error() == Status::busy ? 0
+                                                                                             : -1;
+                },
+                &race) != Status::ok)
+            return false;
+    }
+    const auto status = detach_thread(race.id);
+    const auto joined = joiner.join();
+    return race.collected() &&
+           (status == Status::ok
+                ? joined == 0
+                : (status == Status::busy || status == Status::invalid) && joined == 1);
+}
+
 bool run_group(unsigned cpus) {
     Group group{cpus};
     benchmark::Array<Thread> workers(cpus);
@@ -244,8 +324,8 @@ int app_main(const abi::Startup &info) {
         return 1;
     }
     line("PASS preemption on CPU 0 and CPU 1");
-    if (!run_group(cpus) || !worker_storage()) {
-        line("FAIL pinned workers or storage");
+    if (!thread_results() || !run_group(cpus) || !worker_storage()) {
+        line("FAIL thread results, pinned workers or storage");
         return 2;
     }
     const unsigned rounds = equal(info.args, "stress") ? 32 : 4;

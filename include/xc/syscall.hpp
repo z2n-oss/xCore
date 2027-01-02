@@ -5,7 +5,7 @@
 
 namespace xc {
 namespace detail {
-i64 create_thread(u64 entry, u64 argument, u64 mask, u32 index);
+i64 create_thread(u64 entry, u64 argument, u64 mask, u64 placement);
 [[noreturn]] void run_thread(i32 (*entry)(void *), void *argument, Rings rings, u64 storage);
 void teardown_thread();
 
@@ -133,10 +133,16 @@ inline abi::Statistics statistics() {
     __builtin_trap();
 }
 
-[[noreturn]] inline void exit_thread(i32 code) {
+// A join result is an opaque machine word. The last worker can supply a
+// separate termination code for its process.
+[[noreturn]] inline void exit_thread(u64 value, i32 process_status) {
     detail::teardown_thread();
-    detail::invoke(abi::Call::thread_exit, code);
+    detail::invoke(abi::Call::thread_exit, value, process_status);
     __builtin_trap();
+}
+
+[[noreturn]] inline void exit_thread(i32 code) {
+    exit_thread(u32(code), code);
 }
 
 } // namespace xc

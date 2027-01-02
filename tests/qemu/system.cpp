@@ -12,6 +12,19 @@ Resources resources(std::string_view stats) {
             field(stats, "regions="),   field(stats, "handles="), field(stats, "in_flight=")};
 }
 
+// Init holds the manager checkpoint, tmpfs backing and civil clock.
+constexpr unsigned persistent_regions = 3;
+
+void idle_resources(Guest &guest, const std::string &stats) {
+    const auto tasks = guest.command("ps");
+    const auto system_tasks = std::ranges::count(tasks, '\n') - 1;
+    const auto state = resources(stats);
+    require(system_tasks > 0 && !tasks.contains("  app  ") &&
+                state[0] == static_cast<uint64_t>(system_tasks) && state[1] == state[0] &&
+                state[3] == persistent_regions && !state[5],
+            "unexpected idle resources\n" + stats + tasks);
+}
+
 void files(Guest &guest, const Config &config) {
     guest.expect("cat /boot/welcome.txt", "Welcome to xCore");
     guest.expect("cat /boot/NOTICE", "Z2N Open Source");
@@ -246,9 +259,7 @@ void stress(Guest &guest) {
         }
         before = std::move(after);
     }
-    const auto state = resources(before);
-    require(state[0] == 6 && state[1] == 6 && state[3] == 2 && state[5] == 0,
-            "unexpected idle resources\n" + before);
+    idle_resources(guest, before);
 }
 
 void syscall_measurements(Guest &guest) {
@@ -317,7 +328,7 @@ void services(Guest &guest) {
     contains(list, "sample  periodic  inactive");
     contains(list, "manual96  oneshot  inactive");
     const auto cold = guest.command("stats");
-    require(field(cold, "processes=") == 4 && field(cold, "regions=") == 3,
+    require(field(cold, "processes=") == 4 && field(cold, "regions=") == persistent_regions,
             "unexpected cold processes, checkpoint or sparse backing\n" + cold);
     guest.expect("clock", "error: service unavailable");
     civil_clock(guest);
@@ -386,10 +397,7 @@ void services(Guest &guest) {
     guest.expect("svc status serial", "runs=2 restarts=1 failures=0 kills=0");
     guest.expect("cat /tmp/note", "durable-for-one-boot");
     guest.expect("selftest", "SELFTEST PASS");
-    const auto idle = guest.command("stats");
-    require(field(idle, "processes=") == 6 && field(idle, "threads=") == 6 &&
-                field(idle, "in_flight=") == 0,
-            "unexpected process or IPC after service failure");
+    idle_resources(guest, guest.command("stats"));
     guest.expect("bg spin", "started pid=");
 }
 

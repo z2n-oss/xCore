@@ -110,7 +110,9 @@ read/execute. A seal sets the ceiling of future protections on that mapping.
 Closing an object capability leaves existing mappings alive.
 
 The native `thread_create` call takes entry, argument, affinity word and
-word index in RDI, RSI, RDX and R10. R8 and R9 describe the private storage
+word index in RDI, RSI, RDX and the low half of R10. Bit 32 of R10
+requests detached creation before publication. All other high bits are
+reserved. R8 and R9 describe the private storage
 length and alignment in bytes. Use a page multiple for length and a
 power of two of at least one page for alignment. Zero length returns
 a null storage pointer. A worker gets a single reservation in this order.
@@ -123,6 +125,15 @@ Thread creation reserves these intervals before publication. User mapping
 operations cannot change or detach them. A normal join releases all of
 them even if the worker used the raw exit call. Process teardown recovers
 unjoined storage. C++ destructors require normal runtime exit.
+
+A worker exits with an opaque 64-bit join value in RDI and a separate
+last-thread process status in RSI. Join returns status in RAX and the
+value in RSI, including values whose high bit is set. A single joiner
+or a successful detach owns collection. Detaching an exited worker
+releases it immediately. A running detached worker releases its
+reservation at exit. The final CPU assignment pins the thread payload
+until the CPU leaves it. Both paths invalidate the public TID before
+dropping process control for VM teardown.
 
 Snapshot accepts private anonymous ranges. Fork copies the caller's context
 and capabilities. The child sees empty queues and a new thread ID at the

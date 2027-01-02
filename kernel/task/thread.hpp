@@ -27,7 +27,8 @@ struct alignas(64) Thread {
 
     u64 id;
     CpuId saved_on;
-    i32 exit_status;
+    bool detached;
+    u64 exit_value;
     vm::Region *word_region;
     u64 word_va;
     u64 queue_base;
@@ -58,5 +59,5 @@ static_assert(sizeof(Thread) <= page_size);
 Thread *find_thread(Thread &self, u64 id);
 [[nodiscard]] Result<u64> new_thread(Thread &caller, u64 entry, u64 argument, u64 mask, u64 word,
                                      abi::ThreadStorage storage, TaskGuard &state);
-void end_thread(Thread &thread, i32 status, TaskGuard &state);
+void end_thread(Thread &thread, u64 value, i32 process_status, TaskGuard &state);
 } // namespace kernel

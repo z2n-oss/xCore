@@ -57,6 +57,10 @@ the SDK and propose a dedicated target triple after testing the ABI.
   manager replacement and reads after stopping the driver on two CPUs.
   Four CPUs passed local reads, denied application adjustment and a
   monotonic sleep in the C client.
+- [x] **Thread foundation for L4.** An independent process exit code
+  keeps an opaque join value intact. Eight-CPU KVM covered detached
+  creation, exit before and during join, a concurrent detach, stale
+  identifiers, TLS cleanup and two rounds of full resource return.
 - [ ] **L3. Hosted C++ library.** Make target headers sufficient for
   libc++ strings, containers, algorithms, ranges and formatting. Probe
   the resulting objects and link them for the guest. Start with features

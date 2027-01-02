@@ -56,8 +56,8 @@ Status xc::crt::prepare_tls(const abi::TlsImage &main, const link::Context *grap
     return Status::ok;
 }
 
-i64 xc::detail::create_thread(u64 entry, u64 argument, u64 mask, u32 index) {
-    return invoke(abi::Call::thread_create, entry, argument, mask, index, image.storage.length,
+i64 xc::detail::create_thread(u64 entry, u64 argument, u64 mask, u64 placement) {
+    return invoke(abi::Call::thread_create, entry, argument, mask, placement, image.storage.length,
                   image.storage.alignment);
 }
 

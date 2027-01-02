@@ -21,16 +21,16 @@ namespace {
     arch::shutdown();
 }
 
-i64 join(Thread &t, u64 id, TaskGuard &state) {
+i64 join(Thread &t, u64 id, u64 &value, TaskGuard &state) {
     auto *other = find_thread(t, id);
     if (!other || other == &t)
         return result(Status::invalid);
-    if (other->joiner)
+    if (other->detached || other->joiner)
         return result(Status::busy);
     if (other->phase == Phase::exited) {
-        auto value = u32(other->exit_status);
+        value = other->exit_value;
         other->discard(state);
-        return value;
+        return 0;
     }
     // A joiner chain points back toward the waiting threads.
     for (auto *cursor = &t; cursor; cursor = cursor->joiner)
@@ -224,10 +224,22 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
     case Call::thread_create:
         return encode(new_thread(t, a, b, c, frame.r10, {frame.r8, frame.r9}, state));
     case Call::thread_exit:
-        end_thread(t, i32(a), state);
+        end_thread(t, a, i32(b), state);
         return 0;
     case Call::join:
-        return join(t, a, state);
+        return join(t, a, frame.rsi, state);
+    case Call::thread_detach: {
+        auto *other = find_thread(t, a);
+        if (!a || !other)
+            return result(Status::invalid);
+        if (other->detached || other->joiner)
+            return result(Status::busy);
+        if (other->phase == Phase::exited)
+            other->discard(state);
+        else
+            other->detached = true;
+        return 0;
+    }
     case Call::fork_process:
         return encode(fork_process(t, frame, state));
     case Call::enable_io:

@@ -126,6 +126,7 @@ enum class Call : u64 {
     notify,
     task_limits,
     cpu_stats,
+    thread_detach,
 };
 
 // Inline grants describe a single launch. They do not limit a handle table.
@@ -181,8 +182,12 @@ struct MapRequest {
     Access access{Access::read_write};
 };
 
+// The low word of the placement argument selects the affinity word.
+// Creation flags occupy the high word, before a worker becomes visible.
+inline constexpr u64 thread_detached = u64{1} << 32;
+
 // A thread can request private, demand-zero storage beside its guarded
-// stack. The kernel owns the reservation through join. The CRT owns its contents.
+// stack. The kernel owns the reservation through join or detached exit.
 struct ThreadStorage {
     u64 length{};
     u64 alignment{page_size};

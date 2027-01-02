@@ -431,6 +431,8 @@ Result<u64> new_thread(Thread &caller, u64 entry, u64 arg, u64 mask, u64 word,
     if (storage.length > vm::user_end || storage.length % page_size ||
         !vm::valid_alignment(storage.alignment))
         return std::unexpected(Status::invalid);
+    const bool detached = word & abi::thread_detached;
+    word &= ~abi::thread_detached;
     if (mask ? !Affinity::valid(arch::cpu_count(), word, mask) : word != 0)
         return std::unexpected(Status::invalid);
     auto thread = build_thread(*caller.process, entry, arg, state, storage);
@@ -440,6 +442,7 @@ Result<u64> new_thread(Thread &caller, u64 entry, u64 arg, u64 mask, u64 word,
         (*thread)->affinity.select(unsigned(word), mask);
     else
         (*thread)->affinity.inherit(caller.affinity);
+    (*thread)->detached = detached;
     const auto id = (*thread)->id;
     start_thread(thread->release());
     return id;
@@ -543,7 +546,7 @@ void Thread::retire() {
 }
 
 void Thread::discard(TaskGuard &state) {
-    // A join consumes the public identity. The current assignment
+    // Join or detached exit consumes the public identity. An assignment
     // still pins the object across VM work and a concurrent stop.
     thread_cell(TaskId{id}.index())->owner.set(nullptr);
     phase = Phase::retiring;
@@ -557,20 +560,22 @@ void Thread::discard(TaskGuard &state) {
         retire();
 }
 
-void end_thread(Thread &t, i32 status, TaskGuard &state) {
+void end_thread(Thread &t, u64 value, i32 process_status, TaskGuard &state) {
     auto *owner = t.process;
     RetiredRegions retired;
     abandon(t, retired, state);
     if (retired)
         state.unlocked(Owner{*owner}, [&] { retired.drain(); });
     t.phase = Phase::exited;
-    t.exit_status = status;
+    t.exit_value = value;
     if (t.joiner) {
-        t.joiner->unblock(u32(status));
-        t.discard(state);
+        t.joiner->frame.rsi = value;
+        t.joiner->unblock(0);
     }
+    if (t.joiner || t.detached)
+        t.discard(state);
     if (!--owner->live_threads)
-        owner->stop(state, status);
+        owner->stop(state, process_status);
 }
 
 void Process::stop(TaskGuard &state, i32 code, const arch::Frame *fault, u64 address) {
