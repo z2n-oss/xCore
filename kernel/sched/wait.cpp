@@ -90,7 +90,7 @@ void sched::cancel_mappings(Process &p, u64 base, u64 bytes, const vm::Area *fir
             Guard claim(lane.lock);
             auto cursor = from;
             while (auto *item = lane.queues.lower(cursor)) {
-                const auto key = item->word_hook.key;
+                const auto key = item->key_hook.key;
                 if (key >= to)
                     break;
                 cursor = key + sizeof(u32);

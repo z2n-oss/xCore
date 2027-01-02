@@ -87,7 +87,7 @@ class Chains {
 template <template <class> class Index> struct Embedded {
     struct alignas(64) Node {
         Links<Node> links;
-        typename Index<Node>::Hook word_hook;
+        typename Index<Node>::Hook key_hook;
     };
 
     WordQueues<Node, Index<Node>> queues;
@@ -125,12 +125,12 @@ class Pooled {
 
   private:
     struct Record {
-        WaitTree<Record>::Hook word_hook;
+        KeyTree<Record>::Hook key_hook;
         List<Node> fifo;
         Record *free{};
     };
 
-    WaitTree<Record> tree_;
+    KeyTree<Record> tree_;
     std::vector<Record> slots_;
     Record *free_{};
 
@@ -346,7 +346,7 @@ int main(int argc, char **argv) {
         auto drivers =
             std::array{+[](const Trace &t) { return replay<Chains>("chains", t); },
                        +[](const Trace &t) { return replay<Embedded<Flat>>("flat", t); },
-                       +[](const Trace &t) { return replay<Embedded<WaitTree>>("red", t); },
+                       +[](const Trace &t) { return replay<Embedded<KeyTree>>("red", t); },
                        +[](const Trace &t) { return replay<Pooled>("pool", t); }};
         if (reverse)
             std::ranges::reverse(drivers);

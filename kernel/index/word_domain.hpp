@@ -5,7 +5,7 @@
 
 namespace kernel {
 struct Thread;
-using WordIndex = index::WaitTree<Thread>;
+using WordIndex = index::KeyTree<Thread>;
 
 // One address space or shared region owns each domain. The protected
 // index needs no knowledge of translations, process gates or timers.

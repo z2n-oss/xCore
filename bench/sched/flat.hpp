@@ -35,7 +35,7 @@ template <class T> class Flat {
 
     static void set(Slot &slot, u64 key, T &head) {
         slot = {key, &head};
-        head.word_hook.slot = &slot;
+        head.key_hook.slot = &slot;
     }
 
     void grow() {
@@ -75,14 +75,14 @@ template <class T> class Flat {
     }
 
     void replace(T &old, T &next) {
-        auto &slot = *old.word_hook.slot;
+        auto &slot = *old.key_hook.slot;
         set(slot, slot.key, next);
-        old.word_hook.slot = nullptr;
+        old.key_hook.slot = nullptr;
     }
 
     void erase(T &item) {
-        auto hole = usize(item.word_hook.slot - slots_);
-        item.word_hook.slot = nullptr;
+        auto hole = usize(item.key_hook.slot - slots_);
+        item.key_hook.slot = nullptr;
         if (!--count_ && allocation_) {
             allocation_.reset();
             for (auto &slot : local_)

@@ -40,7 +40,7 @@ struct alignas(64) Thread {
     index::Links<Thread> member_links; // Owned by the process until final departure.
     index::Links<Thread> change_links; // Ordered stop and affinity requests.
     index::Deadline timer;
-    WordIndex::Hook word_hook;
+    WordIndex::Hook key_hook;
     u64 word_order;
     u64 reservation_base; // Optional storage, guarded stack and the two rings.
 

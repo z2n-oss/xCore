@@ -583,7 +583,7 @@ void parking() {
 void key_queues() {
     struct Node {
         Links<Node> links;
-        WaitTree<Node>::Hook word_hook;
+        KeyTree<Node>::Hook key_hook;
     };
 
     constexpr unsigned count = 4097;
@@ -594,19 +594,19 @@ void key_queues() {
                        xc::u64 high) -> unsigned {
         if (!item)
             return 0;
-        auto &hook = item->word_hook;
+        auto &hook = item->key_hook;
         require(hook.parent == parent && low <= hook.key && hook.key < high, "wrong tree link");
         const auto a = self(self, hook.child[0], item, low, hook.key);
         const auto b = self(self, hook.child[1], item, hook.key + 1, high);
-        require(hook.active && a == b && (!hook.red || (parent && !parent->word_hook.red)),
+        require(hook.active && a == b && (!hook.red || (parent && !parent->key_hook.red)),
                 "unbalanced red black tree");
         return a + !hook.red;
     };
     auto validate = [&] {
         auto *top = queues.lower(0);
         require(queues.pending() == !active.empty() && bool(top) == queues.pending(), "wrong root");
-        while (top && top->word_hook.parent)
-            top = top->word_hook.parent;
+        while (top && top->key_hook.parent)
+            top = top->key_hook.parent;
         inspect(inspect, top, nullptr, 0, ~xc::u64{});
     };
     for (unsigned i = 0; i < count; ++i) {
@@ -626,7 +626,7 @@ void key_queues() {
         require(queues.push(key, g[1]), "requeue");
         unsigned n{};
         queues.consume(g[0], g[2], [&](Node &item) {
-            require(!item.links.previous && !item.links.next && !item.word_hook.linked() &&
+            require(!item.links.previous && !item.links.next && !item.key_hook.linked() &&
                         &item == &g[2 * n++],
                     "bad prefix");
             item.links.next = &item;
@@ -860,7 +860,8 @@ void bounded_admission() {
     TaskGuard delayed(closed);
     unsigned calls{};
     auto outcome = sched::participate(sched::Cpu::local(), caller, [&](auto &row) -> Result<> {
-        require(row.contains(caller) && !row.contains(closed) && !row.contains(target) &&
+        const auto &owners = row.owners();
+        require(owners.contains(caller) && !owners.contains(closed) && !owners.contains(target) &&
                     !row.extend(closed) && row.extend(target),
                 "unrelated closure or claim survived retry");
         if (++calls == 1)
