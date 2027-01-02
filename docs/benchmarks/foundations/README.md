@@ -76,3 +76,60 @@ Including libc++ `<span>` reaches `<limits>` through `__fwd/span.h`.
 Its long double functions fail under `-mgeneral-regs-only`. The normal
 user target accepts it. Keep the writer's borrowed pointer and extent
 local to that API. No global substitute for standard views is needed.
+
+## K2. The price of a vector interval
+
+Keep the integer-only kernel. Most aligned warm operations were already
+faster with the release REP loops. Clearing an unaligned range and
+working on a flushed page can favor SSE2. At [the frame allocator](../../../kernel/vm/frames.cpp),
+page copies and zeroing are aligned. Their cache state depends on prior
+ownership. None of these observations gives the kernel a reliable way
+to identify a beneficial call in advance.
+
+| Aligned operation | Current | SSE2 alone | Scoped SSE2 |
+| --- | ---: | ---: | ---: |
+| 128 B warm copy | 92 / 118 | 106 / 110 | 192 / 210 |
+| 4 KiB warm copy | 152 / 178 | 192 / 200 | 276 / 292 |
+| 4 KiB flushed copy | 1,876 / 2,562 | 1,718 / 2,320 | 1,770 / 2,468 |
+| 4 KiB warm zero | 156 / 180 | 190 / 196 | 272 / 290 |
+| 4 KiB flushed zero | 1,148 / 2,134 | 940 / 1,914 | 990 / 1,932 |
+| 64 KiB warm copy | 4,060 / 4,126 | 4,498 / 4,962 | 4,602 / 4,816 |
+
+The [complete table](vectors.csv) reports guest TSC ticks. P50 and
+P99 appear above. Each quantile is the median of three boots. The
+maximum column keeps the largest observation. Scoped SSE2 wins on
+median time in 12 of the 40 cases. Data cover one host. They cannot
+predict whole-program throughput or establish a crossover elsewhere.
+
+### Reproduction
+
+In an isolated build of `c45e23c`, run on the bootstrap processor
+after `configure(0)` with interrupts masked, before starting peers.
+Use q35 KVM, host CPU, two vCPUs, 256 MiB and pin QEMU to CPU 6.
+Use the release firmware and archive. The trial volume SHA-256 starts
+with `350f9970d4ab`. No test hook ships in the kernel.
+
+- Keep the harness and existing memcpy and memset under the kernel
+  flags. Build one separate object with `-msse2 -mno-avx` in place
+  of `-mgeneral-regs-only`. Use Clang inline memory builtins for
+  blocks of 64 bytes, then 16, then individual bytes. Check the actual
+  loads and stores. A rejected draft emitted aligned MOVAPS for a
+  misaligned fill and stalled. The measured version uses unaligned
+  stores and completes every case.
+- Compare current, raw vector and scoped vector operations in rotating
+  order. The raw version is an upper bound on the benefit before
+  protecting live state. An RAII interval surrounds the entire call
+  with FXSAVE64 and FXRSTOR64 into a 16-byte aligned stack area. These
+  legacy instructions suffice only for the currently enabled features.
+- Test disjoint page-aligned buffers and offsets of 3 source bytes
+  and 1 destination byte. Use the five lengths in the CSV. Prepare
+  the destination before each call. For flushed cases invalidate
+  the involved lines with CLFLUSH. Run nine warm-ups then 201 samples.
+  Read TSC with MFENCE, LFENCE, RDTSC and LFENCE at both boundaries.
+  Include the final store fence. Exclude preparation and validation.
+- Check both canaries and every byte after each operation. Seed x87,
+  MXCSR and all 16 XMM registers. Compare the first 416 bytes of
+  initialized save areas before and after every protected operation.
+  Raw SIMD is only a timing control. A deployable implementation would
+  also need a bounded no-fault interval with scheduling excluded. Even
+  this more favorable setup does not justify adding one.

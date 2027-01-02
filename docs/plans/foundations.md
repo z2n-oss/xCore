@@ -61,18 +61,18 @@ No new CPU selection or wait index tournament is planned.
 
 ## Register state and library headers
 
-- [ ] **K1** Verify the ordinary kernel, including its memory helpers,
+- [x] [**K1**](../benchmarks/foundations/README.md#k1-integer-only-boundary) Verify the ordinary kernel, including its memory helpers,
   uses general registers. Check actual object code for implicit FP or
   vector instructions. Look at FSGSBASE and MSR paths, FPU owner,
   switch/fork, interrupt, CPU migration and poll returns. Keep the
   existing [TLS evidence](thread-context.md). Use a standard view where it fits an actual consumer. Test the
   borrowed writer under the same flags without forcing a span dependency.
-- [ ] **K2** Compare existing scalar memory operations with a separate
+- [x] [**K2**](../benchmarks/foundations/README.md#k2-the-price-of-a-vector-interval) Compare existing scalar memory operations with a separate
   SIMD unit in an isolated experiment. Include state transfers,
   alignment, hot and cold data, correctness and small control sizes.
   Assess frequency and legal use sites before adding any production
   kernel path. A user throughput number alone cannot justify kernel SIMD.
-- [ ] **K3** Specify the common CPU feature mask, XCR0 negotiation,
+- [x] [**K3**](../adrs/0014-extended-state.md#k3-protocol-for-a-future-xsave-mode) Specify the common CPU feature mask, XCR0 negotiation,
   XSAVE storage lifetime, clean first use and fallback. Promotion needs
   user tests preserving each enabled component across preemption,
   migration, fork and exit plus explicit unavailable-feature coverage.

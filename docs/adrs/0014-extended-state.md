@@ -51,3 +51,38 @@ gates optional features independently. Probe affected libc++ headers
 with the actual general-register-only flags. Keep incompatible declarations
 out of the kernel without shadowing the standard library or impersonating
 another target.
+
+## K3. Protocol for a future XSAVE mode
+
+1. During CPU admission, collect CPUID leaf 1 and leaf 0xD data before
+   permitting a user transition. Require XSAVE, legacy x87 and SSE for
+   this mode. Intersect user components across the allowed CPUs. Start
+   with XCR0 bits 0 and 1. Consider bit 2 only with AVX on every CPU,
+   matching YMM component offset and size, and test coverage of its
+   upper halves. No supervisor or compacted components in this mode.
+2. Program CR4.OSXSAVE and the same XCR0 with XSETBV on each admitted
+   CPU. Validate the enabled size from leaf 0xD subleaf 0 and each
+   component's extent against it. Publish the mode after a rendezvous.
+   On disagreement complete a coordinated rollback to legacy state
+   before starting any user. A CPU joining later must satisfy the
+   published contract before receiving work.
+3. Reserve a 64-byte aligned buffer of the agreed size per thread.
+   Hold it with thread state until the last CPU releases the assignment.
+   Allocate before publication, unwind failure and scrub before reuse.
+   Use standard layout, a zeroed header and reserved fields, a clean
+   legacy area including MXCSR and an initial XSTATE_BV of zero.
+   Use the full negotiated mask for XRSTOR and XSAVE. Keep the area
+   private to the kernel. A saved state image must never come from
+   unchecked user bytes. See [Intel SDM volume 1, chapter 13](https://cdrdv2-public.intel.com/843827/253665-sdm-vol-1-dec-24.pdf#page=325)
+   and the [XSAVE operation](https://intel.github.io/SDM/instruction/XSAVE.html).
+4. Preserve live-return checks. Save before publishing a migration
+   or fork snapshot and restore before running on another CPU. Copy
+   only initialized state at fork. Continue to save user bases separately.
+   Test unavailable features, deliberately different CPU capabilities,
+   fresh-slot initialization, nested traps, repeated migrations and
+   fork with per-component sentinels. Measure state bytes and switch
+   costs against the [legacy controls](../benchmarks/coordination/thread.md).
+   Evaluate XSAVEOPT separately only after the simple protocol works.
+
+[The isolated SSE2 trial](../benchmarks/foundations/README.md#k2-the-price-of-a-vector-interval)
+left the production state model unchanged.
