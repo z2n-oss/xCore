@@ -28,7 +28,7 @@ No new CPU selection or wait index tournament is planned.
 
 ## C++ audit and text
 
-- [ ] **F1** Inventory templates, inheritance, ownership transitions
+- [x] [**F1**](../benchmarks/foundations/README.md) Inventory templates, inheritance, ownership transitions
   and numeric parameters across kernel, public library, users and
   tools. Probe installed libc++ using xmake target flags. Collect
   Clang time traces, stack usage, demangled LLVM symbols, text and
@@ -62,9 +62,8 @@ No new CPU selection or wait index tournament is planned.
   uses general registers. Check actual object code for implicit FP or
   vector instructions. Look at FSGSBASE and MSR paths, FPU owner,
   switch/fork, interrupt, CPU migration and poll returns. Keep the
-  existing [TLS evidence](thread-context.md). Use standard spans
-  where viable. Test a non-owning integer-only view under the same
-  flags where libc++ cannot be included.
+  existing [TLS evidence](thread-context.md). Use a standard view where it fits an actual consumer. Test the
+  borrowed writer under the same flags without forcing a span dependency.
 - [ ] **K2** Compare existing scalar memory operations with a separate
   SIMD unit in an isolated experiment. Include state transfers,
   alignment, hot and cold data, correctness and small control sizes.

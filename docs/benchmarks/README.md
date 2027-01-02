@@ -1,5 +1,7 @@
 # Kernel benchmarks
 
+See [runtime foundations](foundations/README.md) for post-release Clang and LLVM measurements.
+
 The [baseline ledger](baselines.md) keeps comparable results across
 stages. The [U9 investigation](regressions/README.md) separates the two
 service lanes and the costs of constructing requests and responses.

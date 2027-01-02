@@ -4,6 +4,7 @@
 
 ### Added
 
+- [Clang and LLVM cost replay](docs/benchmarks/foundations/README.md) for xmake targets.
 - [Post-release architecture and acceptance plan](docs/plans/foundations.md) and [native libc stages](docs/plans/libc.md).
 
 ## 0.1.0 - 2027-01-02
