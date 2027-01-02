@@ -93,6 +93,7 @@ Remapper decode_remapper(Bytes mcfg, Bytes dmar, u8 ioapic_id) {
         !dmar.contains(0, 28))
         return {};
     result.ecam = read<u64>(mcfg.data + 8);
+    result.last_bus = mcfg.data[19];
     // Require interrupt remapping, one segment-zero DRHD and no reserved
     // mappings or other unhandled DMA-remapping structures.
     const auto *unit = dmar.data + 12;
@@ -104,8 +105,8 @@ Remapper decode_remapper(Bytes mcfg, Bytes dmar, u8 ioapic_id) {
     result.registers = read<u64>(unit + 8);
     const u64 limit = u64{1} << result.host_width;
     const boot::Range regs{result.registers, page_size};
-    const boot::Range config{result.ecam, 1ull << 20};
-    if (!regs.valid(limit) || !config.valid(limit) || result.ecam % config.size ||
+    const boot::Range config{result.ecam, (u64(result.last_bus) + 1) << 20};
+    if (!regs.valid(limit) || !config.valid(limit) || result.ecam % (1ull << 20) ||
         regs.overlaps(config))
         return {};
 
@@ -120,16 +121,16 @@ Remapper decode_remapper(Bytes mcfg, Bytes dmar, u8 ioapic_id) {
                 return {};
             controller = true;
             result.ioapic_source = (u16(scope[5]) << 8) | function;
-        } else if (scope[0] == 1 && !scope[5]) {
-            result.functions[function / 64] |= u64{1} << (function % 64);
-        } else {
+        } else if (scope[0] == 2 && !scope[5]) {
+            result.ports[function / 64] |= u64{1} << (function % 64);
+        } else if (scope[0] != 1 || scope[5]) {
             return {};
         }
     }
     if (!controller)
         return {};
     if (unit[4] & 1)
-        for (auto &word : result.functions)
+        for (auto &word : result.ports)
             word = ~u64{};
     // An assignable endpoint must never share the I/O APIC source ID.
     if (result.ioapic_source < 256 && result.covers(u8(result.ioapic_source)))

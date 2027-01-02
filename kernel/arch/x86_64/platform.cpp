@@ -1,5 +1,7 @@
 #include "platform.hpp"
 #include "acpi.hpp"
+#include "pci/remap.hpp"
+#include "pci/bus.hpp"
 #include "destination.hpp"
 #include "instructions.hpp"
 #include "kvm_clock.hpp"
@@ -61,6 +63,7 @@ u64 scale;
 bool use_deadline;
 bool ready;
 bool apic_live;
+bool interrupt_remapping;
 constexpr u32 mask = 1 << 16;
 
 extern "C" void load_gdt(const Descriptor *);
@@ -264,12 +267,26 @@ unsigned cpu_count() {
     return topology.count;
 }
 
+void initialize_isolation(const boot::Info &info) {
+    if (!topology.remapper.registers)
+        return;
+    interrupt_remapping = pci::initialize_remapper(info, topology);
+    if (interrupt_remapping) {
+        XC_LOG(Info, debugcon, "xCore: DMA and interrupt remapping active");
+        pci::discover(info, topology);
+    } else {
+        XC_LOG(Warning, debugcon, "xCore: PCI isolation unavailable");
+    }
+}
+
 u32 irq_pin(unsigned line) {
     return topology.isa[line].pin;
 }
 
 void route_interrupt(unsigned line, bool enable) {
     const auto route = topology.isa[line];
+    if (interrupt_remapping && enable)
+        io_write(0x11 + 2 * route.pin, (line << 17) | (1u << 16));
     io_write(0x10 + 2 * route.pin, (irq_base + line) | route.flags | (enable ? 0 : mask));
 }
 

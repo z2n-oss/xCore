@@ -3,17 +3,15 @@
 #include <expected>
 
 namespace kernel::arch {
-// The q35 profile assigns devices on segment zero, root bus zero.
+// Each assigned function sits alone below a segment-zero root port.
 // A DRHD can enumerate individual functions instead of covering a segment.
 struct Remapper {
     u64 registers{}, ecam{};
     u16 ioapic_source{};
-    u8 host_width{};
-    u64 functions[4]{};
+    u8 host_width{}, last_bus{};
+    u64 ports[4]{};
 
-    bool covers(u8 function) const {
-        return functions[function / 64] & (u64{1} << (function % 64));
-    }
+    bool covers(u8 function) const { return ports[function / 64] & (u64{1} << (function % 64)); }
 };
 
 Remapper decode_remapper(Bytes mcfg, Bytes dmar, u8 ioapic_id);

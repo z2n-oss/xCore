@@ -191,6 +191,7 @@ for _, name in ipairs({"kernel", "profile-kernel", "locks-kernel"}) do
                   "kernel/cap/table.cpp", "kernel/cap/leases.cpp",
                   "kernel/ipc/ipc.cpp", "kernel/arch/x86_64/acpi.cpp",
                   "kernel/arch/x86_64/platform.cpp", "kernel/arch/x86_64/log.cpp",
+                  "kernel/arch/x86_64/pci/remap.cpp", "kernel/arch/x86_64/pci/bus.cpp",
                   "kernel/arch/x86_64/entry.S", "kernel/arch/x86_64/trampoline.S",
                   "kernel/arch/x86_64/traps.S")
         add_includedirs("kernel")

@@ -1,4 +1,5 @@
 #include "arch/x86_64/acpi.hpp"
+#include "arch/x86_64/pci/layout.hpp"
 #include "arch/x86_64/destination.hpp"
 #include "vm/boot.hpp"
 #include <array>
@@ -152,6 +153,41 @@ void routing() {
     reject(65, 0, 1);
 }
 
+void registers() {
+    alignas(8) u8 bytes[256]{};
+    const pci::Registers config{bytes};
+    bytes[6] = 1u << 4;
+    bytes[0x34] = 0x40;
+    bytes[0x40] = 0x10;
+    bytes[0x41] = 0xc0;
+    bytes[0xc0] = 0x11;
+    auto caps = pci::Capabilities::read(config);
+    require(caps.express == 0x40 && caps.msix == 0xc0, "capability discovery");
+    for (auto next : {1, 0x40, 0x41, 0xc0, 0xff}) {
+        bytes[0xc1] = u8(next);
+        require(!pci::Capabilities::read(config).express, "invalid capability chain");
+    }
+    bytes[0xc1] = 0xd0;
+    bytes[0xd0] = 0x11;
+    require(!pci::Capabilities::read(config).msix, "ambiguous MSI-X capability");
+
+    pci::Layout layout;
+    layout.bars[4] = {1ull << 44, 16384};
+    layout.table = pci::Window::decode(4, 48);
+    layout.pending = pci::Window::decode(0x804, 8);
+    require(layout.valid() && layout.permits(4, 48, 8) && layout.permits(4, 16383, 1),
+            "64-bit BAR");
+    require(!layout.permits(4, 40, 8) && !layout.permits(4, 0x804, 4) &&
+                !layout.permits(4, 49, 4) && !layout.permits(4, 100, 0) &&
+                !layout.permits(4, 16384, 1) && !layout.permits(4, ~7ull, 8) &&
+                !layout.permits(0x100000004, 48, 1) && !layout.permits(2, 0, 1),
+            "kernel-only MSI-X and checked register extents");
+    layout.table.offset = 0x7f0;
+    require(!layout.valid(), "MSI-X table overlaps pending bits");
+    layout.pending.bar = 7;
+    require(!layout.valid(), "invalid pending BAR");
+}
+
 void isolation() {
     u8 config[24]{};
     config[11] = 0xe0;
@@ -161,6 +197,8 @@ void isolation() {
     const auto decode = [&] {
         return decode_remapper({config, sizeof(config)}, {table, sizeof(table)}, 2);
     };
+    require(!decode().covers(255), "a root endpoint gives no downstream authority");
+    table[36] = 2;
     auto unit = decode();
     require(unit.registers == 0xfed90000 && unit.ecam == 0xe0000000 && unit.host_width == 48 &&
                 unit.ioapic_source == 0xff00 && unit.covers(255) && !unit.covers(0),
@@ -200,6 +238,7 @@ void *vm::boot_storage(xc::usize bytes) {
 int main() {
     firmware();
     isolation();
+    registers();
     routing();
     std::puts("ACPI and xAPIC destination contracts passed");
 }

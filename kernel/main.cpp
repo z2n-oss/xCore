@@ -18,6 +18,7 @@ extern "C" [[noreturn]] void kernel_main(const xc::boot::Info *info) {
     if (arch::cpu_count() > cpu_id_count)
         panic("logical CPU ID space exhausted");
     vm::initialize_cpus(arch::cpu_count());
+    arch::initialize_isolation(*info);
     contention::begin();
     bootstrap(*info);
     arch::start();

@@ -16,6 +16,7 @@
 - [Storage and isolation plan](plans/resources.md) covers tmpfs growth, isolated block I/O, FAT32 and their acceptance tests.
 - [Hosted runtime audit](plans/hosted-audit.md) tracks remaining assumptions from freestanding C++.
 - [Capability ownership](specs/capabilities.md) describes grants, delivery, rollback and withdrawal.
+- [PCIe assignment](specs/pci.md) covers device selection, DMA translation, interrupt remapping and revocation.
 - [Volatile storage](specs/tmpfs.md) describes sparse files, service recovery and open-unlinked lifetime.
 - [User services](specs/services.md) covers the manifest, supervisor, lifecycle and job scheduling.
 - [Checked formatting](specs/diagnostics.md) covers bounded text and diagnostic output.

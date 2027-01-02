@@ -56,7 +56,9 @@ The review at `7288d30` found these gaps.
   An absent or unsupported unit yields no device grants. PML4 slot 509
   holds supervisor-only, non-executable MMIO mappings checked against
   the handoff and usable RAM. KVM without a DMAR still passed
-  `system/libc`.
+  `system/libc`. [PCIe discovery](../specs/pci.md) on a dedicated root
+  port verified high BARs, queued invalidation and serial interrupts
+  with remapping enabled. Real client DMA is still a separate gate.
 - [ ] **R4. Block operations.** Negotiate modern virtio, validate queue
   bounds and completion ownership, handle full queues and device reset.
   Exercise reads, writes, flush, interruption and driver replacement.
