@@ -2205,8 +2205,8 @@ void exclusive_call(bool claimed) {
     };
     require(invoke() == Status::invalid, "empty call admitted");
     tx.post(c, 0);
-    require(enter(tx.thread, {EnterMode::call, 0}) == Status::invalid && !tx.cq.submitted,
-            "accepted a call with a finite deadline");
+    require(enter(tx.thread, {EnterMode::call, 0}) == Status::timeout && !tx.cq.submitted,
+            "submitted an expired call");
     auto &first = tx.last_submission();
     first.action = SubmissionKind::reply;
     require(invoke() == Status::invalid && !tx.cq.submitted,
@@ -2248,6 +2248,27 @@ void exclusive_call(bool claimed) {
     tx.flush();
     const auto pending = tx.pop(Kind::notification);
     require(pending.message.args[0] == (claimed ? 1u : 3u), "lost notification");
+
+    // Model expiry while the reply credit is reserved. Either the reply
+    // wins during timeout dispatch or cancellation publishes the terminal.
+    const auto handles = count_handles();
+    const auto timed = tx.loop.post(c.port, cookie(4), payload(4), c.memory);
+    require(timed && enter(tx.thread, {EnterMode::call, 17}) == Status::ok &&
+                tx.thread.phase == Phase::event && waits[0] == 17 && !tx.thread.wait_queue,
+            "finite exclusive wait");
+    tx.thread.unblock(i32(Status::timeout));
+    if (claimed) {
+        rx.flush();
+        const auto request = rx.receive(c, 4);
+        require(c.server.close(request.memory) == Status::ok &&
+                    respond(c.server, request.token(), Status::ok, {}) == Status::ok,
+                "racing reply");
+    }
+    require(cancel_request(tx.thread, *timed) == (claimed ? Status::missing : Status::ok) &&
+                count_handles() == handles,
+            "exclusive cancellation or grant cleanup");
+    tx.response(4, claimed ? Status::ok : Status::cancelled);
+    tx.empty();
 
     tx.post(c, 2);
     tx.post(c, 3);

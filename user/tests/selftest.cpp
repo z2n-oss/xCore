@@ -128,6 +128,38 @@ bool rings() {
            request(service(Slot::echo), message(EchoOp::ping)).status == Status::ok;
 }
 
+bool timed_call(Handle port) {
+    auto memory = create_memory(1);
+    if (!memory)
+        return false;
+    u32 finished{};
+    Thread server;
+    auto serve = [](void *state) -> i32 {
+        auto &done = *static_cast<u32 *>(state);
+        Event event;
+        if (EventLoop{}.wait(event, 2000) != Status::ok || !event.token())
+            return 1;
+        UniqueHandle grant(event.memory);
+        const auto rc = wait_word(done, 0, 2000);
+        return (rc == Status::ok || rc == Status::conflict) && inspect(grant.get()) &&
+                       reply(event.token()) == Status::denied
+                   ? 0
+                   : 1;
+    };
+    if (server.start(serve, &finished) != Status::ok)
+        return false;
+    const auto limit = Deadline::after(1000);
+    Status result;
+    // A self-call is admissible only after the receiver has parked.
+    do {
+        yield();
+        result = request(port, {}, memory->get(), Rights::read, Deadline::after(20)).status;
+    } while (result == Status::conflict && limit.remaining_ns());
+    __atomic_store_n(&finished, 1, __ATOMIC_RELEASE);
+    wake_word(finished);
+    return server.join() == 0 && result == Status::timeout;
+}
+
 bool exclusive() {
     auto channel = create_channel();
     if (!channel)
@@ -140,7 +172,10 @@ bool exclusive() {
         const auto tail = sq->tail;
         return loop.call(echo, ping).status == Status::busy && sq->tail == tail;
     };
-    if (loop.call(channel->get(), {}).status != Status::conflict)
+    if (loop.call(channel->get(), {}).status != Status::conflict ||
+        loop.call(echo, ping, {}, Rights::read, Deadline::after(0)).status != Status::timeout ||
+        !timed_call(channel->get()) ||
+        loop.call(echo, ping, {}, Rights::read, Deadline::after(1000)).status != Status::ok)
         return false;
     auto ticket = loop.post(channel->get(), 1, {});
     if (!ticket || !busy() || loop.flush() != Status::ok || !busy())

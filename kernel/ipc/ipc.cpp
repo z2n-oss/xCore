@@ -590,8 +590,7 @@ Result<PendingBatch> PendingBatch::freeze(Thread &caller, EventWait wait) {
     const auto &q = caller.queue;
     const auto head = q.cq->submitted;
     const auto tail = __atomic_load_n(&q.sq->tail, __ATOMIC_ACQUIRE);
-    if (tail < head || tail - head > depth ||
-        (wait.exclusive() && (tail - head != 1 || wait.deadline != forever)))
+    if (tail < head || tail - head > depth || (wait.exclusive() && tail - head != 1))
         return std::unexpected(Status::invalid);
     const auto count = u32(tail - head);
     auto &batch = local();
@@ -605,6 +604,10 @@ Result<PendingBatch> PendingBatch::freeze(Thread &caller, EventWait wait) {
             memcpy(batch.items + first, q.sq->entries, (count - first) * sizeof(Submission));
         if (wait.exclusive() && batch.items[0].action != SubmissionKind::request)
             return std::unexpected(Status::invalid);
+        // No ticket escapes a refused exclusive call. An expired absolute
+        // deadline must not start a new operation.
+        if (wait.exclusive() && !wait.deadline)
+            return std::unexpected(Status::timeout);
         kind = batch.classify(count);
     }
     return PendingBatch{caller, batch.items, head, count, kind, wait};

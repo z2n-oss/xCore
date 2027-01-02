@@ -132,8 +132,10 @@ class EventLoop {
 
     // An exclusive call never drains independent events. Refuse work in
     // either ring before posting. The kernel also checks reserved credits.
+    // Timeout retires the ticket. It cannot revoke an already delivered
+    // grant or undo work the peer has started.
     [[nodiscard]] Event call(Handle port, const Message &message, Handle memory = {},
-                             Rights rights = Rights::read) {
+                             Rights rights = Rights::read, Deadline until = {}) {
         Event event{};
         event.kind = Kind::response;
         if (sq_->tail != submitted() ||
@@ -146,11 +148,21 @@ class EventLoop {
             event.status = ticket.error();
             return event;
         }
-        auto status = Status(detail::invoke(abi::Call::enter, u64(abi::EnterMode::call), forever));
+        auto status = Status(
+            detail::invoke(abi::Call::enter, u64(abi::EnterMode::call), until.absolute_ns()));
         if (status != Status::ok) {
             // No ticket has escaped. Roll back only a refused prefix.
-            if (pending_submission(*ticket))
+            if (pending_submission(*ticket)) {
                 __atomic_store_n(&sq_->tail, ticket->sequence - 1, __ATOMIC_RELEASE);
+            } else if (status == Status::timeout) {
+                // Cancellation publishes the one terminal event synchronously.
+                // A racing response may have published it first.
+                const auto retired = cancel(*ticket);
+                Event terminal;
+                if ((retired != Status::ok && retired != Status::missing) || !try_pop(terminal) ||
+                    terminal.ticket() != *ticket)
+                    status = Status::conflict;
+            }
             event.status = status;
         } else if (!try_pop(event) || event.ticket() != *ticket) {
             event.status = Status::conflict;
@@ -167,7 +179,7 @@ inline Status reply(ReplyToken token, Status status = Status::ok, const Message 
 // For a client thread with no outstanding asynchronous work. Servers use
 // EventLoop directly so independent arrivals never get mistaken for replies.
 inline Event request(Handle port, const Message &message, Handle memory = {},
-                     Rights rights = Rights::read) {
-    return EventLoop{}.call(port, message, memory, rights);
+                     Rights rights = Rights::read, Deadline until = {}) {
+    return EventLoop{}.call(port, message, memory, rights, until);
 }
 } // namespace xc

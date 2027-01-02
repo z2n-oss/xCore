@@ -4,6 +4,7 @@
 
 ### Added
 
+- Exclusive EventLoop calls accept an absolute deadline and retire the outstanding request on timeout.
 - [Multi-user isolation and application milestones](docs/plans/users-and-shell.md) cover protected credentials, login, GNU Bash and Readline.
 - [PCIe leases](docs/specs/pci.md) gate register access, translated DMA and remapped interrupts for one driver at a time.
 - The x86-64 firmware path checks explicit and segment-wide DMA remapping scopes and reserves an uncached MMIO window.

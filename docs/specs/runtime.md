@@ -182,6 +182,16 @@ All ones means no deadline. An already expired nonzero deadline permits
 a ready event or a word mismatch to win without queueing a new wait.
 Expiry of an event wait does not withdraw its requests.
 
+`EventLoop::call` and `request` accept an optional final `Deadline`.
+An exclusive call requires idle rings and no older reply credits. It leaves
+unrelated messages in the process inbox. The kernel rejects an expired
+deadline before admission. After admission a timed-out wait leaves a
+ticket, just like an ordinary wait. The exclusive wrapper owns that
+ticket and cancels it, then consumes the single terminal event even when
+a reply won the race. A timeout cannot undo an operation or revoke a
+[delivered grant](capabilities.md#transfer-and-failure-boundaries).
+Use a fresh transfer buffer if the peer could still write the old one.
+
 Use `Deadline::after_ns(duration)` or `Deadline::at_ns(timestamp)` with
 `sleep_until`, `wait_word_until` and `EventLoop::wait_until`. Carry one
 deadline through retries. Positive durations on the coarse clock include
