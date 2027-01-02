@@ -3,6 +3,8 @@
 - **Decided on** 2027-01-02
 - **Supersedes** [ADR-0003](0003-tmpfs-lifetime.md)
 
+[ADR-0023](0023-root-volume.md) supersedes the default mount layout. Keep the device isolation and FAT32 recovery rules below.
+
 ## Context
 
 A single metadata page and 64 pairs of data pages couple the old tmpfs

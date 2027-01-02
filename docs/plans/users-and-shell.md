@@ -6,6 +6,10 @@ tracks. Keep the [native recovery console](../guide.md) available through
 both. The long-term target is a full interactive GNU Bash session with
 Readline and a useful command set on a multi-user machine.
 
+[The root-volume gates](root-volume.md) bring M2, M3 and local password
+verification from M4 forward. The first persistent root uses ext2.
+FAT32 stays available for independent tests and future removable media.
+
 ## Current starting point
 
 The native manager can launch and recover programs. The kernel already

@@ -1,0 +1,62 @@
+# Root volume and local session integration
+
+[ADR-0023](../adrs/0023-root-volume.md) defines the volume layout.
+[ADR-0024](../adrs/0024-local-sessions.md) brings persistent accounts,
+passwords and the first multi-user policy ahead of general root writes.
+Use the [runtime](libc.md), [storage](resources.md) and [application](users-and-shell.md)
+results as the baseline. Each gate must leave recovery available.
+
+## Dependency order
+
+- [x] **V0. Volume boundary.** Share the checked sector and lease
+  adapters across disk owners. Keep the FAT32 KVM and sanitized contracts,
+  including the [verified cluster traversal](../benchmarks/storage/README.md).
+- [ ] **V1. Single drive.** Build GPT with one ESP, one unused MSR and
+  a standard ext2 partition. Verify the two UEFI paths and the transition
+  from firmware to VT-d plus MSI-X on the boot device. Test GPT corruption,
+  redundant header disagreement, overlapping entries, raw-mode denial,
+  last-sector access and unchanged bytes outside the root partition.
+- [ ] **V2. Ext2 volume.** Validate feature flags, counters, group
+  geometry, directory slots and block ownership. Check direct and indirect
+  mapping, holes, truncation, UID/GID, mode, timestamps, symlinks, hard
+  links, directory moves, ENOSPC and release against e2fsprogs. Check
+  clean unmount with `e2fsck -fn`. Never repair automatically.
+- [ ] **V3. Credential publication.** Keep the issuer separate from
+  ordinary management requests. Check publication before installation,
+  consent consumption, replay denial, switch races, unassigned callers,
+  stale session and handle generations, fork, delegated launch and
+  supervisor replacement. Bound retained records by explicit resource
+  policy. No per-operation identity RPC.
+- [ ] **V4. Authentication.** Provision only a first-enrollment marker.
+  Verify durable account creation, password changes, supplementary
+  membership, administrator checks, disabling accounts, rate limits,
+  lost replies and recovery. Check hidden input, failed enrollment,
+  corrupted records, no disk and secret-free transcripts. Never pass
+  test secrets via argv, environment, trace output or fixture images.
+- [ ] **V5. Namespace and permissions.** Mount ext2 at `/` and retain
+  `/tmp` and `/boot`. Check actual traversal including search, symlinks
+  and parent references. Exercise umask, the three permission classes,
+  group inheritance, sticky directories, protected mount anchors,
+  cross-mount rename and attempts to bypass the client library.
+  Validate simultaneous users and private sessions. Preserve inode
+  lifetime after unlink and replacement, last close, process death and
+  service restart. Admit general writes only after these checks.
+- [ ] **V6. Native and libc clients.** Check file metadata, directory
+  enumeration, names, credential lookup, offsets and error translation
+  against real operations. Verify storage, login and the recovery console
+  under KVM, then repeat the [upstream Bash probe](../benchmarks/bash-probe.md)
+  when the header and link inputs have changed.
+- [ ] **V7. Removable media.** After the root gates, consider an isolated
+  xHCI driver and USB storage. Exercise one GPT and one MBR FAT32 disk
+  concurrently, including removal and replacement. Neither the USB
+  devices nor a fixed `/data` mapping belong in the default machine.
+
+## Evidence and stop conditions
+
+Run relevant host tests under sanitizers and check layout and clang-tidy.
+Boot only under KVM for development. Use private disks for fault tests.
+Measure setup, warm operations, independent mixed access and resource
+return. Reuse unchanged inputs, bound performance experiments and retain
+earlier best and previous results. Investigate reproducible regressions.
+No benchmark-specific dispatch. Keep external FS validators independent
+of the xCore writer. A failed offline check blocks a writable result.

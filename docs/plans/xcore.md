@@ -10,6 +10,11 @@ and verify it with C++26, assembly, Clang/LLVM, xmake and headless QEMU.
 
 ## After 0.1.0
 
+Prioritize [the ext2 and local session gates](root-volume.md) over
+removable media, application breadth and optional tuning. Remove the
+default `/data` route when switching the system disk. Preserve FAT32
+tests, previous results and a recovery console with no disk.
+
 Follow [the runtime foundations](foundations.md), [hosted review](hosted-audit.md)
 and [storage gates](resources.md). Verify storage isolation, scalable
 tmpfs and native asynchronous resource access before exposing POSIX files.
