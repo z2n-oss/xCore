@@ -63,6 +63,7 @@ class Console {
     Uart uart_;
     Handle irq_;
     ServiceLoop<> loop_;
+    Mapping hidden_page_;
     serial::Receiver input_;
     serial::Transmitter output_;
 
@@ -126,6 +127,23 @@ class Console {
                 loop_.respond(event.token(), status);
         } else if (event.badge != u32(Badge::control)) {
             loop_.respond(event.token(), Status::denied);
+        } else if (op == TerminalOp::hidden_line) {
+            const auto offset = event.message.args[0];
+            if (!attached || event.message.length || offset % alignof(HiddenLine) ||
+                offset > page_size - sizeof(HiddenLine)) {
+                loop_.respond(event.token(), Status::invalid);
+                return;
+            }
+            auto view = Mapping::create({.length = page_size, .memory = attached.get()});
+            if (!view) {
+                loop_.respond(event.token(), view.error());
+                return;
+            }
+            auto &line = *reinterpret_cast<HiddenLine *>(view->data() + offset);
+            if (auto old = input_.read_hidden(event.token(), line))
+                loop_.respond(old, Status::cancelled);
+            hidden_page_ = std::move(*view);
+            input_.pump(uart_, reply);
         } else if (op == TerminalOp::input || op == TerminalOp::watch_interrupt) {
             using Mode = serial::Receiver::Mode;
             const auto mode = op == TerminalOp::input ? Mode::input : Mode::interrupt;
@@ -183,6 +201,8 @@ class Console {
                 input_.rearm(uart_, output_.pending(), reply);
             } else
                 uart_.interrupts(input_.receiving(), output_.pending());
+            if (hidden_page_ && !input_.hidden())
+                hidden_page_.reset();
         }
     }
 };

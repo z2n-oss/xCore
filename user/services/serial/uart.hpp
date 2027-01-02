@@ -1,5 +1,5 @@
 #pragma once
-#include <xc/abi.hpp>
+#include "protocol/terminal.hpp"
 
 namespace serial {
 using namespace xc;
@@ -87,7 +87,10 @@ class Receiver {
     char data_[1024];
     abi::ReplyToken pending_{};
     u32 head_{}, tail_{}, inspected_{};
-    bool watching_{}, overflow_{}, discard_{};
+    bool watching_{}, overflow_{}, discard_{}, previous_cr_{};
+    services::HiddenLine *hidden_{};
+    u32 used_{};
+    Status error_{};
 
     static constexpr bool line_end(char c) { return c == '\r' || c == '\n'; }
 
@@ -99,6 +102,53 @@ class Receiver {
         while (inspected_ && at(0) == etx) {
             ++head_;
             --inspected_;
+        }
+    }
+
+    template <class Deliver> void hidden_input(Deliver &deliver) {
+        while (head_ != tail_) {
+            auto &slot = data_[head_++ % sizeof(data_)];
+            const auto c = slot;
+            static_cast<volatile char &>(slot) = 0;
+            if (inspected_) {
+                --inspected_;
+                if (c == etx)
+                    continue;
+            }
+            const bool skip_lf = previous_cr_ && c == '\n';
+            previous_cr_ = c == '\r';
+            if (skip_lf)
+                continue;
+            if (line_end(c) || c == etx) {
+                auto *line = hidden_;
+                hidden_ = nullptr;
+                const auto status = c == etx ? Status::cancelled : error_;
+                if (status == Status::ok)
+                    line->used = used_;
+                else
+                    line->clear();
+                if (deliver(replace({}), status, {}) != Status::ok)
+                    line->clear();
+                return;
+            }
+            if (error_ != Status::ok)
+                continue; // Finish the line without echoing a rejected suffix.
+            if (c == '\b' || c == 127) {
+                if (used_)
+                    hidden_->bytes[--used_] = 0;
+            } else if (c < ' ' || u8(c) > 126) {
+                error_ = Status::invalid;
+            } else if (used_ == sizeof(hidden_->bytes)) {
+                error_ = Status::too_large;
+            } else {
+                hidden_->bytes[used_++] = u8(c);
+            }
+        }
+        if (overflow_) {
+            overflow_ = false;
+            hidden_->clear();
+            hidden_ = nullptr;
+            (void)deliver(replace({}), Status::too_large, {});
         }
     }
 
@@ -120,6 +170,7 @@ class Receiver {
                 break;
         }
         if (deliver(replace({}), Status::ok, message) == Status::ok) {
+            previous_cr_ = message.length && message.text[message.length - 1] == '\r';
             head_ += count;
             inspected_ -= min(inspected_, count);
             skip_interrupts();
@@ -136,8 +187,24 @@ class Receiver {
 
     abi::ReplyToken replace(abi::ReplyToken token, Mode mode = Mode::input) {
         const auto old = pending_;
+        if (hidden_) {
+            hidden_->clear();
+            hidden_ = nullptr;
+            discard_ = true;
+        }
         pending_ = token;
         watching_ = token && mode == Mode::interrupt;
+        return old;
+    }
+
+    bool hidden() const { return hidden_ != nullptr; }
+
+    abi::ReplyToken read_hidden(abi::ReplyToken token, services::HiddenLine &destination) {
+        const auto old = replace(token);
+        hidden_ = &destination;
+        hidden_->clear();
+        error_ = Status::ok;
+        used_ = 0;
         return old;
     }
 
@@ -167,7 +234,9 @@ class Receiver {
                 inspected_ += watching_;
             }
         }
-        if (pending_ && !watching_)
+        if (hidden_)
+            hidden_input(deliver);
+        else if (pending_ && !watching_)
             input(deliver);
     }
 

@@ -196,6 +196,41 @@ struct Input {
     }
 };
 
+void hidden() {
+    Input in;
+    in.port.input = "first\r\nabX\b c\r\nnext\n";
+    in.read(1, "first\r");
+    services::HiddenLine line;
+    const auto read = [&](u64 id, Status expected) {
+        require(!in.rx.read_hidden(caller(id), line), "concurrent secret");
+        for (unsigned i = 0; i < 32 && in.rx.hidden(); ++i)
+            in.pump();
+        in.expect(id, "", expected);
+    };
+    read(2, Status::ok);
+    require(line.used == 4 && line.bytes[0] == 'a' && line.bytes[2] == ' ' && line.bytes[3] == 'c',
+            "hidden editing or CRLF");
+    read(3, Status::ok);
+    require(line.used == 4 && line.bytes[0] == 'n', "CRLF replay");
+    in.port.input += std::string(129, 'x') + "suffix\npublic\n";
+    read(4, Status::too_large);
+    require(!line.used && !line.bytes[0], "rejected prefix survived");
+    in.read(5, "public\n");
+    in.port.input += "a\003b\001c\nd\n";
+    read(6, Status::cancelled);
+    read(7, Status::invalid);
+    in.denied = 8;
+    read(8, Status::ok);
+    require(!line.used && !line.bytes[0], "cancelled recipient kept line");
+    in.port.input += "partial";
+    require(!in.rx.read_hidden(caller(9), line), "secret admission");
+    in.pump();
+    require(in.rx.hidden() && in.rx.replace({}) == caller(9) && !line.bytes[0],
+            "replacement failed to clear prefix");
+    in.port.input += "unreceived\nok\n";
+    in.read(10, "ok\n");
+}
+
 void foreground() {
     Input in;
     in.port.input = "spin\r\nabc\003def\rnext\n";
@@ -318,6 +353,7 @@ int main() try {
     transmit();
     stall();
     receive();
+    hidden();
     foreground();
     wrapped_watch();
     saturation();

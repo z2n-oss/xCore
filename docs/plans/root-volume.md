@@ -56,6 +56,9 @@ results as the baseline. Each gate must leave recovery available.
   passed native host tests and ASan/UBSan. Independent libsodium checks
   reproduced the derived values at both supported password lengths.
   Missing hardware entropy was also tested. No guest depends on libsodium.
+  The serial driver now accepts a temporary hidden-line mapping for
+  trusted readers. Host tests verify empty completion bodies, CRLF,
+  editing, cancellation and complete rejection of overlong lines.
 - [ ] **V5. Namespace and permissions.** Mount ext2 at `/` and retain
   `/tmp` and `/boot`. Check actual traversal including search, symlinks
   and parent references. Exercise umask, the three permission classes,

@@ -1,11 +1,9 @@
 #pragma once
+#include "protocol/identity.hpp"
 #include <xc/result.hpp>
 
 namespace services::identity {
 using namespace xc;
-
-inline constexpr usize password_min = 15;
-inline constexpr usize password_max = 128;
 
 void wipe(void *data, usize bytes) noexcept;
 bool valid_password(Bytes secret) noexcept;

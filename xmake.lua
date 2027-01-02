@@ -223,6 +223,7 @@ host_tool("runtime-contracts", "tests/host/runtime.cpp")
 target_end()
 
 host_tool("serial-contracts", "tests/host/serial.cpp")
+    add_includedirs("user")
     add_tests("uart")
 target_end()
 

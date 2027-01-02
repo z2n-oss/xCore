@@ -4,6 +4,7 @@
 
 ### Added
 
+- A control reader can collect hidden serial input in a short-lived memory grant. Completions carry only the result.
 - The C library now exposes file metadata, directory creation and removal, process umask, mode changes and hard-link requests. tmpfs checks discretionary permissions against the admitted session and retains them across restarts.
 - A local account engine checks versioned records, group membership and salted Argon2id passwords. The pinned upstream C source is staged outside Git.
 - A sparse ext2 open-file catalog preserves unlinked inodes for outstanding leases and recovers them across owner replacement.
