@@ -15,14 +15,16 @@ inline bool space(char c) {
 inline Result<const char *> next_word(char *&cursor) {
     if (!*cursor)
         return std::unexpected(Status::invalid);
-    if (*cursor != '"')
-        return xc::word(cursor);
-    auto *start = ++cursor;
-    while (*cursor && *cursor != '"')
+    const bool quoted = *cursor == '"';
+    if (quoted)
         ++cursor;
-    if (!*cursor || (cursor[1] && !space(cursor[1])))
+    const auto *start = cursor;
+    while (*cursor && *cursor != '"' && (quoted || !space(*cursor)))
+        ++cursor;
+    if (quoted != (*cursor == '"') || (quoted && cursor[1] && !space(cursor[1])))
         return std::unexpected(Status::invalid);
-    *cursor++ = 0;
+    if (*cursor)
+        *cursor++ = 0;
     cursor = skip_spaces(cursor);
     return start;
 }

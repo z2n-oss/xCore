@@ -100,6 +100,9 @@ void commands() {
     auto *cursor = packet->line;
     check(equal(word(cursor), "cat") && equal(*cli::next_word(cursor), "my file") && !*cursor,
           "quoted path");
+    char mixed[] = "ab\"cd\"";
+    cursor = mixed;
+    check(!cli::next_word(cursor), "embedded quote");
     char data[] = "ls\0/tmp";
     for (usize i = 0; i < sizeof(data); ++i)
         check(!RunPayload::decode(data, i), "truncated launch");

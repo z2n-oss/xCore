@@ -4,9 +4,7 @@
 using namespace services;
 
 namespace {
-enum class Line { empty, partial, complete };
-
-Status display(const fs::Target &target, Line &tail) {
+Status display(const fs::Target &target, bool &partial) {
     // Keep the selected file open across reads, even if its name is replaced.
     const auto file = fs::open(target, fs::readable);
     if (!file)
@@ -24,13 +22,13 @@ Status display(const fs::Target &target, Line &tail) {
             return part.error();
         const auto count = part->count;
         if (!offset && count >= 4 && memcmp(chunk, "\177ELF", 4) == 0) {
-            tail = Line::complete;
+            partial = false;
             return println("ELF64 executable");
         }
         if (count) {
             if (const auto rc = print_bytes(chunk, count); rc != Status::ok)
                 return rc;
-            tail = chunk[count - 1] == '\n' ? Line::complete : Line::partial;
+            partial = chunk[count - 1] != '\n';
         }
         if (!count)
             break;
@@ -44,17 +42,17 @@ int app_main(const abi::Startup &startup) {
     cli::Arguments args(startup);
     if (args.empty())
         return cli::usage("cat PATH [PATH ...]");
-    auto tail = Line::empty;
+    bool partial{};
     Status rc = Status::ok;
     while (!args.empty()) {
         const auto target = args.target();
-        rc = target ? display(*target, tail) : target.error();
+        rc = target ? display(*target, partial) : target.error();
         if (rc != Status::ok)
             break;
     }
     // Preserve concatenation between files. Keep diagnostics and the
     // serial prompt on their own line after an unterminated final chunk.
-    if (tail == Line::partial || (tail == Line::empty && rc == Status::ok)) {
+    if (partial) {
         const auto output = print("\n");
         if (rc == Status::ok)
             rc = output;

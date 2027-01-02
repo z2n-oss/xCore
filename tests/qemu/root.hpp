@@ -45,9 +45,14 @@ inline void file_tools(Guest &guest) {
     // Replace a longer file, then use the background child's directory
     // and credentials to copy it across mounts. Check the exact extent.
     guest.quiet("write \"copy target\" old-trailing-bytes");
+    guest.quiet("chmod 0644 hard");
+    guest.quiet("chmod 0640 \"copy target\"");
     guest.quiet("cp hard \"copy target\"");
+    guest.expect("stat \"copy target\"", "mode=0640");
     guest.expect("bg cp \"copy target\" /tmp/progress", "started pid=");
     require(progress(guest, "durable") == "durable\n", "copy retained stale bytes");
+    guest.expect("stat /tmp/progress", "mode=0600");
+    guest.quiet("chmod 0600 hard");
     guest.quiet("rm /tmp/progress");
     guest.quiet("rm \"copy target\"");
     guest.quiet("rm symbolic");
@@ -358,6 +363,17 @@ inline void root_volume(const Config &config) {
         guest.expect("df", "ext2 writable clean");
         storage_test::running(guest, "identity");
         setup(guest, alice, bob);
+        guest.quiet("cp /boot/LICENSE /home/alice/license");
+        require(guest.command("cat /home/alice/license") == Fixtures{}.text(config, "LICENSE"),
+                "cross-page archive copy on ext2");
+        guest.quiet("touch /tmp/empty");
+        guest.expect("stat /home/alice/license", "mode=0400");
+        guest.expect("cp /tmp/empty /home/alice/license", "error: permission denied");
+        guest.quiet("chmod 0600 /home/alice/license");
+        guest.quiet("cp /tmp/empty /home/alice/license");
+        guest.expect("stat /home/alice/license", "size=0");
+        guest.quiet("rm /tmp/empty");
+        guest.quiet("rm /home/alice/license");
         recover(guest);
         guest.quiet("write /tmp/progress start");
         guest.expect("bg idtest revoked", "started pid=");

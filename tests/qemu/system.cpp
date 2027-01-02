@@ -45,6 +45,7 @@ void files(Guest &guest, const Config &config) {
     require(license == Fixtures{}.text(config, "LICENSE"), "truncated or reordered serial output");
     contains(queued, "Hello, queued!");
     guest.quiet("touch /tmp/empty");
+    guest.quiet("cat /tmp/empty");
     guest.quiet("cp /tmp/empty \"/tmp/old copy\"");
     guest.expect("stat \"/tmp/old copy\"", "size=0");
     guest.quiet("rm /tmp/empty");
@@ -60,6 +61,9 @@ void files(Guest &guest, const Config &config) {
     guest.quiet("touch log");
     guest.expect("ls", "log  0 bytes");
     guest.quiet("write log first");
+    guest.expect("write log", "usage: write FILE TEXT\nexit=2");
+    guest.expect("append log", "usage: append FILE TEXT\nexit=2");
+    require(guest.command("cat log") == "first\n", "incomplete edit changed file contents");
     guest.quiet("append log -second");
     guest.expect("cat ./log", "first-second");
     guest.expect("rmdir ../demo", "error: directory not empty");

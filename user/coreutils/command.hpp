@@ -7,6 +7,13 @@
 namespace cli {
 using namespace services;
 
+inline bool has_arguments(const abi::Startup &program) {
+    auto *p = program.arguments();
+    while (space(*p))
+        ++p;
+    return *p != 0;
+}
+
 class Arguments {
     char input_[abi::max_args];
     char *cursor_;

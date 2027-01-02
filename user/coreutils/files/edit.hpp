@@ -15,6 +15,8 @@ inline int edit(const abi::Startup &startup, FileOp op) {
         return finish(target.error());
 
     const bool text = op == FileOp::write || op == FileOp::append;
+    if (text && args.empty())
+        return usage(op == FileOp::write ? "write FILE TEXT" : "append FILE TEXT");
     if (!text && !args.empty())
         return finish(Status::invalid);
     u64 options{};

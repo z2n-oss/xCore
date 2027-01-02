@@ -4,7 +4,7 @@
 
 ### Added
 
-- [Native Coreutils](docs/adrs/0025-coreutils.md) run as independent C++26 programs. File operations, text output and identity queries use direct service grants. `echo` runs an application and `svc status echo` still names the echo service.
+- [Native Coreutils](docs/specs/coreutils.md) run as independent C++26 programs. File operations, text output and identity queries use direct service grants. `echo` runs an application and `svc status echo` still names the echo service.
 - Native launch records carry variable-length arguments and the working directory across process startup and fork. The kernel copies a bounded opaque context across page boundaries.
 - File owners now return the opened object's size, permissions and identity with the lease. This removes a second lookup in `cat`, both metadata requests in `cp` and one request on account load. The FAT32 fixture also supports lease-based truncation.
 - File clients resolve relative names against the inherited directory. A writable lease can clear its own tmpfs or ext2 file after an identity check, even if the name has changed.
@@ -50,6 +50,7 @@
 
 ### Changed
 
+- The [smaller recovery shell](docs/benchmarks/system/coreutils.md) launches file commands in separate processes. Incomplete `write` and `append` commands leave the file unchanged.
 - The [ext2 owner](docs/benchmarks/storage/root.md) reuses one page of clean metadata under an exclusive device grant. Writes and checkpoint barriers retain their ordering.
 - The ext2 root replaces the separate FAT32 data mount. The [FAT32 service](docs/specs/fat32.md) remains available in isolated test images.
 - Disk owners snapshot attached names before checking permissions. Queued requests have bounded admission and each admitted operation gets its own transport deadline.

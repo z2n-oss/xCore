@@ -5,8 +5,7 @@
 using namespace services;
 
 int app_main(const abi::Startup &startup) {
-    cli::Arguments args(startup);
-    if (!args.empty())
+    if (cli::has_arguments(startup))
         return cli::usage("groups");
     identity::Sessions sessions;
     if (const auto rc = sessions.open(); rc != Status::ok)
