@@ -51,11 +51,15 @@ the SDK and propose a dedicated target triple after testing the ABI.
   CPUs. The C and C++ header checks passed with only target headers,
   the compiler resource directory and the installed libc++ headers.
   The current command protocol supplies an empty environment.
-- [ ] **L2. Core C.** Add memory and string operations, character
+- [x] **L2. Core C.** Add memory and string operations, character
   classification, integer and numeric conversion, bounded formatted
   output, stream primitives and time. Share memory primitives and
   service requests. Check termination, range and errno, partial I/O,
   unexpected EOF, interrupted operations and allocator failures.
+  The [stream subset](../specs/libc-io.md) passed the four-CPU
+  KVM case and independent C and C++ header checks. Host
+  `snprintf` comparisons covered 41,244 cases. Wide conversions,
+  scanf, time zones and a full buffering policy remain later work.
 - [x] **L2 byte strings.** A host ASan and UBSan build matched
   `strstr`, `strspn` and `strcspn` on 1,194,226 pairs. The set included
   exhaustive binary strings through lengths 11 and 7, 150,000 seeded

@@ -286,6 +286,7 @@ native("libc", "x86_64-unknown-none-elf")
     add_files("libc/src/errno.cpp", "libc/src/allocation.cpp", "libc/src/integer.cpp",
               "libc/src/process.cpp", "libc/src/time.cpp")
     add_files("libc/src/string.cpp", "libc/src/io/table.cpp", "libc/src/io/files.cpp")
+    add_files("libc/src/stdio/*.cpp")
     add_files("libc/src/convert/*.cpp", "libc/src/calendar.cpp", "libc/src/search.cpp",
               "libc/src/locale.cpp", "libc/src/x86_64/jump.S")
     add_includedirs("user")
@@ -335,7 +336,7 @@ end
 hosted_program("cmain", "tests/libc/main.c")
 hosted_program("cppmain", "tests/libc/main.cpp")
 hosted_program("fdtest", "tests/libc/files.cpp")
-for _, name in ipairs({"calendar", "convert", "locale", "jump"}) do
+for _, name in ipairs({"calendar", "convert", "locale", "jump", "stdio"}) do
     hosted_program(name, "tests/libc/" .. name .. ".c")
 end
 
@@ -508,7 +509,7 @@ target_end()
 
 host_tool("system", "tests/qemu/system.cpp")
     add_deps("image", "efi", "construction", "adoption", "mixed", "tmpcheck", "cmain", "cppmain",
-             "blocktest", "storage", "ownercheck", "fdtest", "calendar", "convert", "locale", "jump",
+             "blocktest", "storage", "ownercheck", "fdtest", "calendar", "convert", "locale", "jump", "stdio",
              {inherit = false})
     add_tests("block", {runargs = {"block", "2"}})
     add_tests("storage", {runargs = {"storage", "4"}})

@@ -616,6 +616,7 @@ void run(const Config &config) {
         guest.expect("convert", "exit=46");
         guest.expect("locale", "exit=48");
         guest.expect("jump", "exit=49");
+        guest.expect("stdio", "STDIO PASS");
         guest.expect("ownercheck", "exit=46");
         descriptors(guest);
     } else if (config.mode == "mixed") {

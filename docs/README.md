@@ -33,6 +33,7 @@
 - [Runtime foundations](plans/foundations.md) ties C++ specialization, diagnostics, CPU state and capability lifetime to acceptance tests.
 - [Users, sessions and Unix applications](plans/users-and-shell.md) tracks credentials, file permissions, login, GNU Bash and Readline.
 - [Using the C sysroot](specs/libc.md) covers supported entry points, exported functions and current limits.
+- [C conversions and streams](specs/libc-io.md) covers integer parsing, calendar conversion, output formatting and stdio.
 - [Native libc roadmap](plans/libc.md) tracks the sysroot, C and POSIX source compatibility and hosted C++.
 - [Architecture stabilization plan](plans/stabilization.md) describes module boundaries, ownership and the verification sequence.
 - [Capacity and ownership](plans/capacity.md) tracks the removal of system-wide storage limits and identity coupling.

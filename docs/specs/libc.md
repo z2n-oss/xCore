@@ -88,7 +88,9 @@ The published [headers](../../libc/include) define the available
 subset. Clang supplies the fundamental types, integer limits and
 variadic builtins. The initial archive includes allocation, process
 termination, `atexit`, `getenv`, integer absolute value and division,
-and the existing memory primitives.
+and the existing memory primitives. See the [stream and conversion
+guide](libc-io.md) for the supported `printf` formats, stdio and
+UTC calendar operations.
 
 `<string.h>` adds C-locale comparisons and transformations, search, copy,
 tokenization, error messages and allocation through `strdup` and

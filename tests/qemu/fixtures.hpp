@@ -193,7 +193,7 @@ stop_ms=30
             files_.emplace("fdtest", alternate("fdtest"));
         } else if (config.mode == "libc") {
             for (const auto *name : {"cmain", "cppmain", "ownercheck", "fdtest", "calendar",
-                                     "convert", "locale", "jump"})
+                                     "convert", "locale", "jump", "stdio"})
                 files_.emplace(name, alternate(name));
         } else if (config.mode == "construction") {
             files_.emplace("construction", alternate(config.mode));
