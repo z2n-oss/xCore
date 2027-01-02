@@ -63,7 +63,10 @@ Remove translations and interrupt authority. Drain reads, writes and
 cached entries before dropping the region reference or table pages.
 An unconfirmed drain quarantines the resources. Check the remaining
 100 ms reset interval on the next acquisition. Only the incoming driver
-has to wait. No timer work is required when the device remains idle.
+has to wait for reset. No timer work is required when the device remains
+idle. Invalidation still polls under the controller update lock, with a
+100 ms failure bound. A nonresponsive unit can delay other administrative
+transactions. This is outside the ordinary sector path.
 
 ## Evidence
 

@@ -212,10 +212,17 @@ contains complete rows and a continuation cursor. Zero in a
 reply ends the scan. Both the archive and mutable store use this contract.
 A caller checks the length, names and cursor progress before displaying
 anything. Each page sees one committed state. A multi-page scan can see
-edits made between calls. A write, append or removal still has one
-publication point. The file owner never suspends with an outstanding view
-of mutable data. See [volatile storage](tmpfs.md) for sparse writes,
-recovery and service leases.
+edits made between calls. In [tmpfs](tmpfs.md), a write, append or removal has one publication
+point. [FAT32](fat32.md) has a different failure model. A failed edit
+can leave an uncertain result and require offline inspection.
+
+The [client](../../user/client/files_path.hpp) selects the mounted port.
+Access to the volatile root confers no access to `/data`. The manager
+starts `block` only when init holds a device grant. It starts `fat32`
+after the driver announces readiness. Shutdown lets the volume sync before
+the driver exits. The shell can request termination of the exact block
+instance through the management protocol. A stale PID cannot terminate its
+replacement. Raw sector requests require a separate [block grant](block.md).
 
 ## Civil time
 

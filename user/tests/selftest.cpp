@@ -22,6 +22,9 @@ bool rights() {
     if (!peer || peer->resource.kind != Object::port || peer->rights != Rights::send ||
         peer->resource.first || peer->resource.count || peer->badge || environment().authority ||
         service(Slot::manager) || service(Slot::io_ports) || service(Slot::irq) ||
+        service(Slot::block) || service(Slot::device) || service(Slot::volume_state) ||
+        detail::invoke(abi::Call::pci_enable, service(Slot::terminal).value) !=
+            i32(Status::denied) ||
         inspect({}) != std::unexpected(Status::denied) ||
         inspect(Handle{0xffffffff}) != std::unexpected(Status::denied) ||
         claim({Object::interrupt, 4, 1}) != std::unexpected(Status::denied) ||

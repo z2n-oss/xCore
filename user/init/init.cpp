@@ -3,6 +3,7 @@
 #include "protocol/startup.hpp"
 #include <xc/events.hpp>
 #include <xc/objects.hpp>
+#include <xc/pci.hpp>
 
 namespace {
 using namespace services;
@@ -14,7 +15,7 @@ class Root {
     const boot::Archive &archive_;
     u32 image_;
     UniqueHandle ports_[port_count], control_, io_, irq_, storage_, checkpoint_;
-    UniqueHandle rtc_, clock_;
+    UniqueHandle rtc_, clock_, disk_, volume_;
     custody::Ledger ledger_;
     u64 manager_{};
     Mapping delivery_;
@@ -49,6 +50,14 @@ class Root {
             if (auto clock = create_memory(1))
                 clock_ = std::move(*clock);
         }
+        if (disk_ && !volume_) {
+            // Charge live open records on demand. Disk file bytes never
+            // consume this sparse memory budget.
+            if (auto state = create_storage(statistics().free_pages / 2))
+                volume_ = std::move(*state);
+        }
+        spec.grants[index(Slot::device)] = {disk_.get(), Rights::transfer, 0};
+        spec.grants[index(Slot::volume_state)] = {volume_.get(), Rights::memory_all, 0};
         spec.grants[index(Slot::rtc_ports)] = {rtc_.get(), Rights::transfer, 0};
         spec.grants[index(Slot::civil_clock)] = {clock_.get(), Rights::memory_all, 0};
         spec.grants[index(Slot::storage)] = {storage_.get(), Rights::memory_all, 0};
@@ -120,7 +129,14 @@ class Root {
         io_ = std::move(*io);
         irq_ = std::move(*line);
         control_ = std::move(*endpoint);
-        for (auto &port : ports_) {
+        // xCore's data drive uses the modern block identity. The firmware
+        // transport is a distinct device with no driver grant.
+        if (auto drive = pci::claim(0x1af4, 0x1042))
+            disk_ = std::move(*drive);
+        for (unsigned i = 0; i < port_count; ++i) {
+            if (!disk_ && (i == index(Slot::block) || i == index(Slot::data)))
+                continue;
+            auto &port = ports_[i];
             auto result = create_port();
             if (!result)
                 return false;

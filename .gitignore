@@ -2,6 +2,7 @@
 /build/
 /compile_commands.json
 /.cache/
+/.xcore/
 __pycache__/
 /artifacts/benchmarks/
 /artifacts/releases/

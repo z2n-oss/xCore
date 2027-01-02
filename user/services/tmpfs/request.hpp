@@ -1,5 +1,5 @@
 #pragma once
-#include "protocol/files.hpp"
+#include "services/files/transfer.hpp"
 #include "filesystem.hpp"
 
 namespace services::fs {
@@ -16,6 +16,8 @@ static_assert(sizeof(boot::Entry::name) <= name_size && name_size <= abi::max_te
         return {};
     };
     switch (op) {
+    case FileOp::sync:
+        return Message{};
     case FileOp::rename:
         if (path[2 * path_size - 1])
             return std::unexpected(Status::invalid);
@@ -78,38 +80,4 @@ static_assert(sizeof(boot::Entry::name) <= name_size && name_size <= abi::max_te
     return out;
 }
 
-// Length always describes the text field. Larger binary operations carry
-// a checked byte count and a borrowed transfer mapping.
-[[nodiscard]] inline Result<Message> transfer(FileSystem &files, FileKey key,
-                                              const Message &request, Buffer shared = {}) {
-    const auto op = FileOp(request.op);
-    const auto offset = request.args[1];
-    const auto count = request.args[2];
-    const auto writing = op == FileOp::write_at || op == FileOp::append_at;
-    if (count > INT64_MAX || bool(shared.data) != (count > abi::max_text) ||
-        (shared.data && shared.size < count) ||
-        request.length != (writing && !shared.data ? count : 0))
-        return std::unexpected(Status::invalid);
-    Message reply{};
-    if (writing) {
-        const auto *data = reinterpret_cast<const u8 *>(shared.data ? shared.data : request.text);
-        auto written = files.write_at(key, offset, {data, count}, op == FileOp::append_at);
-        if (!written)
-            return std::unexpected(written.error());
-        reply.args[0] = written->count;
-        reply.args[1] = written->offset;
-        return reply;
-    }
-    if (op != FileOp::read_at && (op != FileOp::extent || count))
-        return std::unexpected(Status::invalid);
-    auto *out = reinterpret_cast<u8 *>(shared.data ? shared.data : reply.text);
-    const auto size =
-        op == FileOp::extent ? files.extent(key) : files.read_at(key, offset, out, count);
-    if (!size)
-        return std::unexpected(size.error());
-    reply.args[0] = *size;
-    if (!shared.data && op == FileOp::read_at)
-        reply.length = *size;
-    return reply;
-}
 } // namespace services::fs

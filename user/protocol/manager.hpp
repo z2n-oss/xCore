@@ -24,7 +24,8 @@ enum class ManagerOp : u32 {
     // Argument 1 names this shell's foreground job. The run reply still
     // reports the child's exit, even if its interrupt was accepted.
     interrupt = 29,
-    attach = 30
+    attach = 30,
+    unit_terminate = 31
 };
 
 inline constexpr u64 stop_requested = 1;

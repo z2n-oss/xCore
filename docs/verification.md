@@ -61,6 +61,8 @@ and public header in isolation with its freestanding Clang search paths.
 | `service-contracts/services` | Manifest validation, dependencies, simulated time, retries, graph checkpoint rollback, partial receipt replay, foreground reattachment and shutdown order |
 | `task-contracts/coroutines` | Bounded frames, slot reuse, thread-local scopes, admission, full tickets, cancellation, deadline races and late CQ entries |
 | `job-contracts/foreground` | Exit before or after ETX, late acknowledgement, interrupt during manager recovery and a serial query across replacement |
+| `block-contracts/virtio` | PCI capability bounds, queue exhaustion, out-of-order completion, index wrap and device errors |
+| `fat32-contracts/volume` | Mirrored allocation, long filenames, replacement, detached objects and failure injection at each write and flush |
 | `tmpfs-contracts/publication` | Partial writes, deletion and reuse, fresh mounts, damaged metadata, capacity and archive protection |
 | `serial-contracts/uart` | UART service queue and interrupt behavior |
 | `ipc-contracts/ipc` | Ring credits, cancellation, mixed grants, stale slots, partial delivery, concurrent transfers, capability lifetime and reply tokens |
@@ -76,6 +78,8 @@ and public header in isolation with its freestanding Clang search paths.
 | `pages-bench/pages`, `frames-bench/frames` | Validate page storage and frame allocator candidates |
 | `locks/overlap` | Four CPUs, concurrent page-table walks during snapshots, measured after revocation in a dedicated diagnostic boot |
 | `system/population` | Two complete runs of three waves with 137 children and 274 clients, stale handles, grant transfer and page return after supervisor collection |
+| `system/block` | A private two-CPU driver client checks batched DMA, flush and restart, restores the marked scratch area and compares the whole image with its seed |
+| `system/storage` | Four CPUs and a disposable disk across three boots, service replacement during open-unlinked I/O, clean restart and read-only recovery after power loss |
 | `system/mixed` | Sparse tmpfs growth, retained and unlinked files, [live clients across manager and service failure](benchmarks/coordination/integration/README.md), concurrent grants, snapshots, launches and exact return to the warm resource counts |
 | `system/requests` | Four CPUs, ring pressure, local and admitted cancellation, grant ownership, foreground ETX, surviving background process and resource return |
 | `system/libc` | Hosted C and C++ entry, allocation failure, callbacks, thread errno, UTC permissions and monotonic sleep |

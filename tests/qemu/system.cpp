@@ -1,4 +1,5 @@
 #include "fixtures.hpp"
+#include "storage.hpp"
 #include "contention.hpp"
 #include <array>
 #include <xc/log.hpp>
@@ -549,6 +550,13 @@ void high_memory(Guest &guest, const Config &config) {
 }
 
 void run(const Config &config) {
+    if (config.mode == "block" || config.mode == "storage") {
+        Fixtures{}.build(config);
+        const auto formatter =
+            config.firmware_config.parent_path().parent_path() / "scripts/mkdata.py";
+        storage(config, formatter);
+        return;
+    }
     if (config.mode == "construction") {
         Fixtures{}.build(config);
         Child machine;

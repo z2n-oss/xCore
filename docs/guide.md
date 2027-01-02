@@ -10,11 +10,11 @@ The package names in the right column apply to Arch Linux.
 
 | Purpose | Tools | Arch packages |
 | --- | --- | --- |
-| Build | xmake 3.x, Clang, libc++ headers, LLD and LLVM | `xmake clang libc++ lld llvm` |
+| Build | xmake 3.x, Clang, libc++ headers, LLD, LLVM and Python 3 | `xmake clang libc++ lld llvm python` |
 | Run | QEMU for x86-64 and UEFI firmware | `qemu-base edk2-ovmf` |
 | Check style | clang-format and clang-tidy | `clang` |
 
-The build uses xmake Lua, C++26 and assembly. It runs offline. QEMU uses a
+The default build uses xmake, C++26, C and assembly. It runs offline. QEMU uses a
 serial terminal, 256 MiB of guest RAM, two virtual CPUs and a q35 machine.
 The default firmware path is `/usr/share/edk2/x64/OVMF.4m.fd`. If your
 distribution stores a compatible OVMF image elsewhere, set the path first.
@@ -41,9 +41,13 @@ appear on the terminal. When the shell is ready it shows a banner and the
 | `xmake run image` | `xcore.img` | A read-only FAT32 firmware volume holds the UEFI adapter, configuration, kernel and archive as separate files. |
 | `xmake run efi` | `xcore.efi` | A single EFI application embeds the kernel, archive and configuration. QEMU exposes it at the UEFI fallback path on a temporary FAT32 volume. |
 
-Firmware reads FAT32 before entering the kernel. xCore receives an in-memory
-boot archive and uses only tmpfs at runtime. The FAT32 format belongs to the
-host packaging tool.
+Firmware loads the boot archive into memory. At runtime the volatile
+root serves `/tmp` and exposes that archive at `/boot`. The two launch
+commands share a separate writable [data volume](specs/fat32.md).
+It lives at `.xcore/data.img` outside the build tree. The launcher creates
+a new sparse 64 MiB disk only when the default file is missing. Firmware
+state lives in a private flash snapshot so OVMF cannot use the data
+volume for its variable store.
 
 Both paths use the [same handoff to the kernel](specs/boot.md). The EFI
 file uses xCore's own section names. Use `xmake build image` or
@@ -107,6 +111,30 @@ to that memory across service failures. Rebooting starts a fresh tree.
 Files under `/boot` are read-only. Use `touch` to create an empty file and
 `pwd` to show the current directory. The shell accepts plain ASCII and splits
 commands at spaces. It has no pipelines, quoting or redirection.
+
+### Save a file across reboots
+
+Wait for `svc status fat32` to show `running` and try
+
+```text
+xcore> mkdir /data/notes
+xcore> write "/data/notes/first note" hello
+xcore> mv "/data/notes/first note" /data/notes/greeting
+xcore> sync
+xcore> shutdown
+```
+
+Boot either image again and run `cat /data/notes/greeting`. The file
+survives. Files in `/tmp` disappear. Use `sync` before removing power.
+A dirty but structurally readable volume mounts read-only. Preserve
+the image for offline recovery if a mount fails or refuses writes.
+
+Use `XCORE_DATA=none xmake run image` for a diskless boot, or
+`XCORE_DATA=/path/to/data.img xmake run efi` to select an existing
+writable image you set aside for xCore. Never share it between guests.
+Tests use private volumes and ignore this setting. If DMA translation or
+interrupt remapping is unavailable, the driver stays inactive and the
+shell and tmpfs still work.
 
 ### Processes and diagnostics
 

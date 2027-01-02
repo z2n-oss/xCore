@@ -17,6 +17,7 @@
 - [Hosted runtime audit](plans/hosted-audit.md) tracks remaining assumptions from freestanding C++.
 - [Capability ownership](specs/capabilities.md) describes grants, delivery, rollback and withdrawal.
 - [PCIe assignment](specs/pci.md) covers device selection, DMA translation, interrupt remapping and revocation.
+- [Block I/O](specs/block.md) and [FAT32](specs/fat32.md) describe the isolated driver, writable data disk and recovery rules.
 - [Volatile storage](specs/tmpfs.md) describes sparse files, service recovery and open-unlinked lifetime.
 - [User services](specs/services.md) covers the manifest, supervisor, lifecycle and job scheduling.
 - [Checked formatting](specs/diagnostics.md) covers bounded text and diagnostic output.

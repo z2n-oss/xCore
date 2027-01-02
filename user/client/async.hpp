@@ -5,13 +5,18 @@
 
 namespace services {
 namespace fs {
-inline async::Task<Result<Entry>> stat_async(auto &exec, const char *path, Deadline until = {}) {
-    auto m = encode(FileOp::stat, path, 0);
-    if (!m)
-        co_return std::unexpected(m.error());
-    if (auto rc = co_await exec.exchange(service(Slot::filesystem), *m, until); rc != Status::ok)
+inline async::Task<Result<Metadata>> stat_async(auto &exec, const char *path, Deadline until = {}) {
+    auto target = resolve(path);
+    if (!target)
+        co_return std::unexpected(target.error());
+    PathCall call;
+    if (auto rc = call.encode(FileOp::stat, *target); rc != Status::ok)
         co_return std::unexpected(rc);
-    co_return decode_entry(*m);
+    if (auto rc =
+            co_await exec.exchange(target->port, call.call, until, call.handle.get(), call.rights);
+        rc != Status::ok)
+        co_return std::unexpected(rc);
+    co_return metadata(call.call);
 }
 } // namespace fs
 

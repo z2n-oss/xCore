@@ -63,7 +63,9 @@ and trade-offs behind those decisions.
 | Initial process | Root grants, stable ports, tmpfs backing, process records and manager recovery | [init](../user/init/init.cpp) |
 | Service manager | Application loading, service policy, delegated grants and foreground jobs | [manager](../user/supervisor/manager.cpp) |
 | Serial service | COM1 register access, interrupt acknowledgement and terminal I/O | [serial](../user/services/serial/serial.cpp) |
-| File service | Directory lookup, file operations, read-only archive and RAM tree | [tmpfs](../user/services/tmpfs/filesystem.hpp) |
+| Volatile files | Directory lookup, read-only archive and sparse RAM tree | [tmpfs](../user/services/tmpfs/filesystem.hpp) |
+| Persistent files | Names, open files, allocation and checkpoints under `/data` | [FAT32](specs/fat32.md) |
+| Block driver | Isolated device lease, split queue and completion interrupts | [virtio-blk](specs/block.md) |
 | Shell | Command parsing and current working directory | [shell](../user/shell/shell.cpp) |
 | Runtime | Symbol resolution, TLS, C++ lifetime and dynamic allocation | [linker](../user/linker/), [CRT](../user/runtime/), [runtime contract](specs/runtime.md#returning-from-c-code) |
 
@@ -102,13 +104,19 @@ fresh request. The [service lifecycle](specs/services.md) defines readiness,
 retry limits, manual control and job scheduling. The [device capabilities](adrs/0009-device-authority.md)
 assign the driver its I/O range and interrupt without naming the UART in the kernel.
 
-The [RAM store](../user/services/tmpfs/store.hpp) publishes one record
-per change. A replacement writes into an inactive page. An append fills
-the suffix beyond the current length. The old version remains visible
-until publication. A failure after publication but before a reply can leave a
-completed write whose caller never received confirmation. An application
-should check the result before repeating an append. See the
-[tmpfs decision](adrs/0003-tmpfs-lifetime.md).
+The [volatile store](specs/tmpfs.md) publishes a staged update in
+sparse memory. A failure after publication but before a reply can leave a
+completed operation whose caller never received confirmation. Check the
+result before repeating an append.
+
+A [client](../user/client/files_path.hpp) routes `/data` to a different
+endpoint. The file service checks each open grant and keeps disconnected
+names alive while their leases exist. Only that service has block access.
+The driver stages sectors in its [translated DMA window](specs/pci.md).
+The kernel controls the window and interrupt source. It never parses
+filenames, allocation chains or sector requests. The filesystem commits
+a [clean checkpoint](specs/fat32.md#durability-and-recovery) at sync or
+orderly shutdown.
 
 ## How the terminal keeps responding
 
@@ -278,6 +286,6 @@ tmp directories no longer imply a limit on directory entries.
 
 The manager can crash without stopping healthy services. Losing init or
 taking a fatal kernel exception stops the system. Tolerating arbitrary
-checkpoint corruption, restoring files across power loss and running
+checkpoint corruption, repairing a dirty FAT automatically and running
 existing POSIX binaries are outside the
 current [scope](specs/xcore.md).

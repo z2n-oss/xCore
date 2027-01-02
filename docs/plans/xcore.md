@@ -14,8 +14,14 @@ Follow [the runtime foundations](foundations.md), [hosted review](hosted-audit.m
 and [storage gates](resources.md). Verify storage isolation, scalable
 tmpfs and native asynchronous resource access before exposing POSIX files.
 Run the [credential and application tracks](users-and-shell.md) in
-parallel. Start Bash cross-build probes on the C sysroot. Keep login policy
+parallel. Use the C sysroot for Bash cross-build probes. Keep login policy
 and interactive job control independent until the session gate.
+
+The storage gates now include translated virtio-blk DMA, remapped
+MSI-X and a separate FAT32 data volume. Use `system/block` and
+`system/storage` for destructive tests. See the [results](resources.md#dependency-order-and-gates)
+for the firmware variable-store isolation fix. Both ordinary launchers
+preserve the local data file.
 
 ## First release integration
 

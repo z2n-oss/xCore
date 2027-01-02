@@ -6,18 +6,6 @@
 
 using namespace services;
 
-Status fs::Backing::populate(u64 offset) const {
-    return populate_page(u64(base) + offset);
-}
-
-Status fs::Backing::discard(u64 offset) const {
-    return discard_page(u64(base) + offset);
-}
-
-Result<u64> fs::Backing::next(u64 offset) const {
-    return next_resident(u64(base) + offset).transform([&](u64 next) { return next - u64(base); });
-}
-
 namespace {
 // No new lease can bind to a detached name. One positive query arms a
 // last-drop event. Recheck the other modes after the hint or a restart.
@@ -49,24 +37,13 @@ Result<Message> serve(fs::FileSystem &files, const Event &event) {
             return std::unexpected(status);
         return Message{};
     }
-    if (op != FileOp::extent && op != FileOp::read_at && op != FileOp::write_at &&
-        op != FileOp::append_at)
+    if (!fs::by_handle(op))
         return fs::handle(files, call);
 
     const auto key = lease_key(event.token(), handle);
     if (!key)
         return std::unexpected(key.error());
-    if (!event.memory)
-        return fs::transfer(files, {*key}, call);
-    const auto count = call.args[2];
-    if (count <= abi::max_text || count > INT64_MAX)
-        return std::unexpected(Status::invalid);
-    const auto access = op == FileOp::read_at ? Access::read_write : Access::read;
-    auto page =
-        Mapping::create({.length = align_up(count), .memory = event.memory, .access = access});
-    if (!page)
-        return std::unexpected(page.error());
-    return fs::transfer(files, {*key}, call, {page->data<char>(), page->size()});
+    return fs::transfer_request(files, fs::FileKey{*key}, event);
 }
 } // namespace
 

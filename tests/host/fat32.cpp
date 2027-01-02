@@ -1,4 +1,7 @@
-#include "services/fat32/volume.hpp"
+#include "services/fat32/request.hpp"
+#include "services/files/transfer.hpp"
+#include "client/files.hpp"
+#include "sparse.hpp"
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -83,6 +86,284 @@ void expect(Volume &volume, const char *path, const std::string &content) {
     const auto n = volume.read(path, 0, result.data(), result.size());
     require(n && *n == content.size() && result[*n] == '!' && result.compare(0, *n, content) == 0,
             "file bytes and short read");
+}
+
+namespace fs = services::fs;
+using services::FileOp;
+using services::message;
+using Kind = services::fat32::Kind;
+
+struct Handles {
+    std::map<u64, u64> keys;
+
+    u64 open(FileSystem &files, u64 handle, const char *name, u64 flags = fs::access_mask) {
+        require(files.open(name, flags, {}, Handle{handle}) == Status::ok, "activate open");
+        return keys.at(handle);
+    }
+};
+
+struct Owner {
+    Volume disk;
+    Catalog index;
+    FileSystem files;
+
+    Owner(Device &device, fs::Volume &memory, Handles &handles)
+        : disk(device.io), index(memory.memory), files(disk, index, {&handles}) {
+        require(disk.mount() == Status::ok && files.attach() == Status::ok &&
+                    files.collect() == Status::ok,
+                "service attach and rearm");
+    }
+};
+
+void expect(FileSystem &files, u64 key, const std::string &content) {
+    std::string actual(content.size() + 1, '!');
+    require(files.extent(key) == content.size() &&
+                files.read_at(key, 0, reinterpret_cast<u8 *>(actual.data()), actual.size()) ==
+                    content.size() &&
+                actual == content + "!",
+            "open description bytes");
+}
+
+void paths() {
+    const auto root = fs::route("/database", {1}, {2});
+    const auto child = fs::route("data/file", {1}, {2});
+    const auto mount = fs::route("/data", {}, {2});
+    require(root && root->port.value == 1 && child && child->port.value == 2 &&
+                equal(child->path, "/file") && mount && equal(mount->path, "/") &&
+                fs::route("/data", {1}, {}) == std::unexpected(Status::denied) &&
+                fs::route("/tmp", {}, {2}) == std::unexpected(Status::denied),
+            "mount grant isolation");
+
+    Device device;
+    fs::Volume memory;
+    Handles handles;
+    Owner owner(device, memory, handles);
+    auto &files = owner.files;
+    Event e{};
+    char names[page_size * 2]{};
+    const Buffer shared{names, sizeof(names)};
+    std::string name = "/";
+    for (unsigned i = 0; i < 255; ++i)
+        name += "文";
+    e.message = message(FileOp::write);
+    std::memcpy(names, name.c_str(), name.size() + 1);
+    e.message.args[2] = name.size() + 1;
+    e.message.length = 4;
+    std::memcpy(e.message.text, "a\0bc", 4);
+    require(handle(files, e, shared).has_value(), "packed name and inline payload");
+    expect(owner.disk, name.c_str(), std::string("a\0bc", 4));
+    e.message = message(FileOp::list);
+    e.message.text[0] = '/';
+    require(handle(files, e) == std::unexpected(Status::too_large), "long result requires grant");
+    e.message.args[2] = 2;
+    names[1] = 0;
+    const auto row = handle(files, e, shared);
+    require(row && row->args[0] && !row->length && row->args[3] == name.size() - 1 &&
+                name.compare(1, name.size() - 1, names, row->args[3]) == 0,
+            "complete borrowed UTF-8 result");
+    e.message = message(FileOp::rename);
+    const std::string target = "/" + std::string(127, 'a');
+    std::memcpy(names, name.c_str(), name.size() + 1);
+    std::memcpy(names + name.size() + 1, target.c_str(), target.size() + 1);
+    e.message.args[2] = name.size() + 1;
+    e.message.args[3] = target.size() + 1;
+    names[5] = 0;
+    require(handle(files, e, shared) == std::unexpected(Status::invalid), "embedded NUL");
+    names[5] = name[5];
+    require(handle(files, e, {names, name.size()}) == std::unexpected(Status::invalid) &&
+                handle(files, e, shared) && files.inspect(target.c_str()) &&
+                !files.inspect(name.c_str()),
+            "packed rename bounds");
+    e.message.args[3] = UINT64_MAX;
+    require(handle(files, e, shared) == std::unexpected(Status::invalid), "overflowing path sizes");
+    for (auto *reserved : {"/XC$OPEN", "/xc$oPen/1"}) {
+        e.message = message(FileOp::stat);
+        copy_string(e.message.text, fs::path_size, reserved);
+        require(handle(files, e) == std::unexpected(Status::denied), "reserved component");
+    }
+}
+
+void identities() {
+    Device device;
+    fs::Volume memory;
+    Handles handles;
+    Owner owner(device, memory, handles);
+    auto &files = owner.files;
+    require(files.create("/P", true) == Status::ok &&
+                files.write("/P/long name.txt", bytes("before"), Mode::replace) == Status::ok &&
+                files.write("/victim", bytes("old"), Mode::replace) == Status::ok,
+            "prepare handles");
+    const auto a = handles.open(files, 1, "/P/long name.txt");
+    const auto alias = handles.open(files, 2, "/P/LONGNA~4.TXT", fs::readable);
+    const auto victim = handles.open(files, 3, "/victim");
+    require(a != alias &&
+                files.write_at(alias, 0, bytes("x"), false) == std::unexpected(Status::denied),
+            "independent grants and access rights");
+    require(files.open("/victim", fs::writable | fs::truncate, {}, Handle{3}) == Status::denied &&
+                files.open("/new", fs::readable | fs::create, {}, Handle{3}) == Status::denied &&
+                !files.inspect("/new"),
+            "failed bind before mutation");
+    expect(files, victim, "old");
+    require(files.rename("/P", "/parent") == Status::ok &&
+                files.write("/parent/LONGNA~4.TXT", bytes("updated"), Mode::replace) ==
+                    Status::ok &&
+                files.rename("/parent/long name.txt", "/victim") == Status::ok,
+            "move and replace");
+    expect(files, alias, "updated");
+    expect(files, victim, "old");
+    const auto append = files.write_at(a, 999, bytes("!"), true);
+    require(append && append->offset == 7 && append->count == 1, "append chooses live EOF");
+    expect(owner.disk, "/victim", "updated!");
+    require(files.remove("/victim", Kind::file) == Status::ok &&
+                files.write("/victim", bytes("new"), Mode::replace) == Status::ok &&
+                files.sync() == Status::ok,
+            "open unlink, reuse and checkpoint");
+    u64 cursor{};
+    unsigned count{};
+    do {
+        auto item = files.next("/", cursor);
+        require(item && !equal(item->name, "XC$OPEN"), "private directory hidden");
+        count += bool(cursor);
+    } while (cursor);
+    require(count == 2, "public root listing");
+
+    fs::Volume copy(memory);
+    Owner recovered(device, copy, handles);
+    expect(recovered.files, a, "updated!");
+    expect(recovered.files, victim, "old");
+    expect(recovered.disk, "/victim", "new");
+    handles.keys.erase(1);
+    handles.keys.erase(3);
+    require(recovered.files.collect() == Status::ok &&
+                recovered.files.extent(a) == std::unexpected(Status::denied),
+            "close independent descriptions");
+    expect(recovered.files, alias, "updated!");
+    handles.keys.clear();
+    require(recovered.files.collect() == Status::ok && !recovered.disk.inspect("/XC$OPEN") &&
+                copy.pages.size() == 1 && recovered.files.sync() == Status::ok,
+            "final close reclaims detached storage");
+    expect(recovered.disk, "/victim", "new");
+
+    const auto empty = handles.open(recovered.files, 4, "/victim", fs::access_mask | fs::truncate);
+    require(recovered.files.remove("/victim", Kind::file) == Status::ok &&
+                recovered.files.create("/victim", false) == Status::ok &&
+                recovered.files.write_at(empty, 0, bytes("kept"), false).has_value(),
+            "reused empty slot");
+    expect(recovered.disk, "/victim", "");
+    expect(recovered.files, empty, "kept");
+    Owner dirty(device, copy, handles);
+    require(dirty.disk.read_only() && dirty.files.write_at(empty, 0, bytes("!"), false) ==
+                                          std::unexpected(Status::read_only),
+            "dirty service restart");
+    expect(dirty.files, empty, "kept");
+}
+
+void retained() {
+    Device device;
+    fs::Volume memory;
+    Handles handles;
+    Owner owner(device, memory, handles);
+    auto &files = owner.files;
+    memory.allowance = 0;
+    require(files.open("/entry", fs::access_mask | fs::create, {}, Handle{1}) ==
+                    Status::no_memory &&
+                handles.keys.empty() && !device.writes,
+            "metadata preflight");
+    memory.allowance = -1;
+    for (u64 fd = 1; fd <= 257; ++fd)
+        handles.open(files, fd, "/entry", fs::access_mask | fs::create);
+    require(memory.pages.size() > 3 && files.sync() == Status::ok, "sparse grant growth");
+    const auto key = handles.keys.at(257);
+    auto append = message(FileOp::append_at);
+    append.args[2] = page_size + 7;
+    std::string input(append.args[2], 'x');
+    input[13] = 0;
+    require(fs::transfer(files, key, append, {input.data(), input.size()}).has_value() &&
+                files.sync() == Status::ok,
+            "binary transfer");
+    handles.keys.clear();
+    handles.keys.emplace(257, key);
+    Owner recovered(device, memory, handles);
+    expect(recovered.files, key, input);
+    require(memory.pages.size() <= 3, "sparse low water");
+    handles.keys.clear();
+    require(recovered.files.collect() == Status::ok && memory.pages.size() == 1,
+            "release last sparse page");
+
+    Catalog mismatch(memory.memory);
+    require(mismatch.attach(1) == Status::invalid, "reject changed volume serial");
+    Device other;
+    fs::Volume fresh;
+    Owner external(other, fresh, handles);
+    require(external.disk.create("/XC$OPEN", true) == Status::ok &&
+                external.disk.write("/XC$OPEN/1", 0, bytes("foreign")) == 7,
+            "external directory");
+    handles.open(external.files, 3, "/value", fs::access_mask | fs::create);
+    require(external.files.remove("/value", Kind::file) == Status::conflict &&
+                external.disk.inspect("/value"),
+            "no takeover on name collision");
+    expect(external.disk, "/XC$OPEN/1", "foreign");
+}
+
+void failed_open() {
+    Device device;
+    fs::Volume memory;
+    Handles handles;
+    Owner owner(device, memory, handles);
+    auto &files = owner.files;
+    const auto a = handles.open(files, 1, "/a", fs::access_mask | fs::create);
+    const auto b = handles.open(files, 2, "/b", fs::access_mask | fs::create);
+    require(files.write_at(a, 0, bytes("secret"), false) && files.sync() == Status::ok,
+            "prepare failed open");
+    device.fail_at = device.operations + 1;
+    require(files.open("/a", fs::access_mask | fs::truncate, {}, Handle{3}) ==
+                    Status::unavailable &&
+                handles.keys.contains(3),
+            "fail after lease binding");
+    Owner recovered(device, memory, handles);
+    require(recovered.files.extent(handles.keys.at(3)) == std::unexpected(Status::denied) &&
+                recovered.files.extent(a) == std::unexpected(Status::interrupted),
+            "failed provisional grant and ambiguous locator");
+    expect(recovered.files, b, "");
+    const auto fresh = handles.open(recovered.files, 4, "/a");
+    require(fresh != handles.keys.at(3), "never reuse failed provisional key");
+    expect(recovered.files, fresh, "secret");
+}
+
+void failed_replacement() {
+    unsigned last{};
+    for (unsigned cut = 0; cut <= last; ++cut) {
+        Device device;
+        fs::Volume memory;
+        Handles handles;
+        Owner owner(device, memory, handles);
+        auto &files = owner.files;
+        const auto a = handles.open(files, 1, "/A", fs::access_mask | fs::create);
+        const auto b = handles.open(files, 2, "/B", fs::access_mask | fs::create);
+        const auto c = handles.open(files, 3, "/C", fs::access_mask | fs::create);
+        require(files.write_at(a, 0, bytes("left"), false) &&
+                    files.write_at(b, 0, bytes("right"), false) &&
+                    files.remove("/C", Kind::file) == Status::ok && files.sync() == Status::ok,
+                "prepare replacement");
+        device.operations = 0;
+        device.fail_at = cut;
+        const auto changed = files.rename("/A", "/B");
+        const auto result = changed == Status::ok ? files.sync() : changed;
+        if (!cut)
+            last = device.operations;
+        require(result == (cut ? Status::unavailable : Status::ok),
+                "fail each replacement write or flush");
+        Owner recovered(device, memory, handles);
+        expect(recovered.files, c, "");
+        if (changed == Status::ok) {
+            expect(recovered.files, a, "left");
+            expect(recovered.files, b, "right");
+        } else {
+            require(recovered.files.extent(a) == std::unexpected(Status::interrupted) &&
+                        recovered.files.extent(b) == std::unexpected(Status::interrupted),
+                    "interrupted replacement cannot redirect either handle");
+        }
+    }
 }
 
 void operations(unsigned sectors) {
@@ -326,6 +607,18 @@ void interruption() {
 } // namespace
 
 namespace services::fat32 {
+Status Leases::bind(abi::ReplyToken, Handle handle, u64 key) {
+    auto &handles = *static_cast<Handles *>(context);
+    return handles.keys.emplace(handle.value, key).second ? Status::ok : Status::denied;
+}
+
+Result<bool> Leases::live(u64 key) {
+    for (const auto &item : static_cast<Handles *>(context)->keys)
+        if (item.second == key)
+            return true;
+    return false;
+}
+
 Status SectorIO::read(u64 lba, void *buffer, usize count) {
     auto &device = *static_cast<Device *>(context);
     require(count && count <= media::bulk && lba + count <= sectors, "bounded read");
@@ -375,5 +668,10 @@ int main() {
     validation();
     imported();
     interruption();
-    std::puts("FAT32 volume, UTF-8 names, mirror and checkpoint checks passed");
+    paths();
+    identities();
+    retained();
+    failed_open();
+    failed_replacement();
+    std::puts("FAT32 volume, namespace, leases and checkpoint checks passed");
 }

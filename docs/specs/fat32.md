@@ -1,0 +1,149 @@
+# FAT32 data volumes
+
+The persistent volume at `/data` has its own block device. The UEFI
+boot medium and the [volatile root](tmpfs.md) have separate lifetimes.
+The [storage decision](../adrs/0020-storage.md) describes the driver
+boundary and shutdown order.
+
+## Create an empty volume
+
+Both launchers use `.xcore/data.img` by default. Select an existing
+image with `XCORE_DATA`, or set it to `none` to omit the device.
+A writable flash snapshot holds OVMF variables so the firmware does
+not create an NvVars file on the data disk.
+
+For a new, disposable image in an existing directory, run
+
+```sh
+python3 scripts/mkdata.py data.img
+```
+
+The [formatter](../../scripts/mkdata.py) creates a sparse 64 MiB file
+with 512-byte sectors, one sector per cluster, two mirrored allocation
+tables, backup boot records and a root directory. The boot sector is at
+offset zero. There is no partition table. Creation fails if the destination
+already exists, including a symbolic link. Keep a copy before experimenting
+with a populated image.
+
+The transport test alone uses `--blocktest`. It adds 32 scratch sectors
+and a marker sector beyond the volume's declared end. The filesystem
+uses the sector count in the boot record even on a larger device.
+
+## Names and contents
+
+The [volume interface](../../user/services/fat32/volume.hpp) takes absolute
+paths inside the mount. For example, the service resolves `/data/logs`
+to `/logs`. The caller must hold the data port. A missing grant fails
+lookup instead of falling through to a file of the same name on the
+volatile root. Relative paths start at the root unless the shell
+resolves them against its working directory. Rename stays within one
+mount. The [client](../../user/client/files_path.hpp) sends a short
+path inline. It can attach up to two paths for rename, each at most
+4,096 bytes including the terminator after removing the mount prefix.
+The receiver copies both names before validation. A long listing result
+can reuse the caller's writable attachment after that copy.
+
+- The engine accepts UTF-8 and stores up to 255 UTF-16 code units per
+  component. It preserves spelling, folds ASCII case and compares other
+  Unicode scalars exactly. The shell can impose a shorter input limit.
+  Empty components, `.`, `..`, trailing spaces or periods, control characters
+  and reserved FAT punctuation are invalid.
+- Long names include a checked 8.3 alias. A broken long entry falls back to
+  its short name. Use ASCII for legacy short names. OEM code-page conversion
+  and Unicode normalization are outside this profile.
+- Each file can hold up to 4 GiB minus one byte, subject to available
+  clusters. A write beyond the end fills the gap with zeros and consumes
+  real storage. Replace can shorten a chain. Append uses the current size.
+  Rename can replace a file or an empty directory of the same kind.
+- A listing uses a logical cursor and returns one complete name per entry.
+  A cursor is valid for the current directory contents. A directory slot
+  can be reused after deletion. The [lease contract](../adrs/0018-service-leases.md)
+  separates service identity from this on-disk location.
+
+## Open files and replacement
+
+The [service](../../user/services/fat32/fat32.cpp) drains published
+events before starting an exclusive block request. Each operation has a
+finite deadline shared by its sector requests. The caller keeps its
+request buffer alive until completion. Only the volume owner talks to
+the block driver.
+
+The [open catalog](../../user/services/fat32/catalog.hpp) lives in one
+exclusive sparse region retained by init. An independent open obtains a
+fresh 64-bit lease key and a reference to a separate file identity.
+Duplicated descriptors share their original grant. An unbound handle,
+a grant left inactive after a failed mutation and a grant lacking the
+requested access cannot read or modify a file. The serving process checks
+the delivered request against the live caller on every handle operation.
+
+Long and short names resolve to the same object. Rename updates the
+object's directory locator. On unlink or replacement, an open victim
+moves into `/data/XC$OPEN` until its last lease disappears. No data
+chain needs copying. Replacement preflights the private entry before
+changing either public name. This reserved directory has an exact
+uppercase 8.3 name. Clients cannot traverse it through case variants,
+create names under it or see it in root listings. Its hidden attribute
+is a courtesy for external readers. A preexisting directory is never
+adopted. If the reserved name is occupied after a cold reboot, preserve
+the disk for offline inspection. Detaching more open files can then
+return a conflict.
+
+On restart the service walks resident catalog pages, rebuilds the
+identity and directory indexes, and queries the live grants. A positive
+query arms the next final-close event. Empty record pages are returned
+to the system. The block binding and retained region belong to one
+mount. Changing disks under a live mount is unsupported. A different
+volume serial fails reattachment, while an equal serial alone cannot
+establish identity.
+
+An interrupted edit may have reached the media. The owner marks affected
+open objects interrupted before changing disk records. It restores their
+bindings after success or a known preflight failure. If an object's
+binding remains uncertain, the old handle reports interruption. The
+service never guesses from a reused name or slot. Query the namespace
+before deciding how to recover from a timeout or disconnection.
+
+## Durability and recovery
+
+A single owner edits the volume. The transport completes a bounded sector
+request before the owner reuses its buffer. The engine batches contiguous
+data transfers up to one page and applies changes to allocation links by
+FAT sector. It preserves the reserved upper bits of each link.
+
+1. Mount validates geometry, backup records, mirror agreement and the root
+   chain. It counts free clusters directly and treats FSInfo as a hint.
+   The supported profile uses two mirrored FATs, 512-byte sectors and
+   power-of-two cluster sizes up to 32 KiB.
+2. Before the first edit after a clean checkpoint, both copies of the
+   shutdown marker are marked dirty and flushed.
+3. An explicit sync writes the free count and next-free hint, flushes
+   data and metadata, then publishes and flushes the clean marker.
+   Wait for sync to complete before detaching the device.
+4. An I/O failure stops further edits. A dirty volume or a volume with
+   a recorded device error mounts read-only if the structures still pass
+   validation. Conflicting allocation links or malformed geometry prevent
+   the mount. Save the image and check it offline before attempting repair.
+
+A failed checkpoint leaves durability uncertain. A crash during rename
+may leave both directory records visible. FAT32 provides no transaction
+log here. A successful mount does not prove that every file is intact.
+
+## Verification and references
+
+Run `xmake test fat32-contracts/volume` for the [host checks](../../tests/host/fat32.cpp).
+They exercise directory growth, names split across entries, sparse offsets,
+replacement, cluster reuse, lease recovery, malformed volumes and failures
+at every write and flush of a sample creation and replacement.
+
+The [guest fixture](../../tests/qemu/storage.hpp) creates a private disk
+and keeps the original image untouched. It checks names and contents,
+service replacement with a live detached file, explicit sync, graceful
+shutdown, abrupt power loss and read-only recovery. On failure it leaves
+both images beside the serial transcripts. On a host with 7-Zip,
+`7z t -tFAT data.img` can independently read a closed volume.
+
+The on-disk structures and long-name rules follow the
+[Microsoft FAT Specification, sections 3–7](https://jyywiki.cn/pages/OS/manuals/MSFAT-spec.pdf).
+The [Microsoft FAT32 File System Specification 1.03](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf)
+also describes the 65,536-entry directory limit. A long name consumes
+multiple 32-byte entries.

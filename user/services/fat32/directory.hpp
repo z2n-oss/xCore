@@ -19,6 +19,10 @@ struct Record {
 
     u32 first() const { return (u32(load16(bytes + 20)) << 16) | load16(bytes + 26); }
 
+    Reference reference() const {
+        return {parent, slot, first(), size(), checksum(bytes), preceding};
+    }
+
     void locate(u32 first, u32 size);
     void stamp(u32 timestamp, bool created);
     Entry entry(bool volume_read_only) const;
@@ -57,6 +61,7 @@ class Directory {
         return scan(directory, cursor, record);
     }
 
+    Status at(Reference where, Record &record);
     Status empty(u32 first);
     Status plan(const Path &path, Placement &out);
     Status install(const Placement &at, Record &record);

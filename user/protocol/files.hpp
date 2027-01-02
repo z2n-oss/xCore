@@ -18,13 +18,18 @@ enum class FileOp : u32 {
     extent,
     read_at,
     write_at,
-    append_at
+    append_at,
+    sync
 };
 
 namespace fs {
 inline constexpr usize path_size = 64;
 inline constexpr usize payload = abi::max_text - path_size;
 inline constexpr usize name_size = 32;
+// A path grant can carry two terminated names for rename. Each name
+// occupies at most a page. The FAT component limit is measured in UTF-16.
+inline constexpr usize max_path = page_size;
+inline constexpr usize long_name_size = 255 * 3 + 1;
 static_assert(2 * path_size <= abi::max_text);
 
 // Open binds a single client lease to a file and these access bits.
@@ -46,8 +51,15 @@ constexpr bool valid_open(u64 flags) {
            (!(flags & truncate) || (flags & writable));
 }
 
-// A listing returns only complete rows. The first argument names the
-// next ordinal to inspect. A zero continuation ends the scan.
+// Paths within path_size use text, with a second field for the payload or
+// rename target. A FAT request can attach packed NUL-terminated paths with
+// byte lengths in args[2..3] and carry the payload at the start of text.
+// A FAT listing returns one name, with the next cursor, size, directory bit
+// and byte length in args[0..3]. A zero text length with a nonzero name
+// length means the service wrote into the caller's read-write path grant.
+//
+// A tmpfs listing returns complete rows and its next cursor in args[0].
+// A zero cursor ends either scan.
 struct Entry {
     u64 size{};
     char name[name_size]{};

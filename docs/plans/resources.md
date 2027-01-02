@@ -44,7 +44,7 @@ The review at `7288d30` found these gaps.
   exactly 52,246 free pages, three regions, 40 handles and zero outstanding
   requests in this build. The test compares the observed warm counts.
   Two CPUs passed the recovery console and reboot checks.
-- [ ] **R3. Hardware protection.** Parse ACPI and enumerate PCI resources.
+- [x] **R3. Hardware protection.** Parse ACPI and enumerate PCI resources.
   Verify ownership, register bounds, source identity, domain construction,
   interrupt remapping and DMA unmap ordering. Negative cases cover
   missing translation, invalid or overlapping capabilities, disallowed
@@ -61,22 +61,42 @@ The review at `7288d30` found these gaps.
   with remapping enabled. Four CPUs also booted with assignment support.
   Host ASan, UBSan and leak checks covered the PCI owner, MSI-X vector
   exhaustion and reuse, full-width register results, DMA grant rights,
-  last-handle reset and explicit firmware scopes. Real client DMA is
-  still a separate gate.
-- [ ] **R4. Block operations.** Negotiate modern virtio, validate queue
+  last-handle reset and explicit firmware scopes. Two-CPU KVM with
+  remapping disabled or the unit absent left the driver inactive,
+  kept the disk byte-identical and ran a command from the console.
+  With both enabled, an independent q35 trace covered 834 IRTE lookups
+  for requester 0x0100, index 16, vector 80, and no DMA fault.
+- [x] **R4. Block operations.** Negotiate modern virtio, validate queue
   bounds and completion ownership, handle full queues and device reset.
   Exercise reads, writes, flush, interruption and driver replacement.
   Protect client storage until completion. Avoid message copies of sectors.
-- [ ] **R5. FAT32.** Exercise long UTF-8 names, multi-cluster files,
+  [Block contracts](../specs/block.md) passed host ASan, UBSan and leak
+  checks. Two-CPU KVM passed checked DMA into a private device region,
+  32-sector round trips, eight simultaneous transfers, flush, client
+  replacement and complete image comparison. The first comparison
+  detected OVMF's NvVars file. A private flash snapshot removed those
+  writes without weakening the byte comparison.
+- [x] **R5. FAT32.** Exercise long UTF-8 names, multi-cluster files,
   subdirectories, deletion, rename and replacement, exact data after a
   clean reboot and read-only behavior on a dirty mount. Test read/write
   failure and malformed images offline. Verify the data image separately
   from the two boot artifacts. Never write to a user's disk during tests.
+  The [FAT32 service](../specs/fat32.md) passed host sanitizers and
+  four-CPU KVM. Three boots covered a 4,609-byte binary with a long
+  Unicode name, rename across directories, a detached live grant
+  during separate filesystem and block driver failures, sync, orderly
+  shutdown and read-only recovery after unclean shutdown. Both FAT
+  markers were checked from the host. This gate does not assert
+  atomic recovery of arbitrary interrupted edits.
 - [ ] **R6. Composition.** Route through the caller's grants. Preserve
   paths across mount boundaries, restrict cross-volume rename and test
   a client without a mount. Share submission, reply decoding, ownership,
   cancellation and deadlines with EventLoop and coroutine consumers.
   Retain the recovery console without a disk or a working filesystem.
+  Routing, mount denial, private paths and recovery passed
+  `system/storage`, `system/requests`, `system/volume`, `system/services`
+  and `system/mixed`. Host ASan and UBSan covered the shared sparse
+  backing. Complete the async descriptor checks together with R7.
 - [ ] **R7. POSIX view.** Integrate libc descriptor and stream candidates
   only after their backing services work. Check open-unlinked lifetime,
   dup, independent opens, fork sharing, concurrent append and seek, close

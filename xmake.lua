@@ -115,14 +115,20 @@ host_tool("service-contracts", "tests/host/services.cpp")
     add_tests("services")
 target_end()
 
+host_tool("block-contracts", "tests/host/block.cpp")
+    add_includedirs("user")
+    add_tests("virtio")
+target_end()
+
 local fat_engine = "user/services/fat32/*.cpp|fat32.cpp"
 host_tool("fat32-contracts", "tests/host/fat32.cpp")
     add_includedirs("user")
-    add_files(fat_engine)
+    add_files(fat_engine, "tests/host/sparse.cpp")
     add_tests("volume")
 target_end()
 
 host_tool("tmpfs-contracts", "tests/host/tmpfs.cpp")
+    add_files("tests/host/sparse.cpp")
     add_includedirs("user")
     add_tests("publication")
 target_end()
@@ -315,10 +321,10 @@ local function executable(name, mode, ...)
     target_end()
 end
 
-local function program(source, mode)
+local function program(source, mode, ...)
     local name = path.filename(source)
     table.insert(programs, name)
-    executable(name, mode, "user/" .. source .. ".cpp")
+    executable(name, mode, "user/" .. source .. ".cpp", ...)
 end
 
 local function root(name, source)
@@ -329,10 +335,15 @@ root("construction", "tests/qemu/construction.cpp")
 executable("adoption", "static", "user/shell/shell.cpp", "tests/qemu/adoption.cpp")
 executable("mixed", "pie", "tests/qemu/mixed.cpp")
 executable("tmpcheck", "pie", "tests/qemu/tmpcheck.cpp")
+executable("blocktest", "static", "tests/qemu/blocktest.cpp")
+executable("storage", "static", "tests/qemu/storage.cpp")
 table.insert(programs, "init")
 program("supervisor/manager")
 program("services/serial/serial")
-program("services/tmpfs/tmpfs")
+local backing = "user/services/files/backing.cpp"
+program("services/tmpfs/tmpfs", "pie", backing)
+program("services/block/block", "pie")
+program("services/fat32/fat32", "pie", backing, fat_engine)
 program("services/echo")
 program("services/rtc/rtc")
 program("shell/shell")
@@ -464,7 +475,10 @@ target_end()
 
 host_tool("system", "tests/qemu/system.cpp")
     add_deps("image", "efi", "construction", "adoption", "mixed", "tmpcheck", "cmain", "cppmain",
+             "blocktest", "storage",
              {inherit = false})
+    add_tests("block", {runargs = {"block", "2"}})
+    add_tests("storage", {runargs = {"storage", "4"}})
     add_tests("libc", {runargs = {"libc", "4"}})
     add_tests("mixed", {runargs = {"mixed", "4"}})
     add_tests("adoption", {runargs = {"adoption", "4"}})

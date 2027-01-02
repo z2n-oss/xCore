@@ -61,10 +61,8 @@ void Record::stamp(u32 timestamp, bool created) {
 }
 
 Entry Record::entry(bool volume_read_only) const {
-    Entry out{{parent, slot, first(), checksum(bytes)},
-              size(),
-              directory(),
-              volume_read_only || read_only()};
+    Entry out{reference(), size(), directory(), volume_read_only || read_only(),
+              bool(bytes[11] & 2)};
     copy_string(out.name, sizeof(out.name), name);
     return out;
 }
@@ -156,6 +154,17 @@ Status Directory::resolve(const char *path, Path &out, u32 avoid) {
         out.parent = out.record.first();
         ++path;
     }
+}
+
+Status Directory::at(Reference where, Record &record) {
+    if (!disk_.valid(where.parent) || where.slot >= max_slots || where.preceding > max_long_slots ||
+        where.slot < where.preceding)
+        return Status::interrupted;
+    auto cursor = where.slot - where.preceding;
+    const auto rc = scan(where.parent, cursor, record);
+    if (rc != Status::ok)
+        return rc == Status::missing ? Status::interrupted : rc;
+    return !record.directory() && record.reference() == where ? Status::ok : Status::interrupted;
 }
 
 Status Directory::empty(u32 first) {

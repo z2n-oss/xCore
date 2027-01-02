@@ -1,6 +1,6 @@
 #include "services/tmpfs/request.hpp"
 #include "client/files.hpp"
-#include "tmpfs_volume.hpp"
+#include "sparse.hpp"
 #include "../../tools/archive.hpp"
 #include <iostream>
 #include <vector>
@@ -367,14 +367,14 @@ void replay() {
     const auto to = base.ref(original.find(victim.id()));
     for (unsigned stage = 0; stage < 4; ++stage) {
         Volume copy(base);
-        auto &edit = copy.header().edit;
+        auto &edit = copy.at<fs::Super>(0).edit;
         auto &record = copy.at<Inode>(from).record;
         edit.record = record;
         edit.victim = to;
         edit.record.size = 4;
         memcpy(edit.record.name, "next", 5);
         if (stage)
-            copy.header().publish(from);
+            copy.at<fs::Super>(0).publish(from);
         if (stage >= 2) {
             copy.at<Inode>(to).record.remove();
             memcpy(record.name, "ne", 2);
@@ -395,7 +395,7 @@ void replay() {
         check(copy.memory.populate(offset) == Status::ok, "staged page");
         auto &page = copy.at<Page>(offset);
         auto &record = copy.at<Inode>(from).record;
-        auto &edit = copy.header().edit;
+        auto &edit = copy.at<fs::Super>(0).edit;
         edit.record = record;
         ++edit.record.revision;
         page.data.block = {source.id(), 0, edit.record.revision, {}};
@@ -403,7 +403,7 @@ void replay() {
         if (stage)
             page.header.publish(Header::data);
         if (stage == 2)
-            copy.header().publish(from);
+            copy.at<fs::Super>(0).publish(from);
         if (stage == 3)
             record = edit.record;
         auto restored = mount(copy);
@@ -429,10 +429,11 @@ void validation() {
         Volume disk(base);
         auto &a = disk.at<Inode>(first).record;
         auto &b = disk.at<Inode>(second).record;
-        damage(disk.header(), a, b);
-        const auto before = disk.header();
+        damage(disk.at<fs::Super>(0), a, b);
+        const auto before = disk.at<fs::Super>(0);
         check(Tree::attach(disk.memory) == std::unexpected(Status::invalid) &&
-                  !memcmp(&before, &disk.header(), sizeof(before)) && disk.pages == base.pages,
+                  !memcmp(&before, &disk.at<fs::Super>(0), sizeof(before)) &&
+                  disk.pages == base.pages,
               "invalid image was accepted, reformatted or reclaimed");
     };
     reject([](Super &s, Record &, Record &) { s.magic = 0; });

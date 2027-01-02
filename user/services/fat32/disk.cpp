@@ -66,6 +66,7 @@ Status Disk::mount() {
     fat_ = load16(boot + 14);
     stride_ = load32(boot + 36);
     root_ = load32(boot + 44);
+    serial_ = load32(boot + 67);
     info_ = load16(boot + 48);
     backup_ = load16(boot + 50);
     total_ = load32(boot + 32);

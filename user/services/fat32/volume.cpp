@@ -107,6 +107,107 @@ Status transfer(Disk &disk, u32 first, u32 offset, usize size, Transfer operatio
     }
     return Status::ok;
 }
+
+Status erase_record(Disk &disk, Directory &dir, const Record &record) {
+    if (auto chain = check(disk, record); !chain)
+        return chain.error();
+    if (const auto rc = disk.begin(); rc != Status::ok)
+        return rc;
+    if (const auto rc = dir.erase(record); rc != Status::ok)
+        return rc;
+    return disk.release(record.first());
+}
+
+Result<usize> read_record(Disk &disk, const Record &file, u64 offset, void *buffer, usize size) {
+    if (file.directory())
+        return std::unexpected(Status::is_directory);
+    if (offset >= file.size())
+        return 0;
+    const auto count = min(size, file.size() - offset);
+    const auto rc =
+        transfer(disk, file.first(), u32(offset), count, {.out = static_cast<u8 *>(buffer)});
+    if (rc != Status::ok)
+        return std::unexpected(rc);
+    return count;
+}
+
+Result<usize> write_record(Disk &disk, Directory &dir, Path &item, u64 offset, Bytes data,
+                           Mode mode, u32 timestamp) {
+    auto &file = item.record;
+    Placement at;
+    if (item.found) {
+        if (file.directory())
+            return std::unexpected(Status::is_directory);
+        if (file.read_only())
+            return std::unexpected(Status::read_only);
+        if (!data.size && mode != Mode::replace)
+            return 0;
+    } else {
+        file = {};
+        if (const auto rc = dir.plan(item, at); rc != Status::ok)
+            return std::unexpected(rc);
+    }
+    const u32 initialized = mode == Mode::replace ? 0 : file.size();
+    if (mode != Mode::at)
+        offset = initialized;
+    if (offset > UINT32_MAX || data.size > UINT32_MAX - offset)
+        return std::unexpected(Status::too_large);
+    const auto size = u32(data.size ? max(initialized, offset + data.size) : initialized);
+    const auto chain = check(disk, file);
+    if (!chain)
+        return std::unexpected(chain.error());
+    const auto needed = required(disk, size);
+    const auto extra = needed > chain->count ? needed - chain->count : 0;
+    if (extra + at.extend > disk.available())
+        return std::unexpected(Status::limit);
+    if (const auto rc = disk.begin(); rc != Status::ok)
+        return std::unexpected(rc);
+
+    auto first = file.first();
+    if (extra) {
+        const auto allocated = disk.allocate(extra, false);
+        if (!allocated)
+            return std::unexpected(allocated.error());
+        if (!first)
+            first = *allocated;
+        else if (const auto rc = disk.connect(chain->last, *allocated); rc != Status::ok)
+            return std::unexpected(rc);
+    }
+    if (offset > initialized && data.size) {
+        const auto rc =
+            transfer(disk, first, initialized, offset - initialized, {.initialized = initialized});
+        if (rc != Status::ok)
+            return std::unexpected(rc);
+    }
+    const auto rc = transfer(disk, first, u32(offset), data.size,
+                             {.in = data.data, .initialized = u32(max(offset, initialized))});
+    if (rc != Status::ok)
+        return std::unexpected(rc);
+
+    // Detach excess clusters only after the shortened size is visible.
+    file.bytes[11] |= 0x20;
+    file.stamp(timestamp, !item.found);
+    file.locate(needed ? first : 0, size);
+    const auto written = item.found ? dir.update(file) : dir.install(at, file);
+    if (written != Status::ok)
+        return std::unexpected(written);
+    if (needed < chain->count) {
+        if (needed) {
+            const auto last = disk.skip(first, needed - 1);
+            if (!last)
+                return std::unexpected(last.error());
+            const auto rest = disk.next(*last);
+            if (!rest)
+                return std::unexpected(rest.error());
+            if (const auto cut = disk.connect(*last, 0); cut != Status::ok)
+                return std::unexpected(cut);
+            first = *rest;
+        }
+        if (const auto released = disk.release(first); released != Status::ok)
+            return std::unexpected(released);
+    }
+    return data.size;
+}
 } // namespace
 
 void Volume::set_time(i64 seconds) {
@@ -147,7 +248,7 @@ Result<Entry> Volume::next(const char *path, u64 &cursor) {
     return record.entry(disk_.read_only());
 }
 
-Status Volume::create(const char *path, bool directory) {
+Status Volume::create(const char *path, bool directory, bool hidden) {
     if (const auto rc = editable(disk_); rc != Status::ok)
         return rc;
     Directory dir(disk_);
@@ -167,7 +268,7 @@ Status Volume::create(const char *path, bool directory) {
     if (const auto rc = disk_.begin(); rc != Status::ok)
         return rc;
     Record record;
-    record.bytes[11] = directory ? 0x10 : 0x20;
+    record.bytes[11] = (directory ? 0x10 : 0x20) | (hidden ? 6 : 0);
     record.stamp(timestamp_, true);
     if (directory) {
         const auto first = disk_.allocate(1, true);
@@ -198,16 +299,10 @@ Status Volume::remove(const char *path, Kind kind) {
     } else if (kind == Kind::directory) {
         return Status::not_directory;
     }
-    if (auto chain = check(disk_, record); !chain)
-        return chain.error();
-    if (const auto rc = disk_.begin(); rc != Status::ok)
-        return rc;
-    if (const auto rc = dir.erase(record); rc != Status::ok)
-        return rc;
-    return disk_.release(record.first());
+    return erase_record(disk_, dir, record);
 }
 
-Status Volume::rename(const char *from, const char *to) {
+Status Volume::rename(const char *from, const char *to, const char *preserve, Moved *out) {
     if (const auto rc = editable(disk_); rc != Status::ok)
         return rc;
     Directory dir(disk_);
@@ -224,10 +319,15 @@ Status Volume::rename(const char *from, const char *to) {
     if (target.root() || (target.found && dest.read_only()))
         return Status::read_only;
     const bool same = target.found && source.parent == target.parent && dest.slot == old.slot;
-    if (same && !memcmp(dest.name, target.leaf.text, target.leaf.length + 1))
+    if (same && !memcmp(dest.name, target.leaf.text, target.leaf.length + 1)) {
+        if (out)
+            out->source = old.reference();
         return Status::ok;
+    }
     Placement at;
     const bool replace = target.found && !same;
+    if (preserve && (!replace || dest.directory()))
+        return Status::invalid;
     if (replace) {
         if (old.directory() != dest.directory())
             return old.directory() ? Status::not_directory : Status::is_directory;
@@ -245,18 +345,34 @@ Status Volume::rename(const char *from, const char *to) {
             if (kept->last == chain->last)
                 return disk_.fail();
         }
-    } else {
-        if (const auto rc = dir.plan(target, at); rc != Status::ok)
-            return rc;
-        if (at.extend > disk_.available())
-            return Status::limit;
+        if (preserve) {
+            Path kept;
+            if (const auto rc = dir.resolve(preserve, kept); rc != Status::ok)
+                return rc;
+            if (kept.found)
+                return Status::conflict;
+            if (const auto rc = dir.plan(kept, at); rc != Status::ok)
+                return rc;
+        }
+    } else if (const auto rc = dir.plan(target, at); rc != Status::ok) {
+        return rc;
     }
+    if (at.extend > disk_.available())
+        return Status::limit;
     if (const auto rc = disk_.begin(); rc != Status::ok)
         return rc;
     // Publish the new name before retiring the old slots. Any interrupted
     // edit leaves the on-disk dirty marker for an offline consistency check.
     Record moved = old;
     if (replace) {
+        if (preserve) {
+            Record kept = dest;
+            if (const auto rc = dir.install(at, kept); rc != Status::ok)
+                return rc;
+            if (out)
+                out->preserved = kept.reference();
+        }
+        moved.preceding = dest.preceding;
         moved.parent = dest.parent;
         moved.slot = dest.slot;
         memcpy(moved.bytes, dest.bytes, sizeof(ShortName));
@@ -271,7 +387,9 @@ Status Volume::rename(const char *from, const char *to) {
     }
     if (const auto rc = dir.erase(old); rc != Status::ok)
         return rc;
-    return replace ? disk_.release(dest.first()) : Status::ok;
+    if (out)
+        out->source = moved.reference();
+    return replace && !preserve ? disk_.release(dest.first()) : Status::ok;
 }
 
 Result<usize> Volume::read(const char *path, u64 offset, void *buffer, usize size) {
@@ -281,17 +399,7 @@ Result<usize> Volume::read(const char *path, u64 offset, void *buffer, usize siz
     Path item;
     if (const auto rc = existing(dir, path, item); rc != Status::ok)
         return std::unexpected(rc);
-    const auto &file = item.record;
-    if (file.directory())
-        return std::unexpected(Status::is_directory);
-    if (offset >= file.size())
-        return 0;
-    const auto count = min(size, file.size() - offset);
-    const auto rc =
-        transfer(disk_, file.first(), u32(offset), count, {.out = static_cast<u8 *>(buffer)});
-    if (rc != Status::ok)
-        return std::unexpected(rc);
-    return count;
+    return read_record(disk_, item.record, offset, buffer, size);
 }
 
 Result<usize> Volume::write(const char *path, u64 offset, Bytes data, Mode mode) {
@@ -303,79 +411,46 @@ Result<usize> Volume::write(const char *path, u64 offset, Bytes data, Mode mode)
     Path item;
     if (const auto rc = dir.resolve(path, item); rc != Status::ok)
         return std::unexpected(rc);
-    auto &file = item.record;
-    Placement at;
-    if (item.found) {
-        if (file.directory())
-            return std::unexpected(Status::is_directory);
-        if (file.read_only())
-            return std::unexpected(Status::read_only);
-        if (!data.size && mode != Mode::replace)
-            return 0;
-    } else {
-        file = {};
-        if (const auto rc = dir.plan(item, at); rc != Status::ok)
-            return std::unexpected(rc);
-    }
-    const u32 initialized = mode == Mode::replace ? 0 : file.size();
-    if (mode != Mode::at)
-        offset = initialized;
-    if (offset > UINT32_MAX || data.size > UINT32_MAX - offset)
-        return std::unexpected(Status::too_large);
-    const auto size = u32(data.size ? max(initialized, offset + data.size) : initialized);
-    const auto chain = check(disk_, file);
-    if (!chain)
-        return std::unexpected(chain.error());
-    const auto needed = required(disk_, size);
-    const auto extra = needed > chain->count ? needed - chain->count : 0;
-    if (extra + at.extend > disk_.available())
-        return std::unexpected(Status::limit);
-    if (const auto rc = disk_.begin(); rc != Status::ok)
-        return std::unexpected(rc);
+    return write_record(disk_, dir, item, offset, data, mode, timestamp_);
+}
 
-    auto first = file.first();
-    if (extra) {
-        const auto allocated = disk_.allocate(extra, false);
-        if (!allocated)
-            return std::unexpected(allocated.error());
-        if (!first)
-            first = *allocated;
-        else if (const auto rc = disk_.connect(chain->last, *allocated); rc != Status::ok)
-            return std::unexpected(rc);
-    }
-    if (offset > initialized && data.size) {
-        const auto rc =
-            transfer(disk_, first, initialized, offset - initialized, {.initialized = initialized});
-        if (rc != Status::ok)
-            return std::unexpected(rc);
-    }
-    const auto rc = transfer(disk_, first, u32(offset), data.size,
-                             {.in = data.data, .initialized = u32(max(offset, initialized))});
-    if (rc != Status::ok)
-        return std::unexpected(rc);
+Status Volume::validate(Reference where) {
+    Record file;
+    return Directory(disk_).at(where, file);
+}
 
-    // Detach excess clusters only after the shortened size is visible.
-    file.bytes[11] |= 0x20;
-    file.stamp(timestamp_, !item.found);
-    file.locate(needed ? first : 0, size);
-    const auto written = item.found ? dir.update(file) : dir.install(at, file);
-    if (written != Status::ok)
-        return std::unexpected(written);
-    if (needed < chain->count) {
-        if (needed) {
-            const auto last = disk_.skip(first, needed - 1);
-            if (!last)
-                return std::unexpected(last.error());
-            const auto rest = disk_.next(*last);
-            if (!rest)
-                return std::unexpected(rest.error());
-            if (const auto cut = disk_.connect(*last, 0); cut != Status::ok)
-                return std::unexpected(cut);
-            first = *rest;
-        }
-        if (const auto released = disk_.release(first); released != Status::ok)
-            return std::unexpected(released);
-    }
-    return data.size;
+Status Volume::remove(Reference where) {
+    if (const auto rc = editable(disk_); rc != Status::ok)
+        return rc;
+    Directory dir(disk_);
+    Record file;
+    if (const auto rc = dir.at(where, file); rc != Status::ok)
+        return rc;
+    return file.read_only() ? Status::read_only : erase_record(disk_, dir, file);
+}
+
+Result<usize> Volume::read(Reference where, u64 offset, void *buffer, usize size) {
+    if (!buffer && size)
+        return std::unexpected(Status::invalid);
+    Record file;
+    if (const auto rc = Directory(disk_).at(where, file); rc != Status::ok)
+        return std::unexpected(rc);
+    return read_record(disk_, file, offset, buffer, size);
+}
+
+Result<usize> Volume::write(Reference &where, u64 offset, Bytes data, Mode mode) {
+    if (const auto rc = editable(disk_); rc != Status::ok)
+        return std::unexpected(rc);
+    if (!data.data && data.size)
+        return std::unexpected(Status::invalid);
+    Directory dir(disk_);
+    Path item;
+    if (const auto rc = dir.at(where, item.record); rc != Status::ok)
+        return std::unexpected(rc);
+    item.found = true;
+    const auto result = write_record(disk_, dir, item, offset, data, mode, timestamp_);
+    if (result)
+        where = item.record.reference();
+    return result;
 }
 } // namespace services::fat32

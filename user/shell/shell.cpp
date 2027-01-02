@@ -13,8 +13,8 @@ using namespace services;
 constexpr char prompt[] = "xcore> ";
 
 class Shell {
-    char cwd_[fs::path_size] = "/";
-    char input_[abi::max_text]{};
+    char cwd_[fs::max_path] = "/";
+    char input_[fs::max_path]{};
     usize used_{};
     bool previous_cr_{};
     bool overflow_{};
@@ -23,7 +23,7 @@ class Shell {
     JobId last_job_{};
 
     bool absolute(const char *path, char *out) const {
-        if (!copy_string(out, fs::path_size, path[0] == '/' ? "/" : cwd_))
+        if (!copy_string(out, fs::max_path, path[0] == '/' ? "/" : cwd_))
             return false;
         usize n = length(out);
         while (*path) {
@@ -45,7 +45,7 @@ class Shell {
                 out[n] = 0;
                 continue;
             }
-            if (n + (n > 1) + size >= fs::path_size)
+            if (n + (n > 1) + size >= fs::max_path)
                 return false;
             if (n > 1)
                 out[n++] = '/';
@@ -63,7 +63,7 @@ class Shell {
             if (!page)
                 return report(page.error());
             // A row fits the name, uint64 size and the fixed suffix.
-            Text<1 + fs::entries_per_reply *(fs::name_size + 29)> out;
+            Text<1 + fs::entries_per_reply *(fs::long_name_size + 29)> out;
             for (usize i = 0; i < page->count; ++i) {
                 const auto &entry = page->rows[i];
                 out.append(entry.name);
@@ -105,21 +105,47 @@ class Shell {
         }
     }
 
+    static const char *filename(char *&args) {
+        if (*args != '"')
+            return word(args);
+        auto *start = ++args;
+        while (*args && *args != '"')
+            ++args;
+        if (!*args || (args[1] && args[1] != ' ' && args[1] != '\t'))
+            return nullptr;
+        *args++ = 0;
+        args = skip_spaces(args);
+        return start;
+    }
+
     void file_command(FileOp op, char *args) {
-        const char *name = word(args);
+        const auto *name = filename(args);
+        if (!name)
+            return report(Status::invalid);
+        if (op == FileOp::sync && !*name)
+            return report(fs::sync());
         if (!*name && op != FileOp::list) {
             line("error: path required");
             return;
         }
-        char path[fs::path_size];
+        char path[fs::max_path];
         if (!absolute(name, path)) {
             report(Status::too_large);
             return;
+        }
+        if (op == FileOp::rename) {
+            const auto *target = filename(args);
+            if (!target || !*target || *args)
+                return line("usage: mv SOURCE DESTINATION");
+            char to[fs::max_path];
+            return report(absolute(target, to) ? fs::rename(path, to) : Status::too_large);
         }
         if (*args && op != FileOp::write && op != FileOp::append) {
             report(Status::invalid);
             return;
         }
+        if (op == FileOp::sync)
+            return report(fs::sync(path));
         if (op == FileOp::list)
             return list(path);
         if (op == FileOp::read)
@@ -276,7 +302,7 @@ class Shell {
             name = "tmpfs";
         const auto *entry = binding(units::profile(name));
         if (!entry) {
-            line("usage: crash manager|tmpfs|serial [revoke]|echo|rtc|shell");
+            line("usage: crash manager|tmpfs|serial [revoke]|echo|rtc|block|fat32|shell");
             return;
         }
         auto old = manager::unit(ManagerOp::unit_status, name);
@@ -284,11 +310,17 @@ class Shell {
             report(Status::peer_closed);
             return;
         }
-        auto event =
-            request(service(entry->port), message(revoke ? FaultOp::revoke_io : FaultOp::crash));
-        if (event.status != (revoke ? Status::ok : Status::peer_closed)) {
-            report(event.status);
-            return;
+        if (!service(entry->port)) {
+            // A controller may terminate this incarnation, but it has no
+            // authority to issue block requests on the private endpoint.
+            const auto stopped = manager::unit(ManagerOp::unit_terminate, name, old->pid());
+            if (!stopped)
+                return report(stopped.error());
+        } else {
+            auto event = request(service(entry->port),
+                                 message(revoke ? FaultOp::revoke_io : FaultOp::crash));
+            if (event.status != (revoke ? Status::ok : Status::peer_closed))
+                return report(event.status);
         }
         auto ready = manager::unit(ManagerOp::wait_ready, name, old->pid());
         if (ready) {
@@ -369,12 +401,13 @@ class Shell {
             return;
         if (equal(cmd, "help")) {
             static constexpr char help[] =
-                "Files    pwd  cd  ls  mkdir  touch  write  append  cat  rm  rmdir\n"
+                "Files    pwd  cd  ls  mkdir  touch  write  append  cat  mv  rm  rmdir  sync\n"
                 "Tasks    ps  run NAME [ARGS]  fg  bg NAME [ARGS]  kill PID  Ctrl+C to stop "
                 "foreground\n"
                 "Services svc [list|status [NAME]|start NAME|stop NAME|restart NAME]\n"
                 "Time     clock [sync|set UNIX_SECONDS]\n"
-                "System   stats  crash manager|tmpfs|serial [revoke]|echo|rtc|shell  shutdown\n"
+                "System   stats  crash manager|tmpfs|serial [revoke]|echo|rtc|block|fat32|shell  "
+                "shutdown\n"
                 "Checks   selftest  vmtest  forktest  dynamic  smp [stress]  bench\n"
                 "Try      hello xCore  |  ls /boot  |  run fault page\n";
             print_bytes(help, sizeof(help) - 1);
@@ -394,6 +427,10 @@ class Shell {
             file_command(FileOp::append, args);
         else if (equal(cmd, "cat"))
             file_command(FileOp::read, args);
+        else if (equal(cmd, "mv"))
+            file_command(FileOp::rename, args);
+        else if (equal(cmd, "sync"))
+            file_command(FileOp::sync, args);
         else if (equal(cmd, "rm"))
             file_command(FileOp::remove, args);
         else if (equal(cmd, "rmdir"))
@@ -464,7 +501,9 @@ class Shell {
             print(prompt);
         } else if (c == '\b' || c == 127) {
             if (used_) {
-                --used_;
+                do {
+                    --used_;
+                } while (used_ && (u8(input_[used_]) & 0xc0) == 0x80);
                 print("\b \b");
             }
         }
@@ -476,7 +515,7 @@ class Shell {
         u32 i = 0;
         while (i < input.length && !quitting_) {
             const auto start = i;
-            while (i < input.length && input.text[i] >= ' ' && input.text[i] <= '~')
+            while (i < input.length && u8(input.text[i]) >= ' ' && input.text[i] != 127)
                 ++i;
             if (i > start) {
                 previous_cr_ = false;

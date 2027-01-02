@@ -301,10 +301,23 @@ class Guest {
     }
 
   public:
-    explicit Guest(const Config &config, const std::string &suffix = "")
+    explicit Guest(const Config &config, const std::string &suffix = "", const fs::path &disk = {})
         : cpus_(std::stoul(config.cpus)), transcript_(config.path(suffix + ".serial.txt")) {
         require(bool(transcript_), "cannot create transcript");
-        child_.start(config.qemu, input_.read_fd(), output_.write_fd());
+        auto command = config.qemu;
+        if (!disk.empty()) {
+            require(disk.is_absolute() && fs::is_regular_file(disk) && !disk.string().contains(','),
+                    "invalid private test disk");
+            constexpr std::string_view marker = "@XCORE_TEST_DISK@";
+            unsigned replaced = 0;
+            for (auto &argument : command)
+                if (argument.ends_with(marker)) {
+                    argument.replace(argument.size() - marker.size(), marker.size(), disk.string());
+                    ++replaced;
+                }
+            require(replaced == 1, "expected one disposable disk");
+        }
+        child_.start(std::move(command), input_.read_fd(), output_.write_fd());
         input_.close_end(0);
         output_.close_end(1);
     }

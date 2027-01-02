@@ -23,7 +23,9 @@ Keep xmake in charge of the build graph, packaging and test targets. Host
 scripts can use Python or Bash for validation, experiments and analysis.
 Deliver a bootable image, commands to run and test it, and English documentation.
 Build both the [FAT32 firmware volume and the single-file EFI application](boot.md#single-file-boot).
-Graphics, networking, hardware deployment and persistent storage are deferred.
+Graphics, networking and hardware deployment are deferred. The
+[storage extension](../adrs/0020-storage.md) adds a writable disk to the
+original diskless target.
 
 Keep address spaces, threads, scheduling, authority checks, IPC, interrupt
 delivery, initial static ELF loading and atomic process construction in
@@ -60,11 +62,11 @@ resources only after outstanding users have finished. Compare changes on
 KVM with two, four and eight CPUs, including contention, sustained throughput
 and tail latency. Use the software emulator for fallback correctness checks.
 
-Implement only tmpfs as a runtime file system. Firmware accesses a host-built
-FAT32 boot volume before the kernel starts. Seed read-only boot files from the image and provide a
-writable directory tree in RAM. A file service restart in the same boot
-retains acknowledged writes. Starting the OS again creates a fresh tree.
-No writable disk or on-disk format is required.
+Provide a [volatile root](tmpfs.md) and a read-only view of the boot
+archive. A service restart in the same boot retains acknowledged writes.
+Starting the OS again creates a fresh tree. When an isolated device is
+available, allow a separate [FAT32 service](fat32.md) to expose persistent
+files under `/data`. Preserve the recovery console if mounting fails.
 
 Keep root authority, stable ports, backing objects and recovery records
 in the initial user process. A replaceable manager supervises the serial

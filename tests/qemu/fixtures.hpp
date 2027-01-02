@@ -186,6 +186,10 @@ stop_ms=30
         else if (config.mode == "mixed") {
             for (const auto *name : {"mixed", "tmpcheck"})
                 files_.emplace(name, alternate(name));
+        } else if (config.mode == "block") {
+            files_.at("fat32") = alternate("blocktest");
+        } else if (config.mode == "storage") {
+            files_.emplace("storage", alternate("storage"));
         } else if (config.mode == "libc") {
             for (const auto *name : {"cmain", "cppmain"})
                 files_.emplace(name, alternate(name));

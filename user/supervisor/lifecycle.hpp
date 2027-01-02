@@ -237,7 +237,8 @@ class Lifecycle {
     const Catalog &catalog;
 
     [[nodiscard]] static Result<Lifecycle> create(const Catalog &config,
-                                                  Journal<UnitState> *journal = nullptr) {
+                                                  Journal<UnitState> *journal = nullptr,
+                                                  bool (*present)(Profile) = nullptr) {
         Lifecycle manager(config);
         const auto count = config.count();
         while (manager.leaves_ < count)
@@ -265,7 +266,8 @@ class Lifecycle {
             for (u32 i = 0; i < count; ++i)
                 manager.instances_.get()[i].missing = config.after(i).size();
             for (u32 i = 0; i < count; ++i)
-                if (config.unit(i).autostart && manager.instance(i).state == State::inactive)
+                if (config.unit(i).autostart && manager.instance(i).state == State::inactive &&
+                    (!present || present(profile(config.unit(i).name))))
                     manager.activate(i);
             if (journal)
                 for (u32 i = 0; i < count; ++i)

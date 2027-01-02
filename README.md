@@ -17,7 +17,7 @@ QEMU.
 
 ## Boot in a terminal
 
-On x86-64 Linux, install xmake 3.x, Clang, LLVM, libc++ headers, LLD, QEMU for x86-64 and
+On x86-64 Linux, install xmake 3.x, Clang, LLVM, libc++ headers, LLD, Python 3, QEMU for x86-64 and
 OVMF. The [setup guide](docs/guide.md) includes the Arch Linux package names
 and the firmware override.
 
@@ -29,7 +29,7 @@ xmake run image
 
 Wait for `xcore>`. The launcher selects KVM when it can open `/dev/kvm`
 and uses multi-threaded TCG otherwise. Run `xmake run efi` to boot the
-standalone EFI application.
+standalone EFI application. Both launchers keep an independent [FAT32 data volume](docs/guide.md#save-a-file-across-reboots) in `.xcore/data.img`. Use `XCORE_DATA=none` for a diskless boot.
 
 ## Try a service restart
 
@@ -78,9 +78,10 @@ for individual checks and performance measurements.
 xCore is in early development. The native ABI can change. The current target
 is QEMU q35 with UEFI. KVM tests include 2, 4 and 8 virtual CPUs and
 [boundary cases at 9 and 65](docs/verification.md). The [release comparison](docs/benchmarks/coordination/integration/README.md#release-comparison)
-records remaining throughput and latency costs. Persistent storage, networking,
-graphics, POSIX compatibility and physical hardware support are future work.
-The [libc plan](docs/plans/libc.md) describes the next runtime milestones.
+records remaining throughput and latency costs. The [libc plan](docs/plans/libc.md)
+and [Unix application roadmap](docs/plans/users-and-shell.md) track
+source compatibility, users and shells. Networking, graphics and physical
+hardware support remain future work.
 
 [Z2N Open Source](https://github.com/z2n-oss) publishes xCore under the
 [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for attribution.

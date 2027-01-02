@@ -166,6 +166,13 @@ class Supervisor {
             loop_.respond(event.token(), Status::ok, unit_row(services_, *index, now));
             return;
         }
+        if (op == ManagerOp::unit_terminate) {
+            const auto pid = services_.instance(*index).pid;
+            // A delayed control message must never kill a replacement.
+            loop_.respond(event.token(),
+                          pid && pid == m.args[0] ? Policy::stop(pid, true) : Status::missing);
+            return;
+        }
         if (*index == services_.catalog.shell() && op == ManagerOp::unit_restart) {
             // Commit intent first. Send the reply before the next drive
             // can deliver a stop notification to the caller.
@@ -273,6 +280,7 @@ class Supervisor {
         case ManagerOp::unit_start:
         case ManagerOp::unit_stop:
         case ManagerOp::unit_restart:
+        case ManagerOp::unit_terminate:
         case ManagerOp::wait_ready:
             control_unit(event);
             return;
@@ -339,7 +347,7 @@ int app_main(const xc::abi::Startup &) {
         return 1;
     auto units = recovery.units();
     auto jobs = recovery.jobs();
-    auto services = supervision::Lifecycle::create(*catalog, &units);
+    auto services = supervision::Lifecycle::create(*catalog, &units, supervision::Policy::present);
     if (!services)
         return 1;
     auto controls = supervision::Controls::create(*services);

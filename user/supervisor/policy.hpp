@@ -22,7 +22,7 @@ class Policy {
 
     static void clients(Launch &spec, bool privileged) {
         for (const auto &entry : listeners) {
-            if (entry.port == Slot::rtc && !privileged)
+            if (entry.port == Slot::block || (entry.port == Slot::rtc && !privileged))
                 continue;
             grant_port(spec, entry.port, privileged ? u32(Badge::control) : 0u);
         }
@@ -35,6 +35,12 @@ class Policy {
     }
 
   public:
+    static bool present(Profile role) {
+        if (role == Profile::block || role == Profile::fat32)
+            return bool(service(Slot::device));
+        return true;
+    }
+
     static constexpr Badge manager_badge(Profile role) {
         return role == Profile::shell ? Badge::control : Badge::lifecycle;
     }
@@ -57,6 +63,8 @@ class Policy {
         if (unit)
             spec.budget = Budget::reserve;
         const auto role = unit ? profile(unit->name) : Profile::regular;
+        if (!present(role))
+            return std::unexpected(Status::unavailable);
         spec.listen = listener(role);
         if (unit && unit->type == Type::daemon)
             grant_port(spec, Slot::manager, u32(manager_badge(role)));
@@ -78,6 +86,17 @@ class Policy {
             spec.grants[index(Slot::io_ports)] = {service(Slot::rtc_ports), Rights::use, 0};
             spec.grants[index(Slot::civil_clock)] = {service(Slot::civil_clock),
                                                      Rights::read | Rights::write, 0};
+            break;
+        case Profile::block:
+            spec.grants[index(Slot::device)] = {service(Slot::device), Rights::use, 0};
+            break;
+        case Profile::fat32:
+            if (!service(Slot::volume_state))
+                return std::unexpected(Status::no_memory);
+            grant_port(spec, Slot::block, u32(Badge::block));
+            spec.grants[index(Slot::volume_state)] = {service(Slot::volume_state),
+                                                      Rights::read | Rights::write, 0};
+            spec.grants[index(Slot::civil_clock)] = {service(Slot::civil_clock), Rights::read, 0};
             break;
         case Profile::echo:
             break;

@@ -47,7 +47,7 @@ struct Chain {
 class Disk {
     SectorIO &io_;
     u32 fat_{}, stride_{}, data_{}, total_{}, clusters_{}, root_{}, per_cluster_{};
-    u32 info_{}, backup_{}, free_{}, hint_{};
+    u32 info_{}, backup_{}, free_{}, hint_{}, serial_{};
     Status error_{Status::unavailable};
     bool dirty_{}, read_only_{true};
 
@@ -74,6 +74,8 @@ class Disk {
     bool read_only() const { return read_only_; }
 
     bool valid(u32 cluster) const { return cluster >= 2 && cluster - 2 < clusters_; }
+
+    u32 serial() const { return serial_; }
 
     u32 root() const { return root_; }
 
