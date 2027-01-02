@@ -89,7 +89,7 @@ No new CPU selection or wait index tournament is planned.
 | Revoke | Device leases and endpoint bindings have explicit withdrawal rules. | Verify remote I/O permissions, late interrupts and outstanding replies. No global recall guarantee. |
 | Inherit | Fork copies eligible grants with their original identities. | Check private reservations, excluded authority, concurrent close and late completion. |
 
-- [ ] **H1** Trace the real call graph through fast batches, ordered
+- [x] [**H1**](../specs/capabilities.md) Trace the real call graph through fast batches, ordered
   fallback, construction, fork, close and exit. Verify the matrix.
   Decide whether a concrete consumer requires a process, thread or
   address-space grant. Require tests for any new grant.

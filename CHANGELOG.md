@@ -9,6 +9,7 @@
 
 ### Changed
 
+- Separate initial root authority from delegated rights. Use the same [memory grant checks](docs/specs/capabilities.md) for process launch and IPC.
 - Task and routing guards lend a read-only view of the owners they hold. A batch checks coverage once per distinct process during discovery.
 
 ## 0.1.0 - 2027-01-02

@@ -63,7 +63,8 @@ struct Process {
     }
 
     bool authorized(Handle handle, Rights rights);
-    [[nodiscard]] Result<Handle> authority(Rights subset = Rights::none);
+    [[nodiscard]] Result<Handle> root_authority();
+    [[nodiscard]] Result<Handle> delegate(Process &from, Handle authority, Rights subset);
     [[nodiscard]] Result<Handle> grant(Device &device);
     [[nodiscard]] Result<Handle> claim(const abi::Resource &resource);
     Status use_device(Handle handle, Object kind, TaskGuard &state);

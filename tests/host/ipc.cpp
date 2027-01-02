@@ -2438,6 +2438,66 @@ void rejected_grants() {
     rx.empty();
 }
 
+void construction_grants() {
+    FixtureProcess root{}, manager{}, child{};
+    root.life = manager.life = child.life = Life::running;
+    root.authority_kind = Process::Authority::initial;
+    const auto system = issued(root.root_authority());
+    constexpr auto denied = std::unexpected(Status::denied);
+    require(manager.root_authority() == denied, "non-root mint");
+    for (auto forbidden : {Rights::none, Rights::hardware, Rights::allocate_port, Rights::power,
+                           Rights::launch | Rights::send})
+        require(manager.delegate(root, system, forbidden) == denied, "delegation ceiling");
+    {
+        MetadataBudget none(0);
+        require(manager.delegate(root, system, Rights::manage) ==
+                        std::unexpected(Status::no_memory) &&
+                    manager.authority_kind == Process::Authority::none,
+                "failed delegation changed process authority");
+    }
+    const auto control = issued(manager.delegate(root, system, Rights::launch | Rights::manage));
+    require(!manager.authorized(control, Rights::reserve) &&
+                child.delegate(manager, control, Rights::manage) == denied &&
+                root.close(system) == Status::ok &&
+                child.delegate(root, system, Rights::manage) == denied &&
+                manager.authorized(control, Rights::manage),
+            "delegation lifetime");
+
+    const auto source = issued(root.memory(1));
+    Handle shared{};
+    require(manager.inherit(root, {source, Rights::read | Rights::transfer, 0}, shared) ==
+                    Status::ok &&
+                root.close(source) == Status::ok,
+            "delegate shared memory");
+    for (u32 i = 0; i <= u32(Rights::memory_all); ++i) {
+        const auto rights = Rights(i);
+        const bool allowed = rights == Rights::read || rights == (Rights::read | Rights::transfer);
+        Handle out{};
+        const auto rc = child.inherit(manager, {shared, rights, 0}, out);
+        require((rc == (allowed ? Status::ok : Status::denied)) && bool(out) == allowed &&
+                    bool(manager.export_region(shared, rights)) == allowed,
+                "memory attenuation");
+        if (allowed)
+            require(child.lookup(out)->rights == rights && child.close(out) == Status::ok,
+                    "copied memory rights");
+    }
+    constexpr auto bind = Rights::send | Rights::transfer | Rights::bind;
+    const auto port = issued(make_port(root, PortMode::detached));
+    Handle listener{}, send{}, refused{};
+    require(manager.inherit(root, {port, bind, 1}, refused) == Status::denied &&
+                manager.inherit(root, {port, bind, 0}, listener) == Status::ok &&
+                child.inherit(manager, {listener, bind, 0}, refused) == Status::denied &&
+                child.inherit(manager, {shared, Rights::read, 1}, refused) == Status::denied &&
+                child.inherit(manager, {listener, Rights::send, 17}, send) == Status::ok &&
+                child.lookup(send)->badge == 17 &&
+                root.inherit(child, {send, Rights::send, 2}, refused) == Status::denied && !refused,
+            "port mint or delegation");
+    require(root.close(port) == Status::ok && manager.close(listener) == Status::ok &&
+                manager.close(shared) == Status::ok && manager.close(control) == Status::ok &&
+                child.close(send) == Status::ok && !count_handles() && !Region::count(),
+            "constructed grant leaked");
+}
+
 void grant_lifetimes() {
     for (bool cancel : {false, true}) {
         Channel c;
@@ -2937,6 +2997,7 @@ int main() {
     }
     rejected_grants();
     segmented_grants();
+    construction_grants();
     grant_lifetimes();
     for (bool claimed : {false, true})
         for (auto outcome : {GrantOutcome::queued, GrantOutcome::direct, GrantOutcome::withdrawn})

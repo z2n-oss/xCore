@@ -294,7 +294,7 @@ void bootstrap(const boot::Info &info) {
     if (p.handles.prepare({~u32{}}) != Status::ok || !p.space.create(true))
         panic("root address space");
     trace::record(trace::Op::open, p.space.root(), 0);
-    auto authority = p.authority();
+    auto authority = p.root_authority();
     auto entry = load_root(p.space, info.root);
     if (!entry || !authority)
         panic("invalid root program");
@@ -337,13 +337,10 @@ Result<u64> launch(Process &creator, Handle authority, const Launch &spec, TaskG
     Initial initial{};
     initial.context_bytes = u32(spec.context.count);
     if (spec.delegate != Rights::none) {
-        if (!creator.initial() || !creator.authorized(authority, spec.delegate))
-            return std::unexpected(Status::denied);
-        auto grant = p.authority(spec.delegate);
+        auto grant = p.delegate(creator, authority, spec.delegate);
         if (!grant)
             return std::unexpected(grant.error());
         initial.authority = *grant;
-        p.authority_kind = Process::Authority::delegated;
     }
     for (usize i = 0; i < grant_count; ++i) {
         if (!spec.grants[i].handle)

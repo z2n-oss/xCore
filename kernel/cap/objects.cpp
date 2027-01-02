@@ -11,6 +11,12 @@ namespace kernel {
 using namespace xc::abi;
 
 namespace {
+constexpr auto delegable = Rights::launch | Rights::manage | Rights::reserve;
+
+constexpr bool can_share(Rights source, Rights requested) {
+    return has(requested, Rights::read) && has(source, Rights::transfer | requested);
+}
+
 // A live send handle keeps its listener stable after unbinding.
 using Ports = vm::SharedMetadataPool<Port>;
 
@@ -50,6 +56,13 @@ Result<Handle> install(Process &process, Capability next) {
         ++process.devices.handles;
     }
     return handle;
+}
+
+Result<Handle> install_system(Process &owner, Rights rights) {
+    Capability cap{};
+    cap.kind = Object::system;
+    cap.rights = rights;
+    return install(owner, cap);
 }
 
 void remove_locked(Process &owner, unsigned index, unsigned cpu) {
@@ -125,16 +138,21 @@ Result<Handle> Process::grant(Device &device) {
         {.kind = device.range.kind, .rights = Rights::use | Rights::transfer, .device = &device});
 }
 
-Result<Handle> Process::authority(Rights subset) {
-    Capability system{};
-    system.kind = Object::system;
-    constexpr auto delegable = Rights::launch | Rights::manage | Rights::reserve;
-    if (!has(delegable, subset))
+Result<Handle> Process::root_authority() {
+    if (!initial())
         return std::unexpected(Status::denied);
-    system.rights = subset == Rights::none
-                        ? delegable | Rights::power | Rights::allocate_port | Rights::hardware
-                        : subset;
-    return install(*this, system);
+    constexpr auto rights = delegable | Rights::power | Rights::allocate_port | Rights::hardware;
+    return install_system(*this, rights);
+}
+
+Result<Handle> Process::delegate(Process &from, Handle authority, Rights subset) {
+    if (authority_kind != Authority::none || !from.initial() || subset == Rights::none ||
+        !has(delegable, subset) || !from.authorized(authority, subset))
+        return std::unexpected(Status::denied);
+    auto handle = install_system(*this, subset);
+    if (handle)
+        authority_kind = Authority::delegated;
+    return handle;
 }
 
 bool Process::authorized(Handle handle, Rights rights) {
@@ -160,7 +178,7 @@ void Process::withdraw_grant(Handle handle, RetiredRegions &retired) {
 
 Region *Process::export_region(Handle handle, Rights rights) {
     const auto *cap = lookup(handle, Object::region);
-    if (!cap || !has(cap->rights, Rights::transfer | rights) || !has(rights, Rights::read))
+    if (!cap || !can_share(cap->rights, rights))
         return nullptr;
     return cap->region;
 }
@@ -289,7 +307,7 @@ Status Process::close(Handle handle, RetiredRegions &retired, TaskGuard &state) 
 
 Status Process::inherit(Process &from, const Grant &source, Handle &out) {
     auto *cap = from.lookup(source.handle);
-    if (!cap || !has(cap->rights, Rights::transfer))
+    if (!cap)
         return Status::denied;
     const auto accept = [&](Result<Handle> result) {
         if (!result)
@@ -299,11 +317,11 @@ Status Process::inherit(Process &from, const Grant &source, Handle &out) {
     };
     switch (cap->kind) {
     case Object::region:
-        if (!has(source.rights, Rights::read) || !has(cap->rights, source.rights) || source.badge)
+        if (source.badge || !can_share(cap->rights, source.rights))
             return Status::denied;
         return accept(grant(*cap->region, source.rights));
     case Object::port:
-        if (!has(cap->rights, Rights::bind | source.rights) ||
+        if (!has(cap->rights, Rights::bind | Rights::transfer | source.rights) ||
             (source.rights != Rights::send &&
              (!from.initial() || source.badge ||
               source.rights != (Rights::send | Rights::transfer | Rights::bind))))
@@ -313,8 +331,9 @@ Status Process::inherit(Process &from, const Grant &source, Handle &out) {
     case Object::interrupt:
         // A transfer-only lease lets a constructor issue a use handle
         // without granting it access to the device itself.
-        if (source.badge || (source.rights != Rights::use &&
-                             (!from.initial() || source.rights != Rights::transfer)))
+        if (source.badge || !has(cap->rights, Rights::transfer) ||
+            (source.rights != Rights::use &&
+             (!from.initial() || source.rights != Rights::transfer)))
             return Status::denied;
         return accept(
             install(*this, {.kind = cap->kind, .rights = source.rights, .device = cap->device}));

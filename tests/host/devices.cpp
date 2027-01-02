@@ -88,7 +88,8 @@ void rollback(unsigned &budget, const std::atomic<unsigned> &pages) {
         TaskGuard state(Owner{owner});
         check(owner.handles.prepare({.slots = 1}) == Status::ok, "limited owner startup");
         const auto before = pages.load();
-        const auto blocker = issued(owner.authority());
+        owner.authority_kind = Process::Authority::initial;
+        const auto blocker = issued(owner.root_authority());
         for (auto range : {ports, line}) {
             check(owner.claim(range) == std::unexpected(Status::limit) && owner.devices.idle() &&
                       pages.load() == before,
@@ -115,8 +116,9 @@ void rollback(unsigned &budget, const std::atomic<unsigned> &pages) {
     TaskGuard state(Owner{owner});
     check(owner.handles.prepare() == Status::ok, "table owner startup");
     Handle blockers[HandleTable::per_segment];
+    owner.authority_kind = Process::Authority::initial;
     for (auto &handle : blockers)
-        handle = issued(owner.authority());
+        handle = issued(owner.root_authority());
     const auto before = pages.load();
     // The first page is a device slab. Fail each subsequent metadata
     // acquisition needed to install the grant in a new segment.
