@@ -5,7 +5,7 @@ the Release sysroot from xCore `15953db`. Neither compiled the complete
 application. There was no Bash link or guest run. The
 [application plan](../plans/users-and-shell.md) tracks the runtime gates.
 
-## Build results
+## Original build results
 
 | Profile | First failing target input | First absent header | Sample objects built |
 | --- | --- | --- | --- |
@@ -36,13 +36,36 @@ or shared library dependency. These are link checks only.
 | Missing declaration in an existing header | strtol, localtime, read, write, dup2, getcwd, fork, execve, getpgrp, pipe |
 | Missing header | printf, isdigit, setlocale, longjmp, open, stat, opendir, waitpid, sigaction, tcgetattr, getpwuid |
 
-The immediate work is general C headers and interfaces, including
-streams, numeric conversion, locale, calendar and nonlocal jumps.
-File metadata and directory traversal require real filesystem operations.
-Process control, wait, signals, pipes, user lookup and terminal control
-remain separate integration gates. A configure macro can describe an
-upstream replacement. For instance, Bash defines `HAVE_GETCWD` even
-though `ac_cv_func_getcwd=no` and the target declaration is absent.
+## Integrated C library
+
+A second run on the same date used `dab7a2c`. The offline C sysroot
+and [LLVM-enabled sysroot](../specs/libc.md#hosted-c26) produced identical
+controls, cross-build facts, target header sets and application results.
+The application can make progress independently of hosted C++.
+
+| Profile | First failing target input | First absent header | Sample objects built |
+| --- | --- | --- | --- |
+| Upstream defaults | `lib/intl/loadmsgcat.c` | `sys/stat.h` | 1 of 10 |
+| Reduced | `shell.c` through `include/posixstat.h` | `sys/stat.h` | 1 of 10 |
+
+Both configure steps and host generators completed. Only `syntax.o`
+compiled in the sample. Both profiles reported missing `signal.h`
+and `sys/stat.h`. **15 of 26 controls linked**, up from five. Each
+new definition came from the target archive.
+
+| Archive member | Additional controls |
+| --- | --- |
+| `calendar.cpp.o`, `locale.cpp.o` | localtime, setlocale |
+| `integer.cpp.o`, `ctype.cpp.o` | strtol, isdigit |
+| `jump.S.o`, `printf.cpp.o` | longjmp, printf |
+| `files.cpp.o`, `table.cpp.o` | open, read, write, dup2 |
+
+The remaining eleven checks are getcwd, fork, execve, getpgrp, pipe,
+stat, opendir, waitpid, sigaction, tcgetattr and getpwuid. A configure
+macro can describe an upstream replacement. For instance, Bash defines
+`HAVE_GETCWD` even though `ac_cv_func_getcwd=no` and the target declaration
+is absent. Require real directory, metadata, process, signal and terminal
+semantics. Do not count a header alone as progress.
 
 ## Reproduction and isolation
 

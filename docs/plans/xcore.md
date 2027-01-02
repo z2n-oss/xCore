@@ -30,6 +30,11 @@ standard C++ threads, container and formatting support, exceptions,
 RTTI and floating-point conversion. The tested subset and remaining
 runtime assumptions are in the [hosted audit](hosted-audit.md).
 
+M1 supplies [protected request subjects](../specs/subjects.md).
+The [B0 and B1 probes](../benchmarks/bash-probe.md) confirm 15 of 26
+target interfaces with the unmodified GNU Bash build inputs. Both
+profiles need Unix file metadata. No Bash binary has been linked.
+
 ## First release integration
 
 The [system specification](../specs/xcore.md) defines the first delivery.

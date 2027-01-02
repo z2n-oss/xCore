@@ -14,8 +14,8 @@ fork. The supervisor's administrative badge grants management access.
 It is unsuitable as a user ID. The service namespace currently consists
 of fixed startup grants. tmpfs retains object identity in sparse memory.
 [Storage and open descriptions](resources.md) come before exposing file
-descriptors broadly. [Native libc](libc.md) has a C entry point, heap,
-errno, clocks and byte strings. None of these imply authenticated accounts,
+descriptors broadly. [Native libc](libc.md) now provides a C entry point,
+heap, errno, clocks, strings, descriptors, streams and pthreads. None of these imply authenticated accounts,
 a controlling terminal or a working Unix shell.
 
 ## Identity and isolation
@@ -82,7 +82,10 @@ a controlling terminal or a working Unix shell.
   both configure steps and all four host generators. The default build
   stopped at `locale.h` and the reduced build at `sys/stat.h`. Five of 26
   control programs resolved their symbol in the target libc. This is
-  a dependency baseline. No guest has executed Bash at this point.
+  a dependency baseline. [The second probe](../benchmarks/bash-probe.md#integrated-c-library)
+  resolved 15 of 26 controls in both sysroots. Both builds reached
+  `sys/stat.h`. Only the generated syntax data object compiled among
+  the ten sampled targets. No guest has executed Bash at this point.
 - [ ] **B1. C core and builtins.** Supply the headers, declarations and
   implemented operations identified by B0. Bring up argument processing,
   environment, command parsing, variables, arithmetic, quoting, functions,
