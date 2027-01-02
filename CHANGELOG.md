@@ -32,6 +32,7 @@
 
 ### Changed
 
+- Guest checks and benchmarks require KVM by default. Interactive launchers retain automatic fallback. Set `XCORE_ACCEL=tcg` explicitly for software emulation.
 - [tmpfs](docs/specs/tmpfs.md) grows and releases file and directory storage within a sparse memory budget. Open files survive name removal and replacement.
 - [Ordered ranges and memory pools](docs/benchmarks/templates/README.md) share their storage logic. A rejected insertion keeps a full inline VMA index intact.
 - Native [formatting](docs/specs/diagnostics.md) validates literals at compile time and shares a bounded writer across capacities.

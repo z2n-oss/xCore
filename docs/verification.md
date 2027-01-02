@@ -29,8 +29,9 @@ xmake lint
 Use KVM for development. Select the scenarios affected by the change,
 for example `XCORE_ACCEL=kvm xmake test system/services`. If the guest
 image, driver and inputs match a verified build byte for byte, reuse that
-result. The explicit setting fails if KVM is unavailable. TCG remains a
-software fallback for hosts without hardware acceleration.
+result. Guest tests and benchmarks default to KVM and fail if it is
+unavailable. Request `XCORE_ACCEL=tcg` explicitly for a software fallback.
+Interactive launchers still detect the accelerator by default.
 
 For the freestanding CRT and heap, enable Clang undefined-behavior traps.
 A failed check faults the guest process. The last two commands restore
