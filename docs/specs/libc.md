@@ -5,6 +5,31 @@ and C++ entry points. The [staged plan](../plans/libc.md) tracks the
 remaining library and POSIX work. Each application links the native
 runtime once. The kernel remains freestanding.
 
+## LLVM runtime inputs
+
+Use stock Clang and LLD. A sysroot supplies target declarations, startup
+objects and libraries. It cannot change the OS dependencies already
+compiled into a host archive. Build libunwind for stack unwinding and
+libc++abi for exception handling and RTTI on the target. libc++ provides
+the C++ standard library. Compiler-generated arithmetic may need individual
+compiler-rt builtins. These are separate from the compiler executable.
+
+The default build never fetches these sources. For runtime development
+choose one explicit preparation command.
+
+```sh
+python3 scripts/llvm_sources.py --download
+python3 scripts/llvm_sources.py --archive /path/to/llvm-project-23.1.7.src.tar.xz
+```
+
+The [preparation script](../../scripts/llvm_sources.py) checks the SHA-256
+published with the [LLVM 23.1.7 release](https://github.com/llvm/llvm-project/releases/tag/llvmorg-23.1.7)
+before extracting runtime headers, sources and licenses. It stages no
+compiler or system packages. Keep `.cache/upstream/` local. The upstream
+files are unmodified. Carry the corresponding project `LICENSE.TXT` files
+(Apache-2.0 WITH LLVM-exception) and any file-specific notices when
+redistributing runtime artifacts. Retain xCore adapters in this tree.
+
 ## Build and check
 
 ```sh
