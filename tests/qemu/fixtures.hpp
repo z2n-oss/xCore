@@ -190,8 +190,9 @@ stop_ms=30
             files_.at("fat32") = alternate("blocktest");
         } else if (config.mode == "storage") {
             files_.emplace("storage", alternate("storage"));
+            files_.emplace("fdtest", alternate("fdtest"));
         } else if (config.mode == "libc") {
-            for (const auto *name : {"cmain", "cppmain", "ownercheck"})
+            for (const auto *name : {"cmain", "cppmain", "ownercheck", "fdtest"})
                 files_.emplace(name, alternate(name));
         } else if (config.mode == "construction") {
             files_.emplace("construction", alternate(config.mode));

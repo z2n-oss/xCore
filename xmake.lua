@@ -98,6 +98,11 @@ host_tool("mkimage", "tools/image.cpp")
     add_includedirs("boot/uefi")
 target_end()
 
+host_tool("descriptor-contracts", "tests/host/descriptors.cpp")
+    add_includedirs("user")
+    add_tests("descriptors")
+target_end()
+
 host_tool("contracts", "tests/host/contracts.cpp")
     add_includedirs("boot/uefi")
     add_tests("boot")
@@ -280,7 +285,7 @@ native("libc", "x86_64-unknown-none-elf")
     add_deps("runtime")
     add_files("libc/src/errno.cpp", "libc/src/allocation.cpp", "libc/src/integer.cpp",
               "libc/src/process.cpp", "libc/src/time.cpp")
-    add_files("libc/src/string.cpp")
+    add_files("libc/src/string.cpp", "libc/src/io/table.cpp", "libc/src/io/files.cpp")
     add_includedirs("user")
     add_cxxflags("-idirafter", "libc/include", {force = true})
     add_cxxflags("-fpie", "-ftls-model=local-exec", {force = true})
@@ -327,6 +332,7 @@ end
 
 hosted_program("cmain", "tests/libc/main.c")
 hosted_program("cppmain", "tests/libc/main.cpp")
+hosted_program("fdtest", "tests/libc/files.cpp")
 
 local programs = {}
 local function executable(name, mode, ...)
@@ -497,7 +503,7 @@ target_end()
 
 host_tool("system", "tests/qemu/system.cpp")
     add_deps("image", "efi", "construction", "adoption", "mixed", "tmpcheck", "cmain", "cppmain",
-             "blocktest", "storage", "ownercheck",
+             "blocktest", "storage", "ownercheck", "fdtest",
              {inherit = false})
     add_tests("block", {runargs = {"block", "2"}})
     add_tests("storage", {runargs = {"storage", "4"}})

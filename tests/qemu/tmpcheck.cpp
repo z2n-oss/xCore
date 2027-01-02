@@ -1,6 +1,7 @@
 // Test volume only. The host may replace tmpfs between fill and drain.
 #include "client/console.hpp"
-#include "client/files.hpp"
+#include "client/async.hpp"
+#include "client/lifecycle.hpp"
 #include <xc/objects.hpp>
 
 namespace {
@@ -39,15 +40,12 @@ bool contents(bool create) {
     auto m = message(create ? FileOp::write_at : FileOp::read_at);
     m.args[0] = lease->get().value;
     m.args[2] = size;
-    if (create)
+    if (create) {
         for (usize i = 0; i < size; ++i)
             data->data()[i] = u8(i);
-    const auto rights = create ? Rights::read : Rights::read | Rights::write;
-    const auto result = request(port, m, region->get(), rights);
-    if (result.status != Status::ok || result.message.args[0] != size || result.message.length)
-        return false;
-
-    if (create) {
+        const auto result = request(port, m, region->get());
+        if (result.status != Status::ok || result.message.args[0] != size || result.message.length)
+            return false;
         // A short grant cannot turn a failed overwrite into a partial edit.
         data->data()[0] = 77;
         m.args[2] = data->size() + 1;
@@ -58,6 +56,21 @@ bool contents(bool create) {
         memcpy(m.text, "tail", 4);
         return request(port, m).status == Status::ok;
     }
+    EventLoop loop;
+    async::Executor exec(loop);
+    const auto read = [&](Deadline until) {
+        return exec.run<1, 1024>(
+            [&] {
+                return fs::transfer_async(exec, port, lease->get(), FileOp::read_at, data->data(),
+                                          size, 0, until);
+            },
+            ClientEvents{});
+    };
+    if (read(Deadline::at_ns(0)) != std::unexpected(Status::timeout))
+        return false;
+    const auto result = read(Deadline::after(2000));
+    if (!result || result->count != size || result->offset)
+        return false;
     for (usize i = 0; i < size; ++i)
         if (data->data()[i] != u8(i))
             return false;

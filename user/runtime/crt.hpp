@@ -16,7 +16,9 @@ void release_tls();
 void drain_thread_callbacks();
 void finish_process_callbacks();
 
-// Fork must hold both guards in this order through the snapshot.
+// Lock callbacks first, then any linked resource owner, then the heap.
+[[nodiscard]] Result<u64> fork_resources();
+[[nodiscard]] Result<u64> snapshot_process();
 [[nodiscard]] LockGuard lock_callbacks();
 
 class [[nodiscard]] HeapSnapshot {

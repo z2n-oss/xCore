@@ -299,18 +299,56 @@ void measurements(Guest &guest) {
     std::cout << output;
 }
 
+std::string progress(Guest &guest, std::string_view wanted) {
+    const auto limit = Clock::now() + 10s;
+    for (;;) {
+        const auto report = guest.command("cat /tmp/progress");
+        if (report.starts_with(wanted))
+            return report;
+        require(Clock::now() < limit,
+                "client stopped before " + std::string(wanted) + " (" + report + ")");
+        poll(nullptr, 0, 1);
+    }
+}
+
+std::string retired_files(Guest &guest) {
+    // A new request observes any earlier final-release notification.
+    guest.expect("cat /boot/NOTICE", "Z2N Open Source");
+    return guest.command("stats");
+}
+
+void descriptors(Guest &guest) {
+    const auto cycle = [&] {
+        guest.expect("fdtest", "exit=44");
+        guest.expect("fdtest fault", "fault vector=6");
+        return retired_files(guest);
+    };
+    const auto warm = cycle();
+    const auto after = cycle();
+    require(resources(warm) == resources(after), "descriptor leak after death\n" + warm + after);
+    guest.quiet("write /tmp/progress start");
+    guest.quiet("write /tmp/phase A");
+    const auto client = field(guest.command("bg fdtest recover"), "started pid=");
+    progress(guest, "ready");
+    guest.expect("crash manager", "manager disconnected, replacement ready");
+    guest.expect("ps", std::to_string(client) + "  fdtest  app");
+    guest.expect("crash tmpfs", "tmpfs disconnected, replacement ready");
+    guest.quiet("write /tmp/phase B");
+    progress(guest, "passed");
+    guest.quiet("rm /tmp/progress");
+    guest.quiet("rm /tmp/phase");
+    guest.expect("svc stop tmpfs", "inactive  last=stopped");
+    guest.expect("fdtest offline", "exit=45");
+    guest.expect("svc start tmpfs", "tmpfs  service  running");
+}
+
 void sparse_files(Guest &guest) {
     guest.expect("tmpcheck fill", "TMPFS FILL PASS");
     guest.expect("crash tmpfs", "tmpfs disconnected, replacement ready");
     guest.expect("tmpcheck drain", "TMPFS DRAIN PASS");
-    const auto idle = [&] {
-        // A new request observes any earlier final-release notification.
-        guest.expect("cat /boot/NOTICE", "Z2N Open Source");
-        return guest.command("stats");
-    };
-    const auto before = idle();
+    const auto before = retired_files(guest);
     guest.expect("tmpcheck cycle", "TMPFS CYCLE PASS");
-    const auto after = idle();
+    const auto after = retired_files(guest);
     require(resources(before) == resources(after),
             "sparse storage or lease survived final close\n" + before + after);
 }
@@ -448,24 +486,13 @@ void foreground(Guest &guest) {
 }
 
 void mixed(Guest &guest) {
-    auto progress = [&](std::string_view wanted) {
-        const auto limit = Clock::now() + 10s;
-        for (;;) {
-            const auto report = guest.command("cat /tmp/progress");
-            if (report.starts_with(wanted))
-                return report;
-            require(Clock::now() < limit,
-                    "client stopped before " + std::string(wanted) + ": " + report);
-            poll(nullptr, 0, 1);
-        }
-    };
     const auto cycle = [&](bool inject) {
         guest.quiet("write /tmp/progress waiting");
         guest.quiet("write /tmp/phase A");
         const auto before = guest.command("stats");
         const auto spin = std::to_string(field(guest.command("bg spin"), "started pid="));
         const auto client = std::to_string(field(guest.command("bg mixed"), "started pid="));
-        progress("A\n");
+        progress(guest, "A\n");
         if (inject)
             replace_manager(guest);
         const auto tasks = guest.command("ps");
@@ -474,20 +501,20 @@ void mixed(Guest &guest) {
         guest.expect("hello mixed", "Hello, mixed!");
         if (inject) {
             guest.expect("svc stop echo", "inactive");
-            progress("X\n");
+            progress(guest, "X\n");
             guest.expect("svc start echo", "running");
         }
         guest.quiet("write /tmp/phase B");
-        progress("B\n");
+        progress(guest, "B\n");
         guest.expect("fault page", "fault vector=14");
         if (inject)
             guest.expect("crash tmpfs", "tmpfs disconnected, replacement ready");
         guest.expect("cat /tmp/phase", "B");
         guest.quiet("write /tmp/phase C");
-        progress("C\n");
+        progress(guest, "C\n");
         guest.expect("dynamic", "DYNAMIC LATE TLS PASS");
         guest.quiet("write /tmp/phase Q");
-        const auto report = progress("done ");
+        const auto report = progress(guest, "done ");
         const auto grants = field(report, "grants=");
         const auto rounds = field(report, "n=");
         require(grants >= 4 && (inject ? grants < rounds : grants == rounds) &&
@@ -586,6 +613,7 @@ void run(const Config &config) {
         guest.expect("cmain alpha  beta", "exit=42");
         guest.expect("cppmain", "exit=43");
         guest.expect("ownercheck", "exit=46");
+        descriptors(guest);
     } else if (config.mode == "mixed") {
         mixed(guest);
         sparse_files(guest);

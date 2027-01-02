@@ -161,8 +161,8 @@ exit releases the collection obligation.
 The C++ `fork_process` wrapper returns `busy` while the caller has a
 [bound executor](#asynchronous-scopes). A child starts with a fresh
 ring pair and cannot resume pending tickets. Outside a scope the wrapper
-locks the process cleanup list, then each
-small-object class in ascending order. Both copies unwind in reverse. This
+locks the process cleanup list, any linked [descriptor owner](descriptors.md#fork-and-page-retirement),
+then each small-object class in ascending order. Both copies unwind in reverse. This
 keeps the child from inheriting an internal lock owned by a missing thread.
 Applications must arrange their own fork boundary for application locks,
 constructors in flight and any libraries with mutable global state.

@@ -1,5 +1,6 @@
 #pragma once
 #include "files.hpp"
+#include "file_io.hpp"
 #include "protocol/echo.hpp"
 #include <xc/async/executor.hpp>
 
@@ -17,6 +18,19 @@ inline async::Task<Result<Metadata>> stat_async(auto &exec, const char *path, De
         rc != Status::ok)
         co_return std::unexpected(rc);
     co_return metadata(call.call);
+}
+
+inline async::Task<Result<Transfer>> transfer_async(auto &exec, Handle port, Handle lease,
+                                                    FileOp op, void *buffer, usize count,
+                                                    u64 offset, Deadline until = {}) {
+    TransferCall transfer(op, buffer, count, offset);
+    if (auto rc = transfer.encode(lease); rc != Status::ok)
+        co_return std::unexpected(rc);
+    const auto rc = co_await exec.exchange(port, transfer.call, until, transfer.memory.get(),
+                                           transfer.rights());
+    if (rc != Status::ok)
+        co_return std::unexpected(rc);
+    co_return transfer.decode(transfer.call);
 }
 } // namespace fs
 

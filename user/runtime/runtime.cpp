@@ -57,7 +57,17 @@ Result<u64> xc::fork_process() {
     // Registration allocates while holding the callback lock. Acquire in
     // the same order. Both copies drop their guards on return.
     auto callbacks = crt::lock_callbacks();
-    crt::HeapSnapshot heap;
+    return crt::fork_resources();
+}
+
+// A linked resource owner can prepare its snapshot and publish it in
+// both copies. Ordinary native programs have no descriptor table.
+[[gnu::weak]] Result<u64> xc::crt::fork_resources() {
+    return snapshot_process();
+}
+
+Result<u64> xc::crt::snapshot_process() {
+    HeapSnapshot heap;
     const auto rc = detail::invoke(abi::Call::fork_process);
     return decode_value(rc);
 }

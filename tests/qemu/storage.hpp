@@ -72,7 +72,7 @@ inline void takeover(Guest &guest, const fs::path &volume) {
 }
 } // namespace storage_test
 
-inline void storage(const Config &config, const fs::path &formatter, bool descriptors = false) {
+inline void storage(const Config &config, const fs::path &formatter) {
     using namespace storage_test;
     auto directory = config.path("-disk-XXXXXX").string();
     if (!mkdtemp(directory.data()))
@@ -112,8 +112,7 @@ inline void storage(const Config &config, const fs::path &formatter, bool descri
         guest.quiet("mv /data/sub/value /data/renamed");
         guest.quiet("rmdir /data/sub");
         guest.expect("cat /data/renamed", "durable-file");
-        if (descriptors)
-            guest.expect("fdtest data", "exit=47");
+        guest.expect("fdtest data", "exit=47");
         takeover(guest, volume);
         guest.quiet("write /data/shutdown graceful");
         guest.shutdown();

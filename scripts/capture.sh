@@ -7,10 +7,10 @@ mkdir -- "$dest"
 mkdir -- "$dest/checks"
 
 git rev-parse HEAD > "$dest/commit"
-git diff HEAD --no-ext-diff --no-textconv -- boot common include kernel user tests tools bench xmake.lua > "$dest/variant.patch"
+git diff HEAD --no-ext-diff --no-textconv -- boot common include kernel libc user tests tools bench scripts xmake.lua > "$dest/variant.patch"
 while IFS= read -r -d '' file; do
     git diff --no-index /dev/null "$file" >> "$dest/variant.patch" || test "$?" -eq 1
-done < <(git ls-files --others --exclude-standard -z boot common include kernel user tests tools bench)
+done < <(git ls-files --others --exclude-standard -z boot common include kernel libc user tests tools bench scripts)
 
 xmake f -m release
 xmake build scaling

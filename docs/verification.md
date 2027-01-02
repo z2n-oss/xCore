@@ -61,6 +61,7 @@ and public header in isolation with its freestanding Clang search paths.
 | `service-contracts/services` | Manifest validation, dependencies, simulated time, retries, graph checkpoint rollback, partial receipt replay, foreground reattachment and shutdown order |
 | `task-contracts/coroutines` | Bounded frames, slot reuse, thread-local scopes, admission, full tickets, cancellation, deadline races and late CQ entries |
 | `job-contracts/foreground` | Exit before or after ETX, late acknowledgement, interrupt during manager recovery and a serial query across replacement |
+| `descriptor-contracts/descriptors` | Lowest-free allocation, sparse descriptor numbers through INT_MAX, forked cursor pages, failed reservations and malformed replies |
 | `block-contracts/virtio` | PCI capability bounds, queue exhaustion, out-of-order completion, index wrap and device errors |
 | `fat32-contracts/volume` | Mirrored allocation, long filenames, replacement, detached objects and failure injection at each write and flush |
 | `tmpfs-contracts/publication` | Partial writes, deletion and reuse, fresh mounts, damaged metadata, capacity and archive protection |
@@ -82,7 +83,7 @@ and public header in isolation with its freestanding Clang search paths.
 | `system/storage` | Four CPUs and a disposable disk across three boots, service replacement during open-unlinked I/O, clean restart and read-only recovery after power loss |
 | `system/mixed` | Sparse tmpfs growth, retained and unlinked files, [live clients across manager and service failure](benchmarks/coordination/integration/README.md), concurrent grants, snapshots, launches and exact return to the warm resource counts |
 | `system/requests` | Four CPUs, ring pressure, local and admitted cancellation, grant ownership, foreground ETX, surviving background process and resource return |
-| `system/libc` | Hosted C and C++ entry, allocation failure, callbacks, thread errno, UTC permissions and monotonic sleep |
+| `system/libc` | Hosted C and C++ entry, allocation failure, callbacks, thread errno, UTC permissions, monotonic sleep, shared offsets, interrupted owners and reclamation |
 | `system/services` | Cold boot with tmpfs, RTC and echo inactive, clock adjustment and recovery, failed probe, recovery from the same shell, storage retention, jobs, deadlines and repeated failures |
 | `system/construction` | Alternate root, mapping and grant rollback, denied delegation, shared pages, snapshots and seals |
 | `system/adoption` | Manager death with a live foreground process and a pending control, interrupted tickets, PID continuity, Ctrl+C and a queued command |

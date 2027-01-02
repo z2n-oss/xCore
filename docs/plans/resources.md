@@ -27,7 +27,7 @@ The review at `7288d30` found these gaps.
   Host IPC ran the actual lease code under ASan, LeakSanitizer and
   UBSan. It covers failed allocation, cancellation, generation reuse,
   fork, coalescing, delayed notification and 128 arm/close races.
-  KVM coverage with real detached files remains part of R7.
+  R7 exercised the same lease rules on detached files in both services.
 - [x] **R2. Volatile storage.** Give the store a sparse retained memory
   object. Check populate and discard at an exclusive mapping, revoke
   translations before release and enumerate backed pages on restart.
@@ -88,7 +88,7 @@ The review at `7288d30` found these gaps.
   shutdown and read-only recovery after unclean shutdown. Both FAT
   markers were checked from the host. This gate does not assert
   atomic recovery of arbitrary interrupted edits.
-- [ ] **R6. Composition.** Route through the caller's grants. Preserve
+- [x] **R6. Composition.** Route through the caller's grants. Preserve
   paths across mount boundaries, restrict cross-volume rename and test
   a client without a mount. Share submission, reply decoding, ownership,
   cancellation and deadlines with EventLoop and coroutine consumers.
@@ -96,11 +96,21 @@ The review at `7288d30` found these gaps.
   Routing, mount denial, private paths and recovery passed
   `system/storage`, `system/requests`, `system/volume`, `system/services`
   and `system/mixed`. Host ASan and UBSan covered the shared sparse
-  backing. Complete the async descriptor checks together with R7.
-- [ ] **R7. POSIX view.** Integrate libc descriptor and stream candidates
+  backing. Coroutine transfers share the codec and keep their own
+  grants until the terminal event. Both success and deadline paths
+  passed in the mixed workload.
+- [x] **R7. POSIX view.** Integrate libc descriptor and stream candidates
   only after their backing services work. Check open-unlinked lifetime,
   dup, independent opens, fork sharing, concurrent append and seek, close
   racing I/O, death, replacement, stale reuse and exact resource return.
+  [Open descriptions](../specs/descriptors.md) passed host ASan, UBSan
+  and leak checks including sparse allocation up to INT_MAX. Four-CPU
+  KVM passed real fork, interrupted shared ownership, manager and service
+  replacement, missing services, open-unlinked reads and writes, and
+  cross-volume rename rejection. Two consecutive fault and drain cycles
+  returned 52,196 free frames, three regions, 40 handles and zero
+  outstanding requests in the R7 image. The check compares warm counts
+  each run. Account checks and working directories remain M3 work.
 
 ## Evidence and stop conditions
 

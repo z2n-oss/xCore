@@ -7,6 +7,7 @@
 - A user-space [virtio-blk driver](docs/specs/block.md) and [FAT32 service](docs/specs/fat32.md) provide `/data`. Both launchers keep the same disk across reboots. Use `XCORE_DATA=none` to opt out.
 - A FAT32 volume engine supports UTF-8 long names, directories, replacement, explicit sync and read-only dirty mounts. The [formatter](scripts/mkdata.py) creates fresh images exclusively.
 - Exclusive EventLoop calls accept an absolute deadline and retire the outstanding request on timeout.
+- [User-space file descriptors](docs/specs/descriptors.md) share open positions across duplication and fork. Replacing or unlinking a file preserves existing leases.
 - A shared mutex releases a matching owner on abrupt thread or process exit and wakes blocked clients.
 - [Protected credential revisions](docs/specs/subjects.md) follow process and fork lifetimes. Listeners can check request provenance and use explicit, single-use launch consent.
 - The optional [GNU Bash cross-build probe](docs/benchmarks/bash-probe.md) checks two pristine upstream configurations and reports missing target interfaces.

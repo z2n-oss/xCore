@@ -87,13 +87,15 @@ the SDK and propose a dedicated target triple after testing the ABI.
   shared open descriptions, duplicate and close semantics, terminal and
   file operations, VM protection, anonymous and file mappings. Specify
   file offsets, truncation, writeback, lifetime and error handling.
-- [ ] **L4 open files.** Implement [stable port leases](../adrs/0018-service-leases.md).
+- [x] **L4 open files.** Implement [stable port leases](../adrs/0018-service-leases.md).
   Prove binding requires a live delivered request for the correct port.
   Test simultaneous close and arm, duplicate and inherited references,
   cancellation, failed creation, final release on process death, stale
   slots, unlink and rename over an open file. Recreate the same name,
   replace the service and its manager, then verify retained contents
   and eventual storage reuse. Leave unrelated IPC off this path.
+  See [the R7 checks](resources.md#dependency-order-and-gates) and
+  [supported interfaces](../specs/descriptors.md).
 - [ ] **L5. Complete runtime.** Bring up target compiler-rt builtins,
   libunwind, libc++abi and the remaining libc++ runtime. Gate exceptions
   and RTTI on unwind tables, TLS and destructor tests within and across

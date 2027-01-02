@@ -103,6 +103,10 @@ C++ uses the same allocator and
 TLS. No Linux startup file, distribution C library or host interpreter
 participates in the link.
 
+The [descriptor contract](descriptors.md) describes the current file
+and terminal calls. Native asynchronous clients use the same file
+protocol without creating a POSIX descriptor.
+
 ## Time
 
 Use `clock_gettime(CLOCK_MONOTONIC, ...)` to measure elapsed time.
