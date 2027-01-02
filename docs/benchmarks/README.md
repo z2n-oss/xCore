@@ -1,5 +1,7 @@
 # Kernel benchmarks
 
+The [credential study](subjects.md) measures IPC admission, optional subject queries and queue layout.
+
 See the [GNU Bash probe](bash-probe.md) for target source compatibility and host isolation.
 
 See [runtime foundations](foundations/README.md) for post-release Clang and LLVM measurements.

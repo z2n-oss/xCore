@@ -6,6 +6,11 @@ comparable earlier result for each workload, CPU count and metric.
 A high request rate and a short p99 from different builds are two
 separate targets. They may never have occurred together.
 
+The [credential study](subjects.md) preserves the original binaries as
+controls for the first subject snapshot implementation. It reports
+short-batch and mixed costs alongside the earlier bests. Its builds are
+isolated from the parallel storage work.
+
 ## Measurement policy
 
 1. Archive a release image, source revision and patch, driver, placement

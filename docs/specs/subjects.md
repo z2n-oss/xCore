@@ -70,3 +70,6 @@ Verify generation and terminal races with host rings, malformed inputs,
 denial, issuance and rollback with an alternate XCBP root, and foreground
 reconnection with manager replacement. Compare message and process
 storage, ordinary IPC and an explicit provenance query under KVM.
+
+See the [M1 measurements](../benchmarks/subjects.md) for storage,
+ordinary IPC, explicit subject queries and remaining performance costs.
