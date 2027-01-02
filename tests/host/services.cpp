@@ -46,6 +46,9 @@ void check(bool result, const char *why) {
 
 using namespace services;
 static_assert(binding(profile("serial"))->port == Slot::terminal);
+static_assert(binding(profile("ext2"))->port == Slot::root && reserved("ext2"));
+static_assert(binding(profile("fat32"))->port == Slot::root && reserved("fat32"));
+static_assert(binding(profile("identity"))->port == Slot::identity && reserved("identity"));
 static_assert(binding(profile("tmpfs"))->port == Slot::filesystem);
 static_assert(binding(profile("echo"))->port == Slot::echo);
 static_assert(binding(profile("rtc"))->port == Slot::rtc && reserved("rtc"));

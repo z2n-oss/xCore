@@ -1,0 +1,193 @@
+#pragma once
+#include "storage.hpp"
+#include <random>
+
+namespace checks {
+namespace root_test {
+inline std::string password() {
+    std::random_device entropy;
+    std::string result;
+    for (unsigned i = 0; i < 24; ++i)
+        result +=
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789- "[entropy() % 64];
+    return result;
+}
+
+inline void enroll(Guest &guest, const std::string &secret) {
+    guest.challenge("enroll alice", {{"New password: ", secret}, {"Confirm password: ", secret}},
+                    "alice uid=1 gid=1");
+}
+
+inline void login(Guest &guest, const std::string &name, const std::string &secret,
+                  const std::string &expected) {
+    guest.challenge("login " + name, {{"Password: ", secret}}, expected);
+}
+
+inline void wait_for_retry(Guest &guest) {
+    const auto deadline = Clock::now() + 5s;
+    while (guest.expect("accounts", "accounts initialized").contains("throttled")) {
+        require(Clock::now() < deadline, "login throttle did not clear");
+        poll(nullptr, 0, 50);
+    }
+}
+
+inline void setup(Guest &guest, const std::string &alice, const std::string &bob) {
+    guest.expect("accounts", "enrollment required");
+    guest.expect("cat /boot/welcome.txt", "Welcome to xCore");
+    for (const auto *line : {"write /forbidden denied", "write /tmp/forbidden denied", "hello test",
+                             "crash identity", "svc stop ext2", "clock set 0"})
+        guest.expect(line, "error: permission denied");
+    const auto short_input = alice.substr(0, 14);
+    guest.challenge("enroll alice",
+                    {{"New password: ", short_input}, {"Confirm password: ", short_input}},
+                    "error: invalid argument");
+    guest.challenge("enroll alice", {{"New password: ", alice}, {"Confirm password: ", bob}},
+                    "error: invalid argument");
+    guest.expect("accounts", "enrollment required");
+    enroll(guest, alice);
+    guest.expect("id", "alice uid=1 gid=1 groups=1 administrator");
+    guest.expect("idtest session", "exit=62");
+    guest.expect("symlinks", "exit=53");
+    guest.expect("fdtest metadata", "exit=48");
+    guest.expect("fdtest data", "exit=47");
+    guest.expect("disable alice", "error: permission denied");
+    guest.challenge("useradd bob", {{"New password: ", bob}, {"Confirm password: ", bob}},
+                    "account data saved");
+    guest.expect("groupadd team", "account data saved");
+    guest.expect("join bob alice", "account data saved");
+    guest.expect("join bob team", "account data saved");
+    guest.expect("join alice team", "account data saved");
+    guest.expect("id", "groups=1 administrator"); // Membership changes at the next login.
+    for (const auto *line : {"cat /etc/accounts", "write /etc/accounts invalid", "ls /.orphans",
+                             "cat /home/bob/private", "mv /home /renamed", "run identity"})
+        guest.expect(line, "error: permission denied");
+    const auto top = guest.expect("ls /", "home/");
+    contains(top, "boot/");
+    contains(top, "tmp/");
+    require(!top.contains("etc/") && !top.contains("orphans") && !top.contains("data/"),
+            "private or obsolete mount visible");
+    guest.quiet("umask 077");
+    guest.expect("fdtest mask", "exit=49");
+    guest.expect("umask", "0077");
+    guest.quiet("write /home/alice/test durable");
+    guest.quiet("write /tmp/secret volatile");
+    guest.expect("stat /home/alice/test", "uid=1 gid=1 mode=0600");
+    guest.expect("stat /tmp/secret", "uid=1 gid=1 mode=0600");
+    guest.quiet("mkdir /projects");
+    guest.quiet("chmod 3770 /projects");
+    guest.quiet("write /projects/shared group");
+    guest.quiet("chmod 0660 /projects/shared");
+    guest.quiet("write /public read-me");
+    guest.quiet("chmod 0644 /public");
+    guest.quiet("sync");
+}
+
+inline void recover(Guest &guest) {
+    guest.quiet("write /tmp/progress start");
+    guest.quiet("write /tmp/phase A");
+    const auto client = field(guest.command("bg fdtest ext2"), "started pid=");
+    progress(guest, "ready");
+    guest.expect("cat /home/alice/open", "error: not found");
+    guest.quiet("write /home/alice/open replacement");
+    guest.quiet("sync");
+    for (const std::string name : {"manager", "identity", "ext2", "block"}) {
+        guest.expect("crash " + name, "replacement ready");
+        storage_test::running(guest, "identity");
+        guest.expect("accounts", "accounts initialized");
+        guest.expect("id", "alice uid=1 gid=1");
+        guest.expect("cat /home/alice/open", "replacement");
+        guest.expect("ps", std::to_string(client) + "  fdtest  app");
+    }
+    guest.quiet("write /tmp/phase B");
+    progress(guest, "passed");
+    guest.quiet("rm /home/alice/open");
+    guest.quiet("rm /tmp/phase");
+    guest.quiet("sync");
+    const auto before = guest.command("df");
+    guest.expect("fdtest lost", "fault vector=6");
+    const auto end = Clock::now() + 5s;
+    for (;;) {
+        const auto after = guest.command("df");
+        if (field(after, "free_blocks=") == field(before, "free_blocks=") &&
+            field(after, "free_inodes=") == field(before, "free_inodes="))
+            break;
+        require(Clock::now() < end, "ext2 retained files after process death\n" + before + after);
+        poll(nullptr, 0, 10);
+    }
+    guest.quiet("sync");
+}
+
+inline void switch_user(Guest &guest, const std::string &alice, const std::string &next,
+                        const std::string &bob) {
+    guest.challenge("passwd",
+                    {{"Password: ", alice}, {"New password: ", next}, {"Confirm password: ", next}},
+                    "account data saved");
+    guest.quiet("write /tmp/progress start");
+    guest.quiet("chmod 0644 /tmp/progress");
+    guest.quiet("cd /home/alice");
+    guest.expect("bg idtest revoked", "started pid=");
+    progress(guest, "ready");
+    guest.expect("logout", "logged out");
+    guest.expect("id", "no active session");
+    guest.expect("pwd", "/\n");
+    guest.expect("enroll eve", "already enrolled");
+    login(guest, "bob", bob, "bob uid=2 gid=2 groups=2,1,3");
+    progress(guest, "revoked");
+    guest.expect("idtest session", "exit=62");
+    guest.expect("umask", "0022");
+    for (const auto *line :
+         {"cd /home/alice", "cat /home/alice/test", "cat /tmp/secret", "rm /tmp/secret",
+          "rm /projects/shared", "chmod 0777 /projects", "write /public denied", "groupadd forged",
+          "useradd eve", "disable alice", "svc stop identity", "crash manager"})
+        guest.expect(line, "error: permission denied");
+    guest.expect("cat /public", "read-me");
+    guest.quiet("write /home/bob/test personal");
+    guest.quiet("append /projects/shared -edited");
+    guest.quiet("mkdir /projects/bob");
+    guest.expect("stat /projects/bob", "uid=2 gid=1 mode=2755");
+    guest.quiet("write /projects/bob/record owned");
+    guest.expect("stat /projects/bob/record", "uid=2 gid=1 mode=0644");
+    guest.quiet("sync");
+    guest.expect("logout", "logged out");
+}
+} // namespace root_test
+
+inline void root_volume(const Config &config) {
+    using namespace root_test;
+    RootDisk disk(config, config.path(".img"));
+    const auto alice = password(), bob = password(), next = password();
+    {
+        Guest guest(config, "", disk.path());
+        guest.boot();
+        storage_test::running(guest, "ext2");
+        guest.expect("df", "ext2 writable clean");
+        storage_test::running(guest, "identity");
+        setup(guest, alice, bob);
+        recover(guest);
+        switch_user(guest, alice, next, bob);
+        guest.shutdown();
+    }
+    disk.check();
+    {
+        Guest guest(config, "-reboot", disk.path());
+        guest.boot();
+        storage_test::running(guest, "identity");
+        guest.expect("accounts", "accounts initialized");
+        login(guest, "alice", alice, "error: permission denied");
+        guest.expect("login alice", "authentication throttled");
+        wait_for_retry(guest);
+        login(guest, "alice", next, "alice uid=1 gid=1 groups=1,3 administrator");
+        guest.expect("cat /home/alice/test", "durable");
+        guest.expect("cat /tmp/secret", "error: not found");
+        guest.expect("cat /projects/shared", "group-edited");
+        guest.expect("cat /projects/bob/record", "owned");
+        guest.expect("cat /home/bob/test", "error: permission denied");
+        guest.expect("disable bob", "account data saved");
+        guest.expect("crash identity", "replacement ready");
+        guest.expect("logout", "logged out");
+        login(guest, "bob", bob, "error: permission denied");
+        guest.shutdown();
+    }
+    disk.finish();
+}
+} // namespace checks

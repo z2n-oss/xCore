@@ -288,8 +288,8 @@ int metadata() {
 // Only a test image with a disposable data volume runs this mode.
 bool disk() {
     constexpr auto source =
-        "/data/xcore-open-description-with-a-component-longer-than-the-inline-path-field.bin";
-    constexpr auto target = "/data/xcore-replaced.bin";
+        "/xcore-open-description-with-a-component-longer-than-the-inline-path-field.bin";
+    constexpr auto target = "/xcore-replaced.bin";
     const int file = open(source, O_RDWR | O_CREAT | O_EXCL, 0600);
     const int victim = open(target, O_RDWR | O_CREAT | O_EXCL, 0600);
     if (file < 0 || victim < 0 || rename(source, name) != -1 || errno != EXDEV)
@@ -304,11 +304,11 @@ bool disk() {
            !memcmp(copy, data, sizeof(copy)) && !close(victim) && !fsync(file) && !close(file);
 }
 
-int survive() {
+int survive(const char *path) {
     const int gate = open("/tmp/phase", O_RDONLY);
     const int report = open("/tmp/progress", O_WRONLY);
-    const int fd = open(name, O_CREAT | O_RDWR, 0600);
-    if (gate < 0 || report < 0 || fd < 0 || write(fd, "saved", 5) != 5 || unlink(name) ||
+    const int fd = open(path, O_CREAT | O_RDWR, 0600);
+    if (gate < 0 || report < 0 || fd < 0 || write(fd, "saved", 5) != 5 || unlink(path) ||
         write(report, "ready", 5) != 5)
         return 5;
 
@@ -330,21 +330,26 @@ int survive() {
 
 int main(int argc, char **argv) {
     if (argc > 1) {
+        if (!strcmp(argv[1], "mask"))
+            return umask(0) == 0077 ? 49 : 14;
         if (!strcmp(argv[1], "metadata"))
             return metadata();
         if (*argv[1] == 'd')
             return disk() ? 47 : 13;
         if (*argv[1] == 'r')
-            return survive();
+            return survive(name);
+        if (!strcmp(argv[1], "ext2"))
+            return survive("/home/alice/open");
         if (*argv[1] == 'o')
             return isatty(1) && open(name, O_RDONLY) == -1 && (errno == EPIPE || errno == ENODEV)
                        ? 45
                        : 8;
         // Leave both metadata and a distant populated block on each
         // detached file. The host compares resources after fault recovery.
+        const auto *path = !strcmp(argv[1], "lost") ? "/home/alice/open" : name;
         for (int i = 0; i < 73; ++i) {
-            const auto fd = open(name, O_CREAT | O_RDWR | O_EXCL, 0600);
-            if (fd < 0 || pwrite(fd, "x", 1, 8192) != 1 || unlink(name))
+            const auto fd = open(path, O_CREAT | O_RDWR | O_EXCL, 0600);
+            if (fd < 0 || pwrite(fd, "x", 1, 8192) != 1 || unlink(path))
                 return 9;
         }
         __builtin_trap();

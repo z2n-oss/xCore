@@ -251,6 +251,7 @@ class Guest {
     Pipe input_, output_;
     std::ofstream transcript_;
     std::string pending_;
+    bool confidential_{};
     Child child_;
 
     void send(std::string line) {
@@ -277,7 +278,8 @@ class Guest {
             const auto remaining =
                 std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now())
                     .count();
-            require(remaining > 0, "timeout waiting for " + std::string(marker) + "\n" + pending_);
+            require(remaining > 0, "timeout waiting for " + std::string(marker) + "\n" +
+                                       (confidential_ ? "[redacted]" : pending_));
             pollfd serial{output_.read_fd(), POLLIN, 0};
             const auto ready = poll(&serial, 1, int(remaining));
             if (!ready || (ready < 0 && errno == EINTR))
@@ -288,12 +290,13 @@ class Guest {
             const auto n = read(serial.fd, bytes, sizeof(bytes));
             if (n < 0 && errno == EINTR)
                 continue;
-            require(n > 0, "QEMU disconnected\n" + pending_);
+            require(n > 0, "QEMU disconnected\n" + (confidential_ ? "[redacted]" : pending_));
             for (ssize_t i = 0; i < n; ++i) {
                 if (bytes[i] == '\r')
                     continue;
                 pending_.push_back(bytes[i]);
-                transcript_.put(bytes[i]);
+                if (!confidential_)
+                    transcript_.put(bytes[i]);
             }
             transcript_.flush();
             require(pending_.size() <= 1024 * 1024, "unbounded console output");
@@ -305,18 +308,23 @@ class Guest {
         : cpus_(std::stoul(config.cpus)), transcript_(config.path(suffix + ".serial.txt")) {
         require(bool(transcript_), "cannot create transcript");
         auto command = config.qemu;
-        if (!disk.empty()) {
-            require(disk.is_absolute() && fs::is_regular_file(disk) && !disk.string().contains(','),
+        constexpr std::string_view marker = "@XCORE_TEST_DISK@";
+        unsigned replaced = 0;
+        for (auto &argument : command) {
+            if (!argument.ends_with(marker))
+                continue;
+            require(disk.is_absolute() && fs::is_regular_file(disk) && !fs::is_symlink(disk),
                     "invalid private test disk");
-            constexpr std::string_view marker = "@XCORE_TEST_DISK@";
-            unsigned replaced = 0;
-            for (auto &argument : command)
-                if (argument.ends_with(marker)) {
-                    argument.replace(argument.size() - marker.size(), marker.size(), disk.string());
-                    ++replaced;
-                }
-            require(replaced == 1, "expected one disposable disk");
+            std::string encoded;
+            for (auto ch : disk.native()) {
+                if (ch == ',')
+                    encoded += ',';
+                encoded += ch;
+            }
+            argument.replace(argument.size() - marker.size(), marker.size(), encoded);
+            ++replaced;
         }
+        require(replaced == unsigned(!disk.empty()), "unexpected disposable disk count");
         child_.start(std::move(command), input_.read_fd(), output_.write_fd());
         input_.close_end(0);
         output_.close_end(1);
@@ -351,6 +359,29 @@ class Guest {
                 "bad command echo for " + line + "\n" + response);
         response.erase(0, line.size() + 1);
         return response;
+    }
+
+    // Keep the entire conversation out of the transcript even when a
+    // faulty guest echoes the input, hangs or exits during a challenge.
+    void challenge(const std::string &line,
+                   std::initializer_list<std::pair<std::string_view, std::string_view>> entries,
+                   std::string_view outcome) {
+        send(line);
+        bool first = true;
+        for (const auto &[question, answer] : entries) {
+            const auto prefix = until(question, 8s);
+            require(prefix == (first ? line + "\n" : "\n"), "unexpected password echo for " + line);
+            first = false;
+            confidential_ = true;
+            send(std::string(answer));
+        }
+        const auto result = until(prompt, 15s);
+        require(result.starts_with("\n") && result.substr(1).starts_with(outcome),
+                "unexpected password result for " + line + ", expected " + std::string(outcome));
+        for (const auto &[question, answer] : entries)
+            require(answer.empty() || !result.contains(answer), "password echoed by guest");
+        confidential_ = false;
+        transcript_ << "[hidden input verified] " << outcome << '\n' << prompt << std::flush;
     }
 
     std::string command(const std::string &line) {
@@ -404,4 +435,16 @@ class Guest {
         require(child_.exited(10s), "guest did not power off cleanly");
     }
 };
+
+inline std::string progress(Guest &guest, std::string_view wanted) {
+    const auto limit = Clock::now() + 10s;
+    for (;;) {
+        const auto report = guest.command("cat /tmp/progress");
+        if (report.starts_with(wanted))
+            return report;
+        require(Clock::now() < limit,
+                "client stopped before " + std::string(wanted) + " (" + report + ")");
+        poll(nullptr, 0, 1);
+    }
+}
 } // namespace checks

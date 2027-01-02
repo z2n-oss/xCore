@@ -203,13 +203,17 @@ void chain_points() {
 }
 
 void paths() {
-    const auto root = fs::route("/database", {1}, {2});
+    const auto root = fs::route("/", {1}, {2});
     const auto child = fs::route("data/file", {1}, {2});
-    const auto mount = fs::route("/data", {}, {2});
-    require(root && root->port.value == 1 && child && child->port.value == 2 &&
-                equal(child->path, "/file") && mount && equal(mount->path, "/") &&
-                fs::route("/data", {1}, {}) == std::unexpected(Status::denied) &&
-                fs::route("/tmp", {}, {2}) == std::unexpected(Status::denied),
+    const auto temporary = fs::route("//tmp", {1}, {2});
+    const auto archive = fs::route("boot/LICENSE", {1}, {2});
+    require(root && root->port.value == 2 && child && child->port.value == 2 &&
+                equal(child->path, "data/file") && temporary && temporary->port.value == 1 &&
+                equal(temporary->path, "/tmp") && archive && archive->port.value == 1 &&
+                fs::route("/tmp-other", {}, {2})->port.value == 2 &&
+                fs::route("/boot", {}, {2}) == std::unexpected(Status::denied) &&
+                fs::route("/tmp", {}, {2}) == std::unexpected(Status::denied) &&
+                fs::route("/", {1}, {})->port.value == 1,
             "mount grant isolation");
 
     Device device;

@@ -4,7 +4,7 @@
 namespace xc::units {
 // Bootstrap slots have a fixed ABI, and only the corresponding trusted image
 // can use that role. Additional services receive no hardware or control grants.
-enum class Profile { regular, terminal, filesystem, echo, rtc, block, fat32, shell };
+enum class Profile { regular, terminal, filesystem, echo, rtc, block, volume, identity, shell };
 
 constexpr Profile profile(const char *name) {
     if (equal(name, "serial"))
@@ -17,8 +17,10 @@ constexpr Profile profile(const char *name) {
         return Profile::rtc;
     if (equal(name, "block"))
         return Profile::block;
-    if (equal(name, "fat32"))
-        return Profile::fat32;
+    if (equal(name, "ext2") || equal(name, "fat32"))
+        return Profile::volume;
+    if (equal(name, "identity"))
+        return Profile::identity;
     if (equal(name, "shell"))
         return Profile::shell;
     return Profile::regular;

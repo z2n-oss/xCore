@@ -12,6 +12,7 @@ class Projection {
         u32 published;
         u32 failures;
         u64 retry_ns;
+        u64 directory_version;
     };
 
     struct Record {
@@ -110,6 +111,14 @@ class Projection {
             r.name[i] = entry.name[i];
         __atomic_store_n(&header().published, u32(n + 1), __ATOMIC_RELEASE);
         return Status::ok;
+    }
+
+    // A lookup continuation cannot cross an edit or owner replacement.
+    Result<u64> change_directory() {
+        auto &value = header().directory_version;
+        if (value == UINT64_MAX)
+            return std::unexpected(Status::limit);
+        return ++value;
     }
 
     void revoke(Subject subject) {

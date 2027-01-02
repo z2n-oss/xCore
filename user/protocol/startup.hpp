@@ -11,7 +11,8 @@ enum class Slot : xc::u32 {
     echo,
     rtc,
     block,
-    data,
+    root,
+    identity,
     storage,
     io_ports,
     irq,
@@ -28,7 +29,7 @@ constexpr xc::u32 index(Slot slot) {
     return xc::u32(slot);
 }
 
-inline constexpr auto port_count = index(Slot::data) + 1;
+inline constexpr auto port_count = index(Slot::identity) + 1;
 static_assert(index(Slot::sessions) < xc::abi::grant_count);
 
 struct Binding {
@@ -44,7 +45,8 @@ inline constexpr Binding listeners[] = {
     {xc::units::Profile::echo, Slot::echo},
     {xc::units::Profile::rtc, Slot::rtc},
     {xc::units::Profile::block, Slot::block},
-    {xc::units::Profile::fat32, Slot::data},
+    {xc::units::Profile::volume, Slot::root},
+    {xc::units::Profile::identity, Slot::identity},
 };
 
 constexpr const Binding *binding(xc::units::Profile role) {
@@ -65,5 +67,5 @@ static_assert([] {
     return used == (1u << port_count) - 1;
 }());
 
-enum class Badge : xc::u32 { control = 1, lifecycle = 2, block = 3 };
+enum class Badge : xc::u32 { control = 1, lifecycle = 2, block = 3, accounts = 4 };
 } // namespace services

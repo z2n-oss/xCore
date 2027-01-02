@@ -45,7 +45,9 @@ results as the baseline. Each gate must leave recovery available.
   protocol passed host IPC contracts and the KVM construction, request
   and adoption suites. Host tests also exercised 4,096 concurrent
   publications, revocation, budget exhaustion, group lookup and retained
-  backoff. The integrated issuer and guest isolation remain in V4 and V5.
+  backoff. The KVM root test now covers the issuer, immutable membership
+  across edits, revocation of descendants and the survival of existing
+  leases. An administrator is distinct from the owner of a protected file.
 - [ ] **V4. Authentication.** Provision only a first-enrollment marker.
   Verify durable account creation, password changes, supplementary
   membership, administrator checks, disabling accounts, rate limits,
@@ -59,6 +61,12 @@ results as the baseline. Each gate must leave recovery available.
   The serial driver now accepts a temporary hidden-line mapping for
   trusted readers. Host tests verify empty completion bodies, CRLF,
   editing, cancellation and complete rejection of overlong lines.
+  The first four-vCPU `system/root` run with both users passed enrollment,
+  rejection of mismatched and short input, password change, backoff,
+  revocation, private homes, group access, automatic application cleanup
+  and recovery of the manager, issuer, filesystem and driver. Both
+  offline checks passed. A second build passed the new process mask
+  inheritance check and seven adjacent KVM suites.
 - [ ] **V5. Namespace and permissions.** Mount ext2 at `/` and retain
   `/tmp` and `/boot`. Check actual traversal including search, symlinks
   and parent references. Exercise umask, the three permission classes,
@@ -70,7 +78,8 @@ results as the baseline. Each gate must leave recovery available.
   The namespace layer passed `xmake test ext2-namespace/paths`,
   ASan, UBSan and offline e2fsck, including 40 and 41 symlink
   expansions, private aliases, full-volume rollback, group inheritance,
-  directory replacement and open victims. Guest integration is separate.
+  directory replacement and open victims. The integrated guest reclaimed
+  all blocks and inodes after a fault with 73 open, unlinked files.
 - [ ] **V6. Native and libc clients.** Check file metadata, directory
   enumeration, names, credential lookup, offsets and error translation
   against real operations. Verify storage, login and the recovery console

@@ -22,14 +22,15 @@ class Supervisor {
     enum class Origin : u32 { application, foreground, unit };
 
     Result<u64> start(u32 image, const char *args, u32 unit = Child::application,
-                      bool foreground = false, ReplyToken on_behalf = {}) {
+                      bool foreground = false, ReplyToken on_behalf = {}, u16 mask = 0022) {
         const auto *definition = unit == Child::application ? nullptr : &services_.unit(unit);
         const auto origin = definition   ? Origin::unit
                             : foreground ? Origin::foreground
                                          : Origin::application;
         const auto label = (u64(origin) << 32) | (definition ? unit : image);
         return children_.launch(image, unit, [&] {
-            return Policy::start(archive_, image, args, definition, label, on_behalf);
+            return Policy::start(archive_, image, args, definition, label, on_behalf,
+                                 services_.catalog.accounts(), mask);
         });
     }
 
@@ -219,7 +220,9 @@ class Supervisor {
             const auto image = Policy::application(archive_, word(cursor));
             if (!image)
                 return std::unexpected(image.error());
-            return start(*image, cursor, Child::application, !args[0], event.token());
+            if (args[2] > 0777)
+                return std::unexpected(Status::invalid);
+            return start(*image, cursor, Child::application, !args[0], event.token(), args[2]);
         };
         if (!args[0]) {
             const auto rc = foreground_.run(owner, JobId{args[1]}, event.token(), launch);

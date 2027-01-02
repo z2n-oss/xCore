@@ -16,6 +16,11 @@ local function accelerator(require_kvm)
     return available and "kvm" or "tcg"
 end
 
+-- QEMU's -drive key-value parser treats doubled commas as literal.
+local function drive_path(file)
+    return (file:gsub(",", ",,"))
+end
+
 function main(target, opt)
     local system = target:name() == "system"
     local testing = system or (target:name() == "locks" and opt and opt.runargs and opt.runargs[1] == "overlap")
@@ -45,44 +50,46 @@ function main(target, opt)
         drive = path.join(stage, tag .. "-esp.img")
         os.vrunv(path.join(dir, "mkimage"), {"esp", drive, path.join(dir, "xcore.efi")})
     elseif mode == "loader" or mode == "services" or mode == "construction" or
-           mode == "adoption" or mode == "mixed" or mode == "libc" then
+           mode == "adoption" or mode == "mixed" or mode == "libc" or
+           mode == "storage" or mode == "block" then
         drive = path.join(logs, tag .. ".img")
     end
-    local storage = mode == "storage" or mode == "block"
-    local data
-    if storage then
-        drive = path.join(logs, tag .. ".img")
-        -- The guest harness creates a new private disk for each test.
-        data = "@XCORE_TEST_DISK@"
+    local raw = mode == "storage" or mode == "block"
+    local disk
+    if raw or mode == "root" then
+        -- Only the test harness can substitute a fresh, private disk.
+        disk = "@XCORE_TEST_DISK@"
     elseif not testing and not benchmark then
-        local requested = os.getenv("XCORE_DATA")
+        local requested = os.getenv("XCORE_DISK")
         if requested ~= "none" then
-            data = path.absolute(requested or ".xcore/data.img")
-            if not requested and not os.isfile(data) then
-                os.mkdir(path.directory(data))
-                os.vrunv("python3", {"scripts/mkdata.py", data})
-            end
-            assert(os.isfile(data) and not data:startswith("/dev/"),
-                   "XCORE_DATA must point to an existing disk image")
-            print("xCore | writable data volume " .. data)
-            data = data:gsub(",", ",,")
+            disk = path.absolute(requested or ".xcore/system.img")
+            assert(requested ~= "" and not disk:startswith("/dev/"),
+                   "XCORE_DISK must name an xCore disk image or none")
+            os.vrunv("python3", {"scripts/system_disk.py", disk, "--esp", drive})
+            print("xCore | writable system disk " .. disk)
         end
     end
     local memory = testing and opt.runargs[3] or "256M"
-    local args = {"-machine", data and accel == "kvm" and "q35,kernel-irqchip=split" or "q35", "-accel", accel == "kvm" and "kvm" or "tcg,thread=multi",
+    local machine = disk and accel == "kvm" and "q35,kernel-irqchip=split" or "q35"
+    local args = {"-machine", machine, "-accel", accel == "kvm" and "kvm" or "tcg,thread=multi",
         "-cpu", accel == "kvm" and "host" or "max", "-smp", cpus, "-m", memory,
         "-nic", "none", "-display", "none", "-monitor", "none", "-serial", "stdio",
-        "-drive", "if=virtio,format=raw,readonly=on,file=" .. drive,
         "-debugcon", "file:" .. path.join(logs, tag .. ".log"), "-no-reboot"}
-    if data then
-        -- With -bios OVMF can use the first writable FAT volume for
-        -- NvVars. Keep both firmware and variables in a private snapshot.
+    if not disk or raw then
+        -- Raw test volumes contain no ESP. All diskless workloads also
+        -- use this read-only firmware transport without a device grant.
+        args = table.join(args, {"-drive", "if=virtio,format=raw,readonly=on,file=" .. drive_path(drive)})
+    end
+    if disk then
+        -- Snapshot firmware variables privately. The system drive is
+        -- both the firmware boot source and the isolated runtime device.
+        local device = "virtio-blk-pci,bus=storage_root,drive=storage,disable-legacy=on,iommu_platform=on"
         args = table.join(args, {
-            "-drive", "if=pflash,unit=0,format=raw,snapshot=on,file=" .. path.absolute(firmware):gsub(",", ",,"),
+            "-drive", "if=pflash,unit=0,format=raw,snapshot=on,file=" .. drive_path(path.absolute(firmware)),
             "-device", "intel-iommu,caching-mode=on,intremap=on,eim=off",
-            "-drive", "if=none,id=storage,format=raw,file=" .. data,
-            "-device", "pcie-root-port,id=storage_root,chassis=2",
-            "-device", "virtio-blk-pci,bus=storage_root,drive=storage,disable-legacy=on,iommu_platform=on"
+            "-drive", "if=none,id=storage,format=raw,file=" .. drive_path(disk),
+            "-device", "pcie-root-port,id=storage_root,addr=0x5.0,chassis=5",
+            "-device", raw and device or device .. ",bootindex=1"
         })
     else
         args = table.join(args, {"-bios", path.absolute(firmware)})

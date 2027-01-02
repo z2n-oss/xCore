@@ -6,7 +6,7 @@
 namespace services::ext2 {
 namespace {
 bool account(const char *path) {
-    return equal(path, "/etc/accounts") || equal(path, "/etc/accounts.new");
+    return equal(path, identity::published) || equal(path, identity::staged);
 }
 
 bool home_path(const char *path) {

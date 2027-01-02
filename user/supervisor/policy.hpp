@@ -20,9 +20,10 @@ class Policy {
         spec.grants[i] = {service(slot), Rights::send, badge};
     }
 
-    static void clients(Launch &spec, bool privileged) {
+    static void clients(Launch &spec, bool privileged, bool sessions) {
         for (const auto &entry : listeners) {
-            if (entry.port == Slot::block || (entry.port == Slot::rtc && !privileged))
+            if (entry.port == Slot::block || (entry.port == Slot::identity && !sessions) ||
+                (entry.port == Slot::rtc && !privileged))
                 continue;
             grant_port(spec, entry.port, privileged ? u32(Badge::control) : 0u);
         }
@@ -36,7 +37,7 @@ class Policy {
 
   public:
     static bool present(Profile role) {
-        if (role == Profile::block || role == Profile::fat32)
+        if (role == Profile::block || role == Profile::volume || role == Profile::identity)
             return bool(service(Slot::device));
         return true;
     }
@@ -58,7 +59,7 @@ class Policy {
 
     [[nodiscard]] static Result<u64> start(const boot::Archive &archive, u32 image,
                                            const char *args, const Unit *unit, u64 label,
-                                           ReplyToken on_behalf) {
+                                           ReplyToken on_behalf, bool accounts, u16 mask) {
         if ((!unit) != bool(on_behalf))
             return std::unexpected(Status::denied);
         Launch spec{};
@@ -69,6 +70,17 @@ class Policy {
         const auto role = unit ? profile(unit->name) : Profile::regular;
         if (!present(role))
             return std::unexpected(Status::unavailable);
+        const bool sessions = accounts && service(Slot::device);
+        if (sessions &&
+            (role == Profile::identity || role == Profile::filesystem || role == Profile::volume ||
+             role == Profile::shell || role == Profile::regular)) {
+            // A missing session store must never select anonymous file access.
+            if (!service(Slot::sessions) && role != Profile::shell)
+                return std::unexpected(Status::no_memory);
+            const auto access =
+                role == Profile::identity ? Rights::read | Rights::write : Rights::read;
+            spec.grants[index(Slot::sessions)] = {service(Slot::sessions), access, 0};
+        }
         spec.listen = listener(role);
         if (unit && unit->type == Type::daemon)
             grant_port(spec, Slot::manager, u32(manager_badge(role)));
@@ -94,7 +106,13 @@ class Policy {
         case Profile::block:
             spec.grants[index(Slot::device)] = {service(Slot::device), Rights::use, 0};
             break;
-        case Profile::fat32:
+        case Profile::identity:
+            if (!sessions)
+                return std::unexpected(Status::denied);
+            spec.delegate = Rights::issue_subject;
+            grant_port(spec, Slot::root, u32(Badge::accounts));
+            break;
+        case Profile::volume:
             if (!service(Slot::volume_state))
                 return std::unexpected(Status::no_memory);
             grant_port(spec, Slot::block, u32(Badge::block));
@@ -106,10 +124,10 @@ class Policy {
             break;
         case Profile::shell:
         case Profile::regular:
-            clients(spec, role == Profile::shell);
+            clients(spec, role == Profile::shell, sessions);
             break;
         }
-        return loader::start(archive, image, args, spec);
+        return loader::start(archive, image, args, spec, mask);
     }
 
     [[nodiscard]] static Status publish(const Unit &unit, u64 pid, bool enabled) {

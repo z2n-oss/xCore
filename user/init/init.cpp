@@ -15,7 +15,7 @@ class Root {
     const boot::Archive &archive_;
     u32 image_;
     UniqueHandle ports_[port_count], control_, io_, irq_, storage_, checkpoint_;
-    UniqueHandle rtc_, clock_, disk_, volume_;
+    UniqueHandle rtc_, clock_, disk_, volume_, sessions_;
     custody::Ledger ledger_;
     u64 manager_{};
     Mapping delivery_;
@@ -49,6 +49,17 @@ class Root {
         if (!clock_) {
             if (auto clock = create_memory(1))
                 clock_ = std::move(*clock);
+        }
+        if (disk_) {
+            spec.delegate = spec.delegate | Rights::launch_issuer;
+            // A per-boot retention budget for immutable session snapshots.
+            // Only touched pages consume physical storage.
+            if (!sessions_) {
+                constexpr usize bytes = 1024 * 1024;
+                if (auto memory = create_memory(bytes / page_size))
+                    sessions_ = std::move(*memory);
+            }
+            spec.grants[index(Slot::sessions)] = {sessions_.get(), Rights::memory_all, 0};
         }
         if (disk_ && !volume_) {
             // Charge live open records on demand. Disk file bytes never
@@ -129,12 +140,12 @@ class Root {
         io_ = std::move(*io);
         irq_ = std::move(*line);
         control_ = std::move(*endpoint);
-        // xCore's data drive uses the modern block identity. The firmware
-        // transport is a distinct device with no driver grant.
+        // The modern block device can also be the firmware boot drive.
         if (auto drive = pci::claim(0x1af4, 0x1042))
             disk_ = std::move(*drive);
         for (unsigned i = 0; i < port_count; ++i) {
-            if (!disk_ && (i == index(Slot::block) || i == index(Slot::data)))
+            if (!disk_ &&
+                (i == index(Slot::block) || i == index(Slot::root) || i == index(Slot::identity)))
                 continue;
             auto &port = ports_[i];
             auto result = create_port();

@@ -29,6 +29,9 @@ enum class Op : u32 {
     disable
 };
 
+// Enroll and add_user can commit durably before home creation or
+// installation fails. A nonzero reply args[0] holds the positive error
+// code of this second step. Only a later login may retry activation.
 inline constexpr usize password_min = 15;
 inline constexpr usize password_max = sizeof(HiddenLine::bytes);
 

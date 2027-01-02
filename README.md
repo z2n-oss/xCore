@@ -17,8 +17,8 @@ QEMU.
 
 ## Boot in a terminal
 
-On x86-64 Linux, install xmake 3.x, Clang, LLVM, libc++ headers, LLD, Python 3, QEMU for x86-64 and
-OVMF. The [setup guide](docs/guide.md) includes the Arch Linux package names
+On x86-64 Linux, install xmake 3.x, Clang, LLVM, libc++ headers, LLD, Python 3, e2fsprogs,
+util-linux, QEMU for x86-64 and OVMF. The [setup guide](docs/guide.md) includes the Arch Linux package names
 and the firmware override.
 
 ```sh
@@ -29,7 +29,15 @@ xmake run image
 
 Wait for `xcore>`. The launcher selects KVM when it can open `/dev/kvm`
 and uses multi-threaded TCG otherwise. Run `xmake run efi` to boot the
-standalone EFI application. Both launchers keep an independent [FAT32 data volume](docs/guide.md#save-a-file-across-reboots) in `.xcore/data.img`. Use `XCORE_DATA=none` for a diskless boot.
+standalone EFI application. Both launchers share one GPT disk at
+`.xcore/system.img`. The first build verifies and stages a pinned
+[Monocypher](https://monocypher.org/) source archive under `.cache/upstream`.
+
+Use `accounts` to check readiness. On a fresh disk, run `enroll alice`.
+Choose a password of 15 to 128 printable ASCII characters at the
+hidden prompts. Use `login alice` on later boots. Keep private files
+in `/home/alice` and run `sync` to checkpoint the ext2 root.
+Use `XCORE_DISK=none` for a disposable diskless session.
 
 ## Try a service restart
 

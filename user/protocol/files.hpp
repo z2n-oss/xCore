@@ -4,7 +4,7 @@
 
 namespace services {
 enum class FileOp : u32 {
-    stat = 6,
+    stat = 6, // args[0] requests a search check on the final directory.
     list = 7,
     create = 8,
     mkdir = 9,
@@ -28,7 +28,8 @@ enum class FileOp : u32 {
     link,
     symlink,
     readlink,
-    home
+    home,
+    volume
 };
 
 namespace fs {

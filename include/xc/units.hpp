@@ -166,6 +166,13 @@ inline const char *check_policy(const Manifest &manifest, const boot::Archive &a
         !manifest.units[shell].autostart || prerequisites.size() != 1 ||
         prerequisites.front() != serial)
         return "serial must start independently and shell must depend on serial alone";
+    const auto present = [&](const char *name) {
+        return manifest.find(name) < manifest.header.count;
+    };
+    const bool raw = present("fat32");
+    if ((raw && present("ext2")) || present("identity") != present("ext2") ||
+        ((raw || present("ext2")) && !present("block")))
+        return "inconsistent storage and identity roles";
     for (u32 i = 0; i < manifest.header.count; ++i) {
         const auto &unit = manifest.units[i];
         const auto image = archive.find(unit.image);
@@ -173,7 +180,9 @@ inline const char *check_policy(const Manifest &manifest, const boot::Archive &a
             return "service image missing from boot archive";
         index(i, u32(image));
         if (profile(unit.name) != Profile::regular) {
-            if (!equal(unit.image, unit.name) || unit.type != Type::daemon || unit.args[0])
+            const auto *argument = raw && equal(unit.name, "block") ? "raw" : "";
+            if (!equal(unit.image, unit.name) || unit.type != Type::daemon ||
+                !equal(unit.args, argument))
                 return "incompatible bootstrap service";
         } else if (reserved(unit.image))
             return "privileged service image cannot be reused";

@@ -6,6 +6,8 @@ using namespace xc;
 
 inline constexpr u32 anonymous = UINT32_MAX;
 inline constexpr usize name_size = 32;
+inline constexpr char published[] = "/etc/accounts";
+inline constexpr char staged[] = "/etc/accounts.new";
 
 constexpr bool valid_name(const char *name) noexcept {
     if (!name)

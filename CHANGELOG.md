@@ -4,6 +4,9 @@
 
 ### Added
 
+- A replaceable identity service handles password authentication, enrollment, rotation, disabled accounts and persistent group membership. The C library provides reentrant user and group lookups.
+- The native shell and child programs share creation mask semantics. Directory search, owner, group and sticky checks cover the root and temporary volumes.
+- Native and C clients can create symbolic links and read back their exact contents on ext2.
 - A control reader can collect hidden serial input in a short-lived memory grant. The UART arms the reader before displaying the prompt. Completions carry only the result.
 - The C library now exposes file metadata, directory creation and removal, process umask, mode changes and hard-link requests. tmpfs checks discretionary permissions against the admitted session and retains them across restarts.
 - A local account engine checks versioned records, group membership and salted Argon2id passwords. The pinned upstream C source is staged outside Git.
@@ -11,7 +14,7 @@
 - A sparse ext2 open-file catalog preserves unlinked inodes for outstanding leases and recovers them across owner replacement.
 - A user-space ext2 volume library reads and writes standard inodes, indirect blocks, sparse files, symbolic links and directory records. Host tests check interoperability with e2fsprogs.
 - `xmake build disk` prepares one GPT image with an ESP, reserved partition and ext2 root. Rebuilding an existing image updates the ESP only.
-- A user-space [virtio-blk driver](docs/specs/block.md) and [FAT32 service](docs/specs/fat32.md) provide `/data`. Both launchers keep the same disk across reboots. Use `XCORE_DATA=none` to opt out.
+- The user-space [virtio-blk driver](docs/specs/block.md) exposes only the verified ext2 partition on the UEFI system disk. Both launchers share `.xcore/system.img`. Use `XCORE_DISK=none` for a diskless session.
 - A FAT32 volume engine supports UTF-8 long names, directories, replacement, explicit sync and read-only dirty mounts. The [formatter](scripts/mkdata.py) creates fresh images exclusively.
 - Exclusive EventLoop calls accept an absolute deadline and retire the outstanding request on timeout.
 - An [optional LLVM sysroot](docs/specs/libc.md#hosted-c26) builds target libc++, libc++abi, libunwind and selected compiler-rt builtins. Hosted programs can use standard allocation failure handling, exceptions across startup libraries, standard threads, containers and formatting.
@@ -41,6 +44,7 @@
 
 ### Changed
 
+- The ext2 root replaces the separate FAT32 data mount. The [FAT32 service](docs/specs/fat32.md) remains available in isolated test images.
 - Disk owners snapshot attached names before checking permissions. Queued requests have bounded admission and each admitted operation gets its own transport deadline.
 - [FAT32 sequential I/O](docs/benchmarks/storage/README.md) resumes at a verified cluster. Recovery and chain truncation invalidate old positions.
 - Guest checks and benchmarks require KVM by default. Interactive launchers retain automatic fallback. Set `XCORE_ACCEL=tcg` explicitly for software emulation.

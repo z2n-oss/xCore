@@ -6,7 +6,7 @@ using namespace services;
 namespace {
 async::Task<Result<int>> probe(auto &exec) {
     auto [directory, ping] =
-        co_await async::join(fs::stat_async(exec, "/tmp"), ping_async(exec, environment().pid));
+        co_await async::join(fs::stat_async(exec, "/boot"), ping_async(exec, environment().pid));
     if (!directory || !directory->directory)
         co_return 1;
     co_return ping ? 0 : 2;

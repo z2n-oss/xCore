@@ -149,6 +149,7 @@ target_end()
 -- contracts. No host library or generated verifier enters the guest.
 target("monocypher-sources")
     set_kind("phony")
+    set_policy("build.fence", true)
     set_default(false)
     on_build(function ()
         os.vrunv("python3", {"scripts/monocypher.py", "--download"})
@@ -158,7 +159,6 @@ target_end()
 local function account_engine(guest)
     local source = ".cache/upstream/monocypher-4.0.3/src"
     add_deps("monocypher-sources")
-    set_policy("build.across_targets_in_parallel", false)
     add_files(source .. "/monocypher.c", {always_added = true})
     add_includedirs("user", source)
     add_cflags("-std=c17", {force = true})
@@ -565,6 +565,8 @@ end
 hosted_program("cmain", "tests/libc/main.c")
 hosted_program("cppmain", "tests/libc/main.cpp")
 hosted_program("fdtest", "tests/libc/files.cpp")
+hosted_program("idtest", "tests/libc/identity.c")
+hosted_program("symlinks", "tests/libc/symlinks.c")
 for _, name in ipairs({"calendar", "convert", "environment", "locale", "jump", "stdio", "threads"}) do
     hosted_program(name, "tests/libc/" .. name .. ".c")
 end
@@ -624,7 +626,12 @@ local backing = "user/services/files/backing.cpp"
 program("services/tmpfs/tmpfs", "pie", backing)
 program("services/block/block", "pie")
 local transport = "user/services/files/transport.cpp"
-program("services/fat32/fat32", "pie", backing, transport, fat_engine)
+executable("fat32", "pie", "user/services/fat32/fat32.cpp", backing, transport, fat_engine)
+program("services/ext2/ext2", "pie", backing, transport, "user/services/ext2/*.cpp|ext2.cpp")
+program("services/identity/identity", "pie", "user/services/identity/store.cpp")
+target("identity")
+    account_engine(true)
+target_end()
 program("services/echo")
 program("services/rtc/rtc")
 program("shell/shell")
@@ -768,7 +775,7 @@ target_end()
 
 host_tool("system", "tests/qemu/system.cpp")
     add_deps("image", "efi", "construction", "adoption", "mixed", "tmpcheck", "cmain", "cppmain",
-             "blocktest", "storage", "ownercheck", "fdtest", "calendar", "convert",
+             "blocktest", "storage", "fat32", "ownercheck", "fdtest", "idtest", "symlinks", "calendar", "convert",
              "environment", "locale", "jump", "stdio", "threads",
              {inherit = false})
     if with_llvm then
@@ -777,6 +784,7 @@ host_tool("system", "tests/qemu/system.cpp")
     end
     add_tests("block", {runargs = {"block", "2"}})
     add_tests("storage", {runargs = {"storage", "4"}})
+    add_tests("root", {runargs = {"root", "4"}})
     add_tests("libc", {runargs = {"libc", "4"}})
     add_tests("mixed", {runargs = {"mixed", "4"}})
     add_tests("adoption", {runargs = {"adoption", "4"}})

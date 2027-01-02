@@ -95,7 +95,7 @@ bool hold() {
 
 int app_main(const xc::abi::Startup &program) {
     if (service(Slot::block) || service(Slot::volume_state) || service(Slot::device) ||
-        !service(Slot::data))
+        !service(Slot::root))
         return 1;
     if (equal(program.args, "hold")) {
         const bool ok = hold();

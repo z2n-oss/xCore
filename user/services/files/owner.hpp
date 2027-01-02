@@ -25,11 +25,20 @@ inline int run_owner(Transport &wire, auto &volume, auto &files, auto serve) {
         usize count = 1;
         while (count < abi::depth && loop.try_pop(events[count]))
             ++count;
+        // Coalesce last-drop notifications before new opens consume
+        // quota or a removal decides whether to retain an inode.
+        bool expired = false;
+        for (usize i = 0; i < count; ++i)
+            expired |= events[i].kind == xc::Kind::lease_expired;
+        if (expired) {
+            wire.until = Deadline::after(operation_ms);
+            if (files.collect() != Status::ok)
+                return 1;
+        }
         // Limit admission across a prefix. Each admitted operation still
         // gets its own transport deadline. A late dequeue cannot turn a
         // healthy read into a partial disk transaction with no time left.
         const auto admission = Deadline::after(operation_ms);
-        bool expired = false;
         for (usize i = 0; i < count; ++i) {
             const auto &e = events[i];
             if (stopping(e)) {
@@ -38,10 +47,8 @@ inline int run_owner(Transport &wire, auto &volume, auto &files, auto serve) {
                     return 1;
                 return volume.read_only() || files.sync() == Status::ok ? 0 : 1;
             }
-            if (e.kind == xc::Kind::lease_expired) {
-                expired = true;
+            if (e.kind == xc::Kind::lease_expired)
                 continue;
-            }
             if (e.kind != xc::Kind::request)
                 return 1;
             UniqueHandle attached(e.memory);
@@ -57,11 +64,6 @@ inline int run_owner(Transport &wire, auto &volume, auto &files, auto serve) {
             const auto rc =
                 result ? reply(e.token(), Status::ok, *result) : reply(e.token(), result.error());
             if ((rc != Status::ok && rc != Status::denied) || volume.status() != Status::ok)
-                return 1;
-        }
-        if (expired) {
-            wire.until = Deadline::after(operation_ms);
-            if (files.collect() != Status::ok)
                 return 1;
         }
     }

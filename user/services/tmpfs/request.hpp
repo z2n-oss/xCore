@@ -61,16 +61,16 @@ inline Result<Message> attributes(const Result<Metadata> &info) {
     case FileOp::chmod:
         return edited(files.chmod(path, request.args[0]));
     case FileOp::create:
-        return edited(files.create(path, Type::file));
+        return edited(files.create(path, Type::file, request.args[0]));
     case FileOp::mkdir:
         return edited(files.create(path, Type::directory, request.args[0]));
     case FileOp::write:
     case FileOp::append:
         if (request.length > payload)
             return std::unexpected(Status::too_large);
-        return edited(files.write(path,
-                                  {reinterpret_cast<const u8 *>(path + path_size), request.length},
-                                  op == FileOp::append ? Write::append : Write::replace));
+        return edited(
+            files.write(path, {reinterpret_cast<const u8 *>(path + path_size), request.length},
+                        op == FileOp::append ? Write::append : Write::replace, request.args[0]));
     case FileOp::list: {
         Message page{};
         auto status = files.list(path, request.args[0], [&](View item, u64 next) {
@@ -104,7 +104,7 @@ inline Result<Message> attributes(const Result<Metadata> &info) {
         out->length = *size;
         return out;
     }
-    const auto item = files.inspect(path);
+    const auto item = files.inspect(path, request.args[0]);
     if (!item)
         return std::unexpected(item.error());
     out->args[0] = item->type == Type::directory;

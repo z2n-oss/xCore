@@ -18,6 +18,7 @@ class Catalog {
     Storage<Binding> bindings_;
     Storage<u32> followers_;
     u32 shell_{};
+    bool accounts_{};
 
     Catalog() = default;
 
@@ -38,6 +39,7 @@ class Catalog {
         if (check_policy(manifest, archive, bind))
             return std::unexpected(Status::bad_image);
         catalog.shell_ = manifest.find("shell");
+        catalog.accounts_ = manifest.find("identity") < n;
 
         // Prefix sums give the end of each range. Fill backwards to
         // preserve declaration order and leave only the starting offsets.
@@ -57,6 +59,8 @@ class Catalog {
     u32 application_limit() const { return manifest_.header.max_applications; }
 
     u32 shell() const { return shell_; }
+
+    bool accounts() const { return accounts_; }
 
     u32 image(u32 i) const { return bindings_.get()[i].image; }
 

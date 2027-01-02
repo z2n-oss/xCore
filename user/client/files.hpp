@@ -85,17 +85,10 @@ inline Result<Listing> decode_name(const PathCall &reply, u64 cursor) {
         return std::unexpected(Status::invalid);
     Listing result;
     auto &row = result.rows[0];
-    if (reply.call.length) {
-        if (length != reply.call.length || length > abi::max_text)
-            return std::unexpected(Status::invalid);
-        memcpy(row.name, reply.call.text, length);
-    } else {
-        if (!reply.mapping || length > reply.mapping.size())
-            return std::unexpected(Status::invalid);
-        memcpy(row.name, reply.mapping.data<char>(), length);
-    }
-    if (xc::length(row.name) != length)
-        return std::unexpected(Status::invalid);
+    const auto text = reply.text(length);
+    if (!text)
+        return std::unexpected(text.error());
+    memcpy(row.name, *text, length);
     row.size = size;
     row.directory = directory;
     result.count = 1;
@@ -103,11 +96,11 @@ inline Result<Listing> decode_name(const PathCall &reply, u64 cursor) {
     return result;
 }
 
-inline Result<Info> stat(const char *path) {
+inline Result<Info> stat(const char *path, bool enter = false) {
     auto target = resolve(path);
     if (!target)
         return std::unexpected(target.error());
-    return query(FileOp::stat, *target, 0).and_then(metadata);
+    return query(FileOp::stat, *target, enter).and_then(metadata);
 }
 
 inline Result<Metadata> decode_attributes(const Message &reply) {
@@ -149,38 +142,15 @@ inline Result<Listing> list(const char *path, u64 cursor) {
     auto target = resolve(path);
     if (!target)
         return std::unexpected(target.error());
-    if (target->mount == Slot::data) {
-        // Retry only a read-only listing whose result exceeded the text array.
+    if (target->mount == Slot::root) {
         PathCall request;
-        if (const auto rc = request.encode(FileOp::list, *target, cursor); rc != Status::ok)
+        if (const auto rc = request.fetch(FileOp::list, *target, cursor); rc != Status::ok)
             return std::unexpected(rc);
-        auto status = request.send(*target);
-        if (status == Status::too_large && !request.handle) {
-            status = request.encode(FileOp::list, *target, cursor, "", nullptr, true);
-            if (status == Status::ok)
-                status = request.send(*target);
-        }
-        if (status != Status::ok)
-            return std::unexpected(status);
         return decode_name(request, cursor);
     }
-    const bool root = equal(target->path, "/") && service(Slot::data);
-    if (root && !cursor) {
-        Listing result;
-        result.rows[0] = {0, true, "data"};
-        result.count = result.next = 1;
-        return result;
-    }
-    const auto index = cursor - root;
-    auto result = query(FileOp::list, *target, index).and_then([index](const Message &response) {
-        return decode_listing(response, index);
+    return query(FileOp::list, *target, cursor).and_then([cursor](const Message &response) {
+        return decode_listing(response, cursor);
     });
-    if (result && root && result->next) {
-        if (result->next == UINT64_MAX)
-            return std::unexpected(Status::invalid);
-        ++result->next;
-    }
-    return result;
 }
 
 inline Result<Message> read(const char *path, u64 offset) {
@@ -213,6 +183,30 @@ inline Status pair(FileOp op, const Target &from, const Target &to) {
     return request.send(from);
 }
 
+inline Status symlink(const char *raw_target, const Target &link) {
+    const auto result = query(FileOp::symlink, link, 0, raw_target);
+    return result ? Status::ok : result.error();
+}
+
+inline Result<usize> readlink(const Target &link, char *out, usize capacity) {
+    if (!capacity)
+        return std::unexpected(Status::invalid);
+    if (!out)
+        return std::unexpected(Status::fault);
+    PathCall request;
+    if (const auto rc = request.fetch(FileOp::readlink, link); rc != Status::ok)
+        return std::unexpected(rc);
+    const auto length = request.call.args[0];
+    if (length >= max_path)
+        return std::unexpected(Status::invalid);
+    const auto text = request.text(length);
+    if (!text)
+        return std::unexpected(text.error());
+    const auto count = min(length, capacity);
+    memcpy(out, *text, count);
+    return count;
+}
+
 inline Status link(const Target &from, const Target &to) {
     return pair(FileOp::link, from, to);
 }
@@ -242,7 +236,7 @@ inline Status sync(const Target &target) {
     return sync(target.port);
 }
 
-inline Status sync(const char *path = "/data") {
+inline Status sync(const char *path = "/") {
     auto target = resolve(path);
     return target ? sync(*target) : target.error();
 }

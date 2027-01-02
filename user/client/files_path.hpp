@@ -24,24 +24,32 @@ struct Target {
     }
 };
 
-inline Result<Target> route(const char *path, Handle root, Handle data) {
+// A diskless system uses the volatile owner's synthetic root. On a
+// mounted system each service sees complete names, including its anchor.
+// A missing /tmp or /boot grant never falls through to the root owner.
+inline Result<Target> route(const char *path, Handle temporary, Handle root) {
     if (!path)
         return std::unexpected(Status::fault);
     if (!*path)
         return std::unexpected(Status::missing);
-    const auto *first = path + (*path == '/');
-    const bool disk = first[0] == 'd' && first[1] == 'a' && first[2] == 't' && first[3] == 'a' &&
-                      (!first[4] || first[4] == '/');
-    const auto port = disk ? data : root;
+    while (path[0] == '/' && path[1] == '/')
+        ++path;
+    const auto mount = [&](const char *component) {
+        const auto *p = path + (*path == '/');
+        while (*component)
+            if (*p++ != *component++)
+                return false;
+        return !*p || *p == '/';
+    };
+    const bool local = !root || mount("tmp") || mount("boot");
+    const auto port = local ? temporary : root;
     if (!port)
         return std::unexpected(Status::denied);
-    if (disk)
-        path = first[4] ? first + 4 : "/";
-    return Target{port, path, disk ? Slot::data : Slot::filesystem};
+    return Target{port, path, local ? Slot::filesystem : Slot::root};
 }
 
 inline Result<Target> resolve(const char *path) {
-    return route(path, service(Slot::filesystem), service(Slot::data));
+    return route(path, service(Slot::filesystem), service(Slot::root));
 }
 
 // Both the exclusive and coroutine clients own this transfer until the
@@ -54,21 +62,34 @@ struct PathCall {
 
     Status encode(FileOp op, const Target &target, u64 position = 0, const char *data = "",
                   const Target *other = nullptr, bool output = false) {
-        if ((op == FileOp::rename || op == FileOp::link || op == FileOp::symlink) != bool(other))
+        if ((op == FileOp::rename || op == FileOp::link) != bool(other))
             return Status::invalid;
+        if (!data)
+            return Status::fault;
+        const bool symbolic = op == FileOp::symlink;
+        if ((symbolic || op == FileOp::readlink) && target.mount != Slot::root)
+            return Status::unsupported;
         if (other && other->port != target.port)
             return Status::unsupported;
-        const auto first = target.bytes();
+        // A symbolic link stores uninterpreted text in the first field.
+        // Only the second field names an object in this mount.
+        if (symbolic) {
+            if (!*data)
+                return Status::invalid;
+            other = &target;
+        }
+        const auto first =
+            symbolic ? xc::detail::bounded_length(data, max_path) + 1 : target.bytes();
         const auto second = other ? other->bytes() : 0;
         if (first > max_path || second > max_path)
             return Status::too_large;
         call = message(op);
         call.args[0] = position;
-        const auto size = xc::detail::bounded_length(data, abi::max_text + 1);
+        const auto size = symbolic ? 0 : xc::detail::bounded_length(data, abi::max_text + 1);
         if (size && op != FileOp::write && op != FileOp::append)
             return Status::invalid;
         const bool extended = output || first > path_size || second > path_size || size > payload;
-        if (size > abi::max_text || (extended && target.mount != Slot::data))
+        if (size > abi::max_text || (extended && target.mount != Slot::root))
             return Status::too_large;
         auto *names = call.text;
         auto *bytes = call.text + path_size;
@@ -82,14 +103,17 @@ struct PathCall {
                 return view.error();
             handle = std::move(*memory);
             mapping = std::move(*view);
-            if (op == FileOp::list)
+            if (op == FileOp::list || op == FileOp::readlink)
                 rights = Rights::read | Rights::write;
             names = mapping.data<char>();
             call.args[2] = first;
             call.args[3] = second;
             bytes = call.text;
         }
-        target.copy(names, first);
+        if (symbolic)
+            memcpy(names, data, first);
+        else
+            target.copy(names, first);
         if (other)
             other->copy(names + (extended ? first : path_size), second);
         if (size)
@@ -103,6 +127,37 @@ struct PathCall {
         if (result.status == Status::ok)
             call = result.message;
         return result.status;
+    }
+
+    // Only read-only operations may retry with a larger output grant.
+    Status fetch(FileOp op, const Target &target, u64 position = 0) {
+        if (op != FileOp::list && op != FileOp::readlink)
+            return Status::invalid;
+        if (const auto rc = encode(op, target, position); rc != Status::ok)
+            return rc;
+        const auto status = send(target);
+        if (status != Status::too_large || handle)
+            return status;
+        if (const auto rc = encode(op, target, position, "", nullptr, true); rc != Status::ok)
+            return rc;
+        return send(target);
+    }
+
+    // Neither a directory entry nor a link target includes a terminator.
+    // Borrow the bytes only until this request releases its mapping.
+    Result<const char *> text(usize count) const {
+        const auto *data = call.text;
+        if (call.length) {
+            if (call.length != count || count > sizeof(call.text))
+                return std::unexpected(Status::invalid);
+        } else {
+            if (!mapping || count > mapping.size())
+                return std::unexpected(Status::invalid);
+            data = mapping.data<char>();
+        }
+        if (!count || xc::detail::bounded_length(data, count) != count)
+            return std::unexpected(Status::invalid);
+        return data;
     }
 };
 } // namespace services::fs

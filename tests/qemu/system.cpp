@@ -1,5 +1,5 @@
 #include "fixtures.hpp"
-#include "storage.hpp"
+#include "root.hpp"
 #include "contention.hpp"
 #include <array>
 #include <xc/log.hpp>
@@ -299,18 +299,6 @@ void measurements(Guest &guest) {
     std::cout << output;
 }
 
-std::string progress(Guest &guest, std::string_view wanted) {
-    const auto limit = Clock::now() + 10s;
-    for (;;) {
-        const auto report = guest.command("cat /tmp/progress");
-        if (report.starts_with(wanted))
-            return report;
-        require(Clock::now() < limit,
-                "client stopped before " + std::string(wanted) + " (" + report + ")");
-        poll(nullptr, 0, 1);
-    }
-}
-
 std::string retired_files(Guest &guest) {
     // A new request observes any earlier final-release notification.
     guest.expect("cat /boot/NOTICE", "Z2N Open Source");
@@ -578,6 +566,11 @@ void high_memory(Guest &guest, const Config &config) {
 }
 
 void run(const Config &config) {
+    if (config.mode == "root") {
+        Fixtures{}.build(config);
+        root_volume(config);
+        return;
+    }
     if (config.mode == "block" || config.mode == "storage") {
         Fixtures{}.build(config);
         const auto formatter =
@@ -630,6 +623,7 @@ void run(const Config &config) {
         guest.expect("hosted", "exit=59");
 #endif
         guest.expect("ownercheck", "exit=46");
+        guest.expect("idtest", "exit=61");
         descriptors(guest);
     } else if (config.mode == "mixed") {
         mixed(guest);

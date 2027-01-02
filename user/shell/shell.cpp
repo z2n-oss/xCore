@@ -1,4 +1,5 @@
 #include "foreground.hpp"
+#include "accounts.hpp"
 #include "client/console.hpp"
 #include "client/lifecycle.hpp"
 #include "client/files.hpp"
@@ -21,6 +22,39 @@ class Shell {
     bool quitting_{};
     bool detached_{};
     JobId last_job_{};
+    shell::Session session_;
+
+    static Result<u16> mode(char *&args, u16 allowed) {
+        const auto *start = word(args);
+        const auto *end = start + length(start);
+        u16 value;
+        const auto [next, error] = std::from_chars(start, end, value, 8);
+        if (error != std::errc{} || next != end || (value & ~allowed))
+            return std::unexpected(Status::invalid);
+        return value;
+    }
+
+    void umask(char *args) {
+        if (!*args) {
+            println("{:04o}", file_creation_mask());
+            return;
+        }
+        const auto requested = mode(args, 0777);
+        if (!requested || *args)
+            return report(Status::invalid);
+        set_file_creation_mask(*requested);
+    }
+
+    static void volume() {
+        if (!shell::Session::required())
+            return report(Status::unavailable);
+        const auto response = request(service(Slot::root), message(FileOp::volume));
+        if (response.status != Status::ok)
+            return report(response.status);
+        const auto &info = response.message.args;
+        println("/ ext2 {} {} free_blocks={} free_inodes={}", info[0] ? "read-only" : "writable",
+                info[1] ? "dirty" : "clean", info[2], info[3]);
+    }
 
     bool absolute(const char *path, char *out) const {
         if (!copy_string(out, fs::max_path, path[0] == '/' ? "/" : cwd_))
@@ -119,6 +153,13 @@ class Shell {
     }
 
     void file_command(FileOp op, char *args) {
+        u16 bits{};
+        if (op == FileOp::chmod) {
+            const auto requested = mode(args, 03777);
+            if (!requested)
+                return report(requested.error());
+            bits = *requested;
+        }
         const auto *name = filename(args);
         if (!name)
             return report(Status::invalid);
@@ -151,7 +192,7 @@ class Shell {
         if (op == FileOp::read)
             return cat(path);
         if (op == FileOp::stat) {
-            auto info = fs::stat(path);
+            auto info = fs::stat(path, true);
             if (!info)
                 report(info.error());
             else if (!info->directory)
@@ -160,7 +201,26 @@ class Shell {
                 copy_string(cwd_, sizeof(cwd_), path);
             return;
         }
-        report(fs::edit(op, path, args));
+        const auto target = fs::resolve(path);
+        if (!target)
+            return report(target.error());
+        if (op == FileOp::chmod)
+            return report(fs::chmod(*target, bits));
+        if (op == FileOp::attributes) {
+            const auto node = fs::attributes(*target);
+            if (!node)
+                return report(node.error());
+            println("inode={} uid={} gid={} mode={:04o} links={} size={}", node->inode, node->uid,
+                    node->gid, node->mode & 07777, node->links, node->size);
+            return;
+        }
+        u64 options{};
+        if (op == FileOp::create || op == FileOp::write || op == FileOp::append ||
+            op == FileOp::mkdir)
+            options = fs::with_mode(0, (op == FileOp::mkdir ? 0777 : 0666) & ~file_creation_mask());
+        const auto result = fs::query(op, *target, options, args);
+        if (!result)
+            report(result.error());
     }
 
     static void tasks() {
@@ -181,7 +241,10 @@ class Shell {
     }
 
     void run(const char *command, bool background) {
+        if (!session_.active())
+            return report(Status::denied);
         auto m = message(ManagerOp::run);
+        m.args[2] = file_creation_mask();
         if (!*command || !copy_string(m.text, sizeof(m.text), command)) {
             report(Status::invalid);
             return;
@@ -250,6 +313,14 @@ class Shell {
             line("usage: svc [list|status [NAME]|start NAME|stop NAME|restart NAME]");
             return;
         }
+        if (op != ManagerOp::unit_status && !session_.administrator()) {
+            // Recovery may bring up a missing prerequisite but cannot
+            // stop or replace a healthy service.
+            if (op != ManagerOp::unit_start ||
+                !(equal(name, "block") || equal(name, "ext2") || equal(name, "identity") ||
+                  equal(name, "tmpfs") || equal(name, "rtc")))
+                return report(Status::denied);
+        }
         if (*args || (op != ManagerOp::unit_status && !*name)) {
             report(Status::invalid);
             return;
@@ -302,7 +373,7 @@ class Shell {
             name = "tmpfs";
         const auto *entry = binding(units::profile(name));
         if (!entry) {
-            line("usage: crash manager|tmpfs|serial [revoke]|echo|rtc|block|fat32|shell");
+            line("usage: crash manager|tmpfs|serial [revoke]|echo|rtc|block|ext2|identity|shell");
             return;
         }
         auto old = manager::unit(ManagerOp::unit_status, name);
@@ -399,14 +470,31 @@ class Shell {
         auto *cmd = word(args);
         if (!*cmd)
             return;
+        if (session_.command(cmd, args, detached_)) {
+            if (shell::Session::required() && !session_.active()) {
+                copy_string(cwd_, sizeof(cwd_), "/");
+                set_file_creation_mask(0022);
+                detached_ = false;
+            }
+            return;
+        }
+        if ((equal(cmd, "cd") || equal(cmd, "umask")) && !session_.active())
+            return report(Status::denied);
+        if ((equal(cmd, "crash") || equal(cmd, "kill") || (equal(cmd, "clock") && *args)) &&
+            !session_.administrator())
+            return report(Status::denied);
         if (equal(cmd, "help")) {
             static constexpr char help[] =
                 "Files    pwd  cd  ls  mkdir  touch  write  append  cat  mv  rm  rmdir  sync\n"
+                "Access   stat PATH  chmod MODE PATH  umask [MASK]  df\n"
+                "Session  accounts  enroll USER  login USER  logout  id  passwd\n"
+                "Admin    useradd USER [admin]  groupadd GROUP  join USER GROUP  disable USER\n"
                 "Tasks    ps  run NAME [ARGS]  fg  bg NAME [ARGS]  kill PID  Ctrl+C to stop "
                 "foreground\n"
                 "Services svc [list|status [NAME]|start NAME|stop NAME|restart NAME]\n"
                 "Time     clock [sync|set UNIX_SECONDS]\n"
-                "System   stats  crash manager|tmpfs|serial [revoke]|echo|rtc|block|fat32|shell  "
+                "System   stats  crash manager|tmpfs|serial "
+                "[revoke]|echo|rtc|block|ext2|identity|shell  "
                 "shutdown\n"
                 "Checks   selftest  vmtest  forktest  dynamic  smp [stress]  bench\n"
                 "Try      hello xCore  |  ls /boot  |  run fault page\n";
@@ -415,6 +503,14 @@ class Shell {
             line(cwd_);
         else if (equal(cmd, "cd"))
             file_command(FileOp::stat, args);
+        else if (equal(cmd, "stat"))
+            file_command(FileOp::attributes, args);
+        else if (equal(cmd, "chmod"))
+            file_command(FileOp::chmod, args);
+        else if (equal(cmd, "umask"))
+            umask(args);
+        else if (equal(cmd, "df"))
+            volume();
         else if (equal(cmd, "ls"))
             file_command(FileOp::list, args);
         else if (equal(cmd, "mkdir"))
@@ -533,9 +629,10 @@ class Shell {
   public:
     void interact() {
         println("\nxCore  |  x86_64  |  {} CPUs\nType 'help' for commands.", cpu_count());
+        session_.open();
         print(prompt);
         while (!quitting_) {
-            auto event = request(service(Slot::terminal), message(TerminalOp::input));
+            auto event = session_.input();
             if (event.status == Status::too_large) {
                 used_ = 0;
                 overflow_ = previous_cr_ = false;
@@ -553,7 +650,10 @@ class Shell {
             }
             if (event.status != Status::ok)
                 return;
-            consume(event.message);
+            if (event.message.length)
+                consume(event.message);
+            else
+                print("\n{}", prompt);
         }
     }
 };

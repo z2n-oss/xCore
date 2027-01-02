@@ -1,9 +1,74 @@
 #include "device.hpp"
+#include "partitions.hpp"
 #include "client/lifecycle.hpp"
 #include "services/service_loop.hpp"
 
 namespace {
 using namespace virtio;
+
+constexpr u64 timeout_ms = 5000;
+
+// One command at a time during discovery, with a single absolute deadline.
+// No client can submit I/O until the selected range has been validated.
+class Probe {
+    const Device &device_;
+    Queue &queue_;
+    u32 line_, batch_;
+    EventLoop loop_;
+    const Deadline deadline_ = Deadline::after(timeout_ms);
+    Mapping scratch_;
+
+    bool complete(u32 slot) {
+        for (;;) {
+            Event event{};
+            if (!deadline_.remaining_ns() || loop_.wait_until(event, deadline_) != Status::ok ||
+                event.kind != Kind::interrupt || event.message.args[0] != line_ ||
+                !device_.healthy())
+                return false;
+            const auto done = queue_.take();
+            if (done)
+                return done->slot == slot && done->status == Status::ok;
+            if (done.error() != Status::busy || !device_.arm())
+                return false;
+        }
+    }
+
+  public:
+    Probe(const Device &device, Queue &queue, u32 line, u32 batch)
+        : device_(device), queue_(queue), line_(line), batch_(batch) {}
+
+    std::span<u8> scratch(usize bytes) {
+        auto memory = Mapping::allocate(align_up(bytes) / page_size);
+        if (!memory)
+            return {};
+        scratch_ = std::move(*memory);
+        return {scratch_.data(), bytes};
+    }
+
+    bool read(u64 sector, std::span<u8> buffer) {
+        if (buffer.size() % block::sector_bytes)
+            return false;
+        while (!buffer.empty()) {
+            const auto bytes = min(buffer.size(), batch_ * block::sector_bytes);
+            const auto slot = queue_.post(BlockOp::read, sector, bytes);
+            if (!slot || !device_.arm() || !device_.notify() || !complete(*slot))
+                return false;
+            memcpy(buffer.data(), queue_.data(*slot), bytes);
+            sector += bytes / block::sector_bytes;
+            buffer = buffer.subspan(bytes);
+        }
+        return true;
+    }
+};
+
+Result<Disk> volume(partitions::Mode mode, const Disk &disk, Device &device, Queue &queue,
+                    u32 line) {
+    Probe probe(device, queue, line, disk.batch);
+    const auto range = partitions::discover(mode, disk.sectors, probe);
+    if (!range)
+        return std::unexpected(range.error());
+    return range->bind(disk);
+}
 
 struct Pending {
     abi::ReplyToken token{};
@@ -19,8 +84,6 @@ class Driver {
     Pending requests_[slots];
     abi::ReplyToken barrier_{}, opening_{};
     ServiceLoop<> loop_;
-
-    static constexpr u64 timeout_ms = 5000;
 
     u64 delay() const {
         u64 next = forever;
@@ -84,7 +147,7 @@ class Driver {
                                         .access = read ? Access::read_write : Access::read});
         if (!mapping)
             return answer(mapping.error());
-        auto slot = queue_.post(op, sector, bytes, mapping->data() + within);
+        auto slot = queue_.post(op, disk_.first + sector, bytes, mapping->data() + within);
         if (!slot)
             return answer(slot.error());
         auto &pending = requests_[*slot];
@@ -172,7 +235,10 @@ class Driver {
 };
 } // namespace
 
-int app_main(const abi::Startup &) {
+int app_main(const abi::Startup &startup) {
+    const auto mode = partitions::mode(startup.args);
+    if (!mode)
+        return 1;
     const auto handle = service(Slot::device);
     const auto line = pci::enable(handle);
     if (!line)
@@ -211,7 +277,10 @@ int app_main(const abi::Startup &) {
         device.fail();
         (void)device.reset();
     }};
-    if (!device.start(*dma, *size) || !Driver(device, disk, queue).run(*line))
+    if (!device.start(*dma, *size))
+        return 1;
+    const auto selected = volume(*mode, disk, device, queue, *line);
+    if (!selected || !Driver(device, *selected, queue).run(*line))
         return 1;
     reset.release();
     return device.reset() ? 0 : 1;

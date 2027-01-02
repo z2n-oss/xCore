@@ -258,7 +258,7 @@ class FileSystem {
         return tree_.read(*at->item, offset, out, count);
     }
 
-    Result<View> inspect(const char *path) const {
+    Result<View> inspect(const char *path, bool enter = false) const {
         const auto at = resolve(path);
         if (!at)
             return std::unexpected(at.error());
@@ -266,6 +266,8 @@ class FileSystem {
             return std::unexpected(Status::missing);
         if (at->archived())
             return boot_view(at->index);
+        if (enter && at->item->directory() && !allows(*at->item, search))
+            return std::unexpected(Status::denied);
         return view(*at->item);
     }
 
@@ -347,19 +349,21 @@ class FileSystem {
         return allows(*at->item, modify) ? Status::ok : Status::denied;
     }
 
-    Status write(const char *path, Bytes data, Write mode) {
+    Status write(const char *path, Bytes data, Write action, u64 options = 0) {
+        if (!valid_mode(options))
+            return Status::invalid;
         const auto at = editable(path);
         if (!at)
             return at.error();
         if (!at->item) {
             if (!allows(*at->parent, modify))
                 return Status::denied;
-            const auto owner = inherit(*at->parent, Type::file, 0644);
+            const auto owner = inherit(*at->parent, Type::file, mode(options, 0644));
             return tree_.create(*at->parent, at->name, Type::file, owner, data);
         }
         if (!allows(*at->item, modify))
             return Status::denied;
-        const auto result = tree_.write(*at->item, 0, data, mode);
+        const auto result = tree_.write(*at->item, 0, data, action);
         return result ? Status::ok : result.error();
     }
 };

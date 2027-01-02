@@ -4,6 +4,13 @@
 
 namespace checks {
 namespace storage_test {
+inline fs::path directory(const Config &config) {
+    auto name = config.path("-disk-XXXXXX").string();
+    if (!mkdtemp(name.data()))
+        system_error("create private storage test directory");
+    return name;
+}
+
 // Inspect the two shutdown flags independently of the guest implementation.
 inline void checkpoint(const fs::path &volume, bool clean) {
     std::ifstream file(volume, std::ios::binary);
@@ -33,7 +40,7 @@ inline uint64_t running(Guest &guest, const std::string &name) {
     }
 }
 
-inline void progress(Guest &guest, std::string_view stage) {
+inline void storage_stage(Guest &guest, std::string_view stage) {
     const auto until = Clock::now() + 10s;
     for (;;) {
         const auto report = guest.command("cat /tmp/storage-stage");
@@ -47,7 +54,7 @@ inline void progress(Guest &guest, std::string_view stage) {
 inline void takeover(Guest &guest, const fs::path &volume) {
     guest.quiet("write /tmp/storage-stage waiting");
     const auto client = field(guest.command("bg storage hold"), "started pid=");
-    progress(guest, "held\n");
+    storage_stage(guest, "held\n");
     guest.expect("cat /data/open", "error: not found");
     guest.quiet("write /data/open replacement");
     guest.quiet("sync");
@@ -66,19 +73,54 @@ inline void takeover(Guest &guest, const fs::path &volume) {
         guest.expect("hello progress", "Hello, progress!");
     }
     guest.quiet("write /tmp/storage-stage resume");
-    progress(guest, "done\n");
+    storage_stage(guest, "done\n");
     guest.quiet("rm /data/open");
     guest.quiet("sync");
 }
 } // namespace storage_test
 
+// The disk outlives individual guests. Refresh and check only after the
+// previous QEMU has stopped. Preserve the disk with its logs on failure.
+class RootDisk {
+    fs::path tool_, image_;
+
+  public:
+    explicit RootDisk(const Config &config, const fs::path &esp = {})
+        : tool_(config.firmware_config.parent_path().parent_path() / "scripts/system_disk.py"),
+          image_(storage_test::directory(config) / "system.img") {
+        std::cout << "private root test disk " << image_ << '\n';
+        refresh(esp.empty() ? config.dir / "xcore.img" : esp);
+    }
+
+    RootDisk(const RootDisk &) = delete;
+    RootDisk &operator=(const RootDisk &) = delete;
+
+    const fs::path &path() const { return image_; }
+
+    void refresh(const fs::path &esp) const {
+        Child tool;
+        tool.start({"python3", tool_, image_, "--esp", esp});
+        require(tool.exited(30s), "prepare system test disk");
+    }
+
+    void check() const {
+        Child tool;
+        tool.start({"python3", tool_, image_, "--check"});
+        require(tool.exited(30s), "ext2 filesystem check");
+    }
+
+    void finish() const {
+        check();
+        fs::remove(image_);
+        fs::remove(image_.parent_path());
+    }
+};
+
 inline void storage(const Config &config, const fs::path &formatter) {
     using namespace storage_test;
-    auto directory = config.path("-disk-XXXXXX").string();
-    if (!mkdtemp(directory.data()))
-        system_error("create private storage test directory");
-    const auto seed = fs::path(directory) / "seed.img";
-    const auto volume = fs::path(directory) / "volume.img";
+    const auto directory = storage_test::directory(config);
+    const auto seed = directory / "seed.img";
+    const auto volume = directory / "volume.img";
     std::cout << "private storage test disk " << volume << '\n';
     Child tool;
     Arguments format = {"python3", formatter, seed};
@@ -102,6 +144,8 @@ inline void storage(const Config &config, const fs::path &formatter) {
         Guest guest(config, "", volume);
         guest.boot();
         running(guest, "fat32");
+        // /data is a regular test directory in the private FAT root.
+        guest.quiet("mkdir /data");
         guest.expect("ls /", "data/");
         guest.quiet("mkdir /data/records");
         guest.expect("storage create", "STORAGE PASS");

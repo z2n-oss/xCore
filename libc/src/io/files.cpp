@@ -273,6 +273,26 @@ int link(const char *from, const char *to) {
     return pair_paths(from, to, FileOp::link);
 }
 
+int symlink(const char *raw_target, const char *linkpath) {
+    const auto link = fs::resolve(linkpath);
+    if (!link)
+        return path_error(link.error());
+    NameOperation active;
+    const auto rc = fs::symlink(raw_target, *link);
+    return rc == Status::ok ? 0 : path_error(rc);
+}
+
+ssize_t readlink(const char *name, char *buffer, size_t size) {
+    if (size > INT64_MAX)
+        return fail(EINVAL);
+    const auto link = fs::resolve(name);
+    if (!link)
+        return path_error(link.error());
+    NameOperation active;
+    const auto count = fs::readlink(*link, buffer, size);
+    return count ? ssize_t(*count) : path_error(count.error());
+}
+
 int fsync(int fd) {
     auto file = acquire(fd);
     if (!file)

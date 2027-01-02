@@ -31,12 +31,13 @@ class Fixtures {
         std::memcpy(copy.data() + offset, replacement, n);
     }
 
-    void service_workloads() {
-        using namespace xc::units;
-        const auto slot = index_.find(filename);
-        require(slot >= 0, "missing service manifest");
-        Manifest manifest;
-        require(manifest.decode(index_.file(slot)), "bad manifest");
+    void decode_services(xc::units::Manifest &manifest) const {
+        const auto slot = index_.find(xc::units::filename);
+        require(slot >= 0 && manifest.decode(index_.file(slot)), "bad service manifest");
+    }
+
+    units_compiler::Source service_source(xc::units::Manifest &manifest) const {
+        decode_services(manifest);
         units_compiler::Source source;
         source.max_applications = manifest.header.max_applications;
         for (xc::u32 i = 0; i < manifest.header.count; ++i) {
@@ -45,6 +46,34 @@ class Fixtures {
             for (const auto prior : manifest.after(i))
                 record.after.append(manifest.units[prior].name).append(" ");
         }
+        return source;
+    }
+
+    void raw_volume(Buffer owner) {
+        using namespace xc::units;
+        Manifest manifest;
+        auto source = service_source(manifest);
+        // The raw driver and FAT owner exist only in this private test
+        // archive. Keep the normal driver deadlines and dependency order.
+        auto &block = source.records.at(manifest.find("block")).unit;
+        auto &volume = source.records.at(manifest.find("ext2")).unit;
+        const auto login = manifest.find("identity");
+        require(login < source.records.size() &&
+                    xc::copy_string(block.args, sizeof(block.args), "raw") &&
+                    xc::copy_string(volume.name, sizeof(volume.name), "fat32") &&
+                    xc::copy_string(volume.image, sizeof(volume.image), "fat32"),
+                "cannot configure raw test volume");
+        source.records.erase(source.records.begin() + login);
+        files_.erase("ext2");
+        files_.erase("identity");
+        files_.emplace("fat32", std::move(owner));
+        files_.at(filename) = units_compiler::compile(source);
+    }
+
+    void service_workloads() {
+        using namespace xc::units;
+        Manifest manifest;
+        auto source = service_source(manifest);
         // Force the real probe to fail once on a cold boot. The operator
         // must be able to bring up both services from the same shell.
         for (const auto *name : {"tmpfs", "echo", "rtc"}) {
@@ -94,10 +123,7 @@ stop_ms=30
 )");
         for (auto &item : extra.records)
             source.records.push_back(std::move(item));
-        const auto bytes = units_compiler::compile(source);
-        require(manifest.decode({bytes.data(), bytes.size()}) && !check_policy(manifest, index_),
-                "invalid test services");
-        files_.at(filename) = bytes;
+        files_.at(filename) = units_compiler::compile(source);
     }
 
     void loader_workloads() {
@@ -187,14 +213,18 @@ stop_ms=30
             for (const auto *name : {"mixed", "tmpcheck"})
                 files_.emplace(name, alternate(name));
         } else if (config.mode == "block") {
-            files_.at("fat32") = alternate("blocktest");
+            raw_volume(alternate("blocktest"));
         } else if (config.mode == "storage") {
+            raw_volume(alternate("fat32"));
             files_.emplace("storage", alternate("storage"));
             files_.emplace("fdtest", alternate("fdtest"));
+        } else if (config.mode == "root") {
+            for (const auto *name : {"idtest", "symlinks", "fdtest"})
+                files_.emplace(name, alternate(name));
         } else if (config.mode == "libc") {
             for (const auto *name :
-                 {"cmain", "cppmain", "ownercheck", "fdtest", "calendar", "convert", "environment",
-                  "locale", "jump", "stdio", "threads"})
+                 {"cmain", "cppmain", "ownercheck", "fdtest", "idtest", "calendar", "convert",
+                  "environment", "locale", "jump", "stdio", "threads"})
                 files_.emplace(name, alternate(name));
 #ifdef XCORE_LLVM_RUNTIMES
             files_.emplace("libthrower.so", alternate("libthrower", ".so"));
@@ -216,6 +246,9 @@ stop_ms=30
         bytes_ = packing::encode(files_);
         files_.clear();
         index_ = xc::boot::Archive::view({bytes_.data(), bytes_.size()});
+        xc::units::Manifest manifest;
+        decode_services(manifest);
+        require(!check_policy(manifest, index_), "invalid test services");
         std::ofstream file(config.path(".xar"), std::ios::binary);
         file.write(reinterpret_cast<const char *>(bytes_.data()), bytes_.size());
         file.close();
