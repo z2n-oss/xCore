@@ -566,9 +566,12 @@ void high_memory(Guest &guest, const Config &config) {
 }
 
 void run(const Config &config) {
-    if (config.mode == "root") {
+    if (config.mode == "root" || config.mode == "identity") {
         Fixtures{}.build(config);
-        root_volume(config);
+        if (config.mode == "identity")
+            interrupted_accounts(config);
+        else
+            root_volume(config);
         return;
     }
     if (config.mode == "block" || config.mode == "storage") {

@@ -56,7 +56,7 @@ function main(target, opt)
     end
     local raw = mode == "storage" or mode == "block"
     local disk
-    if raw or mode == "root" then
+    if raw or mode == "root" or mode == "identity" then
         -- Only the test harness can substitute a fresh, private disk.
         disk = "@XCORE_TEST_DISK@"
     elseif not testing and not benchmark then

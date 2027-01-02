@@ -229,6 +229,50 @@ inline void faults(const Config &config, const RootDisk &disk, const std::string
 }
 } // namespace root_test
 
+inline void interrupted_accounts(const Config &config) {
+    using namespace root_test;
+    RootDisk disk(config, config.path(".img"));
+    const auto secret = password();
+    {
+        Guest guest(config, "", disk.path());
+        guest.boot();
+        auto issuer = storage_test::running(guest, "identity");
+        const auto replacement = [&] {
+            const auto current = storage_test::running(guest, "identity");
+            require(current != issuer, "interrupted issuer did not exit");
+            issuer = current;
+            guest.expect("accounts", "accounts initialized");
+        };
+        const auto *lost = "account request interrupted, check accounts and id";
+        guest.challenge("enroll owner",
+                        {{"New password: ", secret}, {"Confirm password: ", secret}}, lost);
+        replacement();
+        guest.expect("id", "no active session");
+        guest.expect("enroll second", "already enrolled");
+        login(guest, "owner", secret, "owner uid=1 gid=1");
+        guest.expect("stat /home/owner", "uid=1 gid=1 mode=0700");
+        guest.expect("groupadd pending", lost);
+        replacement();
+        guest.expect("id", "owner uid=1 gid=1");
+        guest.expect("groupadd committed", lost);
+        replacement();
+        guest.expect("id", "owner uid=1 gid=1");
+        guest.shutdown();
+    }
+    // A fresh issuer on the normal ESP sees exactly the committed edits.
+    disk.refresh(config.dir / "xcore.img");
+    {
+        Guest guest(config, "-clean", disk.path());
+        guest.boot();
+        storage_test::running(guest, "identity");
+        login(guest, "owner", secret, "owner uid=1 gid=1");
+        guest.expect("groupadd committed", "error: already exists");
+        guest.expect("groupadd pending", "account data saved");
+        guest.shutdown();
+    }
+    disk.finish();
+}
+
 inline void root_volume(const Config &config) {
     using namespace root_test;
     RootDisk disk(config, config.path(".img"));

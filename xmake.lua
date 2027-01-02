@@ -629,8 +629,19 @@ program("services/block/block", "pie")
 local transport = "user/services/files/transport.cpp"
 executable("fat32", "pie", "user/services/fat32/fat32.cpp", backing, transport, fat_engine)
 program("services/ext2/ext2", "pie", backing, transport, "user/services/ext2/*.cpp|ext2.cpp")
-program("services/identity/identity", "pie", "user/services/identity/store.cpp")
+local account_store = "user/services/identity/store.cpp"
+program("services/identity/identity", "pie", account_store)
 target("identity")
+    account_engine(true)
+target_end()
+
+-- LLD wraps only store::save(const Accounts &) in this private image.
+executable("commitcheck", "pie", "user/services/identity/identity.cpp", account_store,
+           "tests/qemu/commitcheck.cpp")
+target("commitcheck")
+    local symbol = "_ZN8services8identity5store4saveERKNS0_8AccountsE"
+    add_defines('XCORE_SAVE_SYMBOL="' .. symbol .. '"')
+    add_ldflags("--wrap=" .. symbol, {force = true})
     account_engine(true)
 target_end()
 program("services/echo")
@@ -776,8 +787,8 @@ target_end()
 
 host_tool("system", "tests/qemu/system.cpp")
     add_deps("image", "efi", "construction", "adoption", "mixed", "tmpcheck", "cmain", "cppmain",
-             "blocktest", "storage", "fat32", "ownercheck", "accesscheck", "fdtest", "idtest", "symlinks", "calendar", "convert",
-             "environment", "locale", "jump", "stdio", "threads",
+             "blocktest", "storage", "fat32", "ownercheck", "accesscheck", "commitcheck",
+             "fdtest", "idtest", "symlinks", "calendar", "convert", "environment", "locale", "jump", "stdio", "threads",
              {inherit = false})
     if with_llvm then
         add_defines("XCORE_LLVM_RUNTIMES")
@@ -786,6 +797,7 @@ host_tool("system", "tests/qemu/system.cpp")
     add_tests("block", {runargs = {"block", "2"}})
     add_tests("storage", {runargs = {"storage", "4"}})
     add_tests("root", {runargs = {"root", "4"}})
+    add_tests("identity", {runargs = {"identity", "2"}})
     add_tests("libc", {runargs = {"libc", "4"}})
     add_tests("mixed", {runargs = {"mixed", "4"}})
     add_tests("adoption", {runargs = {"adoption", "4"}})

@@ -55,7 +55,7 @@ results as the baseline. Each gate must leave recovery available.
   A background client observed revocation when the shell died before any
   subsequent login. It could finish its open read and could not reopen
   either the persistent or the temporary path.
-- [ ] **V4. Authentication.** Provision only a first-enrollment marker.
+- [x] **V4. Authentication.** Provision only a first-enrollment marker.
   Verify durable account creation, password changes, supplementary
   membership, administrator checks, disabling accounts, rate limits,
   lost replies and recovery. Check hidden input, failed enrollment,
@@ -84,6 +84,11 @@ results as the baseline. Each gate must leave recovery available.
   its projection, manage users, read the terminal or issue home operations,
   including when launched by the account administrator.
   Both healthy boots ended clean and passed independent e2fsck.
+  The two-vCPU `system/identity` fixture linked a private issuer with
+  interruptions at the storage boundary. Missing replies triggered no
+  replay. Enrollment survived a lost reply. Only the committed group edit
+  survived service replacement and reboot on the ordinary ESP. The
+  final filesystem passed offline e2fsck.
 - [ ] **V5. Namespace and permissions.** Mount ext2 at `/` and retain
   `/tmp` and `/boot`. Check actual traversal including search, symlinks
   and parent references. Exercise umask, the three permission classes,
