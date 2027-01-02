@@ -223,6 +223,19 @@ inline void root_volume(const Config &config) {
         storage_test::running(guest, "identity");
         setup(guest, alice, bob);
         recover(guest);
+        guest.quiet("write /tmp/progress start");
+        guest.expect("bg idtest revoked", "started pid=");
+        progress(guest, "ready");
+        guest.expect("crash identity", "replacement ready");
+        guest.expect("crash shell", "Type 'help' for commands.");
+        guest.expect("id", "no active session");
+        const auto stop = Clock::now() + 4s;
+        while (guest.command("ps").contains("idtest  app")) {
+            require(Clock::now() < stop, "logout watch lost across issuer replacement");
+            poll(nullptr, 0, 10);
+        }
+        login(guest, "alice", alice, "alice uid=1 gid=1");
+        progress(guest, "revoked");
         switch_user(guest, alice, next, bob);
         guest.shutdown();
     }

@@ -56,7 +56,21 @@ class Issuer {
         return Status::ok;
     }
 
-    Status install(abi::ReplyToken token, Subject previous, const User &user) {
+    // Positive queries arm a final-drop notification. Re-arm after any
+    // issuer replacement even when the active login did not change.
+    Status recheck() {
+        if (const auto subject = sessions_.console()) {
+            const auto live = leased(subject.revision);
+            if (!live)
+                return live.error();
+            if (!*live)
+                sessions_.revoke(subject);
+        }
+        return Status::ok;
+    }
+
+    Status install(const Event &event, Subject previous, const User &user) {
+        const auto token = event.token();
         if (const auto rc = store::home(user); rc != Status::ok)
             return rc;
         const auto count = accounts_.supplementary(user.uid, nullptr, 0);
@@ -74,6 +88,15 @@ class Issuer {
         const auto next = reserve_subject(grant);
         if (!next)
             return next.error();
+        const auto key = lease_key(token, Handle{event.message.args[1]}, next->revision);
+        if (!key)
+            return key.error();
+        const auto alive = leased(*key);
+        if (!alive || !*alive)
+            return alive ? Status::cancelled : alive.error();
+        // Retain the watch before publication so a replacement can
+        // clean up a lost shell even if the original reply was lost.
+        sessions_.track_console(*next);
         const Credentials credentials{*next,  user.uid,           user.gid, groups.get(),
                                       *count, user.administrator, user.name};
         if (const auto rc = sessions_.publish(credentials); rc != Status::ok)
@@ -117,7 +140,7 @@ class Issuer {
                 if (const auto rc = commit(); rc != Status::ok)
                     return rc;
             }
-            return install(event.token(), previous, *accounts_.user(*user));
+            return install(event, previous, *accounts_.user(*user));
         }
         if (!actor)
             return Status::denied;
@@ -212,8 +235,8 @@ class Issuer {
     explicit Issuer(Projection view) : sessions_(view) {}
 
     int run() {
-        if (!sessions_ || !environment().authority || store::load(accounts_) != Status::ok ||
-            changed() != Status::ok || !announce_ready())
+        if (!sessions_ || !environment().authority || recheck() != Status::ok ||
+            store::load(accounts_) != Status::ok || changed() != Status::ok || !announce_ready())
             return 1;
         healthy_ = true;
         EventLoop loop;
@@ -230,6 +253,11 @@ class Issuer {
                 auto &event = events[i];
                 if (stopping(event))
                     return 0;
+                if (event.kind == Kind::lease_expired) {
+                    if (recheck() != Status::ok)
+                        return 1;
+                    continue;
+                }
                 if (event.kind != Kind::request)
                     return 1;
                 UniqueHandle grant(event.memory);

@@ -5,6 +5,7 @@
 ### Added
 
 - A replaceable identity service handles password authentication, enrollment, rotation, disabled accounts and persistent group membership. The C library provides reentrant user and group lookups.
+- A session lease retires a lost console's credentials even after issuer replacement. Existing file leases retain their granted rights.
 - The native shell and child programs share creation mask semantics. Directory search, owner, group and sticky checks cover the root and temporary volumes.
 - Native and C clients can create symbolic links and read back their exact contents on ext2.
 - A control reader can collect hidden serial input in a short-lived memory grant. The UART arms the reader before displaying the prompt. Completions carry only the result.

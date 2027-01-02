@@ -55,6 +55,23 @@ fails a new login and never reassigns a subject. The serial login
 backoff survives issuer replacement. The holder of a bound file lease
 can finish using it after a mode change or revocation.
 
+The local console owns one [lease](capabilities.md#service-leases) on
+the identity port. Its key is the reserved subject revision. Only the
+control reader holds the lease. Applications receive the subject through
+delegated launch. Explicit logout revokes future admission before clearing
+the kernel subject. Closing the console or losing its process triggers a
+last-release hint. The issuer rechecks that key and revokes the stale
+session. It also rechecks before announcing readiness after replacement.
+A missing issuer delays this asynchronous cleanup until its next start.
+A live console survives an issuer or manager restart.
+
+This machine has one login terminal. Its watch and backoff live alongside
+the public record count. Future independent terminals need one watch per
+session. The current 1 MiB sparse boot allocation is a retention budget.
+An application keeps its own identity and can finish authorized work after
+logout. Reopening a path or querying a directory of accounts requires a
+current admission.
+
 The startup record has space for the identity endpoint and the public
 projection in addition to the existing grants. This bound applies to
 one inline launch. Each process has its own growable handle table.

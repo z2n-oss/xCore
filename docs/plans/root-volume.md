@@ -39,7 +39,7 @@ results as the baseline. Each gate must leave recovery available.
   grants, replacement, cold cleanup, denied dirty writes and offline
   consistency. Run `xmake test ext2-catalog/leases`. Guest lifetime
   and namespace checks remain in V5.
-- [ ] **V3. Credential publication.** Keep the issuer separate from
+- [x] **V3. Credential publication.** Keep the issuer separate from
   ordinary management requests. Check publication before installation,
   consent consumption, replay denial, switch races, unassigned callers,
   stale session and handle generations, fork, delegated launch and
@@ -51,6 +51,10 @@ results as the baseline. Each gate must leave recovery available.
   backoff. The KVM root test now covers the issuer, immutable membership
   across edits, revocation of descendants and the survival of existing
   leases. An administrator is distinct from the owner of a protected file.
+  KVM also verified the local console's lease across issuer replacement.
+  A background client observed revocation when the shell died before any
+  subsequent login. It could finish its open read and could not reopen
+  either the persistent or the temporary path.
 - [ ] **V4. Authentication.** Provision only a first-enrollment marker.
   Verify durable account creation, password changes, supplementary
   membership, administrator checks, disabling accounts, rate limits,

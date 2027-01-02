@@ -12,6 +12,7 @@ class Session {
     using Proof = identity::Proof;
 
     identity::Sessions sessions_;
+    UniqueHandle lifetime_;
     bool interrupted_{};
 
     Status hidden(Handle page, usize offset, const char *prompt) {
@@ -120,7 +121,7 @@ class Session {
     }
 
     void execute(Op op, char *args, bool detached) {
-        const auto call = arguments(op, args);
+        auto call = arguments(op, args);
         if (!call)
             return report(call.error());
         if (!required())
@@ -155,7 +156,18 @@ class Session {
             if (result->args[1])
                 return line("authentication throttled");
         }
+        if (start) {
+            auto lease = create_lease(service(Slot::identity));
+            if (!lease)
+                return report(lease.error());
+            lifetime_ = std::move(*lease);
+            call->args[1] = lifetime_.get().value;
+        }
         const auto response = exchange(*call);
+        // An interrupted activation may have already installed our
+        // subject. Keep its lease if the switch actually took effect.
+        if (!sessions_.current())
+            lifetime_.reset();
         if (!response) {
             if (response.error() == Status::peer_closed || response.error() == Status::timeout)
                 return line("account request interrupted, check accounts and id");

@@ -13,6 +13,7 @@ class Projection {
         u32 failures;
         u64 retry_ns;
         u64 directory_version;
+        u64 console;
     };
 
     struct Record {
@@ -121,9 +122,21 @@ class Projection {
         return ++value;
     }
 
+    // The issuer has one control endpoint for the local UART. Only it
+    // owns the lease watch. Readers authorize against immutable records.
+    Subject console() const { return Subject{header().console}; }
+
+    void track_console(Subject subject) {
+        if (const auto prior = console(); prior && prior != subject)
+            revoke(prior);
+        header().console = subject.revision;
+    }
+
     void revoke(Subject subject) {
         if (auto *record = find(subject))
             __atomic_store_n(&record->active, 0, __ATOMIC_RELEASE);
+        if (subject && subject == console())
+            header().console = 0;
     }
 
     void revoke_user(u32 uid) {

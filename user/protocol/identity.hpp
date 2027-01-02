@@ -17,6 +17,7 @@ enum class Lookup : u32 {
 
 // Only the trusted console receives the control badge. Names are inline.
 // Authentication and password changes borrow a separate, read-only page.
+// Enroll and login carry a private, unbound console lease in args[1].
 enum class Op : u32 {
     state = 0x4a00,
     enroll,
