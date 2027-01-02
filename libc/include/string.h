@@ -1,5 +1,8 @@
 #pragma once
 #include <stddef.h>
+#if defined(_DEFAULT_SOURCE) || defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
+#include <strings.h>
+#endif
 #include <xc/cdefs.h>
 
 __XC_BEGIN_DECLS

@@ -67,6 +67,23 @@ macro can describe an upstream replacement. For instance, Bash defines
 is absent. Require real directory, metadata, process, signal and terminal
 semantics. Do not count a header alone as progress.
 
+## Root volume and local accounts
+
+The next sysroot supplied real file metadata and user lookup. Both
+profiles passed configure. **17 of 26 controls linked**. The new
+definitions came from `files.cpp.o` for `stat` and `identity.cpp.o`
+for `getpwuid`. Both interfaces also ran under KVM in the root fixture.
+
+The first default build reached `lib/intl/localealias.c`. It requested
+extensions and included `string.h`. Our declaration for `strcasecmp`
+was visible only through `strings.h`. The sysroot now includes those
+declarations when the application requests GNU, BSD or default extensions.
+After that change, both configurations reached `signal.h`. The default
+build needed it in `lib/intl/dcigettext.c`, the reduced build in `shell.c`.
+Only `syntax.o` built among the ten sampled targets. Neither configuration
+linked a shell. The remaining control gaps are `getcwd`, `fork`, `execve`,
+`getpgrp`, `pipe`, `opendir`, `waitpid`, `sigaction` and `tcgetattr`.
+
 ## Reproduction and isolation
 
 Run the probe explicitly on an x86-64 Linux host with Clang, LLVM,

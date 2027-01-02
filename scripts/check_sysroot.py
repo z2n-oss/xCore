@@ -52,6 +52,13 @@ def check_headers(row, language):
             if not hosted and language == "c++" and "/include/c++/v1/" in path.as_posix():
                 continue
             raise ValueError(f"unexpected {language} dependency {path}")
+    # Extension profiles also expose the BSD declarations via string.h.
+    for feature in ("_DEFAULT_SOURCE", "_GNU_SOURCE", "_BSD_SOURCE"):
+        output(*flags, "-fsyntax-only", f"-D{feature}=1", source=(
+            "#include <string.h>\n"
+            "int compare(const char *a, const char *b) {\n"
+            "    return strcasecmp(a, b) + strncasecmp(a, b, 2);\n"
+            "}\n"))
     return root
 
 
