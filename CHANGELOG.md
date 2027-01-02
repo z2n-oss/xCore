@@ -41,6 +41,7 @@
 
 ### Changed
 
+- Disk owners snapshot attached names before checking permissions. Queued requests have bounded admission and each admitted operation gets its own transport deadline.
 - [FAT32 sequential I/O](docs/benchmarks/storage/README.md) resumes at a verified cluster. Recovery and chain truncation invalidate old positions.
 - Guest checks and benchmarks require KVM by default. Interactive launchers retain automatic fallback. Set `XCORE_ACCEL=tcg` explicitly for software emulation.
 - [tmpfs](docs/specs/tmpfs.md) grows and releases file and directory storage within a sparse memory budget. Open files survive name removal and replacement.
