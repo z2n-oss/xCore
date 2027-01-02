@@ -41,7 +41,7 @@ No new CPU selection or wait index tournament is planned.
   semantics. Check exact fits, empty spans, embedded zeros, null strings
   and numeric limits. Compare output against a hosted implementation
   for the shared subset. Exercise a real serial line at the IPC boundary.
-- [ ] **F3** Separate severity, destinations and panic. Support all
+- [x] [**F3**](../specs/diagnostics.md) Separate severity, destinations and panic. Support all
   seven levels through xmake. Verify release and debug defaults,
   side effects and literal removal in discarded calls, positive output,
   early fault reports, driver recovery and panic with logs disabled.

@@ -1,4 +1,5 @@
 #include "diag/trace.hpp"
+#include "diag/print.hpp"
 #include "device/device.hpp"
 #include "syscall.hpp"
 #include "process.hpp"
@@ -13,6 +14,13 @@ namespace kernel {
 using namespace xc::abi;
 
 namespace {
+[[noreturn, gnu::cold]] void power_off() {
+    XC_LOG(Info, debugcon, "xCore: shutdown");
+    contention::dump();
+    trace::dump();
+    arch::shutdown();
+}
+
 i64 join(Thread &t, u64 id, TaskGuard &state) {
     auto *other = find_thread(t, id);
     if (!other || other == &t)
@@ -212,10 +220,7 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
     case Call::shutdown:
         if (!p.authorized(Handle{a}, Rights::power))
             return result(Status::denied);
-        log("xCore: shutdown\n");
-        contention::dump();
-        trace::dump();
-        arch::shutdown();
+        power_off();
     case Call::thread_create:
         return encode(new_thread(t, a, b, c, frame.r10, {frame.r8, frame.r9}, state));
     case Call::thread_exit:

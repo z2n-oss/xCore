@@ -4,7 +4,7 @@
 
 namespace kernel {
 // Emergency diagnostics use QEMU debugcon independently of user-mode drivers.
-void log(const char *text) {
+static void emergency(const char *text) {
     for (; *text; ++text)
         arch::out8(0xe9, *text);
 }
@@ -15,9 +15,9 @@ void emit(const void *data, xc::usize bytes) {
 
 [[noreturn]] void panic(const char *reason) {
     arch::halt_others();
-    log("\nPANIC: ");
-    log(reason);
-    log("\n");
+    emergency("\nPANIC: ");
+    emergency(reason);
+    emergency("\n");
     arch::halt();
 }
 } // namespace kernel

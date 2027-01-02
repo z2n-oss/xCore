@@ -1,6 +1,7 @@
 #include "fixtures.hpp"
 #include "contention.hpp"
 #include <array>
+#include <xc/log.hpp>
 
 namespace checks {
 namespace {
@@ -485,10 +486,12 @@ void invalid_images(Guest &guest) {
 
 void high_memory(Guest &guest, const Config &config) {
     constexpr uint64_t low_limit = uint64_t{1} << 32;
-    std::ifstream log(config.path(".log"));
-    const std::string contents(std::istreambuf_iterator<char>{log}, {});
-    require(logged_hex(contents, " kernel root=0x") >= low_limit,
-            "supervisor root did not exercise high physical memory");
+    if constexpr (xc::log_enabled(xc::LogLevel::Info)) {
+        std::ifstream log(config.path(".log"));
+        const std::string contents(std::istreambuf_iterator<char>{log}, {});
+        require(logged_hex(contents, " kernel root=0x") >= low_limit,
+                "supervisor root did not exercise high physical memory");
+    }
     require(field(guest.command("stats"), "free_pages=") > low_limit / 4096,
             "less than 4 GiB available in a 5 GiB guest");
     guest.expect("vmtest frames", "FRAMES PASS");
@@ -503,7 +506,14 @@ void run(const Config &config) {
         machine.start(config.qemu);
         require(machine.exited(25s), "alternate root did not complete");
         std::ifstream log(config.path(".log"));
-        contains(std::string(std::istreambuf_iterator<char>(log), {}), "xCore: shutdown");
+        const std::string contents(std::istreambuf_iterator<char>{log}, {});
+        contains(contents, "construction complete");
+        require(contents.contains("xCore: shutdown") == xc::log_enabled(xc::LogLevel::Info) &&
+                    contents.contains("xCore: XCBP accepted") ==
+                        xc::log_enabled(xc::LogLevel::Debug) &&
+                    contents.contains("xCore: initial task ready") ==
+                        xc::log_enabled(xc::LogLevel::Verbose),
+                "unexpected kernel log levels");
         return;
     }
     if (config.mode == "loader" || config.mode == "services" || config.mode == "adoption" ||

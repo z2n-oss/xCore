@@ -75,5 +75,42 @@ for a newline. Both reject a truncated record with `Status::too_large`.
 an explicit length to stream longer output. The serial contract exercises
 a greeting that crosses the message boundary.
 
+## Choosing a log level and destination
+
+Include [`xc/log.hpp`](../../include/xc/log.hpp) and pass an output
+function that consumes a `const xc::TextWriter &` synchronously.
+The record includes a level label and a final newline. In user mode
+the terminal client is one possible destination.
+
+```cpp
+XC_LOG(Warning, services::print, "retrying request {}", sequence);
+```
+
+The kernel sends ordinary diagnostics to
+[`debugcon`](../../kernel/diag/print.hpp). A record has 192 bytes of local
+storage. On overflow it keeps the severity and reports
+`log record too long`. Destinations must consume the bytes before
+returning. The macro discards the destination result. Use `print` or
+`println` directly when delivery errors matter.
+
+Choose the minimum severity with xmake. The allowed values in increasing
+order are `Verbose`, `Debug`, `Info`, `Warning`, `Error`, `Fatal` and `Off`.
+Use `default` to restore `Verbose` in debug builds and `Info` in release
+builds.
+
+```sh
+xmake f -m release --log_level=Warning
+xmake
+xmake f -m release --log_level=default
+```
+
+A discarded statement never evaluates its destination or arguments.
+Keep the expressions valid in every configuration. The compiler can
+still check their types and format strings. `Fatal` writes a record and
+returns. `Off` disables every ordinary log. Shell output, explicit
+profiling data and [panic](../../kernel/arch/x86_64/log.cpp) stay
+available. Panic stops peer CPUs, writes a raw reason to the debug port
+and halts. It needs no formatter, allocator, lock or online driver.
+
 See the [formatting measurements](../benchmarks/coordination/integration/formatting.md)
 and [specialization decision](../adrs/0013-cpp-boundaries.md).

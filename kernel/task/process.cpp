@@ -312,7 +312,7 @@ void bootstrap(const boot::Info &info) {
         panic("root entry");
     root_task = &p;
     commit(draft, *thread, state);
-    log("xCore: initial task ready\n");
+    XC_LOG(Verbose, debugcon, "xCore: initial task ready");
 }
 
 Result<u64> launch(Process &creator, Handle authority, const Launch &spec, TaskGuard &state) {
@@ -579,8 +579,8 @@ void Process::stop(TaskGuard &state, i32 code, const arch::Frame *fault, u64 add
         return;
     if (initial()) {
         if (fault)
-            log("initial task exception vector={:#x} ip={:#x} address={:#x}", fault->vector,
-                fault->rip, address);
+            XC_LOG(Fatal, debugcon, "initial task exception vector={:#x} ip={:#x} address={:#x}",
+                   fault->vector, fault->rip, address);
         panic("initial task stopped");
     }
     life = Life::stopping;

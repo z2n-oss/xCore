@@ -22,6 +22,20 @@ toolchain("xc-llvm")
 toolchain_end()
 set_allowedmodes("debug", "release")
 set_defaultmode("debug")
+
+option("log_level")
+    set_default("default")
+    set_showmenu(true)
+    set_description("Minimum log level (default uses Verbose in debug and Info in release)")
+    set_values("default", "Verbose", "Debug", "Info", "Warning", "Error", "Fatal", "Off")
+option_end()
+
+local log_level = get_config("log_level") or "default"
+if log_level == "default" then
+    log_level = is_mode("debug") and "Verbose" or "Info"
+end
+add_defines("XCORE_LOG_LEVEL=" .. log_level)
+
 set_targetdir("build/$(mode)")
 set_warnings("all", "extra", "error")
 add_includedirs("include")

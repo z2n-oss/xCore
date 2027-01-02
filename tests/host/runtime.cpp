@@ -3,6 +3,7 @@
 #include <xc/elf/link.hpp>
 #include <xc/pager.hpp>
 #include <xc/format.hpp>
+#include <xc/log.hpp>
 #include <xc/elf/symbols.hpp>
 #include <cstdio>
 #include <cstdlib>
@@ -97,6 +98,36 @@ void diagnostics() {
     copy = owner;
     owner.clear();
     check(copy.truncated() && equal(copy.c_str(), "xyxy"), "assignment preserves overflow");
+}
+
+void logging() {
+    Text<64> last;
+    unsigned destinations{}, arguments{}, records{};
+    auto sink = [&](const TextWriter &record) {
+        ++records;
+        last.clear();
+        last.append(record.c_str(), record.size());
+    };
+    auto destination = [&] {
+        ++destinations;
+        return sink;
+    };
+    XC_LOG(Verbose, destination(), "verbose {}", ++arguments);
+    XC_LOG(Debug, destination(), "debug {}", ++arguments);
+    XC_LOG(Info, destination(), "info {}", ++arguments);
+    XC_LOG(Warning, destination(), "warning {}", ++arguments);
+    XC_LOG(Error, destination(), "error {}", ++arguments);
+    XC_LOG(Fatal, destination(), "fatal {}", ++arguments);
+    XC_LOG(Off, destination(), "never {}", ++arguments);
+    const auto expected = unsigned(LogLevel::Off) - unsigned(minimum_log_level);
+    check(destinations == expected && arguments == expected && records == expected,
+          "logging evaluates enabled destinations and arguments once");
+    if (expected)
+        check(equal(last.c_str(), xc::format("[Fatal] fatal {}\n", expected).c_str()),
+              "fatal log returns to caller");
+    XC_LOG(Fatal, sink, "{:300}", 1);
+    check(expected ? equal(last.c_str(), "[Fatal] log record too long\n") : !last.size(),
+          "oversized log and disabled output");
 }
 
 struct Fixture {
@@ -373,6 +404,7 @@ void storage() {
 
 int main() {
     diagnostics();
+    logging();
     parsing();
     construction();
     tables();

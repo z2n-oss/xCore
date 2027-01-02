@@ -14,6 +14,16 @@ constexpr u64 initialized = snapshot + page_size;
 constexpr u64 fresh = initialized + 2 * page_size;
 constexpr u64 hidden = fresh + page_size;
 
+// The alternate root owns its success marker even when kernel logging is off.
+bool completed() {
+    auto output = claim({Object::io_ports, 0xe9, 1});
+    if (!output || enable_io(output->get()) != Status::ok)
+        return false;
+    for (const char *p = "construction complete\n"; *p; ++p)
+        asm volatile("outb %0, $0xe9" : : "a"(*p));
+    return true;
+}
+
 int child() {
     if (detail::invoke(Call::start, 0, 0) != i64(Status::denied))
         return 1;
@@ -154,7 +164,8 @@ int app_main(const xc::abi::Startup &) {
     auto missing = [](const char *) -> xc::Result<xc::Bytes> {
         return std::unexpected(xc::Status::missing);
     };
-    if (file >= 0 && xc::elf::prepare({}, {}, archive.file(file), {}, missing, exercise))
+    if (file >= 0 && xc::elf::prepare({}, {}, archive.file(file), {}, missing, exercise) &&
+        completed())
         xc::detail::invoke(xc::abi::Call::shutdown, env.authority.value);
     return 1;
 }

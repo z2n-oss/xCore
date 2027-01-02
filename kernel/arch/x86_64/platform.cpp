@@ -377,7 +377,7 @@ void initialize(const boot::Info &info, u64 root) {
     }
     use_deadline &= scale != 0;
     if (use_deadline) {
-        log("xCore: stable TSC, TSC deadline\n");
+        XC_LOG(Info, debugcon, "xCore: stable TSC, TSC deadline");
     } else {
         // Account for host scheduling and PIT accesses when we have an
         // independent timeline for the calibration interval.
@@ -392,9 +392,12 @@ void initialize(const boot::Info &info, u64 root) {
         timer_count = (ticks * monotonic::ms * period_ms + elapsed / 2) / elapsed;
         if (!timer_count)
             panic("APIC timer calibration");
-        log(scale ? "xCore: stable TSC, LAPIC countdown\n" : "xCore: periodic clock\n");
+        if (scale)
+            XC_LOG(Info, debugcon, "xCore: stable TSC, LAPIC countdown");
+        else
+            XC_LOG(Warning, debugcon, "xCore: periodic clock");
     }
-    log("xCore: CPUs online={:#x}\n", topology.count);
+    XC_LOG(Info, debugcon, "xCore: CPUs online={:#x}", topology.count);
 }
 
 [[noreturn]] void start() {

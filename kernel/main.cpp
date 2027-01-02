@@ -11,7 +11,8 @@ extern "C" [[noreturn]] void kernel_main(const xc::boot::Info *info) {
     if (!info->valid(reinterpret_cast<xc::u64>(info) - xc::boot::direct_base,
                      vm::direct<xc::boot::Range>(info->inventory.start)))
         panic("invalid XCBP handoff");
-    log("xCore: XCBP accepted, ranges={:#x} root={:#x}\n", info->count, info->page_table);
+    XC_LOG(Debug, debugcon, "xCore: XCBP accepted, ranges={:#x} root={:#x}", info->count,
+           info->page_table);
     vm::initialize(*info);
     arch::initialize(*info, vm::kernel_root());
     if (arch::cpu_count() > cpu_id_count)

@@ -73,3 +73,45 @@ The [runtime contracts](../../../../tests/host/runtime.cpp) exercise
 copying, terminators, truncation and comparison with hosted
 `std::format`. A separate ASan and UBSan comparison covered 1,538
 output extents including sign, radix, fill, alignment and precision.
+
+## Severity and emergency output
+
+F3 initially selected the severity label inside each specialized
+wrapper. That left disabled labels in the kernel and raised combined
+code and read-only bytes to 171,358. Selecting the label during
+constant evaluation and sharing the record terminator and overflow
+handling brought the release default to 168,776. Clang's analyzer
+flagged a null argument pointer on the zero-argument path even though
+the final field always stopped the loop. Sharing literal output directly
+removed that state. The final kernel is **168,960** bytes by default
+and **163,488** with logging disabled. The shell is 41,199 bytes.
+The two log settings produce byte-identical archives of 1,024,000 bytes.
+
+The [final host series](formatting.csv) repeats the same three records
+after sharing literal output. Its `literal` rows give medians of
+36.2, 91.1 and 39.4 ns. The helper inlines in the field walk. The
+counter record remains about 13 ns above the historical control. No
+counter-specific conversion was added.
+
+An isolated Clang probe used the kernel flags with all seven thresholds,
+at both `-O0` and `-O2`. Object bytes and `llvm-nm` showed no disabled
+message literals, side-effect calls or sink references when all probe
+records were discarded. Clang still instantiated the format types and
+constructors for type checking. The discarded code emitted no record or
+render functions. The host contracts exercised the actual sink, argument
+counts, overflow and return from Fatal.
+
+Two-vCPU KVM boots checked the independent
+[test root marker](../../../../tests/qemu/construction.cpp) at the debug
+default and with logging off. The latter configuration also passed
+the volume test, including serial driver recovery and a message split
+immediately after the greeting argument. Both ordinary boot logs were
+empty. The four-vCPU lock profile retained its explicit snapshot report.
+The high-memory test inspects the physical root diagnostic only when
+Info is enabled. Its memory, frame and fork checks always run.
+
+In separate local test images an invalid instruction at root entry
+produced a Fatal record with vector 6 in debug and the raw emergency
+line in both modes. With logging off the only output was
+`PANIC: initial task stopped`. Removing the injection restored the
+kernel, boot archive and volume byte for byte in both configurations.
