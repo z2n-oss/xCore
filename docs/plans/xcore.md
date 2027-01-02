@@ -23,6 +23,13 @@ MSI-X and a separate FAT32 data volume. Use `system/block` and
 for the firmware variable-store isolation fix. Both ordinary launchers
 preserve the local data file.
 
+[Open descriptions](../specs/descriptors.md) now cover tmpfs and
+FAT32. [Pthreads](../specs/threads.md) and C streams work in the offline
+sysroot. The [optional LLVM build](../specs/libc.md#hosted-c26) adds
+standard C++ threads, container and formatting support, exceptions,
+RTTI and floating-point conversion. The tested subset and remaining
+runtime assumptions are in the [hosted audit](hosted-audit.md).
+
 ## First release integration
 
 The [system specification](../specs/xcore.md) defines the first delivery.

@@ -17,6 +17,8 @@ CACHE = Path(__file__).resolve().parents[1] / ".cache/upstream"
 PARTS = {
     "llvm": ("LICENSE.TXT",),
     "libcxx": ("LICENSE.TXT", "include", "src"),
+    "libc": ("LICENSE.TXT", "shared", "src/__support", "hdr",
+             "include/llvm-libc-types", "include/llvm-libc-macros"),
     "libcxxabi": ("LICENSE.TXT", "include", "src"),
     "libunwind": ("LICENSE.TXT", "include", "src"),
     "compiler-rt": ("LICENSE.TXT", "include", "lib/builtins"),
@@ -37,8 +39,13 @@ def stage(source, cache):
         if hashlib.file_digest(stream, "sha256").hexdigest() != SHA256:
             raise SystemExit(f"checksum mismatch for {source}")
         if target.exists():
-            if (target / ".source-sha256").read_text().strip() != SHA256:
+            if not (target / ".source-sha256").is_file() or (
+                target / ".source-sha256"
+            ).read_text().strip() != SHA256:
                 raise SystemExit(f"unexpected source directory {target}")
+            if not all((target / project / path).exists()
+                       for project, paths in PARTS.items() for path in paths):
+                raise SystemExit(f"incomplete or stale cache. Move {target} aside and retry")
             return
         stream.seek(0)
         with tempfile.TemporaryDirectory(dir=cache) as staging:

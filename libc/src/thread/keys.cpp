@@ -1,6 +1,5 @@
 #include "runtime/crt.hpp"
 #include <xc/heap.hpp>
-#include <xc/ownership.hpp>
 #include <pthread.h>
 #include <errno.h>
 #include <new>
@@ -31,16 +30,22 @@ struct Binding {
     void *value;
 };
 
-void erase(Binding *&entry) {
-    auto *old = entry;
-    entry = old->next;
-    old->key->release();
-    free_bytes(old);
-}
-
 struct Values {
+    // libc++ hands a freshly constructed worker's state to pthread TLS before
+    // entering user code. Its first binding must not fail under memory pressure.
+    Binding initial{};
     Binding *first{};
-    bool registered{}, draining{};
+    bool draining{};
+
+    void erase(Binding *&entry) {
+        auto *old = entry;
+        entry = old->next;
+        old->key->release();
+        if (old == &initial)
+            initial = {};
+        else
+            free_bytes(old);
+    }
 
     Binding *&locate(pthread_key_t key) {
         auto **slot = &first;
@@ -73,7 +78,7 @@ struct Values {
         }
         while (first)
             erase(first);
-        draining = registered = false;
+        draining = false;
     }
 };
 
@@ -94,7 +99,7 @@ int pthread_key_delete(pthread_key_t key) noexcept {
         return EINVAL;
     if (!local.draining)
         if (auto *&node = local.locate(key))
-            erase(node);
+            local.erase(node);
     key->release();
     return 0;
 }
@@ -112,24 +117,23 @@ int pthread_setspecific(pthread_key_t key, const void *value) noexcept {
     auto *data = const_cast<void *>(value);
     if (auto *&node = local.locate(key)) {
         if (!value && !local.draining)
-            erase(node);
+            local.erase(node);
         else
             node->value = data;
         return 0;
     }
     if (!value)
         return 0;
-    UniqueResource<void *, free_bytes> storage{allocate_bytes(sizeof(Binding), alignof(Binding))};
-    if (!storage)
+    if (!local.first && !crt::after_thread_locals([] { local.drain(); }))
         return ENOMEM;
-    if (!local.registered) {
-        if (!crt::after_thread_locals([](void *state) { static_cast<Values *>(state)->drain(); },
-                                      &local))
+    void *storage = &local.initial;
+    if (local.initial.key) {
+        storage = allocate_bytes(sizeof(Binding), alignof(Binding));
+        if (!storage)
             return ENOMEM;
-        local.registered = true;
     }
     key->retain();
-    local.first = ::new (storage.release()) Binding{local.first, key, data};
+    local.first = ::new (storage) Binding{local.first, key, data};
     return 0;
 }
 }

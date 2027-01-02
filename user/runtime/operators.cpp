@@ -60,3 +60,7 @@ void operator delete(void *address, size_t, std::align_val_t) noexcept {
 void operator delete[](void *address, size_t, std::align_val_t) noexcept {
     xc::free_bytes(address);
 }
+
+extern "C" [[noreturn]] void __cxa_pure_virtual() {
+    __builtin_trap();
+}

@@ -78,46 +78,38 @@ int park(pthread_cond_t &condition, pthread_mutex_t &mutex, Deadline deadline) {
 
 constexpr unsigned long busy = 1, waiting = 2, complete = ~0ul;
 
-// Only initializers need a stack link. pthread_exit bypasses automatic
-// destructors, so it must release even nested attempts before draining TLS.
-struct Attempt {
-    volatile unsigned long &flag;
-    Attempt *outer;
-};
-
-constinit thread_local Attempt *pending;
+constinit thread_local libc::Once *pending;
 
 u32 &wait_key(volatile unsigned long &flag) {
     // Native waits use the low word of the libc++ once state.
     return *reinterpret_cast<u32 *>(const_cast<unsigned long *>(&flag));
 }
 
-void finish_attempt(unsigned long state) {
-    auto &flag = pending->flag;
-    pending = pending->outer;
+} // namespace
+
+void xc::libc::Once::finish(unsigned long state) {
+    auto &flag = *flag_;
+    pending = outer_;
+    flag_ = nullptr;
     if (__atomic_exchange_n(&flag, state, __ATOMIC_RELEASE) == waiting)
         wake_word(wait_key(flag), ~usize{});
 }
-} // namespace
 
 void xc::libc::abandon_once() {
     while (pending)
-        finish_attempt(0);
+        pending->finish(0);
 }
 
-void xc::libc::call_once(volatile unsigned long &flag, void *argument, void (*run)(void *)) {
+xc::libc::Once::Once(volatile unsigned long &flag) {
     for (;;) {
         auto state = __atomic_load_n(&flag, __ATOMIC_ACQUIRE);
         if (state == complete)
             return;
         if (!state && __atomic_compare_exchange_n(&flag, &state, busy, false, __ATOMIC_ACQUIRE,
                                                   __ATOMIC_RELAXED)) {
-            Attempt attempt{flag, pending};
-            pending = &attempt;
-            ScopeExit rollback{[] { finish_attempt(0); }};
-            run(argument);
-            rollback.release();
-            finish_attempt(complete);
+            outer_ = pending;
+            flag_ = &flag;
+            pending = this;
             return;
         }
         if (state == busy && !__atomic_compare_exchange_n(&flag, &state, waiting, false,
@@ -130,8 +122,10 @@ void xc::libc::call_once(volatile unsigned long &flag, void *argument, void (*ru
 
 extern "C" {
 int pthread_once(pthread_once_t *flag, void (*run)()) {
-    libc::call_once(*flag, &run,
-                    [](void *argument) { (*static_cast<decltype(run) *>(argument))(); });
+    if (libc::Once attempt{*flag}) {
+        run();
+        attempt.commit();
+    }
     return 0;
 }
 

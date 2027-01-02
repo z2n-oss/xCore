@@ -106,6 +106,33 @@ static void retry_once(void) {
     CHECK(!pthread_once(&outer, initialize) && attempts == 2);
 }
 
+static pthread_rwlock_t read_write = PTHREAD_RWLOCK_INITIALIZER;
+static atomic_bool writer_started;
+
+static void *writer(void *arg) {
+    CHECK(pthread_rwlock_trywrlock(&read_write) == EBUSY);
+    writer_started = true;
+    CHECK(!pthread_rwlock_wrlock(&read_write));
+    *(int *)arg = 17;
+    CHECK(!pthread_rwlock_unlock(&read_write));
+    return nullptr;
+}
+
+static void readers(void) {
+    int shared = 0;
+    pthread_t peer;
+    CHECK(!pthread_rwlock_rdlock(&read_write) && !pthread_rwlock_tryrdlock(&read_write));
+    CHECK(!pthread_create(&peer, nullptr, writer, &shared));
+    while (!writer_started)
+        sched_yield();
+    CHECK(!pthread_rwlock_unlock(&read_write) && shared == 0);
+    CHECK(!pthread_rwlock_unlock(&read_write));
+    CHECK(!pthread_join(peer, nullptr) && shared == 17);
+    CHECK(!pthread_rwlock_trywrlock(&read_write));
+    CHECK(pthread_rwlock_tryrdlock(&read_write) == EBUSY);
+    CHECK(!pthread_rwlock_unlock(&read_write) && !pthread_rwlock_destroy(&read_write));
+}
+
 static void synchronization(void) {
     struct timespec now;
     CHECK(!clock_gettime(CLOCK_MONOTONIC, &now));
@@ -200,6 +227,7 @@ int main(int argc, char **argv) {
     if (argc > 1)
         detached(true);
     synchronization();
+    readers();
     retry_once();
     launch_group();
     detached(false);

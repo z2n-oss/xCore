@@ -2,3 +2,8 @@ xCore
 Copyright 2026 Z2N Open Source
 
 https://github.com/z2n-oss/xCore
+
+The optional hosted sysroot uses LLVM Project runtime sources
+(compiler-rt, libunwind, libc++abi, libc++, and LLVM libc).
+https://llvm.org/
+See share/licenses/llvm in that sysroot for upstream terms and notices.

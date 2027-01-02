@@ -620,6 +620,13 @@ void run(const Config &config) {
         guest.expect("threads", "exit=44");
         guest.expect("threads last", "exit=46");
         guest.quiet("threads solo");
+#ifdef XCORE_LLVM_RUNTIMES
+        guest.expect("floats", "exit=60");
+        guest.expect("exceptions", "exit=57");
+        guest.expect("cross", "exit=58");
+        guest.expect("threaded", "exit=45");
+        guest.expect("hosted", "exit=59");
+#endif
         guest.expect("ownercheck", "exit=46");
         descriptors(guest);
     } else if (config.mode == "mixed") {

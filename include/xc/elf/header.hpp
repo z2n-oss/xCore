@@ -17,8 +17,8 @@ struct Segment {
     u32 type, flags;
     u64 offset, vaddr, paddr, filesz, memsz, align;
     static constexpr u32 exec = 1, write = 2, read = 4;
-    static constexpr u32 load = 1, dynamic = 2, interp = 3, tls = 7;
-    static constexpr u32 stack = 0x6474e551, relro = 0x6474e552;
+    static constexpr u32 load = 1, dynamic = 2, interp = 3, phdr = 6, tls = 7;
+    static constexpr u32 unwind = 0x6474e550, stack = 0x6474e551, relro = 0x6474e552;
 
     bool fits(Bytes file, u64 limit) const {
         return filesz <= memsz && file.contains(offset, filesz) && vaddr < limit &&

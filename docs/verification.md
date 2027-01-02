@@ -83,7 +83,7 @@ and public header in isolation with its freestanding Clang search paths.
 | `system/storage` | Four CPUs and a disposable disk across three boots, service replacement during open-unlinked I/O, clean restart and read-only recovery after power loss |
 | `system/mixed` | Sparse tmpfs growth, retained and unlinked files, [live clients across manager and service failure](benchmarks/coordination/integration/README.md), concurrent grants, snapshots, launches and exact return to the warm resource counts |
 | `system/requests` | Four CPUs, ring pressure, local and admitted cancellation, grant ownership, foreground ETX, surviving background process and resource return |
-| `system/libc` | Hosted C and C++ entry, allocation failure, callbacks, thread errno, UTC permissions, monotonic sleep, shared offsets, interrupted owners and reclamation |
+| `system/libc` | Hosted C and C++ entry, allocation failure, callbacks, thread errno, UTC permissions, monotonic sleep, shared offsets, interrupted owners, reclamation and pthreads. The [LLVM configuration](specs/libc.md#hosted-c26) adds floating-point, STL, standard threads and exceptions across DSOs. |
 | `system/services` | Cold boot with tmpfs, RTC and echo inactive, clock adjustment and recovery, failed probe, recovery from the same shell, storage retention, jobs, deadlines and repeated failures |
 | `system/construction` | Alternate root, mapping and grant rollback, denied delegation, shared pages, snapshots and seals |
 | `system/adoption` | Manager death with a live foreground process and a pending control, interrupted tickets, PID continuity, Ctrl+C and a queued command |

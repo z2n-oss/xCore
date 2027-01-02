@@ -30,6 +30,13 @@ int abs(int n) __XC_NOEXCEPT;
 long labs(long n) __XC_NOEXCEPT;
 long long llabs(long long n) __XC_NOEXCEPT;
 
+#ifdef __XC_LLVM_RUNTIMES
+float strtof(const char *text, char **end) __XC_NOEXCEPT;
+double strtod(const char *text, char **end) __XC_NOEXCEPT;
+long double strtold(const char *text, char **end) __XC_NOEXCEPT;
+double atof(const char *text) __XC_NOEXCEPT;
+#endif
+
 int atoi(const char *text) __XC_NOEXCEPT;
 long atol(const char *text) __XC_NOEXCEPT;
 long long atoll(const char *text) __XC_NOEXCEPT;
@@ -42,6 +49,7 @@ void *malloc(size_t size) __XC_NOEXCEPT;
 void *calloc(size_t count, size_t size) __XC_NOEXCEPT;
 void *realloc(void *pointer, size_t size) __XC_NOEXCEPT;
 void *aligned_alloc(size_t alignment, size_t size) __XC_NOEXCEPT;
+int posix_memalign(void **output, size_t alignment, size_t size) __XC_NOEXCEPT;
 void free(void *pointer) __XC_NOEXCEPT;
 
 int atexit(void (*callback)(void)) __XC_NOEXCEPT;

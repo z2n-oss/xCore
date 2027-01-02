@@ -8,6 +8,9 @@
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2
+#define _SC_NPROCESSORS_ONLN 1
+#define _SC_PAGESIZE 2
+#define _SC_PAGE_SIZE _SC_PAGESIZE
 
 __XC_BEGIN_DECLS
 extern char **environ;
@@ -23,4 +26,5 @@ int unlink(const char *path);
 int dup(int fd);
 int dup2(int source, int target);
 int isatty(int fd);
+long sysconf(int name);
 __XC_END_DECLS

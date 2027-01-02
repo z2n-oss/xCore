@@ -7,6 +7,8 @@
 - A user-space [virtio-blk driver](docs/specs/block.md) and [FAT32 service](docs/specs/fat32.md) provide `/data`. Both launchers keep the same disk across reboots. Use `XCORE_DATA=none` to opt out.
 - A FAT32 volume engine supports UTF-8 long names, directories, replacement, explicit sync and read-only dirty mounts. The [formatter](scripts/mkdata.py) creates fresh images exclusively.
 - Exclusive EventLoop calls accept an absolute deadline and retire the outstanding request on timeout.
+- An [optional LLVM sysroot](docs/specs/libc.md#hosted-c26) builds target libc++, libc++abi, libunwind and selected compiler-rt builtins. Hosted programs can use standard allocation failure handling, exceptions across startup libraries, standard threads, containers and formatting.
+- The optional C runtime adds floating-point conversion and environment support. Both configurations share per-object read-write locks and initializer rollback.
 - The [pthread adapter](docs/specs/threads.md) reuses native thread IDs, address waits and TLS cleanup. The final participant runs process exit callbacks.
 - [C streams and formatted output](docs/specs/libc-io.md) support file and terminal I/O with checked lengths and per-stream locking.
 - C programs can use integer conversion, calendar functions, the C and POSIX locale names, nonlocal jumps, sorting and binary search.

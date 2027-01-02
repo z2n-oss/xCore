@@ -96,7 +96,7 @@ extern "C" [[noreturn]] void _start(const xc::abi::EntryPage *info, abi::Submiss
 [[noreturn]] void xc::crt::enter(const abi::Initial &system, const abi::Startup &program,
                                  Rings rings, const link::Context *context) {
     startup = &system;
-    const auto status = prepare_tls(program.tls, context);
+    const auto status = prepare_modules(program, context);
     if (status == Status::bad_image)
         exit_process(126);
     if (status != Status::ok || install_tls(rings) != Status::ok)

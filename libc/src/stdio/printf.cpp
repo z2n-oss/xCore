@@ -1,5 +1,8 @@
 #include "stream.hpp"
 #include "../error.hpp"
+#ifdef __XC_LLVM_RUNTIMES
+#include "../fixed.hpp"
+#endif
 #include <xc/text.hpp>
 #include <limits.h>
 #include <string.h>
@@ -63,7 +66,7 @@ struct StreamOutput {
 enum class Length { normal, byte, half, word, double_word, maximum, size, difference };
 
 struct Spec {
-    bool left{}, alternate{}, zero{};
+    bool left{}, alternate{}, zero{}, extended{};
     char sign{}, type{};
     int width{}, precision{-1};
     Length length{};
@@ -121,9 +124,13 @@ struct Spec {
             length = Length::size;
         else if (take('t'))
             length = Length::difference;
+        else if (take('L'))
+            extended = true;
         if (!*s)
             return EINVAL;
         type = *s++;
+        if (extended && type != 'f' && type != 'F')
+            return ENOTSUP;
         if ((type == 'c' || type == 's' || type == 'p') && length != Length::normal)
             return ENOTSUP;
         return 0;
@@ -178,10 +185,23 @@ struct Piece {
     const char *data{};
     usize count{}, leading{}, zeros{}, before{}, after{};
 
-    int next(const char *&pattern, va_list &args, int written);
+    int next(const char *&pattern, va_list &args, int written, Spec &spec);
+
+    void pad(const Spec &spec, bool numeric, usize tail = 0) {
+        const auto size = leading + zeros + count + tail;
+        if (usize(spec.width) <= size)
+            return;
+        const auto padding = spec.width - size;
+        if (spec.left)
+            after = padding;
+        else if (numeric && spec.zero)
+            zeros += padding;
+        else
+            before = padding;
+    }
 };
 
-int Piece::next(const char *&pattern, va_list &args, int written) {
+int Piece::next(const char *&pattern, va_list &args, int written, Spec &spec) {
     if (*pattern != '%') {
         data = pattern;
         do {
@@ -196,10 +216,13 @@ int Piece::next(const char *&pattern, va_list &args, int written) {
         count = 1;
         return 0;
     }
-    Spec spec;
     if (const auto error = spec.parse(pattern, args))
         return error;
     const char type = spec.type;
+#ifdef __XC_LLVM_RUNTIMES
+    if (type == 'f' || type == 'F')
+        return spec.length == Length::normal || spec.length == Length::word ? 0 : ENOTSUP;
+#endif
     if (type == 'n') {
         (void)fetch(spec, args, written);
         return 0;
@@ -249,14 +272,44 @@ int Piece::next(const char *&pattern, va_list &args, int written) {
             zeros = spec.precision - count;
         if (type == 'o' && spec.alternate && (!count || value) && !zeros)
             zeros = 1;
-        if (spec.zero && !spec.left && spec.precision < 0 && usize(spec.width) > leading + count)
-            zeros = spec.width - leading - count;
     }
-    const auto size = leading + zeros + count;
-    if (usize(spec.width) > size)
-        (spec.left ? after : before) = spec.width - size;
+    pad(spec, type != 'c' && type != 's' && spec.precision < 0);
     return 0;
 }
+
+template <class Output> int emit(Output &out, const Piece &piece, int &written, usize tail = 0) {
+    const auto total =
+        piece.before + piece.leading + piece.zeros + piece.count + tail + piece.after;
+    if (total > usize(INT_MAX - written))
+        return libc::fail(EOVERFLOW);
+    if ((piece.before && !out.repeat(' ', piece.before)) ||
+        (piece.leading && !out.append(piece.prefix, piece.leading)) ||
+        (piece.zeros && !out.repeat('0', piece.zeros)) ||
+        (piece.count && !out.append(piece.data, piece.count)) || (tail && !out.repeat('0', tail)) ||
+        (piece.after && !out.repeat(' ', piece.after)))
+        return EOF;
+    written += int(total);
+    return 0;
+}
+
+#ifdef __XC_LLVM_RUNTIMES
+// Keep the exact-digit buffer off the common integer and text path.
+template <class T, class Output>
+[[gnu::noinline]] int fixed(Output &out, const Spec &spec, va_list &args, int &written) {
+    const auto value = va_arg(args, T);
+    libc::Fixed number(value, spec.precision < 0 ? 6 : spec.precision, spec.alternate,
+                       spec.type == 'F');
+    Piece piece;
+    if (__builtin_signbit(value))
+        piece.prefix[piece.leading++] = '-';
+    else if (spec.sign)
+        piece.prefix[piece.leading++] = spec.sign;
+    piece.data = number.data;
+    piece.count = number.size;
+    piece.pad(spec, __builtin_isfinite(value), number.zeros);
+    return emit(out, piece, written, number.zeros);
+}
+#endif
 
 template <class Output> int render(Output &out, const char *pattern, va_list input) {
     va_list args;
@@ -265,18 +318,20 @@ template <class Output> int render(Output &out, const char *pattern, va_list inp
     int written = 0;
     while (*pattern) {
         Piece piece;
-        if (const auto error = piece.next(pattern, args, written))
+        Spec spec;
+        if (const auto error = piece.next(pattern, args, written, spec))
             return libc::fail(error);
-        const auto total = piece.before + piece.leading + piece.zeros + piece.count + piece.after;
-        if (total > usize(INT_MAX - written))
-            return libc::fail(EOVERFLOW);
-        if ((piece.before && !out.repeat(' ', piece.before)) ||
-            (piece.leading && !out.append(piece.prefix, piece.leading)) ||
-            (piece.zeros && !out.repeat('0', piece.zeros)) ||
-            (piece.count && !out.append(piece.data, piece.count)) ||
-            (piece.after && !out.repeat(' ', piece.after)))
+#ifdef __XC_LLVM_RUNTIMES
+        if (spec.type == 'f' || spec.type == 'F') {
+            const int result = spec.extended ? fixed<long double>(out, spec, args, written)
+                                             : fixed<double>(out, spec, args, written);
+            if (result)
+                return result;
+            continue;
+        }
+#endif
+        if (emit(out, piece, written))
             return EOF;
-        written += int(total);
     }
     return out.flush() ? written : EOF;
 }

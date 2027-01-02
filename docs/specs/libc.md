@@ -30,10 +30,52 @@ files are unmodified. Carry the corresponding project `LICENSE.TXT` files
 (Apache-2.0 WITH LLVM-exception) and any file-specific notices when
 redistributing runtime artifacts. Retain xCore adapters in this tree.
 
-## Build and check
+## Hosted C++26
+
+After preparing the release archive, run the following commands.
 
 ```sh
-xmake f -m release
+xmake f -m release --llvm_runtimes=y
+xmake build sysroot
+xmake build system
+xmake project -k compile_commands build
+python3 scripts/check_sysroot.py
+XCORE_ACCEL=kvm xmake test -j1 system/libc system/loader
+```
+
+The result is `build/release/sysroot-llvm`. It contains the target
+libc, libc++, libc++abi, libunwind, selected compiler-rt builtins,
+startup objects, headers and upstream licenses under `share/licenses/llvm`.
+Disable the option to return to the smaller offline sysroot. The two
+trees are independent. Neither configuration installs tools on the host.
+
+- Follow `hosted_program` in [xmake](../../xmake.lua). Use the target
+  headers, `__XC_LLVM_RUNTIMES`, exception tables, RTTI and a linker
+  generated unwind index. Compile a shared object as PIC with its own
+  hidden identity from `crtbegin.o`. The executable supplies a single
+  exception runtime. The interpreter publishes module load addresses
+  and bounded program header views for `dl_iterate_phdr`.
+- The [hosted sample](../../tests/libc/hosted.cpp) covers standard
+  containers, strings, ranges, formatting and 128-bit arithmetic.
+  [Thread tests](threads.md) use the upstream libc++ implementation.
+  The [exception sample](../../tests/libc/exceptions.cpp) exercises
+  RTTI, stack cleanup, handler retry and `std::bad_alloc`. The
+  [DSO test](../../tests/libc/cross.cpp) throws across both sides of
+  a dynamic link.
+- C++ allocation uses the same native heap as C. A rejected reservation
+  can throw. An out-of-memory fault while touching an already reserved
+  page may still terminate the process. Freestanding services and
+  the offline bootstrap build retain their no-exception contracts.
+- This is a [tested subset](../plans/hosted-audit.md). Do not unwind
+  through the C ABI or native frames built without unwind support.
+  Dynamic unload, complete locale, wide-character I/O, iostreams and
+  filesystem support remain open. Header availability alone does not
+  establish a usable link or runtime.
+
+## Build and check the offline sysroot
+
+```sh
+xmake f -m release --llvm_runtimes=n
 xmake build sysroot
 xmake build system
 xmake project -k compile_commands build
@@ -42,7 +84,7 @@ XCORE_ACCEL=kvm xmake test system/libc
 ```
 
 Find headers under `build/release/sysroot/include`. The sibling `lib`
-directory contains `crt0.o` and `libc.a`. Use the [hosted targets](../../xmake.lua)
+directory contains `crt0.o`, `crtbegin.o` and `libc.a`. Use the [hosted targets](../../xmake.lua)
 for the stock Clang driver and LLD flags. Keep the compiler resource
 headers and libc++ wrappers ahead of the staged C headers. The target
 configuration selects the available library features. Headers for hosted

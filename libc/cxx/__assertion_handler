@@ -1,0 +1,3 @@
+#pragma once
+// Hardening failures must not depend on the heap, locks or descriptor I/O.
+#define _LIBCPP_ASSERTION_HANDLER(message) __builtin_verbose_trap("libc++", message)

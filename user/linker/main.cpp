@@ -154,6 +154,10 @@ class Loader {
             auto &object = objects_[i];
             auto &m = *std::construct_at(&context_->modules[i]);
             m.tls = elf::tls_image(object.image, object.bias);
+            m.name = archive_.entry(object.file).name;
+            m.bias = object.bias;
+            m.phdr = object.image.phdr(object.bias);
+            m.phnum = object.image.header().phnum;
             if (!layout.add(m.tls, m.offset) || !object.lifecycle(m))
                 return std::unexpected(LoadError{"invalid runtime metadata"});
         }

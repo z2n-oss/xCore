@@ -86,18 +86,21 @@ the SDK and propose a dedicated target triple after testing the ABI.
   keeps an opaque join value intact. Eight-CPU KVM covered detached
   creation, exit before and during join, a concurrent detach, stale
   identifiers, TLS cleanup and two rounds of full resource return.
-- [ ] **L3. Hosted C++ library.** Make target headers sufficient for
-  libc++ strings, containers, algorithms, ranges and formatting. Probe
-  the resulting objects and link them for the guest. Start with features
-  independent of exceptions. Route allocation, time and output through
-  libc. Prefer standard formatting in hosted programs. Keep small system
-  programs freestanding where appropriate.
+- [x] **L3. Hosted C++ library.** Build the [opt-in LLVM sysroot](../specs/libc.md#hosted-c26).
+  The four-vCPU KVM guest exercises strings, containers, algorithms,
+  ranges, formatting and 128-bit arithmetic. Public C headers passed
+  standalone checks in C and C++ with target-only library inputs.
+  Keep the offline build for bootstrap and native services.
 - [ ] **L4. Threading and descriptions.** Adapt pthread operations,
   keys, synchronization and standard C++ threads to native threads,
   TLS, mutexes, waits and absolute clocks. Provide user-space descriptors,
   shared open descriptions, duplicate and close semantics, terminal and
   file operations, VM protection, anonymous and file mappings. Specify
   file offsets, truncation, writeback, lifetime and error handling.
+- [x] **L4 standard threads.** Check libc++ workers, condition variables,
+  futures and exit ordering with native pthread keys and clocks. Test
+  once retry, concurrent readers, floating environment inheritance,
+  COW key snapshots and worker-local exception state.
 - [x] **L4 native pthread adapter.** Reuse native IDs, collection and
   wait words for joinable and detached threads. Run key cleanup after
   language TLS and let the final thread complete process exit. The four-CPU
@@ -113,12 +116,14 @@ the SDK and propose a dedicated target triple after testing the ABI.
   and eventual storage reuse. Leave unrelated IPC off this path.
   See [the R7 checks](resources.md#dependency-order-and-gates) and
   [supported interfaces](../specs/descriptors.md).
-- [ ] **L5. Complete runtime.** Bring up target compiler-rt builtins,
-  libunwind, libc++abi and the remaining libc++ runtime. Gate exceptions
-  and RTTI on unwind tables, TLS and destructor tests within and across
-  native DSOs. Integrate dynamic loading, filesystem and stream support,
-  preserving module and allocation ownership. Review imported source,
-  keep notices and licenses and document the chosen upstream revisions.
+- [x] **L5 startup libraries.** Build selected target compiler-rt builtins,
+  libunwind, libc++abi and libc++ from one verified LLVM release. Check
+  exceptions and RTTI within a static PIE and across a DSO, allocation
+  failure, TLS destruction, initializer retry and callback ownership.
+- [ ] **L5 complete runtime.** Integrate dynamic loading and unloading,
+  filesystem and remaining stream support. Close the [hosted audit
+  findings](hosted-audit.md#remaining-work). Keep source revisions and
+  license notices with distributable artifacts.
 - [ ] **L6. POSIX applications.** Add signals, pipes, child collection,
   exec, process groups, terminal sessions and control. Check atfork,
   inheritance, close-on-exec, interruption, async signal safety and the

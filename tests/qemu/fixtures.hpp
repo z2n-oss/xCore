@@ -175,8 +175,8 @@ stop_ms=30
             files_.try_emplace(item.name, item.bytes.data, item.bytes.data + item.bytes.size);
         }
         auto firmware = config.firmware_config;
-        auto alternate = [&](const std::string &name) {
-            std::ifstream program(config.dir / (name + ".elf"), std::ios::binary);
+        auto alternate = [&](const std::string &name, const char *suffix = ".elf") {
+            std::ifstream program(config.dir / (name + suffix), std::ios::binary);
             Buffer bytes(std::istreambuf_iterator<char>(program), {});
             require(!bytes.empty(), "missing alternate program");
             return bytes;
@@ -195,6 +195,11 @@ stop_ms=30
             for (const auto *name : {"cmain", "cppmain", "ownercheck", "fdtest", "calendar",
                                      "convert", "locale", "jump", "stdio", "threads"})
                 files_.emplace(name, alternate(name));
+#ifdef XCORE_LLVM_RUNTIMES
+            files_.emplace("libthrower.so", alternate("libthrower", ".so"));
+            for (const auto *name : {"floats", "exceptions", "cross", "threaded", "hosted"})
+                files_.emplace(name, alternate(name));
+#endif
         } else if (config.mode == "construction") {
             files_.emplace("construction", alternate(config.mode));
             firmware = config.path(".cfg");

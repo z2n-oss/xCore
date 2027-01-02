@@ -23,6 +23,12 @@ toolchain_end()
 set_allowedmodes("debug", "release")
 set_defaultmode("debug")
 
+option("llvm_runtimes")
+    set_default(false)
+    set_showmenu(true)
+    set_description("Build hosted C++ with staged LLVM sources (scripts/llvm_sources.py)")
+option_end()
+
 option("log_level")
     set_default("default")
     set_showmenu(true)
@@ -55,16 +61,30 @@ local function host_tool(name, source)
         add_ldflags("-fuse-ld=lld", {force = true})
 end
 
+local with_llvm = has_config("llvm_runtimes")
+local sysroot_name = with_llvm and "sysroot-llvm" or "sysroot"
+local sysroot = "build/$(mode)/" .. sysroot_name
+
+local function hosted_headers()
+    add_defines("__XC_LLVM_RUNTIMES")
+    add_cxxflags("-nostdinc++", "-isystem" .. sysroot .. "/include/c++/v1", {force = true})
+    add_cxflags("--sysroot=" .. sysroot, "-idirafter" .. sysroot .. "/include", {force = true})
+end
+
 local function native(name, triple, hosted)
     target(name)
         set_toolchains("xc-llvm")
         set_default(false)
         set_kind("binary")
-        add_cxxflags("--target=" .. triple, "-fno-exceptions",
-                     "-fno-rtti", "-fno-stack-protector", "-mno-red-zone",
-                     "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
-                     "-ffunction-sections", "-fdata-sections",
-                     {force = true})
+        add_cxxflags("--target=" .. triple, "-fno-stack-protector", "-mno-red-zone",
+                     "-ffunction-sections", "-fdata-sections", {force = true})
+        if hosted and with_llvm then
+            hosted_headers()
+            add_cxxflags("-fexceptions", "-frtti", "-funwind-tables", {force = true})
+        else
+            add_cxxflags("-fno-exceptions", "-fno-rtti", "-fno-unwind-tables",
+                         "-fno-asynchronous-unwind-tables", {force = true})
+        end
         if hosted then
             add_cxxflags("-include", "xc/libcxx.h", {force = true})
         else
@@ -258,23 +278,33 @@ native("runtime", "x86_64-unknown-none-elf")
         add_cxxflags("-fsanitize=undefined", "-fsanitize-trap=all", {force = true})
     end
     add_files("common/memory.cpp", "user/runtime/runtime.cpp", "user/runtime/tls.cpp",
-              "user/runtime/callbacks.cpp", "user/runtime/heap.cpp", "user/runtime/operators.cpp")
+              "user/runtime/callbacks.cpp", "user/runtime/heap.cpp")
+    add_cxxflags("-fpie", "-ftls-model=local-exec", {force = true})
+target_end()
+
+native("native-operators", "x86_64-unknown-none-elf")
+    set_kind("object")
+    add_files("user/runtime/operators.cpp")
     add_cxxflags("-fpie", "-ftls-model=local-exec", {force = true})
 target_end()
 
 -- The staged C library and its adapter share the native runtime objects.
-local sysroot = "build/$(mode)/sysroot"
-native("crt0", "x86_64-unknown-none-elf")
-    set_kind("object")
-    set_targetdir(sysroot .. "/lib")
-    add_files("libc/src/start.cpp")
-    add_includedirs("user")
-    add_cxxflags("-idirafter", "libc/include", {force = true})
-    add_cxxflags("-fpie", {force = true})
-    after_build(function (target)
-        os.cp(target:objectfiles()[1], path.join(target:targetdir(), "crt0.o"))
-    end)
-target_end()
+local function crt_object(name, source)
+    native(name, "x86_64-unknown-none-elf")
+        set_kind("object")
+        set_targetdir(sysroot .. "/lib")
+        add_files(source)
+        add_includedirs("user")
+        add_cxxflags("-idirafterlibc/include", {force = true})
+        add_cxxflags("-fPIC", {force = true})
+        after_build(function (target)
+            os.cp(target:objectfiles()[1], path.join(target:targetdir(), target:name() .. ".o"))
+        end)
+    target_end()
+end
+
+crt_object("crt0", "libc/src/start.cpp")
+crt_object("crtbegin", "user/runtime/dso.cpp")
 
 native("libc", "x86_64-unknown-none-elf")
     set_kind("static")
@@ -282,22 +312,146 @@ native("libc", "x86_64-unknown-none-elf")
     set_targetdir(sysroot .. "/lib")
     set_configdir(sysroot .. "/include")
     add_configfiles("libc/include/(**.h)", {onlycopy = true})
-    add_deps("runtime")
+    add_deps("runtime", "crtbegin")
+    if with_llvm then
+        add_deps("xc-float", "xc-builtins")
+        add_defines("__XC_LLVM_RUNTIMES")
+    else
+        add_deps("native-operators")
+    end
     add_files("libc/src/errno.cpp", "libc/src/allocation.cpp", "libc/src/integer.cpp",
-              "libc/src/process.cpp", "libc/src/time.cpp")
-    add_files("libc/src/string.cpp", "libc/src/io/table.cpp", "libc/src/io/files.cpp")
-    add_files("libc/src/stdio/*.cpp", "libc/src/thread/*.cpp")
-    add_files("libc/src/convert/*.cpp", "libc/src/calendar.cpp", "libc/src/search.cpp",
-              "libc/src/locale.cpp", "libc/src/x86_64/jump.S")
+              "libc/src/process.cpp", "libc/src/time.cpp", "libc/src/assert.cpp",
+              "libc/src/thread/*.cpp", "libc/src/io/*.cpp", "libc/src/stdio/*.cpp",
+              "libc/src/ceil.cpp", "libc/src/sysconf.cpp", "libc/src/string.cpp",
+              "libc/src/convert/*.cpp", "libc/src/link.cpp", "libc/src/calendar.cpp",
+              "libc/src/search.cpp", "libc/src/locale.cpp", "libc/src/x86_64/jump.S")
     add_includedirs("user")
-    add_cxxflags("-idirafter", "libc/include", {force = true})
+    add_cxxflags("-idirafterlibc/include", {force = true})
     add_cxxflags("-fpie", "-ftls-model=local-exec", {force = true})
 target_end()
+
+local llvm = ".cache/upstream/llvm-project-23.1.7.src"
+-- Build target runtime archives from the checked source tree. No host
+-- libraries or compiler-driver default linkage enter the guest.
+if with_llvm then
+    if not os.isfile(llvm .. "/.source-sha256") then
+        raise("Run python3 scripts/llvm_sources.py --archive <pinned release tarball> first")
+    end
+
+    target("xc-float")
+        set_toolchains("xc-llvm")
+        set_kind("object")
+        set_default(false)
+        hosted_headers()
+        add_files("libc/src/float.cpp", "libc/src/fixed.cpp", "libc/src/fenv.cpp")
+        add_cxxflags("--target=x86_64-unknown-none-elf", "-fno-exceptions", "-fno-rtti",
+                     "-fno-stack-protector", "-mno-red-zone", "-ffunction-sections", "-fdata-sections",
+                     "-fpie", "-ftls-model=local-exec", "-frounding-math",
+                     "-isystem" .. llvm .. "/libc", {force = true})
+    target_end()
+
+    target("xc-builtins")
+        set_group("upstream")
+        set_toolchains("xc-llvm")
+        set_default(false)
+        set_kind("static")
+        set_basename("clang_rt.builtins-x86_64")
+        set_targetdir(sysroot .. "/lib")
+        set_warnings("none")
+        add_cflags("--target=x86_64-unknown-none-elf", "-ffreestanding", "-mno-red-zone",
+                   "-fno-stack-protector", "-fpie", "-ffunction-sections", "-fdata-sections",
+                   "--sysroot=" .. sysroot, {force = true})
+        for _, routine in ipairs({"udivmodti4", "udivti3", "divti3", "umodti3", "modti3",
+                                  "divmodti4", "multi3", "muloti4"}) do
+            add_files(llvm .. "/compiler-rt/lib/builtins/" .. routine .. ".c")
+        end
+    target_end()
+
+    local function llvm_library(name, directory, files)
+        target(name)
+            set_group("upstream")
+            set_toolchains("xc-llvm")
+            set_default(false)
+            set_kind("static")
+            set_basename(name:sub(4))
+            set_targetdir(sysroot .. "/lib")
+            set_warnings("none")
+            hosted_headers()
+            add_cxflags("--target=x86_64-unknown-none-elf", "-fhosted", "-mno-red-zone",
+                        "-fno-stack-protector", "-funwind-tables", "-fpie",
+                        "-ftls-model=local-exec", "-ffunction-sections", "-fdata-sections",
+                        {force = true})
+            add_asflags("--target=x86_64-unknown-none-elf", {force = true})
+            add_defines("NDEBUG")
+            for _, source in ipairs(files) do
+                add_files(llvm .. "/" .. directory .. "/src/" .. source)
+            end
+    end
+
+    llvm_library("libunwind", "libunwind", {
+        "libunwind.cpp", "UnwindLevel1.c", "UnwindLevel1-gcc-ext.c",
+        "UnwindRegistersSave.S", "UnwindRegistersRestore.S"
+    })
+        add_deps("xc-builtins")
+        set_configdir(sysroot .. "/include")
+        add_configfiles(llvm .. "/libunwind/include/(*.h)", {onlycopy = true})
+        add_includedirs(llvm .. "/libunwind/include")
+        add_defines("_LIBUNWIND_IS_NATIVE_ONLY", "_LIBUNWIND_USE_DLADDR=0",
+                    "_LIBUNWIND_REMEMBER_STACK_ALLOC")
+        add_cxxflags("-fno-exceptions", "-fno-rtti", {force = true})
+    target_end()
+
+    llvm_library("libc++abi", "libcxxabi", {
+        "abort_message.cpp", "cxa_aux_runtime.cpp", "cxa_default_handlers.cpp",
+        "cxa_exception.cpp", "cxa_exception_storage.cpp", "cxa_handlers.cpp",
+        "cxa_personality.cpp", "cxa_vector.cpp", "cxa_virtual.cpp", "fallback_malloc.cpp",
+        "private_typeinfo.cpp", "stdlib_exception.cpp", "stdlib_stdexcept.cpp", "stdlib_typeinfo.cpp"
+    })
+        add_deps("libunwind")
+        add_includedirs(llvm .. "/libcxx/src")
+        add_defines("_LIBCXXABI_BUILDING_LIBRARY", "_LIBCPP_ENABLE_CXX17_REMOVED_UNEXPECTED_FUNCTIONS",
+                    "LIBCXXABI_NON_DEMANGLING_TERMINATE")
+        add_cxxflags("-fexceptions", "-frtti", {force = true})
+    target_end()
+
+    native("xc-cxx", "x86_64-unknown-none-elf", true)
+        set_kind("object")
+        add_files("libc/src/cxx/once.cpp")
+        add_cxxflags("-fhosted", "-fpie", "-ftls-model=local-exec", {force = true})
+        add_defines("_LIBCPP_BUILDING_LIBRARY")
+    target_end()
+
+    llvm_library("libc++", "libcxx", {
+        "new.cpp", "new_helpers.cpp", "exception.cpp", "stdexcept.cpp", "verbose_abort.cpp",
+        "expected.cpp", "optional.cpp", "variant.cpp", "algorithm.cpp", "any.cpp", "bind.cpp",
+        "chrono.cpp", "error_category.cpp", "functional.cpp", "hash.cpp", "memory.cpp",
+        "memory_resource.cpp", "system_error.cpp", "vector.cpp", "condition_variable_destructor.cpp",
+        "condition_variable.cpp", "future.cpp", "mutex_destructor.cpp", "mutex.cpp", "shared_mutex.cpp",
+        "thread.cpp", "string.cpp", "charconv.cpp", "ryu/d2fixed.cpp", "ryu/d2s.cpp", "ryu/f2s.cpp"
+    })
+        add_deps("libc++abi", "xc-cxx")
+        set_configdir(sysroot .. "/include/c++/v1")
+        add_configfiles(llvm .. "/libcxx/include/(**)|CMakeLists.txt|*.in|*.modulemap",
+                        llvm .. "/libcxxabi/include/(*.h)", "libc/cxx/(*)", {onlycopy = true})
+        add_defines("_LIBCPP_BUILDING_LIBRARY", "LIBCXX_BUILDING_LIBCXXABI",
+                    "_LIBCPP_HAS_CLOCK_GETTIME")
+        add_includedirs(llvm .. "/libcxx/src", llvm .. "/libc")
+        add_cxxflags("-include", "xc/libcxx.h", {force = true})
+        add_cxxflags("-fexceptions", "-frtti", {force = true})
+    target_end()
+end
 
 target("sysroot")
     set_kind("phony")
     set_default(false)
     add_deps("libc", "crt0")
+    if with_llvm then
+        add_deps("libc++")
+        set_configdir(sysroot .. "/share/licenses/llvm")
+        for _, part in ipairs({"llvm", "compiler-rt", "libc", "libunwind", "libcxxabi", "libcxx"}) do
+            add_configfiles(llvm .. "/(" .. part .. "/LICENSE.TXT)", {onlycopy = true})
+        end
+    end
 target_end()
 
 -- An optional audit of an unmodified source release, never a boot dependency.
@@ -307,7 +461,7 @@ target("bash-probe")
     add_deps("sysroot")
     on_run(function (target)
         local flags = {"scripts/bash_probe.py",
-            "--sysroot", path.absolute(path.join(target:targetdir(), "sysroot")),
+            "--sysroot", path.absolute(path.join(target:targetdir(), sysroot_name)),
             "--output", path.absolute(path.join(target:targetdir(), "ports")),
             "--target", "x86_64-unknown-none-elf", "--cc", "clang", "--build-cc", "clang",
             "--cflags=-std=gnu17 -O0 -fno-builtin -fno-stack-protector -fpie -ftls-model=local-exec -ffunction-sections -fdata-sections",
@@ -321,15 +475,30 @@ target("bash-probe")
     end)
 target_end()
 
-local function hosted_program(name, source)
+local function hosted_program(name, source, library)
     elf(name, nil, true)
         add_deps("libc", "crt0")
         add_files(source)
         add_cflags("--target=x86_64-unknown-none-elf", "-std=c23", "-fno-stack-protector",
                    "-ffunction-sections", "-fdata-sections", {force = true})
-        add_cxflags("-fhosted", "-fpie", "-ftls-model=local-exec",
-                    "--sysroot=" .. sysroot, "-idirafter", sysroot .. "/include", {force = true})
-        add_ldflags("-pie", "--no-dynamic-linker", "-u", "_start", {force = true})
+        add_cxflags("-fhosted", "-fpie", "-ftls-model=local-exec", {force = true})
+        add_ldflags("-pie", "-u", "_start", {force = true})
+        if not with_llvm then
+            add_cxflags("--sysroot=" .. sysroot, "-idirafter" .. sysroot .. "/include",
+                        {force = true})
+        elseif source:endswith(".cpp") then
+            add_deps("libc++")
+            add_ldflags("--eh-frame-hdr", {force = true})
+        end
+        if library then
+            set_policy("build.rpath", false)
+            add_deps(library)
+            add_cxxflags("-fno-direct-access-external-data", {force = true})
+            add_ldflags("--dynamic-linker=/boot/ld-xcore", "--export-dynamic",
+                        "--allow-shlib-undefined", "-znow", {force = true})
+        else
+            add_ldflags("--no-dynamic-linker", {force = true})
+        end
     target_end()
 end
 
@@ -340,10 +509,27 @@ for _, name in ipairs({"calendar", "convert", "locale", "jump", "stdio", "thread
     hosted_program(name, "tests/libc/" .. name .. ".c")
 end
 
+if with_llvm then
+    native("thrower", "x86_64-unknown-none-elf", true)
+        set_kind("shared")
+        add_deps("crtbegin")
+        add_files("tests/libc/throw.cpp")
+        add_cxxflags("-fhosted", "-fPIC", {force = true})
+        add_shflags("-Wl,-soname,libthrower.so",
+                    "-Wl,-znow,-zrelro,-znoexecstack,--eh-frame-hdr,--hash-style=gnu", {force = true})
+    target_end()
+
+    hosted_program("floats", "tests/libc/floats.c")
+    hosted_program("exceptions", "tests/libc/exceptions.cpp")
+    hosted_program("threaded", "tests/libc/threaded.cpp")
+    hosted_program("hosted", "tests/libc/hosted.cpp")
+    hosted_program("cross", "tests/libc/cross.cpp", "thrower")
+end
+
 local programs = {}
 local function executable(name, mode, ...)
     elf(name)
-        add_deps("runtime")
+        add_deps("runtime", "native-operators", "crtbegin")
         add_includedirs("user")
         add_files(...)
         add_cxxflags("-fpie", "-ftls-model=local-exec", {force = true})
@@ -422,6 +608,7 @@ local function library(name, tls, hash)
         if is_mode("release") then
             set_strip("all")
         end
+        add_deps("crtbegin")
         add_files("user/demo/" .. name .. ".cpp")
         add_cxxflags("-fPIC", "-ftls-model=" .. tls, {force = true})
         add_shflags("-Wl,-soname,lib" .. name .. ".so",
@@ -437,7 +624,7 @@ target_end()
 table.insert(programs, "dynamic")
 elf("dynamic")
     set_policy("build.rpath", false)
-    add_deps("runtime", "chain")
+    add_deps("runtime", "native-operators", "crtbegin", "chain")
     add_includedirs("user")
     add_files("user/demo/dynamic.cpp")
     add_cxxflags("-fpie", "-fno-direct-access-external-data", {force = true})
@@ -511,6 +698,10 @@ host_tool("system", "tests/qemu/system.cpp")
     add_deps("image", "efi", "construction", "adoption", "mixed", "tmpcheck", "cmain", "cppmain",
              "blocktest", "storage", "ownercheck", "fdtest", "calendar", "convert", "locale", "jump", "stdio", "threads",
              {inherit = false})
+    if with_llvm then
+        add_defines("XCORE_LLVM_RUNTIMES")
+        add_deps("floats", "exceptions", "cross", "threaded", "hosted", {inherit = false})
+    end
     add_tests("block", {runargs = {"block", "2"}})
     add_tests("storage", {runargs = {"storage", "4"}})
     add_tests("libc", {runargs = {"libc", "4"}})
@@ -576,7 +767,7 @@ for _, name in ipairs({"profile", "locks"}) do
 end
 
 task("lint")
-    set_menu {usage = "xmake lint", description = "Check formatting and run clang-tidy."}
+    set_menu {usage = "xmake lint", description = "Check formatting and run clang-tidy.", options = {}}
     on_run(function ()
         import("lib.detect.find_tool")
         assert(find_tool("clang-tidy") and find_tool("clang-format"), "LLVM tools required")
@@ -587,6 +778,21 @@ task("lint")
         end
         os.vrunv("clang-format", table.join({"--dry-run", "--Werror"}, files))
         os.vrunv("clang-tidy", {"--verify-config", "--config-file=.clang-tidy"})
-        os.execv(os.programfile(), {"check", "clang.tidy", "--quiet", "--configfile=.clang-tidy"})
+        import("core.project.config")
+        import("core.project.project")
+        config.load()
+        local sources = {}
+        for _, target in ipairs(project.ordertargets()) do
+            if target:get("group") ~= "upstream" then
+                for _, file in ipairs(target:sourcefiles()) do
+                    if file:endswith(".cpp") or file:endswith(".c") then
+                        table.insert(sources, file)
+                    end
+                end
+            end
+        end
+        -- clang-tidy already visits every command for a given source.
+        os.execv(os.programfile(), {"check", "-P", os.projectdir(), "clang.tidy", "--quiet",
+            "--configfile=.clang-tidy", "--files=" .. table.concat(table.unique(sources), path.envsep())})
     end)
 task_end()

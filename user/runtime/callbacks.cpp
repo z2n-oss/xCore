@@ -16,8 +16,6 @@ struct Action {
     void operator()() const { function(argument); }
 };
 
-enum class Order { next, last };
-
 class Callbacks {
     struct Entry {
         Entry *next;
@@ -28,17 +26,13 @@ class Callbacks {
     Entry *head_{};
 
   public:
-    [[nodiscard]] int add(Action action, void *dso, Order order = Order::next) {
+    [[nodiscard]] int add(Action action, void *dso) {
         if (!action)
             return -1;
         auto *storage = allocate_bytes(sizeof(Entry), alignof(Entry));
         if (!storage)
             return -1;
-        auto **slot = &head_;
-        if (order == Order::last)
-            while (*slot)
-                slot = &(*slot)->next;
-        *slot = std::construct_at(static_cast<Entry *>(storage), *slot, action, dso);
+        head_ = std::construct_at(static_cast<Entry *>(storage), head_, action, dso);
         return 0;
     }
 
@@ -61,6 +55,7 @@ constinit Mutex cleanup_lock;
 constinit Callbacks process{};
 constinit bool closed{};
 constinit thread_local Callbacks local{};
+constinit thread_local void (*tail)();
 
 enum class Drain { manual, terminal };
 
@@ -79,13 +74,23 @@ LockGuard xc::crt::lock_callbacks() {
 
 // Thread-specific destructors can release locks in notify_all_at_thread_exit.
 // Language TLS destructors registered before and after this must run first.
-bool xc::crt::after_thread_locals(void (*callback)(void *), void *argument) {
-    return local.add({callback, argument}, nullptr, Order::last) == 0;
+bool xc::crt::after_thread_locals(void (*callback)()) {
+    if (tail && tail != callback)
+        return false;
+    tail = callback;
+    return true;
 }
 
 void xc::crt::drain_thread_callbacks() {
-    while (auto action = local.take())
-        action();
+    for (;;) {
+        while (auto action = local.take())
+            action();
+        if (!tail)
+            return;
+        auto callback = tail;
+        tail = nullptr;
+        callback();
+    }
 }
 
 void xc::crt::finish_process_callbacks() {
@@ -94,8 +99,6 @@ void xc::crt::finish_process_callbacks() {
 }
 
 extern "C" {
-[[gnu::visibility("hidden")]] void *__dso_handle = &__dso_handle;
-
 int __cxa_atexit(void (*fn)(void *), void *argument, void *dso) {
     LockGuard guard(cleanup_lock);
     return closed ? -1 : process.add({fn, argument}, dso);
@@ -125,13 +128,17 @@ int __cxa_guard_acquire(u64 *guard) {
     }
 }
 
-void __cxa_guard_release(u64 *guard) {
+static void finish_guard(u64 *guard, u32 value) {
     auto *word = reinterpret_cast<u32 *>(guard);
-    __atomic_store_n(word, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(word, value, __ATOMIC_RELEASE);
     wake_word(*word, ~usize{});
 }
 
-[[noreturn]] void __cxa_pure_virtual() {
-    __builtin_trap();
+void __cxa_guard_release(u64 *guard) {
+    finish_guard(guard, 1);
+}
+
+void __cxa_guard_abort(u64 *guard) {
+    finish_guard(guard, 0);
 }
 }

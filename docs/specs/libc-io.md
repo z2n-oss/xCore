@@ -43,9 +43,22 @@ Check for a negative return before comparing with an unsigned size.
 Supported conversions are `d i u o x X b B c s p n` and `%%`. Width and
 precision accept decimal digits or `*`. Integer lengths include `hh h l
 ll j z t`. The flags are `-`, `+`, space, `#` and `0`. A result beyond
-`INT_MAX` fails with `EOVERFLOW`. Floating-point and wide-character
-conversions fail with `ENOTSUP`. Formatting into memory uses no file
-descriptor. Stream output batches small pieces within one call.
+`INT_MAX` fails with `EOVERFLOW`. Unsupported conversions fail with
+`ENOTSUP`. Formatting into memory uses no file descriptor. Stream output
+batches small pieces within one call.
+
+### Optional floating-point support
+
+The [LLVM sysroot](libc.md#hosted-c26) adds `strtof`, `strtod`, `strtold`,
+`atof`, and the floating environment in [fenv.h](../../libc/include/fenv.h).
+The C formatter supports `%f`, `%F` and the `l` and `L` modifiers.
+It rounds using the calling thread's environment and emits digits
+beyond the exact representation as a counted run of zeros.
+Large x87 conversions use about 21 KiB of stack in a release build.
+The ordinary integer path does not reserve that frame. Exponent and
+hexadecimal output, wide I/O and a complete libm remain open.
+The C long double conversion is independent of the selected upstream
+C++ library's narrower long double `to_chars` path.
 
 ## Streams
 

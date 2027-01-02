@@ -190,6 +190,9 @@ def main():
               "-Werror=poison-system-directories", "-Xclang", "-sys-header-deps",
               "-Xclang", "-header-include-file", "-Xclang", ".xcore-includes"]
         libs = [str(root / "lib" / name) for name in ("crt0.o", "libc.a")]
+        if (root / "lib/libclang_rt.builtins-x86_64.a").is_file():
+            cc.append("-D__XC_LLVM_RUNTIMES")
+            libs.append(str(root / "lib/libclang_rt.builtins-x86_64.a"))
         flags, ld = shlex.split(opts.cflags), shlex.split(opts.ldflags)
         checks, redefine = controls(work, out, env, cc, flags, ld, libs)
         control_headers = audit_headers(work, roots)

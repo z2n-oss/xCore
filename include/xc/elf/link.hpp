@@ -12,6 +12,9 @@ struct Module {
     Callback init, fini;
     Callback *initializers, *finalizers;
     usize init_count, fini_count;
+    const char *name;
+    u64 bias, phdr;
+    u32 phnum;
 };
 
 struct Context {

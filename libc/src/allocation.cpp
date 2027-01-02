@@ -34,6 +34,16 @@ void *aligned_alloc(size_t alignment, size_t size) noexcept {
     return checked(xc::allocate_bytes(size, alignment));
 }
 
+int posix_memalign(void **output, size_t alignment, size_t size) noexcept {
+    if (!output || alignment < sizeof(void *) || (alignment & (alignment - 1)))
+        return EINVAL;
+    auto *p = xc::allocate_bytes(size, alignment);
+    if (!p)
+        return ENOMEM;
+    *output = p;
+    return 0;
+}
+
 void *realloc(void *pointer, size_t size) noexcept {
     auto *result = xc::resize_bytes(pointer, size);
     return !size && pointer ? result : checked(result);

@@ -5,6 +5,8 @@ from pathlib import Path
 import shlex
 import subprocess
 
+import llvm_sources
+
 
 def output(*cmd, source=None):
     return subprocess.check_output(cmd, text=True, input=source)
@@ -18,14 +20,24 @@ def check_headers(row, language):
     flags += ["-x", language, "-"]
     include = (root / "include").resolve()
     resource = Path(output(flags[0], "-print-resource-dir").strip()).resolve() / "include"
-    headers = sorted(p.relative_to(include) for p in include.rglob("*.h"))
-    expected = sorted(p.relative_to("libc/include") for p in Path("libc/include").rglob("*.h"))
-    if headers != expected:
-        raise ValueError(f"missing or stale headers in {include}")
-    for name in headers:
-        if (include / name).read_bytes() != (Path("libc/include") / name).read_bytes():
+    hosted = "-D__XC_LLVM_RUNTIMES" in args
+    native = Path("libc/include")
+    expected = {p.relative_to(native): p for p in native.rglob("*.h")}
+    if hosted:
+        llvm = llvm_sources.CACHE / llvm_sources.TREE
+        unwind = llvm / "libunwind/include"
+        expected.update((p.relative_to(unwind), p) for p in unwind.glob("*.h"))
+        for source in [*Path("libc/cxx").glob("*"), *(llvm / "libcxxabi/include").glob("*.h")]:
+            if (include / "c++/v1" / source.name).read_bytes() != source.read_bytes():
+                raise ValueError(f"stale C++ configuration {source.name}")
+    staged = {p.relative_to(include) for p in include.rglob("*.h")
+              if not (hosted and p.is_relative_to(include / "c++"))}
+    if staged != expected.keys():
+        raise ValueError(f"missing or stale headers in {include}: {staged ^ expected.keys()}")
+    for name, source_path in sorted(expected.items()):
+        if (include / name).read_bytes() != source_path.read_bytes():
             raise ValueError(f"stale header {name}")
-        if name.parts[0] == "xc":
+        if name.parts[0] == "xc" or not source_path.is_relative_to(native):
             continue
         source = f"#include <{name}>\n"
         output(*flags, "-fsyntax-only", source=source)
@@ -37,7 +49,7 @@ def check_headers(row, language):
             resolved = path.resolve()
             if resolved.is_relative_to(include) or resolved.is_relative_to(resource):
                 continue
-            if language == "c++" and "/include/c++/v1/" in path.as_posix():
+            if not hosted and language == "c++" and "/include/c++/v1/" in path.as_posix():
                 continue
             raise ValueError(f"unexpected {language} dependency {path}")
     return root

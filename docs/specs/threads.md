@@ -28,6 +28,8 @@ with status zero. Raw termination and process faults bypass user cleanup.
   and error-checking mutexes also track the owner. Condition waits capture
   the sequence before unlocking and reacquire the mutex on timeout. Always
   recheck the predicate while holding the mutex.
+- Read-write locks allow recursive readers. The last owner wakes
+  contenders. Continuous reader traffic can postpone a writer.
 - Relative libc++ waits use the monotonic clock. Absolute real-time waits
   take one civil clock sample before blocking. Later wall-clock adjustments
   do not retime that wait. The C interface returns a clock error directly
@@ -54,4 +56,8 @@ automatic objects.
 nested once recovery, deadlines and collection. Its `last` mode makes a
 detached worker join the initial thread and prove that a process exit
 callback ran. Its `solo` mode checks the default final status.
+With [LLVM enabled](libc.md#hosted-c26), [threaded](../../tests/libc/threaded.cpp)
+mixes pthread and standard C++ workers. It tests key isolation across
+fork, inherited floating-point state, synchronization and notification
+after TLS cleanup.
 [The native SMP test](../../user/tests/smp.cpp) races exit and collection.

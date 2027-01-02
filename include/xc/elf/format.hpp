@@ -30,6 +30,7 @@ class Image {
             first = 0;
         begin_ = limit;
         bool entry_valid = false;
+        const Segment *table{}, *unwind{};
         for (usize i = 0; i < h.phnum; ++i) {
             const auto &s = headers_[i];
             if (s.type == Segment::interp) {
@@ -46,6 +47,13 @@ class Image {
                 if (stack_ || s.flags & Segment::exec || s.memsz >= limit)
                     return false;
                 stack_ = &s;
+                continue;
+            }
+            if (s.type == Segment::phdr || s.type == Segment::unwind) {
+                auto &slot = s.type == Segment::phdr ? table : unwind;
+                if (slot || !s.fits(file, limit) || !s.filesz || s.memsz != s.filesz)
+                    return false;
+                slot = &s;
                 continue;
             }
             if (s.type != Segment::load && s.type != Segment::dynamic && s.type != Segment::tls &&
@@ -82,6 +90,14 @@ class Image {
         if (!end_ || (role != Role::library && !entry_valid) ||
             ((role == Role::library || interpreter_) && !dynamic_) ||
             (dynamic_ && !backed(*dynamic_)) || (tls_ && !backed(*tls_)))
+            return false;
+        // Runtime readers borrow the mapped program headers. Never expose
+        // a table outside a read-only load or an unbacked unwind index.
+        if (table && (table->offset != h.phoff || table->filesz != h.phnum * sizeof(Segment) ||
+                      !backed(*table) || contains(table->vaddr, table->memsz, Segment::write)))
+            return false;
+        if (unwind && (!phdr(0) || unwind->filesz < 4 || !backed(*unwind) ||
+                       contains(unwind->vaddr, unwind->memsz, Segment::write)))
             return false;
         if (relro_ && relro_->memsz &&
             (align_down(relro_->vaddr) < begin_ || relro_->vaddr + relro_->memsz > end_))
@@ -151,7 +167,7 @@ class Image {
         u64 result{};
         load([&](const Segment &s, const u8 *) {
             const usize size = header().phnum * sizeof(Segment);
-            if (s.offset > header().phoff || size > s.filesz ||
+            if ((s.flags & Segment::write) || s.offset > header().phoff || size > s.filesz ||
                 header().phoff - s.offset > s.filesz - size)
                 return true;
             result = bias + s.vaddr + (header().phoff - s.offset);

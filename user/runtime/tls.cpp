@@ -27,7 +27,11 @@ constinit link::Module executable{};
 constinit ThreadImage image{};
 } // namespace
 
-Status xc::crt::prepare_tls(const abi::TlsImage &main, const link::Context *graph) {
+std::span<const xc::link::Module> xc::crt::loaded_modules() {
+    return {image.modules, image.count};
+}
+
+Status xc::crt::prepare_modules(const abi::Startup &main, const link::Context *graph) {
     link::Layout layout;
     if (graph) {
         for (usize i = 0; i < graph->count; ++i) {
@@ -37,8 +41,12 @@ Status xc::crt::prepare_tls(const abi::TlsImage &main, const link::Context *grap
                 return Status::bad_image;
         }
     } else {
-        executable.tls = main;
-        if (!layout.add(main, executable.offset))
+        executable.tls = main.tls;
+        executable.name = main.name;
+        executable.bias = main.load_bias;
+        executable.phdr = main.phdr;
+        executable.phnum = main.phnum;
+        if (!layout.add(main.tls, executable.offset))
             return Status::bad_image;
     }
 

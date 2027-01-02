@@ -8,6 +8,16 @@ typedef struct XcThreadKey *pthread_key_t;
 typedef unsigned long pthread_once_t;
 
 typedef struct {
+    uint32_t __state;
+} pthread_rwlock_t;
+
+typedef struct {
+    int __reserved;
+} pthread_rwlockattr_t;
+
+#define PTHREAD_RWLOCK_INITIALIZER {0}
+
+typedef struct {
     int __detach;
 } pthread_attr_t;
 
@@ -59,6 +69,14 @@ int pthread_key_delete(pthread_key_t) __XC_NOEXCEPT;
 void *pthread_getspecific(pthread_key_t) __XC_NOEXCEPT;
 int pthread_setspecific(pthread_key_t, const void *) __XC_NOEXCEPT;
 int pthread_once(pthread_once_t *, void (*)(void));
+
+int pthread_rwlock_init(pthread_rwlock_t *, const pthread_rwlockattr_t *) __XC_NOEXCEPT;
+int pthread_rwlock_destroy(pthread_rwlock_t *) __XC_NOEXCEPT;
+int pthread_rwlock_rdlock(pthread_rwlock_t *) __XC_NOEXCEPT;
+int pthread_rwlock_wrlock(pthread_rwlock_t *) __XC_NOEXCEPT;
+int pthread_rwlock_tryrdlock(pthread_rwlock_t *) __XC_NOEXCEPT;
+int pthread_rwlock_trywrlock(pthread_rwlock_t *) __XC_NOEXCEPT;
+int pthread_rwlock_unlock(pthread_rwlock_t *) __XC_NOEXCEPT;
 
 int pthread_mutexattr_init(pthread_mutexattr_t *) __XC_NOEXCEPT;
 int pthread_mutexattr_destroy(pthread_mutexattr_t *) __XC_NOEXCEPT;

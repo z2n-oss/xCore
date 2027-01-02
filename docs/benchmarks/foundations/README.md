@@ -133,3 +133,30 @@ with `350f9970d4ab`. No test hook ships in the kernel.
   Raw SIMD is only a timing control. A deployable implementation would
   also need a bounded no-fault interval with scheduling excluded. Even
   this more favorable setup does not justify adding one.
+
+## Hosted floating conversion
+
+[The optional LLVM build](../../specs/libc.md#hosted-c26) uses the
+unmodified LLVM libc binary64 conversion tables and a separate wide
+conversion path. In a host check under AddressSanitizer and UBSan,
+45,292 finite conversions matched host `snprintf` byte-for-byte across
+four rounding modes, signed zero, subnormals, boundary exponents,
+x87 long double and varied precision. The [guest test](../../../tests/libc/floats.c)
+checks the native rounding environment and C integration under KVM.
+
+We also tried sending every binary64 value through the portable long
+double path. Each variant used the same deterministic input and yielded
+the same checksum. These are single host timings in ns per conversion,
+useful for a size decision only.
+
+| Input | Finite values | LLVM binary64 tables | Wide arithmetic |
+| --- | ---: | ---: | ---: |
+| Fixed thousandths, six decimals | 25,000 | 285 | 500 |
+| Finite values from raw bits, six decimals | 24,982 | 681 | 18,579 |
+| Same raw bits, precision cycling from 0 through 39 | 24,982 | 614 | 18,731 |
+
+The wide implementation reduced the linked host text and read-only data
+from 115,601 to 9,729 bytes. Its cost grew substantially on the two broad
+distributions. Keep the upstream tables in the optional runtime. The
+offline build incurs none of this storage. No workload-dependent selection
+or runtime threshold is needed.

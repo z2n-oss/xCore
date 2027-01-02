@@ -316,6 +316,17 @@ void parsing() {
     reject([](auto &v) { v.segments()[4].vaddr = 0x800; }, "unbacked TLS image");
     reject([](auto &v) { v.segments()[5].offset = 0xff0; }, "unbacked dynamic table");
     reject([](auto &v) { v.segments()[6].memsz = 0x2000; }, "oversized RELRO");
+    input.header().phnum = 9;
+    const auto size = sizeof(Segment) * input.header().phnum;
+    input.segments()[7] = {Segment::phdr, 4, 64, 64, 0, size, size, 8};
+    input.segments()[8] = {Segment::unwind, 4, 0x400, 0x400, 0, 32, 32, 4};
+    check(image.parse_user(input.file()), "mapped program headers and unwind index");
+    reject([](auto &v) { ++v.segments()[7].offset; }, "wrong PT_PHDR offset");
+    reject([](auto &v) { ++v.segments()[7].vaddr; }, "wrong PT_PHDR address");
+    reject([](auto &v) { v.segments()[1].flags |= Segment::write; }, "writable program headers");
+    reject([](auto &v) { v.segments()[8].vaddr = 0x700; }, "unmapped unwind header");
+    reject([](auto &v) { v.segments()[8].memsz = ~u64{}; }, "unwind header overflow");
+
     input.segments()[0] = {};
     input.header().entry = 0;
     check(image.parse_user(input.file(), Role::library), "DSO without an entry");

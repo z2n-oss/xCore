@@ -4,22 +4,32 @@
 #include <xc/heap.hpp>
 #include <xc/thread.hpp>
 #include <pthread.h>
+#ifdef __XC_LLVM_RUNTIMES
+#include <fenv.h>
+#endif
 #include <sched.h>
 #include <new>
 
 namespace {
 using namespace xc;
 
-// Only the startup pair crosses publication. The worker takes ownership
+// Only the startup record crosses publication. The worker takes ownership
 // before entering user code. The kernel owns its result and collection.
 struct Start {
     void *(*entry)(void *);
     void *argument;
+#ifdef __XC_LLVM_RUNTIMES
+    fenv_t environment{};
+#endif
 };
 
 [[noreturn]] i32 invoke_start(void *address) {
     const auto start = *static_cast<Start *>(address);
     free_bytes(address);
+#ifdef __XC_LLVM_RUNTIMES
+    // Inherit control modes and flags, never the parent's vector contents.
+    (void)fesetenv(&start.environment);
+#endif
     pthread_exit(start.entry(start.argument));
 }
 
@@ -72,6 +82,10 @@ int pthread_create(pthread_t *out, const pthread_attr_t *attr, void *(*entry)(vo
     if (!storage)
         return EAGAIN;
     auto *pair = ::new (storage.get()) Start{entry, argument};
+#ifdef __XC_LLVM_RUNTIMES
+    if (fegetenv(&pair->environment))
+        return EAGAIN;
+#endif
     const auto flags = attr && attr->__detach == PTHREAD_CREATE_DETACHED ? abi::thread_detached : 0;
     const auto id = detail::create_thread(detail::address(enter), detail::address(pair), 0, flags);
     if (id < 0)
