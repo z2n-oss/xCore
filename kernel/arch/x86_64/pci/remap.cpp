@@ -26,7 +26,8 @@ struct Unit {
     u64 completion{};
     u32 producer{}, ticket{}, enabled{};
     unsigned flush_size{}, levels{};
-    u64 physical_limit{};
+    u64 physical_limit{}, iova_limit{};
+    unsigned domains{};
     u8 destination{};
     bool failed{};
 };
@@ -121,7 +122,7 @@ u64 new_page() {
     return frame.get() < unit.physical_limit ? frame.release() : 0;
 }
 
-bool build(u64 root, vm::Region &memory) {
+Status build(u64 root, vm::Region &memory) {
     for (u64 offset = 0; offset < memory.length; offset += page_size) {
         const u64 iova = first_iova + offset;
         auto *table = vm::direct<u64>(root);
@@ -130,19 +131,18 @@ bool build(u64 root, vm::Region &memory) {
             if (!entry) {
                 const auto next = new_page();
                 if (!next)
-                    return false;
+                    return Status::no_memory;
                 entry = next | 3;
             }
             table = vm::direct<u64>(entry & address_mask);
         }
-        if (vm::under_pressure())
-            return false;
-        const auto frame = memory.frame(offset, true);
+        // Don't materialize a caller's sparse region during a failed pin.
+        const auto frame = memory.frame(offset, false);
         if (!frame || frame >= unit.physical_limit)
-            return false;
+            return Status::fault;
         table[(iova >> 12) & 511] = frame | 3;
     }
-    return true;
+    return Status::ok;
 }
 
 void publish_tree(u64 root, unsigned level) {
@@ -184,6 +184,11 @@ bool initialize_remapper(const boot::Info &info, const Topology &topology) {
         unit.flush_size = ((b >> 8) & 255) * 8;
     }
     unit.levels = cap & (1u << 10) ? 4 : 3;
+    const auto width = min(12 + unit.levels * 9, ((cap >> 16) & 63) + 1);
+    if (width <= 32 || (cap & 7) == 7)
+        return false;
+    unit.iova_limit = u64{1} << width;
+    unit.domains = 1u << (4 + 2 * (cap & 7));
     unit.physical_limit = u64{1} << acpi.host_width;
     unit.destination = topology.ids[0];
     unit.registers = regs;
@@ -231,15 +236,19 @@ Status attach(Domain &domain, u16 requester, unsigned line, vm::Region &region) 
         return Status::busy;
     if (region.exclusive)
         return Status::denied;
-    if (region.length > (u64{1} << (12 + unit.levels * 9)) - first_iova)
+    if (unsigned(requester >> 8) >= unit.domains)
+        return Status::limit;
+    if (region.length > unit.iova_limit - first_iova)
         return Status::too_large;
     vm::OwnedFrame context{new_page()};
     const auto root = new_page();
     if (!root)
         return Status::no_memory;
     ScopeExit rollback{[&] { release_tree(root, unit.levels); }};
-    if (!context || !build(root, region))
+    if (!context)
         return Status::no_memory;
+    if (const auto rc = build(root, region); rc != Status::ok)
+        return rc;
     const unsigned bus = requester >> 8;
     auto *entries = vm::direct<Entry>(context.get());
     entries[requester & 255] = {root | 1, (bus << 8) | (unit.levels - 2)};
@@ -260,14 +269,14 @@ Status attach(Domain &domain, u16 requester, unsigned line, vm::Region &region) 
     return invalidate() ? Status::ok : Status::unavailable;
 }
 
-bool detach(Domain &domain, u16 requester, unsigned line) {
+bool detach(Domain &domain, u16 requester, unsigned line, bool stopped) {
     if (!domain.root)
-        return true;
+        return stopped;
     {
         BlockingGuard guard(updates);
         install(unit.buses[requester >> 8], {});
         install(unit.interrupts[line], {});
-        if (!invalidate())
+        if (!invalidate() || !stopped)
             return false;
     }
     release_tree(domain.root, unit.levels);

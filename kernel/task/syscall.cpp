@@ -262,6 +262,12 @@ i64 invoke(Thread &t, arch::Frame &frame, TaskGuard &state) {
     }
     case Call::fork_process:
         return encode(fork_process(t, frame, state));
+    case Call::pci_enable:
+    case Call::pci_config:
+    case Call::pci_read:
+    case Call::pci_write:
+    case Call::pci_map_dma:
+        return control_pci(p, frame);
     case Call::enable_io:
         return result(p.use_device(Handle{a}, Object::io_ports, state));
     case Call::interrupt_ack:
@@ -305,7 +311,7 @@ bool handle_control(Thread &t, arch::Frame &frame, TaskGuard &state) {
         // Capture one coherent record under the table guard. No output
         // pointer, page walk or fault is needed for these five words.
         HandleInfo info{{cap->kind, 0, 0}, cap->rights, cap->badge};
-        if (cap->kind == Object::io_ports || cap->kind == Object::interrupt)
+        if (is_device(cap->kind))
             info.resource = cap->device->range;
         frame.rax = u32(info.resource.kind);
         frame.rsi = info.attributes();

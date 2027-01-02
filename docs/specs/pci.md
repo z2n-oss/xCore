@@ -37,7 +37,19 @@ domain within this profile. Use a contiguous I/O virtual range above
 4 GiB to avoid the interrupt request window. Only a nonexclusive shared
 region with read and write grants may back that range. Only the function
 owner may request access. The first profile supports one such window per
-lease. The driver can partition it into rings and data buffers.
+lease. The driver can partition it into rings and data buffers. The driver
+must populate the region first. A hole aborts construction before publication
+without committing any new pages to a sparse object.
+
+The initial process selects a unique vendor and device pair with
+[`pci::claim`](../../include/xc/pci.hpp). It can pass a transfer-only
+handle to a delegated launcher. The assigned driver receives use authority.
+`enable` binds the owner and returns a line for event matching. Configuration
+reads and checked register accesses require this exact process and handle.
+The caller must pass a readable, writable and nonexclusive region to
+`map_dma`. Closing that region handle does not drop the translation's pin.
+Rearm through `acknowledge` only after draining device completions. PCI
+configuration I/O ports are never available as raw port grants.
 
 Interrupt entries check all 16 requester bits. ISA and MSI-X entries use
 separate vectors. Publish tables and flush noncoherent cache lines before

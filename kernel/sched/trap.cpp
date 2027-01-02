@@ -138,12 +138,12 @@ Resume transition(Cpu &local, arch::Frame &frame) {
     if (!(frame.cs & 3) && (vector < 32 || local.current))
         kernel_fault(local, frame, address);
     if (vector == arch::wake_vector ||
-        (vector >= arch::irq_base && vector < arch::irq_base + arch::irq_count)) {
-        static_assert(arch::irq_count <= 32);
+        (vector >= arch::irq_base && vector < arch::irq_base + arch::device_vectors)) {
+        static_assert(arch::device_vectors <= 64);
         if (vector == arch::wake_vector)
             arch::end_interrupt();
         else if (const auto line = vector - arch::irq_base; !interrupt(line))
-            local.retry_irqs |= 1u << line;
+            local.retry_irqs |= u64{1} << line;
         auto next = try_posted(local, frame);
         if (!next) {
             SwitchLocks locks;

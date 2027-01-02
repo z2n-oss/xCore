@@ -23,7 +23,7 @@ struct alignas(64) Cpu {
     // Local APIC programming belongs only to this CPU. A remote
     // cancellation may leave an early interrupt, never a late alarm.
     u64 alarm{forever}, quantum{forever};
-    u32 retry_irqs{};
+    u64 retry_irqs{};
     bool retry_events{};
     LocalCount local_wakes{}, remote_wakes{}, polls{}, hits{}, root_reuses{};
     LocalCount word_cached{}, word_resolved{}, word_ordered{}, word_early{};

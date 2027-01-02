@@ -51,7 +51,7 @@ Result<Handle> install(Process &process, Capability next) {
         next.port->retain();
     else if (next.kind == Object::region)
         next.region->retain();
-    else if (next.kind == Object::io_ports || next.kind == Object::interrupt) {
+    else if (is_device(next.kind)) {
         next.device->retain();
         ++process.devices.handles;
     }
@@ -73,7 +73,7 @@ void drop(Process &owner, u32 index, const Capability &cap, RetiredRegions &reti
         cap.port->drop();
     else if (cap.kind == Object::lease)
         leases.drop(*cap.lease);
-    else if (cap.kind == Object::io_ports || cap.kind == Object::interrupt) {
+    else if (is_device(cap.kind)) {
         release_device(*cap.device, owner, HandleTable::encode(index, cap.generation));
         --owner.devices.handles;
     }
@@ -362,6 +362,7 @@ Status Process::inherit(Process &from, const Grant &source, Handle &out) {
         return accept(grant(*cap->port, source.badge, source.rights));
     case Object::io_ports:
     case Object::interrupt:
+    case Object::pci:
         // A transfer-only lease lets a constructor issue a use handle
         // without granting it access to the device itself.
         if (source.badge || !has(cap->rights, Rights::transfer) ||

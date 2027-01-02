@@ -58,7 +58,11 @@ The review at `7288d30` found these gaps.
   the handoff and usable RAM. KVM without a DMAR still passed
   `system/libc`. [PCIe discovery](../specs/pci.md) on a dedicated root
   port verified high BARs, queued invalidation and serial interrupts
-  with remapping enabled. Real client DMA is still a separate gate.
+  with remapping enabled. Four CPUs also booted with assignment support.
+  Host ASan, UBSan and leak checks covered the PCI owner, MSI-X vector
+  exhaustion and reuse, full-width register results, DMA grant rights,
+  last-handle reset and explicit firmware scopes. Real client DMA is
+  still a separate gate.
 - [ ] **R4. Block operations.** Negotiate modern virtio, validate queue
   bounds and completion ownership, handle full queues and device reset.
   Exercise reads, writes, flush, interruption and driver replacement.

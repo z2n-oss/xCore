@@ -24,8 +24,11 @@ struct Capabilities {
             if (id != 0x10 && id != 0x11)
                 continue;
             auto &slot = id == 0x10 ? result.express : result.msix;
-            if (slot || at > 0xf4)
+            // The control and status fields we trust span three dwords.
+            // Reject another header in those words in either list order.
+            if (slot || at > 0xf4 || (visited & (bit * 6)))
                 return {};
+            visited |= bit * 6;
             slot = at;
         }
         return result;

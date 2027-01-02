@@ -5,6 +5,7 @@
 ### Added
 
 - [Multi-user isolation and application milestones](docs/plans/users-and-shell.md) cover protected credentials, login, GNU Bash and Readline.
+- [PCIe leases](docs/specs/pci.md) gate register access, translated DMA and remapped interrupts for one driver at a time.
 - The x86-64 firmware path checks explicit and segment-wide DMA remapping scopes and reserves an uncached MMIO window.
 - The native C library adds byte string operations, C-locale comparisons and thread-local tokenization.
 - [Pinned LLVM runtime inputs](docs/specs/libc.md#llvm-runtime-inputs) can be staged from a local archive or the upstream release.

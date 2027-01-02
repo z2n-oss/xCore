@@ -171,6 +171,13 @@ void registers() {
     bytes[0xd0] = 0x11;
     require(!pci::Capabilities::read(config).msix, "ambiguous MSI-X capability");
 
+    for (const auto start : {0x40, 0x44}) {
+        bytes[0x34] = start;
+        bytes[0x41] = start == 0x40 ? 0x44 : 0;
+        bytes[0x44] = 0x11;
+        bytes[0x45] = start == 0x44 ? 0x40 : 0;
+        require(!pci::Capabilities::read(config).express, "overlapping capability bodies");
+    }
     pci::Layout layout;
     layout.bars[4] = {1ull << 44, 16384};
     layout.table = pci::Window::decode(4, 48);
@@ -215,12 +222,15 @@ void isolation() {
         table[index] = before;
     }
     table[16] = 1;
-    require(decode().covers(0), "all functions under one remapper");
+    require(!decode().registers, "mixed include-all and PCI scopes");
+    table[14] = 24;
+    const auto all = [&] { return decode_remapper({config, sizeof(config)}, {table, 36}, 2); };
+    require(all().covers(0), "all functions under one remapper");
     table[33] = 0;
-    require(!decode().registers, "I/O APIC source aliases a device");
+    require(!all().registers, "I/O APIC source aliases a device");
     table[33] = 0xff;
     config[18] = 1;
-    require(!decode().registers, "missing root bus");
+    require(!all().registers, "missing root bus");
 }
 } // namespace
 

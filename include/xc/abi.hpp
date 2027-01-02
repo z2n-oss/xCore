@@ -33,7 +33,11 @@ struct Handle {
 
     constexpr bool operator==(const Handle &) const = default;
 };
-enum class Object : u32 { none, port, region, system, io_ports, interrupt, lease_slot, lease };
+enum class Object : u32 { none, port, region, system, io_ports, interrupt, lease_slot, lease, pci };
+
+constexpr bool is_device(Object kind) {
+    return kind == Object::io_ports || kind == Object::interrupt || kind == Object::pci;
+}
 
 enum class Rights : u32 {
     none = 0,
@@ -131,6 +135,11 @@ enum class Call : u64 {
     lease_key,
     leased,
     storage_page,
+    pci_enable,
+    pci_config,
+    pci_read,
+    pci_write,
+    pci_map_dma,
 };
 
 enum class MemoryMode : u64 { shared, exclusive };

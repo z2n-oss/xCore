@@ -43,6 +43,8 @@ constexpr u16 decode = 2, master = 4;
 bool routed(Registers bridge, boot::Range bar, bool prefetch) {
     const unsigned at = prefetch ? 0x24 : 0x20;
     auto base = bridge.read<u16>(at), end = bridge.read<u16>(at + 2);
+    if ((base & 15) != (end & 15) || (base & 15) > unsigned(prefetch))
+        return false;
     u64 first = u64(base & 0xfff0) << 16;
     u64 last = (u64(end & 0xfff0) << 16) | 0xfffff;
     if (prefetch && (base & end & 1)) {
@@ -114,8 +116,9 @@ bool inspect(Function &fn, const boot::Info &info, const Topology &topology, Reg
     const auto &unit = topology.remapper;
     const auto port = Capabilities::read(bridge).express;
     const u8 bus = bridge.read<u8>(0x19);
-    if (!port || ((bridge.read<u16>(port + 2) >> 4) & 15) != 4 || bridge.read<u8>(0x18) || !bus ||
-        bus > unit.last_bus || bus != bridge.read<u8>(0x1a) || bus == (unit.ioapic_source >> 8))
+    if ((bridge.read<u16>(4) & 6) != 6 || !port || ((bridge.read<u16>(port + 2) >> 4) & 15) != 4 ||
+        bridge.read<u8>(0x18) || !bus || bus > unit.last_bus || bus != bridge.read<u8>(0x1a) ||
+        bus == (unit.ioapic_source >> 8))
         return false;
     fn.source = u16(bus) << 8;
     for (unsigned i = 0; i < count; ++i)
@@ -211,6 +214,10 @@ Status enable(Function &fn, unsigned line, u64 &remaining_ns) {
         if (fn.saved[i] != fn.config.read<u32>(0x10 + 4 * i))
             return Status::unavailable;
     fn.command(decode);
+    if ((fn.config.read<u16>(4) & 7) != decode) {
+        fn.command(0);
+        return Status::unavailable;
+    }
     fn.mask_all(true);
     const auto table = fn.vectors();
     for (usize pos = 12; pos < fn.layout.table.bytes; pos += 16)
@@ -220,7 +227,7 @@ Status enable(Function &fn, unsigned line, u64 &remaining_ns) {
     table.write<u32>(4, 0);
     table.write<u32>(8, 0);
     fn.config.write<u16>(fn.caps.msix + 2, 1 << 15);
-    if (!(fn.config.read<u16>(fn.caps.msix + 2) & (1 << 15))) {
+    if ((fn.config.read<u16>(fn.caps.msix + 2) & (3 << 14)) != (1 << 15)) {
         fn.command(0);
         return Status::unavailable;
     }
@@ -234,7 +241,7 @@ void reset(Function &fn, unsigned line) {
     fn.command(0);
     fn.config.write<u16>(fn.caps.express + 8, 1u << 15); // Function Level Reset
     fn.reset_start = monotonic::counter();
-    if (!stopped || !detach(fn.domain, fn.source, line)) {
+    if (!detach(fn.domain, fn.source, line, stopped)) {
         fn.failed = true;
         XC_LOG(Error, debugcon, "xCore: quarantined PCIe function {:#x}", fn.source);
     }
@@ -249,8 +256,11 @@ Result<u64> map(Function &fn, unsigned line, vm::Region &memory) {
     if (status != Status::ok)
         return std::unexpected(status);
     fn.command(decode | master);
-    if (!(fn.config.read<u16>(4) & master))
+    if (!(fn.config.read<u16>(4) & master)) {
+        if (!detach(fn.domain, fn.source, line, true))
+            fn.failed = true;
         return std::unexpected(Status::unavailable);
+    }
     return first_iova;
 }
 

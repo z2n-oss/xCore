@@ -20,7 +20,7 @@ struct Domain {
 
 bool initialize_remapper(const boot::Info &info, const Topology &topology);
 Status attach(Domain &domain, u16 requester, unsigned line, vm::Region &region);
-bool detach(Domain &domain, u16 requester, unsigned line);
+bool detach(Domain &domain, u16 requester, unsigned line, bool stopped);
 // The first 4 GiB contain the interrupt request window. Only endpoints
 // with 64-bit queue addresses can use this profile.
 inline constexpr u64 first_iova = u64{1} << 32;

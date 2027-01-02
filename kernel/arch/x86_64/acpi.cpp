@@ -111,6 +111,7 @@ Remapper decode_remapper(Bytes mcfg, Bytes dmar, u8 ioapic_id) {
         return {};
 
     bool controller = false;
+    u64 listed[4]{};
     for (usize pos = 28; pos < dmar.size; pos += 8) {
         const auto *scope = dmar.data + pos;
         if (!dmar.contains(pos, 8) || scope[1] != 8 || scope[6] >= 32 || scope[7] >= 8)
@@ -121,10 +122,14 @@ Remapper decode_remapper(Bytes mcfg, Bytes dmar, u8 ioapic_id) {
                 return {};
             controller = true;
             result.ioapic_source = (u16(scope[5]) << 8) | function;
-        } else if (scope[0] == 2 && !scope[5]) {
-            result.ports[function / 64] |= u64{1} << (function % 64);
-        } else if (scope[0] != 1 || scope[5]) {
-            return {};
+        } else {
+            const auto bit = u64{1} << (function % 64);
+            auto &word = listed[function / 64];
+            if ((scope[0] != 1 && scope[0] != 2) || scope[5] || (unit[4] & 1) || (word & bit))
+                return {};
+            word |= bit;
+            if (scope[0] == 2)
+                result.ports[function / 64] |= bit;
         }
     }
     if (!controller)
@@ -239,7 +244,14 @@ Topology discover(u64 rsdp) {
         decode_madt({reinterpret_cast<const u8 *>(table + 1), table->length - sizeof(Table)});
     if (!topology)
         panic(topology.error());
-    topology->remapper = decode_remapper(mcfg, dmar, topology->ioapic_id);
+    const auto unit = decode_remapper(mcfg, dmar, topology->ioapic_id);
+    const auto distinct = [&](u64 address) {
+        const boot::Range regs{address, page_size};
+        return !regs.overlaps({unit.registers, page_size}) &&
+               !regs.overlaps({unit.ecam, (u64(unit.last_bus) + 1) << 20});
+    };
+    if (unit.registers && distinct(topology->ioapic) && distinct(topology->lapic))
+        topology->remapper = unit;
     return *topology;
 }
 } // namespace kernel::arch

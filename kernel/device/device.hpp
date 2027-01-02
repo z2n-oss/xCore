@@ -14,13 +14,14 @@ struct DeviceState {
     arch::IoRange io{};
     Handle io_lease{};
     u32 handles{};
-    u32 interrupts{};
+    u64 interrupts{};
 
     bool idle() const { return !handles && !io.count && !io_lease && !interrupts; }
 };
 
 struct Device {
     abi::Resource range;
+    unsigned line{};
     bool io_in_use{};
     usize refs{};
 
@@ -30,6 +31,7 @@ struct Device {
 };
 
 void initialize_devices(unsigned cpus);
+[[nodiscard]] i64 control_pci(Process &process, arch::Frame &frame);
 // An unclaimed delivery leaves a masked line for this CPU's next
 // maintenance pass. It holds neither a process nor a handle reference.
 [[nodiscard]] bool interrupt(unsigned line);

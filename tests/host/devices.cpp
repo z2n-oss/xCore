@@ -1,4 +1,5 @@
 #include "device/device.hpp"
+#include "arch/x86_64/pci/bus.hpp"
 #include "fixture_process.hpp"
 #include "ipc/port.hpp"
 #include "vm/metadata.hpp"
@@ -11,6 +12,57 @@ namespace kernel {
 using namespace xc::abi;
 extern thread_local unsigned host_cpu;
 extern thread_local std::latch *on_wait;
+
+namespace arch::pci {
+struct Function {
+    bool enabled{}, armed{};
+    vm::Region *pinned{};
+};
+
+Function ports[device_vectors - irq_count + 1];
+
+Result<Function *> select(u32 identity) {
+    if (identity >= device_vectors - irq_count + 1)
+        return std::unexpected(Status::missing);
+    return ports + identity;
+}
+
+Status enable(Function &fn, unsigned, u64 &) {
+    if (fn.enabled)
+        panic("duplicate device enable");
+    fn.enabled = true;
+    return Status::ok;
+}
+
+void reset(Function &fn, unsigned) {
+    if (!fn.enabled || fn.armed)
+        panic("withdrawal before mask");
+    fn.enabled = false;
+    if (fn.pinned)
+        fn.pinned->drop();
+    fn.pinned = nullptr;
+}
+
+void route(Function &fn, bool enabled) {
+    fn.armed = enabled;
+}
+
+Result<u64> map(Function &fn, unsigned, vm::Region &memory) {
+    if (fn.pinned)
+        return std::unexpected(Status::busy);
+    memory.retain();
+    fn.pinned = &memory;
+    return u64{1} << 32;
+}
+
+Result<u32> config(Function &, u64, u64) {
+    return 0xfeedbabe;
+}
+
+Result<u64> access(Function &, u64, u64, u64, bool, u64) {
+    return ~u64{};
+}
+} // namespace arch::pci
 
 namespace {
 u32 routed;
@@ -164,6 +216,77 @@ void delegation() {
     check(!driver.lookup(lease) && driver.devices.idle() && !routed, "retired device lease");
     state.acquire(Owner{root});
     drop(root, raw, state);
+}
+
+void assignment() {
+    FixtureProcess root{}, owner{};
+    root.life = owner.life = Life::running;
+    root.authority_kind = Process::Authority::initial;
+    TaskGuard state;
+    state.acquire(Owner{root}, Owner{owner});
+    check(root.handles.prepare() == Status::ok && owner.handles.prepare() == Status::ok,
+          "PCI handle setup");
+    check(root.claim({Object::io_ports, 0xcf7, 2}) == std::unexpected(Status::denied) &&
+              root.claim({Object::pci, 0, 2}) == std::unexpected(Status::invalid) &&
+              root.claim({Object::pci, ~0u, 1}) == std::unexpected(Status::missing),
+          "PCI selection validation");
+    constexpr unsigned total = arch::device_vectors - arch::irq_count;
+    Handle raw[total];
+    for (unsigned i = 0; i < total; ++i)
+        raw[i] = issued(root.claim({Object::pci, i, 1}));
+    check(root.claim({Object::pci, total, 1}) == std::unexpected(Status::limit) &&
+              root.claim({Object::pci, 0, 1}) == std::unexpected(Status::conflict),
+          "PCI vector reservation");
+    Handle handle;
+    const auto source = raw[total - 1];
+    check(owner.inherit(root, {source, Rights::use, 0}, handle) == Status::ok &&
+              owner.use_device(handle, Object::interrupt, state) == Status::denied,
+          "IRQ armed before activation");
+    arch::Frame frame{};
+    const auto call = [&](Call op, Handle memory = {}) {
+        frame.rax = u64(op);
+        frame.rdi = handle.value;
+        frame.rsi = memory.value;
+        return control_pci(owner, frame);
+    };
+    constexpr auto line = arch::device_vectors - 1;
+    check(call(Call::pci_config) == i32(Status::denied) && call(Call::pci_enable) == line &&
+              call(Call::pci_enable) == line && call(Call::pci_config) == 0xfeedbabe &&
+              call(Call::pci_read) == 0 && frame.rsi == ~u64{},
+          "PCI owner or register width");
+    frame.rax = u64(Call::pci_enable);
+    frame.rdi = source.value;
+    check(control_pci(root, frame) == i32(Status::busy) && !frame.rsi, "multiple PCI owners");
+    auto memory = vm::Region::create(page_size);
+    check(bool(memory), "test DMA region");
+    const auto read_only = issued(owner.grant(*memory, Rights::read));
+    const auto writable = issued(owner.grant(*memory, Rights::read | Rights::write));
+    auto &fn = arch::pci::ports[total - 1];
+    check(call(Call::pci_map_dma, read_only) == i32(Status::denied) &&
+              call(Call::pci_map_dma, writable) == (1ll << 32) &&
+              call(Call::pci_map_dma, writable) == i32(Status::busy),
+          "unverified DMA authority");
+    drop(owner, writable, state);
+    drop(owner, read_only, state);
+    check(fn.pinned == memory.get() && memory->refs == 2 &&
+              owner.use_device(handle, Object::interrupt, state) == Status::ok && fn.armed,
+          "DMA reference or MSI-X enable");
+    state.reset();
+    signal(line);
+    state.acquire(Owner{root}, Owner{owner});
+    Event event{};
+    check(!fn.armed && take_interrupt(owner, event) && event.message.args[0] == line &&
+              event.correlation == handle.value,
+          "high MSI-X vector lost");
+    drop(owner, handle, state);
+    check(!fn.enabled && !fn.pinned && memory->refs == 1 &&
+              call(Call::pci_enable) == i32(Status::denied),
+          "reset, pin release or stale handle");
+    frame.rax = u64(Call::pci_enable);
+    frame.rdi = source.value;
+    check(control_pci(root, frame) == line, "PCI replacement");
+    for (auto item : raw)
+        drop(root, item, state);
 }
 
 void leases() {
@@ -355,6 +478,7 @@ void check_devices(unsigned &budget, const std::atomic<unsigned> &pages) {
     rollback(budget, pages);
     delegation();
     leases();
+    assignment();
     delayed_irq();
     contenders();
     check(pages.load() == before && count_handles() == handles, "device test leaked ownership");
