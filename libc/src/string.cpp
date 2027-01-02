@@ -211,9 +211,11 @@ void *memchr(const void *data, int value, size_t size) noexcept {
 void *memccpy(void *dst, const void *src, int value, size_t size) noexcept {
     auto *out = static_cast<Byte *>(dst);
     auto *in = static_cast<const Byte *>(src);
-    for (size_t i = 0; i < size; ++i)
-        if ((out[i] = in[i]) == byte(value))
+    for (size_t i = 0; i < size; ++i) {
+        out[i] = in[i];
+        if (out[i] == byte(value))
             return out + i + 1;
+    }
     return nullptr;
 }
 

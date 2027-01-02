@@ -62,6 +62,13 @@ the SDK and propose a dedicated target triple after testing the ABI.
   pairs with varied alphabets and one long periodic match. KVM
   `system/libc` passed C23 and C++26 qualifier checks, bounded copies,
   tokenization, duplication and error messages on four CPUs.
+- [x] **L2 conversions and nonlocal jumps.** [Integer conversion](../../tests/libc/convert.c),
+  the C locale, calendar normalization, sorting, binary search and nested
+  C jumps passed the four-CPU KVM checks. Header isolation passed with a
+  staged sysroot. Sanitized host comparisons covered 65,536 byte pairs,
+  256 environment combinations, 1,400 sorts and 14,000 searches. The
+  nonlocal jump tests covered eight threads, callee-saved registers,
+  zero and negative returns and the current floating-point environment.
 - [x] **L2 time.** Use [a replaceable user RTC service](../adrs/0017-civil-time.md)
   with stable UTC publication and administrative adjustment. Verify a
   missing or stale hardware sample, service replacement, forward and

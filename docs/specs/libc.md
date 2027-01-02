@@ -68,7 +68,7 @@ Returning from main and calling `exit` use the same finalization path.
 C callbacks share the native registration list and run in reverse order.
 
 - `argv[0]` is the archive name. Spaces and tabs delimit the remaining
-  words. The shell has no quoting or environment export yet. The initial
+  words. The program launcher has no argument quoting or environment export yet. The initial
   environment contains a single null pointer. Both vectors are terminated.
 - The entry record still carries program headers, image addresses and
   the interpreter context for the native runtime. The CRT owns the
@@ -106,6 +106,47 @@ participates in the link.
 The [descriptor contract](descriptors.md) describes the current file
 and terminal calls. Native asynchronous clients use the same file
 protocol without creating a POSIX descriptor.
+
+## Locale and byte comparisons
+
+[`<locale.h>`](../../libc/include/locale.h) provides the single C locale.
+`setlocale` accepts `"C"` and `"POSIX"` and returns the canonical name
+`"C"`. A null name queries the current selection. An empty name applies
+the [POSIX environment precedence](https://man.archlinux.org/man/setlocale.3p.en).
+A nonempty `LC_ALL` wins, followed by the category variable, `LANG`,
+then the C default. If any selected category is unsupported, the call
+returns null and preserves the previous selection. The
+[locale check](../../tests/libc/locale.c) covers these cases.
+
+Treat the name and the result of `localeconv()` as borrowed, read-only
+data. The decimal point is `.`. There is no grouping or currency format.
+[`<strings.h>`](../../libc/include/strings.h) adds `strcasecmp`,
+`strncasecmp` and `ffs`. The comparisons fold ASCII case and compare
+unsigned bytes. The C locale interface is independent of C++ locale
+facets.
+
+## Nonlocal jumps
+
+[`<setjmp.h>`](../../libc/include/setjmp.h) supports
+[C nonlocal jumps](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3096.pdf#page=301).
+Use a live destination in the same thread. `longjmp` resumes that
+`setjmp` with the supplied value, converting zero to one. The
+[floating-point environment](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3096.pdf#page=302)
+retains its state from the call to `longjmp`. No signal mask is saved.
+
+After a jump, local variables in the destination function that changed
+since `setjmp` have indeterminate values unless they are volatile. See
+the [nested jump check](../../tests/libc/jump.c). Avoid jumps across
+C++ objects requiring nontrivial destruction. Use normal unwinding
+for those scopes.
+
+## Search and sorting
+
+Use `qsort` and `bsearch` from [stdlib.h](../../libc/include/stdlib.h)
+with an ordinary C comparison function. [Heapsort](../../libc/src/search.cpp)
+compares records in the supplied array and needs no auxiliary allocation
+or recursion. It does not guarantee stable ordering. The C23 search
+interface preserves the const qualification of the input.
 
 ## Time
 

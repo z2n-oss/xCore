@@ -612,6 +612,10 @@ void run(const Config &config) {
         guest.expect("svc start rtc", "rtc  service  running");
         guest.expect("cmain alpha  beta", "exit=42");
         guest.expect("cppmain", "exit=43");
+        guest.expect("calendar", "exit=47");
+        guest.expect("convert", "exit=46");
+        guest.expect("locale", "exit=48");
+        guest.expect("jump", "exit=49");
         guest.expect("ownercheck", "exit=46");
         descriptors(guest);
     } else if (config.mode == "mixed") {
