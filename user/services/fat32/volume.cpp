@@ -23,8 +23,8 @@ u32 required(const Disk &disk, u32 size) {
     return size ? 1 + (size - 1) / disk.bytes() : 0;
 }
 
-Result<Chain> check(Disk &disk, const Record &file) {
-    auto chain = disk.chain(file.first());
+Result<Chain> check(Disk &disk, const Record &file, ChainPoint point = {}) {
+    auto chain = disk.chain(file.first(), point);
     if (chain && chain->count < required(disk, file.size()))
         return std::unexpected(disk.fail());
     return chain;
@@ -38,10 +38,11 @@ struct Transfer {
     u32 initialized{};
 };
 
-Status transfer(Disk &disk, u32 first, u32 offset, usize size, Transfer operation) {
+Status transfer(Disk &disk, ChainPoint &point, u32 first, u32 offset, usize size,
+                Transfer operation) {
     if (!size)
         return Status::ok;
-    const auto start = disk.skip(first, offset / disk.bytes());
+    const auto start = disk.skip(first, offset / disk.bytes(), point);
     if (!start)
         return start.error();
     auto cluster = *start;
@@ -105,6 +106,7 @@ Status transfer(Disk &disk, u32 first, u32 offset, usize size, Transfer operatio
             cluster = *next;
         }
     }
+    point = disk.point((offset - 1) / disk.bytes(), cluster);
     return Status::ok;
 }
 
@@ -118,21 +120,22 @@ Status erase_record(Disk &disk, Directory &dir, const Record &record) {
     return disk.release(record.first());
 }
 
-Result<usize> read_record(Disk &disk, const Record &file, u64 offset, void *buffer, usize size) {
+Result<usize> read_record(Disk &disk, const Record &file, ChainPoint &point, u64 offset,
+                          void *buffer, usize size) {
     if (file.directory())
         return std::unexpected(Status::is_directory);
     if (offset >= file.size())
         return 0;
     const auto count = min(size, file.size() - offset);
     const auto rc =
-        transfer(disk, file.first(), u32(offset), count, {.out = static_cast<u8 *>(buffer)});
+        transfer(disk, point, file.first(), u32(offset), count, {.out = static_cast<u8 *>(buffer)});
     if (rc != Status::ok)
         return std::unexpected(rc);
     return count;
 }
 
-Result<usize> write_record(Disk &disk, Directory &dir, Path &item, u64 offset, Bytes data,
-                           Mode mode, u32 timestamp) {
+Result<usize> write_record(Disk &disk, Directory &dir, Path &item, ChainPoint &point, u64 offset,
+                           Bytes data, Mode mode, u32 timestamp) {
     auto &file = item.record;
     Placement at;
     if (item.found) {
@@ -153,7 +156,7 @@ Result<usize> write_record(Disk &disk, Directory &dir, Path &item, u64 offset, B
     if (offset > UINT32_MAX || data.size > UINT32_MAX - offset)
         return std::unexpected(Status::too_large);
     const auto size = u32(data.size ? max(initialized, offset + data.size) : initialized);
-    const auto chain = check(disk, file);
+    const auto chain = check(disk, file, point);
     if (!chain)
         return std::unexpected(chain.error());
     const auto needed = required(disk, size);
@@ -174,12 +177,12 @@ Result<usize> write_record(Disk &disk, Directory &dir, Path &item, u64 offset, B
             return std::unexpected(rc);
     }
     if (offset > initialized && data.size) {
-        const auto rc =
-            transfer(disk, first, initialized, offset - initialized, {.initialized = initialized});
+        const auto rc = transfer(disk, point, first, initialized, offset - initialized,
+                                 {.initialized = initialized});
         if (rc != Status::ok)
             return std::unexpected(rc);
     }
-    const auto rc = transfer(disk, first, u32(offset), data.size,
+    const auto rc = transfer(disk, point, first, u32(offset), data.size,
                              {.in = data.data, .initialized = u32(max(offset, initialized))});
     if (rc != Status::ok)
         return std::unexpected(rc);
@@ -193,7 +196,7 @@ Result<usize> write_record(Disk &disk, Directory &dir, Path &item, u64 offset, B
         return std::unexpected(written);
     if (needed < chain->count) {
         if (needed) {
-            const auto last = disk.skip(first, needed - 1);
+            const auto last = disk.skip(first, needed - 1, point);
             if (!last)
                 return std::unexpected(last.error());
             const auto rest = disk.next(*last);
@@ -399,7 +402,8 @@ Result<usize> Volume::read(const char *path, u64 offset, void *buffer, usize siz
     Path item;
     if (const auto rc = existing(dir, path, item); rc != Status::ok)
         return std::unexpected(rc);
-    return read_record(disk_, item.record, offset, buffer, size);
+    ChainPoint point;
+    return read_record(disk_, item.record, point, offset, buffer, size);
 }
 
 Result<usize> Volume::write(const char *path, u64 offset, Bytes data, Mode mode) {
@@ -411,7 +415,8 @@ Result<usize> Volume::write(const char *path, u64 offset, Bytes data, Mode mode)
     Path item;
     if (const auto rc = dir.resolve(path, item); rc != Status::ok)
         return std::unexpected(rc);
-    return write_record(disk_, dir, item, offset, data, mode, timestamp_);
+    ChainPoint point;
+    return write_record(disk_, dir, item, point, offset, data, mode, timestamp_);
 }
 
 Status Volume::validate(Reference where) {
@@ -429,16 +434,18 @@ Status Volume::remove(Reference where) {
     return file.read_only() ? Status::read_only : erase_record(disk_, dir, file);
 }
 
-Result<usize> Volume::read(Reference where, u64 offset, void *buffer, usize size) {
+Result<usize> Volume::read(Reference where, ChainPoint &point, u64 offset, void *buffer,
+                           usize size) {
     if (!buffer && size)
         return std::unexpected(Status::invalid);
     Record file;
     if (const auto rc = Directory(disk_).at(where, file); rc != Status::ok)
         return std::unexpected(rc);
-    return read_record(disk_, file, offset, buffer, size);
+    return read_record(disk_, file, point, offset, buffer, size);
 }
 
-Result<usize> Volume::write(Reference &where, u64 offset, Bytes data, Mode mode) {
+Result<usize> Volume::write(Reference &where, ChainPoint &point, u64 offset, Bytes data,
+                            Mode mode) {
     if (const auto rc = editable(disk_); rc != Status::ok)
         return std::unexpected(rc);
     if (!data.data && data.size)
@@ -448,9 +455,12 @@ Result<usize> Volume::write(Reference &where, u64 offset, Bytes data, Mode mode)
     if (const auto rc = dir.at(where, item.record); rc != Status::ok)
         return std::unexpected(rc);
     item.found = true;
-    const auto result = write_record(disk_, dir, item, offset, data, mode, timestamp_);
-    if (result)
+    auto next = point;
+    const auto result = write_record(disk_, dir, item, next, offset, data, mode, timestamp_);
+    if (result) {
         where = item.record.reference();
+        point = next;
+    }
     return result;
 }
 } // namespace services::fat32

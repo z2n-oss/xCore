@@ -88,6 +88,14 @@ adopted. If the reserved name is occupied after a cold reboot, preserve
 the disk for offline inspection. Detaching more open files can then
 return a conflict.
 
+One live file records its last verified cluster and index. A later
+forward operation can resume from that position. The service still checks
+the directory locator and verifies the remaining links before a write.
+Cutting a chain or releasing space invalidates all saved positions on
+that volume. An I/O failure disables reuse. A replacement service never
+trusts retained positions. See the [traversal study](../benchmarks/storage/README.md)
+for sequential, mixed, fragmented and reverse reads.
+
 On restart the service walks resident catalog pages, rebuilds the
 identity and directory indexes, and queries the live grants. A positive
 query arms the next final-close event. Empty record pages are returned

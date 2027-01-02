@@ -68,8 +68,10 @@ class Volume {
     // A live handle follows moves without reconstructing a path.
     Status validate(Reference where);
     Status remove(Reference where);
-    Result<usize> read(Reference where, u64 offset, void *buffer, usize size);
-    Result<usize> write(Reference &where, u64 offset, Bytes data, Mode mode);
+    Result<usize> read(Reference where, media::ChainPoint &point, u64 offset, void *buffer,
+                       usize size);
+    Result<usize> write(Reference &where, media::ChainPoint &point, u64 offset, Bytes data,
+                        Mode mode);
 
   private:
     media::Disk disk_;

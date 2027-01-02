@@ -29,7 +29,7 @@ struct Device {
     using Block = std::array<u8, sector_size>;
     std::map<u32, Block> blocks;
     SectorIO io;
-    unsigned writes{}, barriers{}, operations{}, fail_at{};
+    unsigned fat_reads{}, writes{}, barriers{}, operations{}, fail_at{};
     bool published{}, bulk{}, fail_read{};
 
     u8 *block(u32 sector) { return blocks[sector].data(); }
@@ -122,6 +122,84 @@ void expect(FileSystem &files, u64 key, const std::string &content) {
                     content.size() &&
                 actual == content + "!",
             "open description bytes");
+}
+
+// The retained directory locator is authoritative. A sequential reader can
+// continue at its last verified cluster, including across fragmented files.
+void chain_points() {
+    Device device;
+    fs::Volume memory;
+    Handles handles;
+    Owner owner(device, memory, handles);
+    auto &files = owner.files;
+    const auto a = handles.open(files, 1, "/A", fs::create | fs::access_mask);
+    const auto b = handles.open(files, 2, "/B", fs::create | fs::access_mask);
+    std::string original;
+    for (unsigned i = 0; i < 80; ++i) {
+        std::string part(page_size, char(i));
+        require(files.write_at(a, 0, bytes(part), true) &&
+                    files.write_at(b, 0, bytes(std::string(sector_size, char(~i))), true),
+                "interleaved appends");
+        original += part;
+    }
+    expect(files, a, original);
+    const auto before = device.fat_reads;
+    for (usize i = 0; i < original.size(); i += sector_size) {
+        u8 byte;
+        require(files.read_at(a, i, &byte, 1) == 1 && byte == u8(original[i]),
+                "follow the next verified extent");
+    }
+    // One sector for the directory's first link, one for the previous point
+    // and one possible boundary crossing. Earlier sectors stay untouched.
+    require(device.fat_reads - before <= 3 * (original.size() / sector_size),
+            "repeated prefix walk");
+    require(files.write("/A", bytes("new"), Mode::replace) == Status::ok &&
+                files.write_at(b, 0, bytes(original), true) &&
+                files.write_at(a, sector_size * 4, bytes("end"), false),
+            "truncate, reuse and grow after a seek");
+    std::string expected = "new";
+    expected.resize(sector_size * 4);
+    expect(files, a, expected + "end");
+    require(files.sync() == Status::ok, "publish cursor fixture");
+
+    fs::Volume fault(memory);
+    Owner interrupted(device, fault, handles);
+    expect(interrupted.files, a, expected + "end");
+    device.fail_at = device.operations + 1;
+    require(interrupted.files.write_at(a, 0, bytes("!"), true) ==
+                std::unexpected(Status::unavailable),
+            "fail a mutation after warming the prefix");
+    device.fail_at = 0;
+    Owner restarted(device, fault, handles);
+    require(restarted.files.extent(a) == std::unexpected(Status::interrupted),
+            "a point cannot restore an interrupted locator");
+
+    // A read may have reached the last cluster before the owner was lost.
+    // A restarted owner must follow the on-disk links from the beginning.
+    const auto first = files.inspect("/A")->reference.first;
+    device.set(first, 0x0fffffff);
+    fs::Volume copy(memory);
+    Owner short_chain(device, copy, handles);
+    u8 untouched = 42;
+    require(short_chain.files.read_at(a, sector_size * 4, &untouched, 1) ==
+                    std::unexpected(Status::bad_image) &&
+                untouched == 42,
+            "never trust recovered traversal state");
+    const auto writes = device.writes;
+    fs::Volume again(memory);
+    Owner shortened(device, again, handles);
+    require(shortened.files.write_at(a, 0, bytes("!"), true) ==
+                    std::unexpected(Status::bad_image) &&
+                device.writes == writes,
+            "check length before appending on recovery");
+    device.set(first, first + 1);
+    device.set(first + 1, first);
+    fs::Volume cyclic(memory);
+    Owner loop(device, cyclic, handles);
+    require(loop.files.read_at(a, sector_size, &untouched, 1) == 1 &&
+                loop.files.write_at(a, 0, bytes("!"), true) == std::unexpected(Status::bad_image) &&
+                device.writes == writes,
+            "cycle after a previously read prefix");
 }
 
 void paths() {
@@ -631,6 +709,8 @@ Result<bool> Leases::live(u64 key) {
 Status SectorIO::read(u64 lba, void *buffer, usize count) {
     auto &device = *static_cast<Device *>(context);
     require(count && count <= media::bulk && lba + count <= sectors, "bounded read");
+    if (lba >= Device::fat && lba < Device::fat + Device::stride)
+        ++device.fat_reads;
     if (device.fail_read)
         return Status::unavailable;
     auto *out = static_cast<u8 *>(buffer);
@@ -677,6 +757,7 @@ int main() {
     validation();
     imported();
     interruption();
+    chain_points();
     paths();
     identities();
     retained();

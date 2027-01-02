@@ -70,9 +70,11 @@ Status Catalog::recover(Page &p) {
         row.references = 0;
         p.index.occupied |= u64{1} << (&row - p.rows);
         if (state == OpenRecord::grant) {
-            if (!row.object || !row.rights || (row.rights & ~fs::access_mask))
+            if (!row.lease.object || !row.lease.rights || (row.lease.rights & ~fs::access_mask))
                 return Status::invalid;
         } else if (state == OpenRecord::linked || state == OpenRecord::detached) {
+            // Never carry a traversal hint across owner replacement.
+            row.point = {};
             if (row.where.parent < 2 ||
                 (state == OpenRecord::detached) != (row.where.parent == private_cluster()) ||
                 !locations().insert(row))
@@ -133,7 +135,7 @@ Status Catalog::attach(u32 volume) {
     objects().visit([&](OpenRecord &row) {
         if (row.state != OpenRecord::grant)
             return;
-        auto *file = objects().find(row.object);
+        auto *file = objects().find(row.lease.object);
         if (!file || file->state == OpenRecord::grant)
             valid = false;
         else
@@ -178,7 +180,7 @@ Result<OpenRecord *> Catalog::reserve() {
 void Catalog::release(OpenRecord &row) {
     if (row.state) {
         if (row.state == OpenRecord::grant)
-            --objects().find(row.object)->references;
+            --objects().find(row.lease.object)->references;
         else if (row.state != OpenRecord::interrupted)
             locations().erase(row);
         objects().erase(row);
@@ -197,8 +199,7 @@ void Catalog::release(OpenRecord &row) {
 }
 
 void Catalog::activate(OpenRecord &grant, OpenRecord &file, u64 rights) {
-    grant.object = file.id;
-    grant.rights = rights;
+    ::new (&grant.lease) OpenRecord::Lease{file.id, rights};
     ++file.references;
     if (!objects().insert(grant))
         __builtin_trap();
@@ -228,9 +229,9 @@ Result<OpenRecord *> Catalog::lookup(Reference where) {
 
 Result<OpenRecord *> Catalog::access(u64 key, u64 rights) {
     auto *grant = objects().find(key);
-    if (!grant || grant->state != OpenRecord::grant || (grant->rights & rights) != rights)
+    if (!grant || grant->state != OpenRecord::grant || (grant->lease.rights & rights) != rights)
         return std::unexpected(Status::denied);
-    auto *file = objects().find(grant->object);
+    auto *file = objects().find(grant->lease.object);
     if (!file || file->state == OpenRecord::interrupted)
         return std::unexpected(Status::interrupted);
     return file;

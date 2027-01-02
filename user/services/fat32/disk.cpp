@@ -24,6 +24,7 @@ void link(Sector &sector, u32 from, u32 to) {
 } // namespace
 
 Status Disk::fail(Status status) {
+    revision_ = 0;
     read_only_ = true;
     return error_ = status;
 }
@@ -236,9 +237,13 @@ Result<u32> Disk::next(u32 cluster) {
     return link;
 }
 
-Result<u32> Disk::skip(u32 first, u32 count) {
+Result<u32> Disk::skip(u32 first, u32 count, ChainPoint position) {
     if (count >= clusters_)
         return std::unexpected(fail());
+    if (first && current(position) && position.index <= count) {
+        first = position.cluster;
+        count -= position.index;
+    }
     while (count--) {
         const auto link = next(first);
         if (!link)
@@ -250,8 +255,12 @@ Result<u32> Disk::skip(u32 first, u32 count) {
     return first;
 }
 
-Result<Chain> Disk::chain(u32 first) {
+Result<Chain> Disk::chain(u32 first, ChainPoint position) {
     Chain chain;
+    if (first && current(position)) {
+        first = position.cluster;
+        chain.count = position.index;
+    }
     // Compare against the node at each power of two. Cycles are caught
     // in a single traversal without a bitmap or a second FAT cursor.
     auto anchor = first;
@@ -276,6 +285,8 @@ Status Disk::connect(u32 cluster, u32 next) {
         return fail();
     if (select(cluster / links_per_sector) != Status::ok)
         return error_;
+    if ((load32(cell(window_, cluster)) & mask) < eoc)
+        changed();
     link(window_, cluster, next ? next : mask);
     return publish();
 }
@@ -334,6 +345,8 @@ Result<u32> Disk::allocate(u32 count, bool clear) {
 }
 
 Status Disk::release(u32 first) {
+    if (first)
+        changed();
     while (first) {
         const auto index = first / links_per_sector;
         do {

@@ -1,5 +1,7 @@
 # Kernel benchmarks
 
+The [storage study](storage/README.md) compares FAT32 chain traversal across sequential, mixed, fragmented and reverse access.
+
 The [credential study](subjects.md) measures IPC admission, optional subject queries and queue layout.
 
 See the [GNU Bash probe](bash-probe.md) for target source compatibility and host isolation.

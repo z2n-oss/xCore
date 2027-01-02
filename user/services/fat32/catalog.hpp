@@ -9,8 +9,18 @@ namespace services::fat32 {
 struct OpenRecord {
     enum State : u64 { vacant, grant, linked, detached, interrupted };
 
+    struct Lease {
+        u64 object, rights;
+    };
+
     u64 state{}, id{};
-    u64 object{}, rights{};
+
+    // A grant holds authority. Only its target file walks a chain.
+    union {
+        media::ChainPoint point{};
+        Lease lease;
+    };
+
     Reference where{};
 
     // Rebuilt after process loss. Never trust retained links or counts.

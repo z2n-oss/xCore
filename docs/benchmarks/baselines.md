@@ -1,5 +1,10 @@
 # Performance baselines
 
+The [FAT32 chain study](storage/README.md) retains the original walk and
+verified-prefix results for native file access on four KVM CPUs. Compare
+matching inputs and mount order. Keep small writes and reverse traversal
+as separate controls.
+
 Each checkpoint keeps its measurements, including the ones it did not
 improve. Compare a candidate with both its predecessor and the best
 comparable earlier result for each workload, CPU count and metric.

@@ -238,7 +238,7 @@ Result<usize> FileSystem::read_at(u64 key, u64 offset, u8 *out, usize count) {
     const auto file = catalog_.access(key, fs::readable);
     if (!file)
         return std::unexpected(file.error());
-    return volume_.read((*file)->where, offset, out, count);
+    return volume_.read((*file)->where, (*file)->point, offset, out, count);
 }
 
 Result<Written> FileSystem::write_at(u64 key, u64 offset, Bytes data, bool append) {
@@ -256,7 +256,7 @@ Result<Written> FileSystem::write_at(u64 key, u64 offset, Bytes data, bool appen
 Status FileSystem::write(OpenRecord &file, u64 offset, Bytes data, Mode mode) {
     Edit change(catalog_, volume_, &file);
     auto where = file.where;
-    const auto count = volume_.write(where, offset, data, mode);
+    const auto count = volume_.write(where, file.point, offset, data, mode);
     if (!count)
         return count.error();
     change.commit(where);
