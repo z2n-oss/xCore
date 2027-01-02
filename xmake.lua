@@ -840,6 +840,10 @@ benchmark("scheduler", "scheduler")
 benchmark("pages", "pages")
 benchmark("vacancies", "vacancies")
 benchmark("growth", "growth")
+target("growth-bench")
+    -- Task reclamation destroys the process handle table.
+    add_files("kernel/cap/table.cpp")
+target_end()
 benchmark("waits", "sched/waits")
 
 host_tool("placement-bench", "bench/sched/placement.cpp")
