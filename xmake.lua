@@ -620,6 +620,7 @@ executable("ownercheck", "pie", "tests/qemu/ownercheck.cpp")
 executable("accesscheck", "pie", "tests/qemu/accesscheck.cpp")
 executable("blocktest", "static", "tests/qemu/blocktest.cpp")
 executable("storage", "static", "tests/qemu/storage.cpp")
+executable("rootio", "pie", "user/bench/storage.cpp")
 table.insert(programs, "init")
 program("supervisor/manager")
 program("services/serial/serial")
@@ -787,7 +788,7 @@ target_end()
 
 host_tool("system", "tests/qemu/system.cpp")
     add_deps("image", "efi", "construction", "adoption", "mixed", "tmpcheck", "cmain", "cppmain",
-             "blocktest", "storage", "fat32", "ownercheck", "accesscheck", "commitcheck",
+             "blocktest", "storage", "rootio", "fat32", "ownercheck", "accesscheck", "commitcheck",
              "fdtest", "idtest", "symlinks", "calendar", "convert", "environment", "locale", "jump", "stdio", "threads",
              {inherit = false})
     if with_llvm then
@@ -797,6 +798,7 @@ host_tool("system", "tests/qemu/system.cpp")
     add_tests("block", {runargs = {"block", "2"}})
     add_tests("storage", {runargs = {"storage", "4"}})
     add_tests("root", {runargs = {"root", "4"}})
+    add_tests("rootio", {runargs = {"rootio", "4"}})
     add_tests("identity", {runargs = {"identity", "2"}})
     add_tests("libc", {runargs = {"libc", "4"}})
     add_tests("mixed", {runargs = {"mixed", "4"}})

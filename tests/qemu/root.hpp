@@ -229,6 +229,49 @@ inline void faults(const Config &config, const RootDisk &disk, const std::string
 }
 } // namespace root_test
 
+inline void root_io(const Config &config) {
+    RootDisk disk(config, config.path(".img"));
+    {
+        Guest guest(config, "", disk.path());
+        guest.boot();
+        storage_test::running(guest, "identity");
+        const auto password = root_test::password();
+        const auto start = Clock::now();
+        root_test::enroll(guest, password);
+        const auto registered = Clock::now();
+        guest.expect("logout", "logged out");
+        const auto before = Clock::now();
+        root_test::login(guest, "alice", password, "alice uid=1 gid=1");
+        const auto login = Clock::now();
+        std::cout << "serial wall time in microseconds, enrollment=" << (registered - start) / 1us
+                  << " login=" << (login - before) / 1us << '\n';
+        const auto volume = guest.command("df");
+        std::string baseline;
+        for (const auto *order : {"warm", "first", "second"}) {
+            guest.expect(std::string("rootio ") + order, "ROOT IO PASS");
+            guest.quiet("sync");
+            require(guest.command("df") == volume, "root I/O leaked blocks or inodes");
+            const auto limit = Clock::now() + 3s;
+            for (;;) {
+                const auto stats = guest.command("stats");
+                if (!field(stats, "in_flight=")) {
+                    if (baseline.empty())
+                        baseline = stats;
+                    bool same = true;
+                    for (const auto *name : {"processes=", "threads=", "regions=", "handles="})
+                        same &= field(stats, name) == field(baseline, name);
+                    if (same)
+                        break;
+                }
+                require(Clock::now() < limit, "root I/O retained resources\n" + baseline + stats);
+                poll(nullptr, 0, 10);
+            }
+        }
+        guest.shutdown();
+    }
+    disk.finish();
+}
+
 inline void interrupted_accounts(const Config &config) {
     using namespace root_test;
     RootDisk disk(config, config.path(".img"));

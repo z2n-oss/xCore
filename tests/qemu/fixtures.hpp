@@ -218,6 +218,8 @@ stop_ms=30
             raw_volume(alternate("fat32"));
             files_.emplace("storage", alternate("storage"));
             files_.emplace("fdtest", alternate("fdtest"));
+        } else if (config.mode == "rootio") {
+            files_.emplace("rootio", alternate("rootio"));
         } else if (config.mode == "identity") {
             files_.at("identity") = alternate("commitcheck");
         } else if (config.mode == "root") {

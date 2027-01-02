@@ -1,5 +1,7 @@
 # Performance baselines
 
+The [ext2 root study](storage/root.md) records authenticated file I/O,
+mixed owners, checkpoint latency and allocation traffic under KVM.
 The [FAT32 chain study](storage/README.md) retains the original walk and
 verified-prefix results for native file access on four KVM CPUs. Compare
 matching inputs and mount order. Keep small writes and reverse traversal
