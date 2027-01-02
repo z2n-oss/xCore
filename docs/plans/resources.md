@@ -28,7 +28,7 @@ The review at `7288d30` found these gaps.
   UBSan. It covers failed allocation, cancellation, generation reuse,
   fork, coalescing, delayed notification and 128 arm/close races.
   KVM coverage with real detached files remains part of R7.
-- [ ] **R2. Volatile storage.** Give the store a sparse retained memory
+- [x] **R2. Volatile storage.** Give the store a sparse retained memory
   object. Check populate and discard at an exclusive mapping, revoke
   translations before release and enumerate backed pages on restart.
   Grow across the old file and slot limits, release at low water, recover
@@ -38,7 +38,12 @@ The review at `7288d30` found these gaps.
   host rollback at each allocation boundary with 2, 512, 513 and
   2,147,483,685 logical pages. KVM `system/requests` and `system/volume`
   verified exclusive mapping, reattachment, enumeration and zero on reuse.
-  The tmpfs store still needs integration.
+  The [integrated service](../specs/tmpfs.md) passed host publication and
+  KVM recovery. On four CPUs, fill, crash, drain and repeat with 257
+  siblings, a 20,511-byte grant and a 1 TiB sparse offset returned
+  exactly 52,246 free pages, three regions, 40 handles and zero outstanding
+  requests in this build. The test compares the observed warm counts.
+  Two CPUs passed the recovery console and reboot checks.
 - [ ] **R3. Hardware protection.** Parse ACPI and enumerate PCI resources.
   Verify ownership, register bounds, source identity, domain construction,
   interrupt remapping and DMA unmap ordering. Negative cases cover

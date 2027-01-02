@@ -298,6 +298,22 @@ void measurements(Guest &guest) {
     std::cout << output;
 }
 
+void sparse_files(Guest &guest) {
+    guest.expect("tmpcheck fill", "TMPFS FILL PASS");
+    guest.expect("crash tmpfs", "tmpfs disconnected, replacement ready");
+    guest.expect("tmpcheck drain", "TMPFS DRAIN PASS");
+    const auto idle = [&] {
+        // A new request observes any earlier final-release notification.
+        guest.expect("cat /boot/NOTICE", "Z2N Open Source");
+        return guest.command("stats");
+    };
+    const auto before = idle();
+    guest.expect("tmpcheck cycle", "TMPFS CYCLE PASS");
+    const auto after = idle();
+    require(resources(before) == resources(after),
+            "sparse storage or lease survived final close\n" + before + after);
+}
+
 void civil_clock(Guest &guest) {
     guest.expect("svc start rtc", "rtc  service  running");
     const auto sampled = field(guest.command("clock"), "unix=");
@@ -563,6 +579,7 @@ void run(const Config &config) {
         guest.expect("cppmain", "exit=43");
     } else if (config.mode == "mixed") {
         mixed(guest);
+        sparse_files(guest);
     } else if (config.mode == "ram") {
         high_memory(guest, config);
     } else if (config.mode == "loader") {

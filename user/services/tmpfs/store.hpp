@@ -1,257 +1,259 @@
 #pragma once
-#include "protocol/files.hpp"
-#include <xc/memory.hpp>
-#include <bit>
-#include <xc/result.hpp>
-#include <xc/text.hpp>
+#include "blocks.hpp"
 
 namespace services::fs {
-using namespace xc;
-
-inline constexpr unsigned root = 0, boot_directory = 1;
-inline constexpr unsigned capacity = 64, missing = ~0u;
-inline constexpr usize file_size = page_size;
-
-struct Name {
-    const char *data;
-    usize size;
-
-    static Result<Name> component(const char *start) {
-        // Both the wire adapter and reattachment check the terminator.
-        auto *end = start;
-        while (*end && *end != '/')
-            ++end;
-        const auto size = usize(end - start);
-        if (size >= name_size)
-            return std::unexpected(Status::too_large);
-        if (!size || (start[0] == '.' && (size == 1 || (size == 2 && start[1] == '.'))))
-            return std::unexpected(Status::invalid);
-        return Name{start, size};
-    }
-
-    bool matches(const char (&name)[name_size]) const {
-        if (name[size])
-            return false;
-        for (usize i = 0; i < size; ++i)
-            if (name[i] != data[i])
-                return false;
-        return true;
-    }
-};
-
-enum class Type : u8 { empty, file, directory };
-enum class Write { replace, append };
-
-// Borrowed until the next mutation.
-struct View {
-    Name name;
-    Type type;
-    Bytes bytes;
-};
-
-// One aligned store publishes everything that can change while a slot
-// is live. Only a vacant slot may receive a different name or parent.
-struct alignas(u64) Record {
-    Type type;
-    u8 parent;
-    u8 bank;
-    u8 name_length;
-    u32 length;
-};
-
-static_assert(sizeof(Record) == sizeof(u64) && __atomic_always_lock_free(sizeof(Record), nullptr));
-
-struct StorageSlot {
-    Record record;
-    char name[name_size];
-
-    Record current() const {
-        Record result;
-        __atomic_load(&record, &result, __ATOMIC_ACQUIRE);
-        return result;
-    }
-
-    void publish(Record next) { __atomic_store(&record, &next, __ATOMIC_RELEASE); }
-};
-
-// Init retains these pages. No process address or derived index
-// belongs here. The first page contains all directory metadata.
-struct Store {
-    static constexpr u64 signature = 0x0153464d545843;
-    static constexpr u64 formatting = ~signature;
-    u64 magic;
-    StorageSlot slots[capacity];
-    alignas(page_size) u8 data[capacity][2][file_size];
-};
-
-static_assert(offsetof(Store, data) == page_size);
-static_assert(capacity == sizeof(u64) * 8);
-
 class Tree {
-    Store &store_;
-    u64 occupied_{};
-    u64 children_[capacity]{};
+    Arena arena_;
+    u64 identities_{}, orphans_{};
+    Inode *root_{};
 
-    explicit Tree(Store &store) : store_(store) {}
+    explicit Tree(Backing memory) : arena_(memory) {}
 
-    static constexpr u64 bit(unsigned id) { return u64{1} << id; }
-
-    static unsigned first(u64 mask) { return mask ? unsigned(std::countr_zero(mask)) : missing; }
-
-    void link(unsigned id, unsigned parent) {
-        occupied_ |= bit(id);
-        if (id != root)
-            children_[parent] |= bit(id);
+    auto entries() {
+        return Ordered<Inode, &Inode::id>(arena_.base(), identities_, offsetof(Inode, identity));
     }
 
-    void insert(unsigned id, unsigned parent, Name name, Type type, Bytes content) {
-        auto &slot = store_.slots[id];
-        memcpy(slot.name, name.data, name.size);
-        slot.name[name.size] = 0;
-        if (content.size)
-            memcpy(store_.data[id][0], content.data, content.size);
-        slot.publish({type, u8(parent), 0, u8(name.size), u32(content.size)});
-        link(id, parent);
+    auto children(Inode &directory) {
+        return Ordered<Inode, &Inode::name>(arena_.base(), directory.contents,
+                                            offsetof(Inode, sibling));
     }
 
-    bool restore() {
-        // Rebuild only from committed records. Empty slots may still
-        // contain names and payloads from interrupted operations.
-        for (unsigned id = 0; id < capacity; ++id) {
-            const auto &slot = store_.slots[id];
-            const auto r = slot.current();
-            if (r.type == Type::empty) {
-                if (id <= boot_directory)
-                    return false;
-                continue;
-            }
-            if (r.type == Type::file) {
-                if (r.bank > 1 || r.length > file_size)
-                    return false;
-            } else if (r.type != Type::directory || r.length || r.bank)
+    bool valid(const Inode &item) const {
+        const auto &r = item.record;
+        if (r.id > arena_.super().serial || r.size >= name_size || r.name[r.size])
+            return false;
+        if (item.directory()) {
+            if (r.length || r.revision || r.floor)
                 return false;
-            if (r.parent >= capacity || r.parent == boot_directory || r.name_length >= name_size ||
-                slot.name[r.name_length])
+        } else if ((r.type != Type::file && r.type != Type::detached) || r.length > INT64_MAX ||
+                   !r.floor || r.floor > r.revision || r.id <= boot_directory)
+            return false;
+        if (r.id == root)
+            return r.parent == root && r.size == 1 && r.name[0] == '/';
+        const auto name = Name::component(r.name);
+        if (!name || name->size != r.size)
+            return false;
+        return r.id != boot_directory || (r.parent == root && equal(r.name, "boot"));
+    }
+
+    void retire(Inode &slot) {
+        if (!slot.id()) {
+            arena_.release(slot);
+            return;
+        }
+        slot.orphan = orphans_;
+        orphans_ = arena_.ref(&slot);
+    }
+
+    // Certify each parent edge once. A cycle cannot exhaust the stack,
+    // even when the corrupt image describes a very deep directory.
+    bool link(Inode &item) {
+        if (&item == root_)
+            return true;
+        if (item.record.type == Type::detached) {
+            retire(item);
+            return true;
+        }
+        auto *cursor = &item;
+        while (cursor->visit == Inode::Visit::fresh) {
+            cursor->visit = Inode::Visit::pending;
+            cursor = entries().find(cursor->record.parent);
+            if (!cursor || !cursor->directory() || cursor->id() == boot_directory)
                 return false;
-            if (id == root) {
-                if (r.type != Type::directory || r.parent != root || r.name_length != 1 ||
-                    slot.name[0] != '/')
-                    return false;
-            } else {
-                auto name = Name::component(slot.name);
-                if (!name || name->size != r.name_length || child(r.parent, *name) != missing)
-                    return false;
-                if (id == boot_directory &&
-                    (r.type != Type::directory || r.parent != root || !equal(slot.name, "boot")))
-                    return false;
+        }
+        if (cursor->visit != Inode::Visit::reached)
+            return false;
+        cursor = &item;
+        while (cursor->visit == Inode::Visit::pending) {
+            cursor->visit = Inode::Visit::reached;
+            cursor = entries().find(cursor->record.parent);
+        }
+        return children(*entries().find(item.record.parent)).insert(item);
+    }
+
+    bool restore(PageList &obsolete) {
+        bool ok = true;
+        arena_.visit([&](Page &page) {
+            if (!ok || page.header.kind == Header::data)
+                return;
+            if (page.header.kind == Header::vacant)
+                return obsolete.add(page);
+            auto &slab = page.slab;
+            slab.space = {};
+            for (auto &item : slab.slots) {
+                if (!item.id())
+                    continue;
+                item.contents = 0;
+                item.visit = Inode::Visit::fresh;
+                if (!valid(item) || !entries().insert(item)) {
+                    ok = false;
+                    return;
+                }
+                slab.space.occupied |= u64{1} << (&item - slab.slots);
             }
-            link(id, r.parent);
-        }
-        // A cycle or a child of a file or missing parent is unreachable.
-        u64 pending = bit(root), reached = 0;
-        while (pending) {
-            auto id = first(pending);
-            pending &= pending - 1;
-            reached |= bit(id);
-            if (record(id).type == Type::directory)
-                pending |= children_[id] & ~reached;
-        }
-        return reached == occupied_;
+            if (slab.space.occupied)
+                arena_.admit(page);
+            else
+                obsolete.add(page);
+        });
+        root_ = entries().find(root);
+        if (!ok || !root_ || !entries().find(boot_directory))
+            return false;
+        root_->visit = Inode::Visit::reached;
+        entries().visit([&](Inode &item) { ok = ok && link(item); });
+        arena_.visit([&](Page &page) {
+            if (!ok || page.header.kind != Header::data)
+                return;
+            const auto &block = page.data.block;
+            if (!block.owner || block.owner > arena_.super().serial || !block.revision ||
+                block.number > INT64_MAX / block_size) {
+                ok = false;
+                return;
+            }
+            if (auto *item = entries().find(block.owner))
+                ok = Blocks(arena_, *item).recover(page, obsolete);
+            else
+                obsolete.add(page);
+        });
+        return ok;
+    }
+
+    // Namespace visibility and last-close reclamation have different
+    // lifetimes. A directory can be retired immediately. A file keeps
+    // identity and blocks until no client holds its lease.
+    void withdraw(Inode &parent, Inode &item) {
+        children(parent).erase(item);
+        if (item.directory())
+            entries().erase(item);
     }
 
   public:
     Tree(const Tree &) = delete;
     Tree(Tree &&) = default;
 
-    [[nodiscard]] static Result<Tree> attach(void *memory, usize size) {
-        if (!memory || size < sizeof(Store) || reinterpret_cast<usize>(memory) % alignof(Store))
+    [[nodiscard]] static Result<Tree> attach(Backing memory) {
+        Tree tree(memory);
+        if (auto status = tree.arena_.attach(); status != Status::ok)
+            return std::unexpected(status);
+        PageList obsolete(tree.arena_);
+        if (!tree.arena_.replay([&] { return tree.restore(obsolete); }))
             return std::unexpected(Status::invalid);
-        auto &store = *static_cast<Store *>(memory);
-        Tree tree(store);
-        const auto magic = __atomic_load_n(&store.magic, __ATOMIC_ACQUIRE);
-        if (magic == Store::signature) {
-            if (!tree.restore())
-                return std::unexpected(Status::invalid);
-            return tree;
-        }
-        if (!magic) {
-            for (auto &slot : store.slots)
-                if (slot.current().type != Type::empty)
-                    return std::unexpected(Status::invalid);
-            __atomic_exchange_n(&store.magic, Store::formatting, __ATOMIC_ACQ_REL);
-        } else if (magic != Store::formatting)
-            return std::unexpected(Status::invalid);
-        // A replacement may encounter interrupted initialization. Leave
-        // all file data demand-paged until a writer supplies its bytes.
-        memset(store.slots, 0, sizeof(store.slots));
-        tree.insert(root, root, {"/", 1}, Type::directory, {});
-        tree.insert(boot_directory, root, {"boot", 4}, Type::directory, {});
-        tree.insert(2, root, {"tmp", 3}, Type::directory, {});
-        __atomic_store_n(&store.magic, Store::signature, __ATOMIC_RELEASE);
+        obsolete.discard();
+        tree.entries().visit([&](Inode &item) {
+            if (!item.directory())
+                Blocks(tree.arena_, item).trim();
+        });
         return tree;
     }
 
-    unsigned child(unsigned parent, Name name) const {
-        for (u64 mask = children_[parent]; mask; mask &= mask - 1) {
-            const auto id = first(mask);
-            if (name.matches(store_.slots[id].name))
-                return id;
+    Inode &top() const { return *root_; }
+
+    Inode *find(u64 id) { return entries().find(id); }
+
+    Inode *child(Inode &parent, Name name) { return children(parent).find(name); }
+
+    Inode *next(Inode &parent, u64 cursor) { return children(parent).nth(cursor); }
+
+    u64 detached() const { return orphans_; }
+
+    void collect(auto in_use, u64 stop = 0) {
+        auto *position = &orphans_;
+        while (*position && *position != stop) {
+            auto &file = arena_.at<Inode>(*position);
+            if (in_use(file.id())) {
+                position = &file.orphan;
+                continue;
+            }
+            *position = file.orphan;
+            entries().erase(file);
+            file.record.clear();
+            Blocks(arena_, file).clear();
+            arena_.release(file);
         }
-        return missing;
     }
 
-    unsigned next(unsigned parent, u64 cursor) const {
-        return cursor < capacity ? first(children_[parent] & (~u64{} << cursor)) : missing;
-    }
-
-    Record record(unsigned id) const { return store_.slots[id].current(); }
-
-    View view(unsigned id) const {
-        const auto r = record(id);
-        return {
-            {store_.slots[id].name, r.name_length}, r.type, {store_.data[id][r.bank], r.length}};
-    }
-
-    Status erase(unsigned id, Type type) {
-        const auto current = record(id);
-        if (current.type != type)
-            return type == Type::directory ? Status::not_directory : Status::is_directory;
-        if (children_[id])
-            return Status::not_empty;
-        const auto parent = current.parent;
-        store_.slots[id].publish({});
-        children_[parent] &= ~bit(id);
-        occupied_ &= ~bit(id);
-        return Status::ok;
-    }
-
-    Status create(unsigned parent, Name name, Type type, Bytes bytes) {
-        const auto id = first(~occupied_);
-        if (id == missing)
+    Status create(Inode &parent, Name name, Type type, Bytes bytes, auto bind) {
+        auto &serial = arena_.super().serial;
+        if (serial == FileKey::last)
             return Status::limit;
-        if (bytes.size > file_size)
-            return Status::too_large;
-        insert(id, parent, name, type, bytes);
+        auto reserved = arena_.reserve();
+        if (!reserved)
+            return reserved.error();
+        auto &slot = **reserved;
+        ScopeExit rollback{[&] { arena_.release(slot); }};
+        // Reserve the identity before the bind. Even a crash before the
+        // record commit must not let this handle designate a later file.
+        const auto id = serial + 1;
+        __atomic_store_n(&serial, id, __ATOMIC_RELEASE);
+        Record candidate{id, parent.id(), 0, 0, 0, type, u8(name.size), {}};
+        memcpy(candidate.name, name.data, name.size);
+        if (const auto rc = bind(id); rc != Status::ok)
+            return rc;
+        if (type == Type::file) {
+            auto result = Blocks(arena_, slot).write(candidate, 0, bytes, Write::replace);
+            if (!result)
+                return result.error();
+        } else {
+            arena_.commit(slot, candidate);
+        }
+        rollback.release();
+        if (!entries().insert(slot) || !children(parent).insert(slot))
+            __builtin_trap();
         return Status::ok;
     }
 
-    Status write(unsigned id, Bytes bytes, Write mode) {
-        auto r = record(id);
-        if (r.type == Type::directory)
-            return Status::is_directory;
-        // Appends only touch the hidden suffix. A replacement writes to
-        // the other bank. Neither can disturb the published prefix.
-        if (mode == Write::replace) {
-            r.bank ^= 1;
-            r.length = 0;
-        }
-        if (bytes.size > file_size - r.length)
-            return Status::too_large;
-        if (bytes.size)
-            memcpy(store_.data[id][r.bank] + r.length, bytes.data, bytes.size);
-        r.length += bytes.size;
-        store_.slots[id].publish(r);
+    Status create(Inode &parent, Name name, Type type, Bytes bytes) {
+        return create(parent, name, type, bytes, [](u64) { return Status::ok; });
+    }
+
+    Status erase(Inode &parent, Inode &item, Type type) {
+        if (item.record.type != type)
+            return type == Type::directory ? Status::not_directory : Status::is_directory;
+        if (item.directory() && item.contents)
+            return Status::not_empty;
+        withdraw(parent, item);
+        item.record.remove();
+        retire(item);
         return Status::ok;
+    }
+
+    Status rename(Inode &from, Inode &item, Inode &parent, Name name, Inode *victim) {
+        if (&item == victim)
+            return Status::ok;
+        if (item.directory()) {
+            for (auto *p = &parent; p != root_; p = find(p->record.parent))
+                if (p == &item)
+                    return Status::invalid;
+        }
+        if (victim) {
+            if (item.directory() != victim->directory())
+                return item.directory() ? Status::not_directory : Status::is_directory;
+            if (victim->directory() && victim->contents)
+                return Status::not_empty;
+            withdraw(parent, *victim);
+        }
+        children(from).erase(item);
+        auto next = item.record;
+        next.parent = parent.id();
+        next.size = name.size;
+        memcpy(next.name, name.data, name.size);
+        next.name[name.size] = 0;
+        arena_.commit(item, next, victim);
+        if (!children(parent).insert(item))
+            __builtin_trap();
+        if (victim)
+            retire(*victim);
+        return Status::ok;
+    }
+
+    usize read(Inode &file, usize offset, u8 *out, usize size) {
+        return Blocks(arena_, file).read(offset, out, size);
+    }
+
+    Result<Written> write(Inode &file, usize offset, Bytes bytes, Write mode) {
+        if (file.directory())
+            return std::unexpected(Status::is_directory);
+        return Blocks(arena_, file).write(file.record, offset, bytes, mode);
     }
 };
 } // namespace services::fs

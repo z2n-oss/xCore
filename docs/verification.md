@@ -76,7 +76,7 @@ and public header in isolation with its freestanding Clang search paths.
 | `pages-bench/pages`, `frames-bench/frames` | Validate page storage and frame allocator candidates |
 | `locks/overlap` | Four CPUs, concurrent page-table walks during snapshots, measured after revocation in a dedicated diagnostic boot |
 | `system/population` | Two complete runs of three waves with 137 children and 274 clients, stale handles, grant transfer and page return after supervisor collection |
-| `system/mixed` | [Live clients across manager and service failure](benchmarks/coordination/integration/README.md), concurrent grants, snapshots, launches and exact return to the warm resource counts |
+| `system/mixed` | Sparse tmpfs growth, retained and unlinked files, [live clients across manager and service failure](benchmarks/coordination/integration/README.md), concurrent grants, snapshots, launches and exact return to the warm resource counts |
 | `system/requests` | Four CPUs, ring pressure, local and admitted cancellation, grant ownership, foreground ETX, surviving background process and resource return |
 | `system/libc` | Hosted C and C++ entry, allocation failure, callbacks, thread errno, UTC permissions and monotonic sleep |
 | `system/services` | Cold boot with tmpfs, RTC and echo inactive, clock adjustment and recovery, failed probe, recovery from the same shell, storage retention, jobs, deadlines and repeated failures |

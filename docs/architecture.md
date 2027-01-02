@@ -262,8 +262,10 @@ A [launch budget](specs/runtime.md#resource-policy) can limit the
 resources a single process can use. Directory metadata preserves
 generations even after payloads are released.
 
-The RAM tree contains 64 slots including the root, boot and tmp
-directories. A writable file holds up to 4096 bytes.
+Init budgets up to half the free pages at first allocation for
+[tmpfs](adrs/0020-storage.md). Metadata and resident blocks share the
+budget. Sparse holes consume no data pages. The initial root, boot and
+tmp directories no longer imply a limit on directory entries.
 
 The manager can crash without stopping healthy services. Losing init or
 taking a fatal kernel exception stops the system. Tolerating arbitrary

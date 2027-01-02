@@ -208,13 +208,14 @@ It does not repair arbitrary corruption of the shared checkpoint.
 
 The [file protocol](../../user/protocol/files.hpp) uses one message per
 request and reply. A directory query starts with cursor zero. Each reply
-contains complete rows in slot order and a continuation cursor. Zero in a
+contains complete rows and a continuation cursor. Zero in a
 reply ends the scan. Both the archive and mutable store use this contract.
 A caller checks the length, names and cursor progress before displaying
 anything. Each page sees one committed state. A multi-page scan can see
 edits made between calls. A write, append or removal still has one
 publication point. The file owner never suspends with an outstanding view
-of mutable data.
+of mutable data. See [volatile storage](tmpfs.md) for sparse writes,
+recovery and service leases.
 
 ## Civil time
 

@@ -36,7 +36,9 @@ class Root {
         // Only object metadata is allocated here. The filesystem populates
         // its own pages. Failure must leave the recovery console accessible.
         if (!storage_) {
-            if (auto store = create_memory(tmpfs_backing_pages))
+            // Leave at least half of current free memory outside the file budget.
+            const auto budget = statistics().free_pages / 2;
+            if (auto store = create_storage(budget))
                 storage_ = std::move(*store);
         }
         if (!rtc_) {

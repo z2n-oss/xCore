@@ -15,6 +15,7 @@
 
 ### Changed
 
+- [tmpfs](docs/specs/tmpfs.md) grows and releases file and directory storage within a sparse memory budget. Open files survive name removal and replacement.
 - [Ordered ranges and memory pools](docs/benchmarks/templates/README.md) share their storage logic. A rejected insertion keeps a full inline VMA index intact.
 - Native [formatting](docs/specs/diagnostics.md) validates literals at compile time and shares a bounded writer across capacities.
 - Fork preserves sparse handle generations without allocating every old capability page. Retiring private tables release references in bulk.

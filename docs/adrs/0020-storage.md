@@ -1,7 +1,7 @@
 # ADR-0020 — Isolate storage devices and separate durable volumes from tmpfs
 
 - **Decided on** 2027-01-02
-- **Supersedes** None
+- **Supersedes** [ADR-0003](0003-tmpfs-lifetime.md)
 
 ## Context
 

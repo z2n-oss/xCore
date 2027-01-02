@@ -217,7 +217,7 @@ been used. The [C3 validation workload](../benchmarks/coordination/ownership/REA
 
 The [initial tmpfs format](../adrs/0003-tmpfs-lifetime.md) bounds one
 RAM tree to 64 slots with two 4 KiB banks per file. This is a limit
-of the file service in 0.1.0. The archived `work-capacity-user/tmpfs/NOTES.md`
+of the file service in 0.1.0. [ADR-0020](../adrs/0020-storage.md) replaces this format. The archived `work-capacity-user/tmpfs/NOTES.md`
 describes a possible larger format. Before growing the backing store,
 provide a way to report `no_memory` before publication and handle a
 partially populated range. Preserve the VM emergency reserve for new

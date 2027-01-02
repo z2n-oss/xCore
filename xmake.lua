@@ -317,6 +317,7 @@ root("init", "user/init/init.cpp")
 root("construction", "tests/qemu/construction.cpp")
 executable("adoption", "static", "user/shell/shell.cpp", "tests/qemu/adoption.cpp")
 executable("mixed", "pie", "tests/qemu/mixed.cpp")
+executable("tmpcheck", "pie", "tests/qemu/tmpcheck.cpp")
 table.insert(programs, "init")
 program("supervisor/manager")
 program("services/serial/serial")
@@ -451,7 +452,7 @@ target("xcore")
 target_end()
 
 host_tool("system", "tests/qemu/system.cpp")
-    add_deps("image", "efi", "construction", "adoption", "mixed", "cmain", "cppmain",
+    add_deps("image", "efi", "construction", "adoption", "mixed", "tmpcheck", "cmain", "cppmain",
              {inherit = false})
     add_tests("libc", {runargs = {"libc", "4"}})
     add_tests("mixed", {runargs = {"mixed", "4"}})

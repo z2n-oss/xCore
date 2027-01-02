@@ -183,9 +183,10 @@ stop_ms=30
         };
         if (config.mode == "adoption")
             files_.at("shell") = alternate(config.mode);
-        else if (config.mode == "mixed")
-            files_.emplace("mixed", alternate(config.mode));
-        else if (config.mode == "libc") {
+        else if (config.mode == "mixed") {
+            for (const auto *name : {"mixed", "tmpcheck"})
+                files_.emplace(name, alternate(name));
+        } else if (config.mode == "libc") {
             for (const auto *name : {"cmain", "cppmain"})
                 files_.emplace(name, alternate(name));
         } else if (config.mode == "construction") {

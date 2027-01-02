@@ -319,7 +319,7 @@ void retained_storage() {
         Space first, replacement;
         const auto bytes = count * page_size;
         auto object = Region::create(bytes);
-        require(object && first.create(false) && replacement.create(false), "exclusive storage");
+        require(object && first.create(false) && replacement.create(true), "exclusive storage");
         object->exclusive = true;
         const auto base = user_min;
         const auto last = base + bytes - page_size;
@@ -349,10 +349,15 @@ void retained_storage() {
                 "sparse cursor lost the last page");
         *direct(first.physical(last, Access::write)) = 71;
         first.destroy();
+        pressure = true;
         require(replacement.map({.address = base}, object, Access::read_write) == base &&
                     replacement.storage_page(base, PageOp::next) == last &&
                     *direct(replacement.physical(last)) == 71,
                 "retained pages lost across replacement");
+        require(replacement.storage_page(base, PageOp::populate) ==
+                    std::unexpected(Status::no_memory),
+                "new storage consumed the recovery reserve");
+        pressure = false;
         require(replacement.storage_page(last, PageOp::discard) == 0 &&
                     replacement.storage_page(last, PageOp::next) ==
                         std::unexpected(Status::missing) &&
