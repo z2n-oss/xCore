@@ -77,6 +77,17 @@ void lifetime(Disk &disk) {
             "stale inode generation");
     const u8 contents[] = {61, 20, 5, 82};
     const Bytes bytes{contents, sizeof(contents)};
+    // A full block prune updates the same indirect sector previously
+    // written by two smaller stores. Re-extending must expose a hole.
+    require(disk.write(node, 12 * b, bytes) == 4 && disk.write(node, 13 * b, bytes) == 4 &&
+                disk.truncate(node, 13 * b) == Status::ok &&
+                disk.truncate(node, 14 * b) == Status::ok,
+            "prune and extend within a single indirect table");
+    const u8 zero[4]{};
+    expect(disk, node, 13 * b, {zero, sizeof(zero)});
+    expect(disk, node, 12 * b, bytes);
+    require(disk.truncate(node, 0) == Status::ok && disk.free_blocks() == before,
+            "retire cached table");
     const u64 edges[] = {12, 12 + fanout, 12 + fanout + fanout * fanout};
     for (auto edge : edges) {
         const u64 end = edge * b + 2;

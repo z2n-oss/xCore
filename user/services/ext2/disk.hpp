@@ -60,6 +60,13 @@ class Disk {
         u32 bit, generation;
     };
 
+    // One mount has exclusive access to the device window. Only metadata
+    // uses single-sector reads. Keep one page of private, clean copies.
+    static constexpr usize slots = page_size / fs::sector_size;
+    u64 tags_[slots]{}; // LBA plus one. Zero is vacant.
+    u8 sectors_[slots][fs::sector_size];
+    usize victim_{};
+
     fs::SectorIO &io_;
     Status error_{Status::unavailable};
     bool dirty_{}, read_only_{true}, sparse_{};

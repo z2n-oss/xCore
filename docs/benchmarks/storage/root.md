@@ -39,3 +39,44 @@ sectors with the uncached owner. Require unchanged validation, immediate
 writes, checkpoint barriers, alias coherence and rejection after failure.
 Stop after testing the main and independent traces and the recovery
 contracts. The older FAT32 trial retains its own baseline.
+
+## One clean metadata page per mounted volume
+
+Build A is `bf3310b`. Build B adds the [sector page](../../../user/services/ext2/disk.cpp)
+and otherwise uses the same guest code and inputs. One page holds eight
+512-byte metadata sectors. The owner scans eight tags and replaces a
+slot in insertion order on a miss. Only the volume owner can write that
+partition. Every write still reaches the original transport immediately.
+A single-sector write updates a resident copy after success. A full block
+write invalidates overlapping sectors, including those from an old indirect
+table. A terminal error is checked before any hit. A fresh mount starts
+empty. File payload blocks bypass the page.
+
+[Samples](root.csv) give rates in MiB/s from completed bytes and elapsed
+ns. The following pairs are the two orders, rounded independently.
+Dual rates span the earliest start through the latest finish. Mixed
+rates show the ext2 client. The [traffic table](root-cost.csv) includes
+both processes in a pair.
+
+| Request | Write A | Write B | Read A | Read B |
+| --- | ---: | ---: | ---: | ---: |
+| 16 KiB | 4.14 / 4.20 | 12.37 / 12.63 | 9.02 / 8.81 | 64.82 / 65.34 |
+| 96 B | 0.107 / 0.099 | 0.490 / 0.512 | 0.180 / 0.172 | 1.51 / 1.53 |
+| Two 4 KiB clients | 2.97 / 2.94 | 11.05 / 11.18 | 5.82 / 5.65 | 62.74 / 62.70 |
+| 4 KiB with tmpfs | 2.86 / 2.78 | 10.98 / 10.96 | 5.38 / 5.85 | 62.89 / 62.64 |
+| Varied sizes | 1.88 / 2.07 | 8.63 / 8.85 | 3.92 / 4.22 | 33.15 / 34.71 |
+
+The 16 KiB case needed 6,758 / 6,759 submissions with B. Write P99 fell
+from 5.53 / 8.11 to 2.89 / 2.86 ms. Read P99 fell from 4.93 / 3.86 to
+0.36 / 0.40 ms. Queued read P99 fell from 9.44 / 11.26 to 0.99 / 2.62 ms.
+Checkpoint timing varied. P50 went from 2.50 / 2.12 to 2.46 / 2.71 ms.
+P99 here is the maximum of only 64 samples. It went from 5.83 / 2.73 to
+2.90 / 3.89 ms. Keep the durability barriers.
+
+Both builds returned to ten processes, ten threads, seven regions, 70
+handles and zero outstanding requests. Idle free pages after warmup and
+each order were 52,291 for A and 52,290 for B. One enrollment and login
+took 52.2 and 22.9 ms in A, 44.0 and 24.2 ms in B, including the serial
+exchange and verifier. Two orders in one boot per build are descriptive
+samples. They support retaining this page and give no basis to tune
+its replacement policy or the password cost.

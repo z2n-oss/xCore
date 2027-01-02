@@ -46,6 +46,7 @@
 
 ### Changed
 
+- The [ext2 owner](docs/benchmarks/storage/root.md) reuses one page of clean metadata under an exclusive device grant. Writes and checkpoint barriers retain their ordering.
 - The ext2 root replaces the separate FAT32 data mount. The [FAT32 service](docs/specs/fat32.md) remains available in isolated test images.
 - Disk owners snapshot attached names before checking permissions. Queued requests have bounded admission and each admitted operation gets its own transport deadline.
 - [FAT32 sequential I/O](docs/benchmarks/storage/README.md) resumes at a verified cluster. Recovery and chain truncation invalidate old positions.

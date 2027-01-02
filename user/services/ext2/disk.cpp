@@ -47,8 +47,21 @@ Status Disk::fetch(u64 sector, void *out, usize count) {
         return error_;
     if (sector >= io_.sectors || count > io_.sectors - sector)
         return fail();
-    const auto rc = io_.read(sector, out, count);
-    return rc == Status::ok ? rc : fail(rc);
+    if (count == 1) {
+        for (usize i = 0; i < slots; ++i)
+            if (tags_[i] == sector + 1) {
+                memcpy(out, sectors_[i], fs::sector_size);
+                return Status::ok;
+            }
+    }
+    if (const auto rc = io_.read(sector, out, count); rc != Status::ok)
+        return fail(rc);
+    if (count == 1) {
+        const auto slot = victim_++ % slots;
+        memcpy(sectors_[slot], out, fs::sector_size);
+        tags_[slot] = sector + 1;
+    }
+    return Status::ok;
 }
 
 Status Disk::put(u64 sector, const void *data, usize count) {
@@ -58,8 +71,19 @@ Status Disk::put(u64 sector, const void *data, usize count) {
         return Status::read_only;
     if (sector >= io_.sectors || count > io_.sectors - sector)
         return fail();
-    const auto rc = io_.write(sector, data, count);
-    return rc == Status::ok ? rc : fail(rc);
+    if (const auto rc = io_.write(sector, data, count); rc != Status::ok)
+        return fail(rc);
+    // Keep the written sector coherent. Full blocks can replace old
+    // indirect tables with file data, which must bypass the page.
+    for (usize i = 0; i < slots; ++i) {
+        if (tags_[i] && tags_[i] - 1 - sector < count) {
+            if (count == 1)
+                memcpy(sectors_[i], data, fs::sector_size);
+            else
+                tags_[i] = 0;
+        }
+    }
+    return Status::ok;
 }
 
 Status Disk::barrier() {
