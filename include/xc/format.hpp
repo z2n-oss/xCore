@@ -205,21 +205,25 @@ inline Item integer(const Field &field, u64 value, char *end) {
     return {first, usize(end - first), usize(magnitude - first)};
 }
 
+inline void literal(TextWriter &out, const char *pattern, const Field &field) {
+    auto *start = pattern + field.offset;
+    auto *end = start + field.length;
+    if (field.escaped) {
+        for (auto *p = start; p != end; ++p) {
+            if (*p == '{' || *p == '}') {
+                out.append(start, p - start);
+                start = ++p;
+            }
+        }
+    }
+    out.append(start, end - start);
+}
+
 inline void render(TextWriter &out, const char *pattern, const Field *fields,
                    const Argument *values) {
     for (;; ++fields, ++values) {
         const auto &field = *fields;
-        auto *start = pattern + field.offset;
-        auto *end = start + field.length;
-        if (field.escaped) {
-            for (auto *p = start; p != end; ++p) {
-                if (*p == '{' || *p == '}') {
-                    out.append(start, p - start);
-                    start = ++p;
-                }
-            }
-        }
-        out.append(start, end - start);
+        literal(out, pattern, field);
         if (field.type == Kind::end || out.truncated())
             return;
         char bytes[3 + 64];
@@ -267,7 +271,7 @@ template <class... Args> class CheckedFormat {
             const detail::Argument words[]{values...};
             detail::render(out, text_, fields_, words);
         } else
-            detail::render(out, text_, fields_, nullptr);
+            detail::literal(out, text_, fields_[0]);
         return out;
     }
 };
