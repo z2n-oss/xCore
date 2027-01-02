@@ -93,7 +93,7 @@ namespace {
 template <class T> class Tasks {
     static constexpr bool thread = std::same_as<T, Thread>;
     using Cell = std::conditional_t<thread, ThreadCell, ProcessGate>;
-    TaskStorage<T, Cell> storage_;
+    TaskStorage<Cell> storage_;
     ProcessGate owner_{};
 
   public:

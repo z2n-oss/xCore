@@ -7,14 +7,54 @@
 #include <xc/result.hpp>
 
 namespace kernel {
+// A claim acquires the previous generation's final stores. The extension
+// list owns transitions through zero. Other claims and returns only touch
+// the word, even when a reader started with a stale list head.
+class TaskVacancies {
+    u64 bits_{};
+
+    u64 load() const { return __atomic_load_n(&bits_, __ATOMIC_RELAXED); }
+
+  public:
+    static constexpr unsigned capacity = sizeof(u64) * 8;
+
+    void open(u64 mask) { bits_ = mask; }
+
+    bool empty() const { return !load(); }
+
+    [[nodiscard]] unsigned take(bool keep_last) {
+        auto bits = load();
+        while (bits && (!keep_last || (bits & (bits - 1))))
+            if (__atomic_compare_exchange_n(&bits_, &bits, bits & (bits - 1), false,
+                                            __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+                return __builtin_ctzll(bits);
+        return capacity;
+    }
+
+    // Return the previous mask so the owner can detect duplicates.
+    [[nodiscard]] u64 give(u64 bit) { return __atomic_fetch_or(&bits_, bit, __ATOMIC_RELEASE); }
+
+    // Zero means the bit was not returned. The caller must link the group
+    // under its directory lock if it is still empty on retry.
+    [[nodiscard]] u64 give_linked(u64 bit) {
+        auto bits = load();
+        while (bits)
+            if (__atomic_compare_exchange_n(&bits_, &bits, bits | bit, false, __ATOMIC_RELEASE,
+                                            __ATOMIC_RELAXED))
+                return bits;
+        return 0;
+    }
+};
+
 // The directory owns stable cells until teardown. A vacant bit transfers
 // exclusive ownership of the name between writers. Readers need the cell's
 // separate publication protocol to borrow its replaceable payload.
 template <class Cell, class Backend> class Registry {
     // A vacancy word covers as many cells as fit alongside the header.
     static constexpr usize header =
-        align_up(sizeof(u64) + sizeof(void *) + sizeof(u32), alignof(Cell));
-    static constexpr unsigned width = min(64, (page_size - header) / sizeof(Cell));
+        align_up(sizeof(TaskVacancies) + sizeof(void *) + sizeof(u32), alignof(Cell));
+    static constexpr unsigned width =
+        min(TaskVacancies::capacity, (page_size - header) / sizeof(Cell));
 
     static_assert(width >= 2);
 
@@ -25,33 +65,25 @@ template <class Cell, class Backend> class Registry {
     static_assert(vacancies(~u32{} - 1) == 1 && vacancies(~u32{}) == 0);
 
     struct Group {
-        u64 vacant{};
+        TaskVacancies vacant;
         Group *next{};
         u32 base{};
         Cell cells[width];
 
-        u64 available() const { return __atomic_load_n(&vacant, __ATOMIC_RELAXED); }
-
-        // Only the directory lock holder may remove the final linked bit.
         Cell *claim(bool keep_last) {
-            auto bits = available();
-            while (bits && (!keep_last || (bits & (bits - 1)))) {
-                if (__atomic_compare_exchange_n(&vacant, &bits, bits & (bits - 1), false,
-                                                __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
-                    const auto i = __builtin_ctzll(bits);
-                    auto &cell = cells[i];
-                    cell.name.value = cell.name.next(base + i);
-                    return &cell;
-                }
-            }
-            return nullptr;
+            const auto i = vacant.take(keep_last);
+            if (i == TaskVacancies::capacity)
+                return nullptr;
+            auto &cell = cells[i];
+            cell.name.value = cell.name.next(base + i);
+            return &cell;
         }
     };
 
     static_assert(sizeof(Group) <= page_size && std::is_trivially_destructible_v<Cell>);
     static constexpr unsigned groups = 1u << (31 - __builtin_clz(page_size / sizeof(Group)));
     static constexpr unsigned extent = width * groups;
-    static_assert(groups == 1 || width == 64);
+    static_assert(groups == 1 || width == TaskVacancies::capacity);
 
     struct Segment {
         Group blocks[groups];
@@ -99,7 +131,7 @@ template <class Cell, class Backend> class Registry {
         for (unsigned i = groups; i--;) {
             auto &block = segment->blocks[i];
             block.base = u32(base) + i * width;
-            block.vacant = vacancies(block.base);
+            block.vacant.open(vacancies(block.base));
             block.next = first;
             first = &block;
         }
@@ -132,7 +164,7 @@ template <class Cell, class Backend> class Registry {
         if (!block)
             return grow();
         auto *cell = block->claim(false);
-        if (!block->available())
+        if (block->vacant.empty())
             publish(block->next);
         return cell;
     }
@@ -146,15 +178,11 @@ template <class Cell, class Backend> class Registry {
         auto &block = group(index);
         const auto bit = u64{1} << (index % width);
         if (index < extent)
-            return !(__atomic_fetch_or(&block.vacant, bit, __ATOMIC_RELEASE) & bit);
-        auto bits = block.available();
-        while (bits) {
-            if (__atomic_compare_exchange_n(&block.vacant, &bits, bits | bit, false,
-                                            __ATOMIC_RELEASE, __ATOMIC_RELAXED))
-                return !(bits & bit);
-        }
+            return !(block.vacant.give(bit) & bit);
+        if (auto previous = block.vacant.give_linked(bit))
+            return !(previous & bit);
         BlockingGuard guard(lock_);
-        bits = __atomic_fetch_or(&block.vacant, bit, __ATOMIC_RELEASE);
+        const auto bits = block.vacant.give(bit);
         if (!bits) {
             block.next = head();
             publish(&block);

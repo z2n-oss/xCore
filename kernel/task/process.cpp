@@ -19,8 +19,8 @@ using namespace xc::abi;
 namespace {
 Process *root_task;
 using Readers = vm::SharedMetadataPool<LocalReaders>;
-[[clang::no_destroy]] constinit TaskStorage<Process, ProcessGate> process_storage;
-[[clang::no_destroy]] constinit TaskStorage<Thread, ThreadCell> thread_storage;
+[[clang::no_destroy]] constinit TaskStorage<ProcessGate> process_storage;
+[[clang::no_destroy]] constinit TaskStorage<ThreadCell> thread_storage;
 // Producers only post immutable records. The initial task gate protects
 // the detached FIFO and the act of filling a waiting receive queue.
 constinit index::Inbox<Lifecycle> pending;
