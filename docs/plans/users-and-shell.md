@@ -68,12 +68,16 @@ a controlling terminal or a working Unix shell.
 
 ## Bash, Readline and utilities
 
-- [ ] **B0. Upstream probe now.** Verify and pin a pristine GNU release.
+- [x] **B0. Upstream probe now.** Verify and pin a pristine GNU release.
   Build generators for the host. Use only target headers, CRT and archives
   for application probes. Compare the upstream default configuration with
   a reduced shell. Record the first real dependency failures and the
   exact compiler and configure inputs. Publish the next general libc
-  dependencies. This task can start with L1.
+  dependencies. [The first probe](../benchmarks/bash-probe.md) passed
+  both configure steps and all four host generators. The default build
+  stopped at `locale.h` and the reduced build at `sys/stat.h`. Five of 26
+  control programs resolved their symbol in the target libc. This is
+  a dependency baseline. No guest has executed Bash at this point.
 - [ ] **B1. C core and builtins.** Supply the headers, declarations and
   implemented operations identified by B0. Bring up argument processing,
   environment, command parsing, variables, arithmetic, quoting, functions,

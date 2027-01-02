@@ -292,6 +292,27 @@ target("sysroot")
     add_deps("libc", "crt0")
 target_end()
 
+-- An optional audit of an unmodified source release, never a boot dependency.
+target("bash-probe")
+    set_kind("phony")
+    set_default(false)
+    add_deps("sysroot")
+    on_run(function (target)
+        local flags = {"scripts/bash_probe.py",
+            "--sysroot", path.absolute(path.join(target:targetdir(), "sysroot")),
+            "--output", path.absolute(path.join(target:targetdir(), "ports")),
+            "--target", "x86_64-unknown-none-elf", "--cc", "clang", "--build-cc", "clang",
+            "--cflags=-std=gnu17 -O0 -fno-builtin -fno-stack-protector -fpie -ftls-model=local-exec -ffunction-sections -fdata-sections",
+            "--ldflags=-nostdlib -fuse-ld=lld -Wl,-pie,--no-dynamic-linker,--gc-sections,-u,_start,-z,relro,-z,max-page-size=4096,-z,noexecstack"}
+        local archive = os.getenv("XCORE_BASH_ARCHIVE")
+        if archive then
+            table.insert(flags, "--archive")
+            table.insert(flags, path.absolute(archive))
+        end
+        os.execv("python3", flags)
+    end)
+target_end()
+
 local function hosted_program(name, source)
     elf(name, nil, true)
         add_deps("libc", "crt0")

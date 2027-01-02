@@ -1,5 +1,7 @@
 # Kernel benchmarks
 
+See the [GNU Bash probe](bash-probe.md) for target source compatibility and host isolation.
+
 See [runtime foundations](foundations/README.md) for post-release Clang and LLVM measurements.
 
 The [baseline ledger](baselines.md) keeps comparable results across
